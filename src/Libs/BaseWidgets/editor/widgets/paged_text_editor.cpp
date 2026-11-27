@@ -92,6 +92,8 @@ struct PagedTextEditor::Private {
 	/// Общий буфер из документа; nullptr — редактор работает с ownedBuffer.
 	std::shared_ptr<IPagedTextBuffer> source;
 	quint64 sourceRevision = 0;
+	/// Ревизия, зафиксированная «сохранением в буфер» (без файла).
+	quint64 savedRevision = 0;
 	PagedEditHistory history;
 	PagedLineChunks chunks;
 	PagedTextHighlighter highlighter;
@@ -2062,6 +2064,7 @@ bool PagedTextEditor::attachBuffer(const std::shared_ptr<IPagedTextBuffer>& buff
 	d->source = buffer;
 	d->buffer = buffer->document();
 	d->sourceRevision = buffer->revision();
+	d->savedRevision = buffer->revision();
 
 	d->indexing = false;
 	d->ready = true;
@@ -2133,6 +2136,7 @@ void PagedTextEditor::detachBuffer() {
 	d->source.reset();
 	d->buffer = &d->ownedBuffer;
 	d->sourceRevision = 0;
+	d->savedRevision = 0;
 	d->lastWriteAccess = true;
 
 	// Возвращаемся к пустому собственному документу: иначе вид сохранил бы
@@ -2199,6 +2203,27 @@ bool PagedTextEditor::releaseBufferWriteAccess() {
 	return true;
 }
 
+bool PagedTextEditor::copyToBuffer(IPagedTextBuffer& target) {
+	if (!d->buffer || !target.document()) {
+		return false;
+	}
+
+	if (target.document() == d->buffer) {
+		return true;
+	}
+
+	// Получатель может быть занят своим писателем: копия не должна
+	// обходить модель доступа.
+	if (!target.requestWriteAccess(this)) {
+		return false;
+	}
+
+	*target.document() = *d->buffer;
+	target.notifyChanged();
+	target.releaseWriteAccess(this);
+	return true;
+}
+
 void PagedTextEditor::pagedTextBufferChanged() {
 	if (!d->source) {
 		return;
@@ -2260,6 +2285,14 @@ void PagedTextEditor::Private::updateAccessState() {
 		lastWriteAccess = writable;
 		emit q->bufferWriteAccessChanged(writable);
 	}
+
+	// Смена роли меняет и признак изменённости: читатель не владеет правками.
+	const bool newModified = q->isModified();
+	if (newModified != modified) {
+		modified = newModified;
+		emit q->modifiedChanged(modified);
+	}
+
 	q->viewport()->update();
 }
 
@@ -2294,7 +2327,7 @@ void PagedTextEditor::Private::refreshFromSource() {
 		emit q->lineCountChanged(lines);
 	}
 
-	const bool newModified = buffer->hasChanges();
+	const bool newModified = q->isModified();
 	if (newModified != modified) {
 		modified = newModified;
 		emit q->modifiedChanged(modified);
@@ -2899,7 +2932,35 @@ void PagedTextEditor::setReadOnly(bool readOnly) {
 }
 
 bool PagedTextEditor::isModified() const {
+	if (!d->source) {
+		return d->buffer->hasChanges();
+	}
+
+	// Читатель не владеет правками: чужие изменения не делают его документ
+	// «несохранённым».
+	if (!d->source->hasWriteAccess(this)) {
+		return false;
+	}
+
+	// Буфер без файла: точкой сохранения служит ревизия, зафиксированная
+	// «сохранением в буфер».
+	if (d->source->path().isEmpty()) {
+		return d->source->revision() != d->savedRevision;
+	}
+
 	return d->buffer->hasChanges();
+}
+
+void PagedTextEditor::markBufferSaved() {
+	if (!d->source || !d->source->path().isEmpty()) {
+		return;
+	}
+
+	d->savedRevision = d->source->revision();
+	if (d->modified) {
+		d->modified = false;
+		emit modifiedChanged(false);
+	}
 }
 
 int PagedTextEditor::modifiedPageCount() const {
@@ -2969,6 +3030,7 @@ bool PagedTextEditor::saveAs(const QString& path) {
 
 		d->path = path;
 		d->sourceRevision = d->source->revision();
+		d->savedRevision = d->source->revision();
 		d->fileSize = d->source->fileSize();
 		d->lines = d->buffer->lineCount();
 		d->maxLineLength = d->buffer->maxLineLength();
@@ -3290,6 +3352,7 @@ bool PagedTextEditor::formatDocument() {
 				}
 
 				d->sourceRevision = d->source->revision();
+				d->savedRevision = d->source->revision();
 				d->fileSize = d->source->fileSize();
 				d->lines = d->buffer->lineCount();
 				d->maxLineLength = d->buffer->maxLineLength();

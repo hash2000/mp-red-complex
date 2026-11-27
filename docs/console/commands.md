@@ -36,6 +36,37 @@ echo text=<<text>>первая строка
 `echo` — удобный способ проверить, как парсер разобрал значения и какие
 mime-типы он назначил.
 
+## `variables`, `variable`, `buffers`
+
+Команды ConsoleModule работают с текущим контекстом — вызывающей стороной
+(параметр `context=<namespace>` позволяет выбрать другой контекст).
+
+```text
+variables
+variables context=.documents.editor
+
+variable action=get, name=documents.text.encoding
+variable action=get, name=documents.text.encoding, raw=true
+variable action=set, name=count, value=3, mime=application/x-integer
+variable action=set, name=enabled, value=true, mime=application/x-boolean
+variable action=remove, name=count
+
+buffers
+buffers context=.documents.editor
+```
+
+- `variables` — таблица видимых переменных: имя, значение, mime-типы,
+  происхождение (`собственная`/`унаследованная`).
+- `variable` — `get` (по умолчанию), `set`, `remove`; `mime` задаёт тип
+  значения (`application/x-integer`, `application/x-number`,
+  `application/x-boolean`, `application/json`, `application/xml`,
+  `text/x-ini`). Без `mime` сохраняются текущие типы переменной, а для новой
+  переменной тип выводится из значения DSL (число, bool, JSON/XML/INI-блок);
+  обычный текст получает `text/plain`.
+- `buffers` — таблица видимых буферов: имя, строки, mime-типы, курсоры,
+  занятость доступа писателя и происхождение. Содержимое буферов не
+  читается, поэтому команда не сканирует большие файлы.
+
 ## `documents`, `info-panels`, `side-panels`
 
 Это три экземпляра `WidgetZoneCommand`: для документов, нижних и боковых

@@ -26,10 +26,11 @@ add_test(NAME TestSystemRouter COMMAND TestSystemRouter)
 add_test(NAME TestSystemRouterCommandsDb COMMAND TestSystemRouterCommandsDb)
 add_test(NAME TestFetchApi COMMAND TestFetchApi)
 add_test(NAME TestBufferCommands COMMAND TestBufferCommands)
+add_test(NAME TestContextCommands COMMAND TestContextCommands)
 
 # Цель для запуска всех тестов
 add_custom_target(run_tests
     COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure
-    DEPENDS TestItemsService TestInventoriesService TestEngine TestDatabasesService TestDatabaseBackup TestUiZones TestDocumentTabs TestPropertiesPanel TestClassManager TestHighlighters TestCodeEditorSearch TestLazyTreeView TestLazyTreeWidget TestLazyNodesDataProviderDb TestSystemRouter TestSystemRouterCommandsDb TestFetchApi TestBufferCommands
+    DEPENDS TestItemsService TestInventoriesService TestEngine TestDatabasesService TestDatabaseBackup TestUiZones TestDocumentTabs TestPropertiesPanel TestClassManager TestHighlighters TestCodeEditorSearch TestLazyTreeView TestLazyTreeWidget TestLazyNodesDataProviderDb TestSystemRouter TestSystemRouterCommandsDb TestFetchApi TestBufferCommands TestContextCommands
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
 )

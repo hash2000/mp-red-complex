@@ -5,6 +5,7 @@
 #include "Libs/Resources/resources.h"
 
 #include "Libs/BaseWidgets/editor/widgets/paged_text_editor.h"
+#include "Libs/BaseWidgets/ribbon/ribbon_button.h"
 
 #include "Content/TextEditorModule/commands/buffer_command.h"
 #include "Content/TextEditorModule/commands/buffer_cursor_command.h"
@@ -12,9 +13,12 @@
 #include "Content/TextEditorModule/commands/buffer_read_command.h"
 #include "Content/TextEditorModule/documents/paged_text_document.h"
 
+#include <QAction>
 #include <QDir>
 #include <QFile>
+#include <QMenu>
 #include <QTemporaryDir>
+#include <QToolButton>
 #include <QtTest/QtTest>
 
 #include <memory>
@@ -83,6 +87,10 @@ private slots:
 	void testPagedEditor_SharedBufferAccess();
 	void testPagedDocument_AttachesDataBuffer();
 	void testPagedDocument_DynamicDataBuffer();
+	void testPagedDocument_OpenAndSaveBuffer();
+	void testPagedDocument_SaveIntoBufferAndFile();
+	void testPagedDocument_SaveIntoBufferOnly();
+	void testPagedDocument_RibbonMenus();
 	void testBufferCommands_RespectWriterAccess();
 };
 
@@ -516,6 +524,172 @@ void TestBufferCommands::testPagedDocument_DynamicDataBuffer() {
 	QVERIFY(!document.editor()->hasAttachedBuffer());
 	QCOMPARE(document.editor()->lineCount(), 1);
 	QVERIFY(document.editor()->lineText(0).isEmpty());
+}
+
+void TestBufferCommands::testPagedDocument_OpenAndSaveBuffer() {
+	// Given: два буфера в базовом контексте
+	BufferCommandsTestController controller;
+	auto parent = controller.globalContext()->createScopedContext(
+		QStringLiteral("docs"));
+	auto main = std::make_shared<ContextBuffer>(QStringLiteral("main"));
+	auto other = std::make_shared<ContextBuffer>(QStringLiteral("other\nlines"));
+	QVERIFY(parent->setBuffer(QStringLiteral("data"), main));
+	QVERIFY(parent->setBuffer(QStringLiteral("other"), other));
+
+	auto context = parent->createScopedContext(QStringLiteral("editor"));
+	PagedTextDocument document;
+	document.setContext(context);
+	QVERIFY(document.editor()->hasAttachedBuffer());
+	QCOMPARE(document.editor()->lineText(0), QStringLiteral("main"));
+
+	// When: документ переключается на другой буфер
+	QVERIFY(document.openBuffer(QStringLiteral("other")));
+
+	// Then: старый буфер освобождён, новый доступен для записи
+	QVERIFY(main->isWriteAccessFree());
+	QVERIFY(document.editor()->hasBufferWriteAccess());
+	QCOMPARE(document.editor()->lineText(0), QStringLiteral("other"));
+
+	// When: содержимое сохраняется в новый буфер
+	document.editor()->setCursorPosition(0, 0);
+	QVERIFY(document.editor()->insertText(QStringLiteral("!")));
+	QVERIFY(document.saveToBuffer(QStringLiteral("copy")));
+
+	// Then: копия независима
+	const auto copy = context->buffer(QStringLiteral("copy"));
+	QVERIFY(copy);
+	QCOMPARE(copy->text(), QStringLiteral("!other\nlines"));
+
+	document.editor()->setCursorPosition(0, 0);
+	QVERIFY(document.editor()->insertText(QStringLiteral("?")));
+	QCOMPARE(copy->text(), QStringLiteral("!other\nlines"));
+	QCOMPARE(other->text(), QStringLiteral("?!other\nlines"));
+}
+
+void TestBufferCommands::testPagedDocument_SaveIntoBufferAndFile() {
+	// Given: буфер загружен из файла и подключён к документу
+	QTemporaryDir dir;
+	QVERIFY(dir.isValid());
+	const QString filePath = dir.filePath(QStringLiteral("shared.txt"));
+	QVERIFY(writeTestFile(filePath, "one\ntwo"));
+
+	BufferCommandsTestController controller;
+	auto parent = controller.globalContext()->createScopedContext(
+		QStringLiteral("docs"));
+	auto shared = std::make_shared<ContextBuffer>();
+	QString error;
+	QVERIFY2(shared->loadFile(filePath, QStringLiteral("UTF-8"), &error),
+		qPrintable(error));
+
+	QVERIFY(parent->setBuffer(QStringLiteral("data"), shared));
+	auto context = parent->createScopedContext(QStringLiteral("editor"));
+	PagedTextDocument document;
+	document.setContext(context);
+	QVERIFY(document.editor()->hasAttachedBuffer());
+	QCOMPARE(document.editor()->lineCount(), 2);
+
+	// When: правим и сохраняем (у буфера есть path)
+	document.editor()->setCursorPosition(1, 3);
+	QVERIFY(document.editor()->insertText(QStringLiteral("!")));
+	QCOMPARE(shared->text(), QStringLiteral("one\ntwo!"));
+	QVERIFY(document.save());
+
+	// Then: файл записан, документ отцепился от общего буфера
+	QVERIFY(!document.editor()->hasAttachedBuffer());
+	QFile saved(filePath);
+	QVERIFY(saved.open(QIODevice::ReadOnly));
+	QCOMPARE(QString::fromUtf8(saved.readAll()), QStringLiteral("one\ntwo!"));
+
+	// Сам буфер остаётся в контексте, но становится чистым
+	QCOMPARE(parent->buffer(QStringLiteral("data"))->text(),
+		QStringLiteral("one\ntwo!"));
+	QVERIFY(!parent->buffer(QStringLiteral("data"))->hasChanges());
+}
+
+void TestBufferCommands::testPagedDocument_SaveIntoBufferOnly() {
+	// Given: документ на буфере без файла
+	BufferCommandsTestController controller;
+	auto context = controller.globalContext()->createScopedContext(
+		QStringLiteral("buffer-only"));
+	auto buffer = std::make_shared<ContextBuffer>(QStringLiteral("line"));
+	QVERIFY(context->setBuffer(QStringLiteral("data"), buffer));
+	PagedTextDocument document;
+	document.setContext(context);
+	QVERIFY(!document.editor()->isModified());
+
+	// When: правим и сохраняем «в буфер»
+	document.editor()->setCursorPosition(0, 4);
+	QVERIFY(document.editor()->insertText(QStringLiteral("!")));
+	QVERIFY(document.editor()->isModified());
+	QVERIFY(document.isModified());
+	QVERIFY(document.save());
+
+	// Then: содержимое в буфере, связь сохранена, изменённость снята
+	QVERIFY(document.editor()->hasAttachedBuffer());
+	QCOMPARE(buffer->text(), QStringLiteral("line!"));
+	QVERIFY(!document.editor()->isModified());
+	QVERIFY(!document.isModified());
+
+	// Новая правка снова делает документ изменённым
+	QVERIFY(document.editor()->insertText(QStringLiteral("?")));
+	QVERIFY(document.editor()->isModified());
+}
+
+void TestBufferCommands::testPagedDocument_RibbonMenus() {
+	// Given: документ на буфере контекста
+	BufferCommandsTestController controller;
+	auto context = controller.globalContext()->createScopedContext(
+		QStringLiteral("menus"));
+	QVERIFY(context->setBuffer(QStringLiteral("data"),
+		std::make_shared<ContextBuffer>(QStringLiteral("text"))));
+	PagedTextDocument document;
+	document.setContext(context);
+
+	// Then: у кнопок открытия и сохранения есть меню
+	auto* openButton = document.findChild<RibbonButton*>(
+		QStringLiteral("PagedOpenButton"));
+	QVERIFY(openButton);
+	auto* openMenu = document.findChild<QMenu*>(QStringLiteral("PagedOpenMenu"));
+	QVERIFY(openMenu);
+	QCOMPARE(openButton->mainButton()->menu(), openMenu);
+
+	auto* saveButton = document.findChild<RibbonButton*>(
+		QStringLiteral("PagedSaveButton"));
+	QVERIFY(saveButton);
+	auto* saveMenu = document.findChild<QMenu*>(QStringLiteral("PagedSaveMenu"));
+	QVERIFY(saveMenu);
+	QCOMPARE(saveButton->mainButton()->menu(), saveMenu);
+
+	// Меню «Открыть» строится перед показом и содержит буфер `data`
+	openMenu->aboutToShow();
+	QCOMPARE(openMenu->actions().size(), 2);
+	const auto bufferMenu = openMenu->actions().at(1)->menu();
+	QVERIFY(bufferMenu);
+	QVERIFY(!bufferMenu->actions().isEmpty());
+	QCOMPARE(bufferMenu->actions().first()->text(), QStringLiteral("data"));
+
+	// Меню «Сохранить» содержит «Сохранить как…» и «Сохранить в другой буфер…»
+	QCOMPARE(saveMenu->actions().size(), 2);
+	QVERIFY(saveMenu->actions().at(0)->text().contains(QStringLiteral("как")));
+	QVERIFY(saveMenu->actions().at(1)->text().contains(QStringLiteral("буфер")));
+
+	// Кнопки доступа видны только при подключении к буферу
+	auto* request = document.findChild<RibbonButton*>(
+		QStringLiteral("PagedRequestWriteAccessButton"));
+	auto* release = document.findChild<RibbonButton*>(
+		QStringLiteral("PagedReleaseWriteAccessButton"));
+	QVERIFY(request);
+	QVERIFY(release);
+	// Документ — писатель: видна и доступна только «Вернуть буфер».
+	QVERIFY(request->isHidden());
+	QVERIFY(!release->isHidden());
+	QVERIFY(release->isEnabled());
+
+	// После возврата буфера роли меняются.
+	QVERIFY(document.editor()->releaseBufferWriteAccess());
+	QVERIFY(!request->isHidden());
+	QVERIFY(request->isEnabled());
+	QVERIFY(release->isHidden());
 }
 
 void TestBufferCommands::testBufferCommands_RespectWriterAccess() {

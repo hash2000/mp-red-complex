@@ -98,6 +98,9 @@ public:
 	}
 
 	void notifyChanged() {
+		// Внешняя правка (например, копирование в буфер) могла сократить
+		// документ: курсоры не должны выходить за его границы.
+		sanitizeCursors();
 		revision++;
 		const QVector<IPagedTextBufferObserver*> current = observers;
 		for (IPagedTextBufferObserver* observer : current) {

@@ -73,6 +73,9 @@ public:
 	bool requestBufferWriteAccess();
 	/// Отдать эксклюзивный доступ, не отключаясь от буфера.
 	bool releaseBufferWriteAccess();
+	/// Скопировать текущее содержимое в другой общий буфер («сохранить в
+	/// другой буфер»). Запрашивает доступ писателя у получателя.
+	bool copyToBuffer(IPagedTextBuffer& target);
 
 	/// IPagedTextBufferObserver: общий буфер изменился извне.
 	void pagedTextBufferChanged() override;
@@ -138,6 +141,9 @@ public:
 
 	/// Есть ли несохранённые изменения (изменённые страницы в памяти).
 	bool isModified() const;
+	/// Зафиксировать общий буфер как сохранённый без записи файла
+	/// («сохранить в буфер»): следующие правки снова дают modified.
+	void markBufferSaved();
 	/// Сколько страниц изменено в памяти — карта «страница → буфер».
 	int modifiedPageCount() const;
 

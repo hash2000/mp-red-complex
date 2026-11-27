@@ -33,6 +33,12 @@ public:
 	void openFile(const QString& path);
 	void newFile();
 
+	/// Подключиться к буферу контекста по имени. false — буфера нет.
+	bool openBuffer(const QString& name);
+	/// Сохранить содержимое в буфер контекста (создаётся при отсутствии).
+	/// false — получатель занят другим писателем или контекст запрещает запись.
+	bool saveToBuffer(const QString& name, QString* error = nullptr);
+
 protected:
 	void onContextAttached() override;
 	void onContextVariableChanged(const QString& name, const QVariant& value) override;
