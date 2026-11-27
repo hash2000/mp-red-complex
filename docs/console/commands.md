@@ -164,6 +164,59 @@ system-router-routes
 
 Команда обходит дерево рекурсивно, включая лениво загруженные узлы.
 
+## `buffer`, `buffer-cursor`, `buffer-edit`, `buffer-read`
+
+Команды TextEditorModule для именованных буферов `CommandContext`
+(`ContextBuffer`). Буфер передаётся между контекстами по ссылке и хранит
+строки, mime-типы и курсоры; чтение и правка выполняются сразу по всем
+курсорам. Подробно — [Буферы контекста](../contexts/README.md#8-буферы-контекста).
+
+```text
+buffer action=create, name=doc, text="первая\nвторая", mime=text/plain
+buffer action=load, name=doc, path=big.txt, encoding=UTF-8
+buffer action=save, name=doc, path=copy.txt
+buffer action=copy, name=doc, target=backup
+buffer action=share, name=doc, target-context=.documents.editor, target=doc
+buffer action=list
+buffer action=info, name=doc
+buffer action=remove, name=doc
+
+buffer-cursor action=set, name=doc, line=0, column=0
+buffer-cursor action=add, name=doc, line=2, column=4
+buffer-cursor action=line-end, name=doc, select=true
+buffer-cursor action=by, name=doc, columns=3, select=true
+buffer-cursor action=select-all, name=doc
+buffer-cursor action=list, name=doc
+
+buffer-edit action=insert, name=doc, text="вставка"
+buffer-edit action=backspace, name=doc
+buffer-edit action=replace-range, name=doc, start-line=0, start-column=0,
+            end-line=0, end-column=3, text="замена"
+
+buffer-read action=size, name=doc
+buffer-read action=text, name=doc, to=data
+buffer-read action=lines, name=doc, to=rows
+buffer-read action=into, name=doc, target=backup
+```
+
+Общие параметры:
+
+| Параметр | Назначение |
+|---|---|
+| `action` | действие команды (см. справку `help name=buffer`) |
+| `name` | имя буфера; обязательно для всех действий, кроме `buffer action=list` |
+| `context` | namespace рабочего контекста; по умолчанию вызывающая сторона |
+| `target` / `target-context` | имя и контекст получателя для `share`/`copy`/`into` |
+| `text` / `from` | текст или имя переменной контекста, откуда взять текст |
+| `mime` | mime-типы через `|` (например, `text/plain|application/json`) |
+| `select` | `true` — перемещать курсоры с сохранением якоря (выделение) |
+| `all` | `true` — читать весь буфер, а не выделение |
+
+`buffer action=share` кладёт в получатель тот же `shared_ptr`, поэтому правки
+видны всем владельцам. `buffer action=copy` создаёт независимую копию:
+изменения копии не влияют на источник, а существующий буфер с тем же именем
+заменяется копией.
+
 ## См. также
 
 - [Синтаксис и разработка команд](README.md)

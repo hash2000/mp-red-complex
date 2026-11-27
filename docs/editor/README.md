@@ -184,6 +184,33 @@
 Пока есть несохранённые правки, перечитывание файла, смена кодировки и
 форматирование отказывают — иначе правки потерялись бы.
 
+## Буферы контекста
+
+На той же модели `PagedDocumentBuffer` построен `ContextBuffer` — именованный
+буфер `CommandContext` (`src/Libs/Engine/scripting/command_context/`). Буфер
+передаётся между контекстами по `std::shared_ptr`, хранит набор mime-типов и
+курсоры; правки и чтение выполняются сразу по всем курсорам.
+
+Команды модуля (`src/Content/TextEditorModule/commands/`):
+
+| Команда | Назначение |
+|---|---|
+| `buffer` | создать/удалить буфер, `copy`, `share`, `load`, `save`, `clear`, `set-text`, `set-mime` |
+| `buffer-cursor` | установка, добавление, удаление курсоров, перемещения и выделение |
+| `buffer-edit` | вставка, замена, удаление, замена диапазона, дополнение |
+| `buffer-read` | текст/строки/размер выделения, чтение в другой буфер |
+
+Например:
+
+```
+buffer action=load, name=doc, path=big.txt, encoding=UTF-8
+buffer-cursor action=select-all, name=doc
+buffer-read action=size, name=doc, to=size
+buffer action=copy, name=doc, target=backup
+```
+
+Подробности — [Буферы контекста](../contexts/README.md#8-буферы-контекста).
+
 ## Поиск
 
 `runPagedLineSearch` получает снимок буфера: изменённые страницы берутся из
@@ -234,4 +261,11 @@
   документ: лента, сохранение, свойства.
 - `src/Content/TextEditorModule/documents/text_document_options.h/.cpp` —
   глобальные параметры текста (`documents.text.*`) для обоих документов.
-- Тесты — `tests/ui/test_paged_text_editor.cpp`.
+- `src/Libs/Engine/scripting/command_context/context_buffer.h/.cpp` —
+  `ContextBuffer`: именованный буфер контекста (страничная модель, mime-типы,
+  курсоры, правки и чтение выделений).
+- `src/Content/TextEditorModule/commands/` — команды `buffer`,
+  `buffer-cursor`, `buffer-edit`, `buffer-read`.
+- Тесты — `tests/ui/test_paged_text_editor.cpp`,
+  `src/Content/TextEditorModule/tests/test_buffer_commands.cpp`,
+  `tests/engine/test_context_buffer.cpp`.

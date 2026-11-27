@@ -15,6 +15,10 @@
 #include "Content/SystemRouter/commands/system_router_save_blob_command.h"
 #include "Content/SystemRouter/commands/system_router_blobs_command.h"
 #include "Content/SystemRouter/commands/system_router_routes_command.h"
+#include "Content/TextEditorModule/commands/buffer_command.h"
+#include "Content/TextEditorModule/commands/buffer_cursor_command.h"
+#include "Content/TextEditorModule/commands/buffer_edit_command.h"
+#include "Content/TextEditorModule/commands/buffer_read_command.h"
 
 class ApplicationController::Private {
 public:
@@ -56,6 +60,10 @@ void ApplicationController::initContext() {
 	commands->registerCommand(std::make_unique<SystemRouterSaveBlobCommand>(this));
 	commands->registerCommand(std::make_unique<SystemRouterBlobsCommand>(this));
 	commands->registerCommand(std::make_unique<SystemRouterRoutesCommand>(this));
+	commands->registerCommand(std::make_unique<BufferCommand>(this));
+	commands->registerCommand(std::make_unique<BufferCursorCommand>(this));
+	commands->registerCommand(std::make_unique<BufferEditCommand>(this));
+	commands->registerCommand(std::make_unique<BufferReadCommand>(this));
 }
 
 CommandProcessor* ApplicationController::commandProcessor() const {

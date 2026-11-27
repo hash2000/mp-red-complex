@@ -24,11 +24,13 @@ target_link_libraries(RedComplexEngine
 		Qt6::Widgets
 		Qt6::OpenGLWidgets
 		Qt6::Xml
+		Qt6::Core5Compat
 
 		yaml-cpp::yaml-cpp
 
 		RedComplexBase
 		RedComplexBaseWidgets
+		RedComplexDataStream
 		RedComplexGraphics
 )
 

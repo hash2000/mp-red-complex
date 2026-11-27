@@ -54,6 +54,23 @@ private slots:
 	void testContext_InterceptorPriorityOverVariablesMode();
 	void testContext_SystemOptionsDescription();
 
+	// test_context_buffer
+	void testContextBuffer_TextMetrics();
+	void testContextBuffer_MimeTypes();
+	void testContextBuffer_CursorMovesAndSelection();
+	void testContextBuffer_MultiCursorSelection();
+	void testContextBuffer_MultiCursorEdit();
+	void testContextBuffer_ReplaceRangeAndDelete();
+	void testContextBuffer_CloneIsIndependent();
+	void testContextBuffer_LoadAndSaveFile();
+	void testContext_BuffersLazyMode();
+	void testContext_BuffersMutableMode();
+	void testContext_BuffersReadOnlyMode();
+	void testContext_BuffersAtomicMode();
+	void testContext_BuffersCopy();
+	void testContext_BuffersMimeTypesAndRemove();
+	void testContext_BuffersEventFired();
+
 	// test_command_parser_command
 	void testParser_ParseCommand_ShouldReturnNameAndParameters();
 	void testParser_ParseCommand_ShouldParseQuotedAndBlockValues();

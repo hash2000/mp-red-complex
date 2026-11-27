@@ -1,8 +1,8 @@
 # Контексты
 
 `CommandContext` — узел дерева контекстов приложения. Через него команды,
-документы и панели обмениваются переменными и событиями, не зная друг о друге
-напрямую. Реализация: `src/Libs/Engine/scripting/command_context.*`.
+документы и панели обмениваются переменными, буферами и событиями, не зная
+друг о друге напрямую. Реализация: `src/Libs/Engine/scripting/command_context.*`.
 
 ## 1. Дерево контекстов
 
@@ -222,6 +222,73 @@ auto existing = context->documentContext("notes");
 5. Не храните `CommandContext*` без `shared_ptr`.
 6. При добавлении нового mime-типа обновите и таблицу редакторов, и места, где
    проверяются токены mime-типов.
+7. Буферы передаются по ссылке: не изменяйте общий буфер, если это не входит в
+   задачу. Для независимой работы используйте `copyBuffer()` или
+   `ContextBuffer::clone()`.
+
+## 8. Буферы контекста
+
+`CommandContext` хранит и именованные буферы — `ContextBuffer`
+(`src/Libs/Engine/scripting/command_context/context_buffer.h/.cpp`). Переменная
+несёт небольшое значение `QVariant`, а буфер — самостоятельное содержимое
+(текст) с mime-типами и набором курсоров, рассчитанное на большие объёмы.
+
+- `setBuffer(name, shared_ptr<ContextBuffer>)`, `buffer(name)`,
+  `hasBuffer()`, `removeBuffer()` — как у переменных; `bufferNames()` и
+  `ownBufferNames()` показывают видимые и собственные имена.
+- Буферы передаются **по ссылке**: `buffer()` возвращает тот же `shared_ptr`,
+  поэтому правка видна всем контекстам-владельцам. Независимую копию создаёт
+  `copyBuffer(from, to)` (или `ContextBuffer::clone()`); существующий буфер
+  `to` заменяется копией, а изменения копии не влияют на источник.
+- Отношение к базовому контексту задаёт тот же `VariablesMode`: `Lazy`,
+  `Mutable`, `ReadOnly`, `Atomic`. В `Atomic` при переключении буферы
+  копируются, как и переменные.
+- Mime-типы хранятся в самом буфере (`ContextBuffer::mimeTypes()`), поэтому
+  дочерний контекст может изменить их для всех владельцев:
+  `setBufferMimeTypes()`, `bufferMimeTypes()`, `bufferMimeType()`.
+- Курсоры и правки выполняются сразу для всех курсоров набора:
+  `setCursors()`, `addCursor()`, `removeCursorAtLine()`, `clearCursors()`,
+  `moveCursorsToLineStart()/ToLineEnd()/To()/By()`, `selectAll()`,
+  `insertText()`, `deleteSelection()`, `deleteAtCursors()`, `replaceRange()`.
+  На одной строке — не больше одного курсора; курсор есть всегда.
+- Чтение идёт относительно курсоров: `selectionSize()`, `selectionText()`,
+  `selectionLines()` (нативно `QStringList`), `selectionTexts()`,
+  `copySelectionTo()`. `text()` и `lines()` читают буфер целиком.
+- Данные хранит `PagedDocumentBuffer`, поэтому файл не читается целиком:
+  `loadFile()/saveFile()` работают через индекс строк, а изменённые страницы
+  при необходимости выгружаются в файл подкачки.
+
+```cpp
+auto buffer = std::make_shared<ContextBuffer>(QStringLiteral("first\nsecond"));
+context->setBuffer("doc", buffer);
+buffer->setCursors({ ContextBufferCursor::selection(0, 0, 1, 6) });
+const int size = buffer->selectionSize();
+
+// Копия независима, а buffer() отдаёт тот же shared_ptr.
+context->copyBuffer("doc", "backup");
+auto shared = context->buffer("doc");
+```
+
+Буферы меняются вместе с контекстом: `bufferChanged(contextName, bufferName)`
+приходит при создании, замене, удалении буфера и смене mime-типов. Правка
+содержимого — это изменение общей сущности, а не запись в контекст, поэтому
+отдельного сигнала у неё нет.
+
+### Команды TextEditorModule
+
+Работу с буферами из консоли и скриптов дают команды
+`src/Content/TextEditorModule/commands/`:
+
+| Команда | Назначение |
+|---|---|
+| `buffer` | создать/удалить/перечислить буферы, `copy`, `share`, `load`, `save`, `clear`, `set-text`, `set-mime` |
+| `buffer-cursor` | `set`, `add`, `remove`, `clear`, `list`, `line-start`, `line-end`, `to`, `by`, `select-all` |
+| `buffer-edit` | `insert`, `replace`, `delete`, `backspace`, `replace-range`, `append` |
+| `buffer-read` | `text`, `lines`, `size`, `into` (в другой буфер) |
+
+Рабочий контекст задаёт параметр `context` (namespace), по умолчанию —
+вызывающая сторона. `buffer action=share` передаёт буфер по ссылке в
+`target-context`, `buffer action=copy` создаёт независимую копию.
 
 ## См. также
 

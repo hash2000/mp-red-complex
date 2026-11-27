@@ -9,6 +9,7 @@
 #include <memory>
 
 class CommandController;
+class ContextBuffer;
 class IContextInterceptor;
 class ServicesRegistry;
 
@@ -83,6 +84,48 @@ public:
 	/// Разобранный набор mime-типов переменной; пустой — mime-тип не задан.
 	QStringList variableMimeTypes(const QString& name) const;
 
+	// -------------------------------------------------------------- буферы
+	/// Именованные буферы контекста. Буфер — самостоятельная сущность
+	/// (ContextBuffer), которая передаётся между контекстами по ссылке:
+	/// `setBuffer` и `buffer` работают с `std::shared_ptr`, а данные не
+	/// копируются. Независимую копию даёт `copyBuffer`/`ContextBuffer::clone`.
+	///
+	/// Отношение буферов к базовому контексту задаёт VariablesMode, как и
+	/// у переменных: Lazy видит базовый буфер и при записи делает свою
+	/// запись; Mutable пишет общий буфер базового контекста; ReadOnly
+	/// запрещает запись; Atomic при переключении получает копии.
+	///
+	/// Запись буфера. false — буфер не задан, контекст открыт только для
+	/// чтения либо операцию запрещают правила контекста.
+	bool setBuffer(const QString& name, const std::shared_ptr<ContextBuffer>& buffer);
+	/// Удаление собственного буфера контекста. false — буфера нет,
+	/// контекст открыт только для чтения либо удаление запрещено правилами.
+	bool removeBuffer(const QString& name);
+	bool hasBuffer(const QString& name) const;
+	/// Буфер по имени: собственный либо унаследованный от базового контекста
+	/// (с учётом режима). nullptr — буфера нет.
+	std::shared_ptr<ContextBuffer> buffer(const QString& name) const;
+	/// Видимые буферы (с учётом наследования), по алфавиту.
+	QStringList bufferNames() const;
+	/// Только собственные буферы контекста, без унаследованных.
+	QStringList ownBufferNames() const;
+
+	/// Полное копирование буфера: `fromName` (собственный или унаследованный)
+	/// → `toName` в этом контексте. Существующий `toName` заменяется копией,
+	/// а изменения копии не влияют на исходный буфер. Mime-типы и курсоры
+	/// копируются вместе с данными.
+	bool copyBuffer(const QString& fromName, const QString& toName);
+
+	/// Mime-типы буфера хранятся в самом буфере, поэтому дочерний контекст
+	/// может их изменить — это увидят все владельцы того же буфера.
+	/// false — буфера с таким именем нет.
+	bool setBufferMimeTypes(const QString& name, const QStringList& mimeTypes);
+	bool setBufferMimeType(const QString& name, const QString& mimeType);
+	QStringList bufferMimeTypes(const QString& name) const;
+	/// Набор mime-типов строкой через запятую.
+	QString bufferMimeType(const QString& name,
+		const QString& defaultValue = QString()) const;
+
 	// -------------------------------------------------------------------- события
 	/// Отправить событие контекста: на него подписаны документы.
 	void fireEvent(const QString& eventName);
@@ -148,6 +191,11 @@ signals:
 	/// Изменилось значение переменной контекста.
 	void variableChanged(const QString& contextName, const QString& variableName,
 		const QVariant& oldValue, const QVariant& newValue);
+
+	/// Буфер контекста создан, заменён, удалён или у него изменены
+	/// mime-типы. Изменение содержимого самого буфера сигналом не является:
+	/// буфер общий, а его правки выполняются методами ContextBuffer.
+	void bufferChanged(const QString& contextName, const QString& bufferName);
 
 	/// Сработало событие контекста (см. fireEvent); документы следят за ним.
 	void eventFired(const QString& eventName);

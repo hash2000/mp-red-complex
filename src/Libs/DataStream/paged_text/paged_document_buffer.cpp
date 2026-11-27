@@ -576,6 +576,13 @@ bool PagedDocumentBuffer::replace(int startLine, int startColumn, int endLine,
 	return true;
 }
 
+std::shared_ptr<PagedDocumentBuffer> PagedDocumentBuffer::clone() const {
+	// Копия страниц глубокая на уровне QStringList: правки копии создают
+	// собственные строки. Файл подкачки — append-only, поэтому копия может
+	// делить его с оригиналом и переживает уничтожение любого из них.
+	return std::make_shared<PagedDocumentBuffer>(*this);
+}
+
 int PagedDocumentBuffer::pageCount() const {
 	return pages.size();
 }

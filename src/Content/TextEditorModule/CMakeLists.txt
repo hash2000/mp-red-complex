@@ -5,6 +5,7 @@ set(TextEditorModule-Sources
 )
 
 file(GLOB_RECURSE SRCS ${TextEditorModule-Sources}/*.cpp)
+list(FILTER SRCS EXCLUDE REGEX "/tests/")
 
 # Заголовок с Q_OBJECT добавляем явно: AUTOMOC собирает moc по списку
 # исходников цели, а GLOB выше перечисляет только .cpp.
@@ -34,3 +35,19 @@ target_link_libraries(RedComplexTextEditorModule
 		RedComplexBaseWidgets
 		RedComplexEngine
 )
+
+find_package(Qt6 REQUIRED COMPONENTS Test)
+
+# Команды буферов контекста: ContextBuffer и `buffer`, `buffer-cursor`,
+# `buffer-edit`, `buffer-read`.
+qt_add_executable(TestBufferCommands tests/test_buffer_commands.cpp)
+target_link_libraries(TestBufferCommands PRIVATE
+	Qt6::Core
+	Qt6::Test
+
+	RedComplexTextEditorModule
+	RedComplexEngine
+	RedComplexResources
+	RedComplexBase
+)
+set_target_properties(TestBufferCommands PROPERTIES CMAKE_AUTOMOC ON)

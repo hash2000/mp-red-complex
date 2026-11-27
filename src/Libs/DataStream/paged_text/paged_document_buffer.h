@@ -104,6 +104,12 @@ public:
 	bool saveTo(const QString& targetPath, QString* error,
 		const std::function<QString(const QString&)>& lineTransform = {}) const;
 
+	/// Полная копия модели: индекс строк, изменённые страницы, память и
+	/// файл подкачки. Строки копируются по значению, поэтому правки копии
+	/// не влияют на оригинал. Файл подкачки общий: записи в него только
+	/// дописываются, поэтому копия читает те же страницы и не меняет их.
+	std::shared_ptr<PagedDocumentBuffer> clone() const;
+
 private:
 	struct Page {
 		/// Индекс первой исходной строки страницы.

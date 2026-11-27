@@ -1,4 +1,5 @@
 #include "Libs/Engine/scripting/command_context.h"
+#include "Libs/Engine/scripting/command_context/context_buffer.h"
 #include "Libs/Engine/scripting/command_context/context_interceptor.h"
 #include "Libs/Engine/scripting/command_context/context_interceptor_factory.h"
 #include "Libs/Engine/scripting/command_controller.h"
@@ -38,6 +39,8 @@ public:
 
 	QMap<QString, QVariant> variables;
 	QMap<QString, QString> variableMimeTypes;
+	/// Именованные буферы: передаются по ссылке, поэтому значения — shared_ptr.
+	QMap<QString, std::shared_ptr<ContextBuffer>> buffers;
 	CommandContext::VariablesMode variablesMode = CommandContext::VariablesMode::Lazy;
 
 	/// Правила контекста; по умолчанию — стандартное поведение системы.
@@ -52,6 +55,7 @@ public:
 	void rememberChangedVariable(const QString& name);
 
 	void snapshotParentVariables();
+	void snapshotParentBuffers();
 	std::shared_ptr<CommandContext> childByName(const QString& childName) const;
 };
 
@@ -82,6 +86,25 @@ void CommandContext::Private::snapshotParentVariables() {
 		const auto mimeType = parentContext->variableMimeType(it.key());
 		if (!mimeType.isEmpty()) {
 			variableMimeTypes.insert(it.key(), mimeType);
+		}
+	}
+}
+
+void CommandContext::Private::snapshotParentBuffers() {
+	if (!parentContext) {
+		return;
+	}
+
+	// Atomic-контекст живёт отдельно: каждый видимый буфер получает
+	// независимую копию, и дальнейшие правки базового буфера не видны.
+	for (const auto& name : parentContext->bufferNames()) {
+		if (buffers.contains(name)) {
+			continue;
+		}
+
+		const auto inherited = parentContext->buffer(name);
+		if (inherited) {
+			buffers.insert(name, inherited->clone());
 		}
 	}
 }
@@ -225,6 +248,7 @@ void CommandContext::setVariablesMode(VariablesMode mode) {
 
 	if (mode == VariablesMode::Atomic) {
 		d->snapshotParentVariables();
+		d->snapshotParentBuffers();
 	}
 }
 
@@ -459,6 +483,179 @@ QStringList CommandContext::variableMimeTypes(const QString& name) const {
 	}
 
 	return result;
+}
+
+bool CommandContext::setBuffer(const QString& name, const std::shared_ptr<ContextBuffer>& buffer) {
+	// Пустой указатель не создаёт запись: для удаления есть removeBuffer().
+	if (!buffer) {
+		qWarning() << "CommandContext::setBuffer: null buffer" << name
+			<< "in" << d->nameSpace;
+		return false;
+	}
+
+	// Правила роли документа приоритетнее режима контекста.
+	if (d->interceptor && !d->interceptor->canSetBuffer(*this, name, buffer.get())) {
+		qWarning() << "CommandContext::setBuffer: buffer" << name
+			<< "is forbidden by document rules in" << d->nameSpace;
+		return false;
+	}
+
+	if (d->variablesMode == VariablesMode::ReadOnly) {
+		qWarning() << "CommandContext::setBuffer: buffer" << name
+			<< "is read-only in" << d->nameSpace;
+		return false;
+	}
+
+	// Mutable: меняем общую запись базового контекста, если буфер там есть.
+	if (d->variablesMode == VariablesMode::Mutable &&
+		!d->buffers.contains(name) &&
+		d->parentContext &&
+		d->parentContext->hasBuffer(name)) {
+		return d->parentContext->setBuffer(name, buffer);
+	}
+
+	d->buffers.insert(name, buffer);
+	emit bufferChanged(d->nameSpace, name);
+	return true;
+}
+
+bool CommandContext::removeBuffer(const QString& name) {
+	if (d->interceptor && !d->interceptor->canRemoveBuffer(*this, name)) {
+		qWarning() << "CommandContext::removeBuffer: buffer" << name
+			<< "is forbidden by document rules in" << d->nameSpace;
+		return false;
+	}
+
+	if (d->variablesMode == VariablesMode::ReadOnly) {
+		qWarning() << "CommandContext::removeBuffer: context" << d->nameSpace
+			<< "is read-only, buffer" << name << "is not removed";
+		return false;
+	}
+
+	// Удаляются только собственные буферы: унаследованный принадлежит
+	// базовому контексту.
+	const auto it = d->buffers.find(name);
+	if (it == d->buffers.end()) {
+		return false;
+	}
+
+	d->buffers.erase(it);
+	emit bufferChanged(d->nameSpace, name);
+	return true;
+}
+
+bool CommandContext::hasBuffer(const QString& name) const {
+	if (d->buffers.contains(name)) {
+		return true;
+	}
+
+	if (d->variablesMode == VariablesMode::Atomic || !d->parentContext) {
+		return false;
+	}
+
+	return d->parentContext->hasBuffer(name);
+}
+
+std::shared_ptr<ContextBuffer> CommandContext::buffer(const QString& name) const {
+	const auto it = d->buffers.constFind(name);
+	if (it != d->buffers.constEnd()) {
+		return it.value();
+	}
+
+	if (d->variablesMode == VariablesMode::Atomic || !d->parentContext) {
+		return nullptr;
+	}
+
+	return d->parentContext->buffer(name);
+}
+
+QStringList CommandContext::bufferNames() const {
+	QStringList result;
+	if (d->variablesMode != VariablesMode::Atomic && d->parentContext) {
+		result = d->parentContext->bufferNames();
+	}
+
+	for (auto it = d->buffers.cbegin(); it != d->buffers.cend(); ++it) {
+		if (!result.contains(it.key())) {
+			result.append(it.key());
+		}
+	}
+
+	result.sort();
+	return result;
+}
+
+QStringList CommandContext::ownBufferNames() const {
+	return d->buffers.keys();
+}
+
+bool CommandContext::copyBuffer(const QString& fromName, const QString& toName) {
+	if (fromName.isEmpty() || toName.isEmpty()) {
+		return false;
+	}
+
+	const auto source = buffer(fromName);
+	if (!source) {
+		qWarning() << "CommandContext::copyBuffer: buffer" << fromName
+			<< "is not found in" << d->nameSpace;
+		return false;
+	}
+
+	if (d->interceptor && !d->interceptor->canSetBuffer(*this, toName, source.get())) {
+		qWarning() << "CommandContext::copyBuffer: buffer" << toName
+			<< "is forbidden by document rules in" << d->nameSpace;
+		return false;
+	}
+
+	if (d->variablesMode == VariablesMode::ReadOnly) {
+		qWarning() << "CommandContext::copyBuffer: context" << d->nameSpace
+			<< "is read-only";
+		return false;
+	}
+
+	// Копия всегда становится собственной записью контекста: именно так
+	// изменения копии не влияют ни на источник, ни на базовый контекст.
+	auto copy = source->clone();
+	d->buffers.insert(toName, copy);
+	emit bufferChanged(d->nameSpace, toName);
+	return true;
+}
+
+bool CommandContext::setBufferMimeTypes(const QString& name,
+	const QStringList& mimeTypes) {
+	const auto target = buffer(name);
+	if (!target) {
+		qWarning() << "CommandContext::setBufferMimeTypes: buffer" << name
+			<< "is not found in" << d->nameSpace;
+		return false;
+	}
+
+	// Набор хранится в самом буфере и общий для всех его владельцев:
+	// дочерний контекст меняет его для всех, как и требует ссылочная модель.
+	target->setMimeTypes(mimeTypes);
+	emit bufferChanged(d->nameSpace, name);
+	return true;
+}
+
+bool CommandContext::setBufferMimeType(const QString& name, const QString& mimeType) {
+	return setBufferMimeTypes(name, mimeType.isEmpty()
+		? QStringList()
+		: QStringList{ mimeType });
+}
+
+QStringList CommandContext::bufferMimeTypes(const QString& name) const {
+	const auto target = buffer(name);
+	return target ? target->mimeTypes() : QStringList();
+}
+
+QString CommandContext::bufferMimeType(const QString& name,
+	const QString& defaultValue) const {
+	const auto target = buffer(name);
+	if (!target || target->mimeTypes().isEmpty()) {
+		return defaultValue;
+	}
+
+	return target->mimeTypeString();
 }
 
 void CommandContext::registerContext(const QString& ns, std::weak_ptr<CommandContext> context) {
