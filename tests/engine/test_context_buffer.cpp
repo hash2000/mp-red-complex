@@ -35,6 +35,21 @@ bool writeBufferFile(const QString& path, const QByteArray& data) {
 	return file.open(QIODevice::WriteOnly) && file.write(data) == data.size();
 }
 
+/// Наблюдатель общего буфера: считает уведомления для тестов.
+class CountingBufferObserver final : public IPagedTextBufferObserver {
+public:
+	int changed = 0;
+	int accessChanged = 0;
+
+	void pagedTextBufferChanged() override {
+		changed++;
+	}
+
+	void pagedTextBufferAccessChanged() override {
+		accessChanged++;
+	}
+};
+
 QVector<ContextBufferCursor> carets(
 	std::initializer_list<QPair<int, int>> positions) {
 	QVector<ContextBufferCursor> result;
@@ -368,14 +383,16 @@ void TestEngine::testContext_BuffersCopy() {
 	copy->setText(QStringLiteral("changed"));
 	QCOMPARE(source->text(), QStringLiteral("data"));
 
-	// Копирование в существующее имя заменяет буфер
+	// Копирование в собственное существующее имя обновляет буфер на месте:
+	// ссылки владельцев (и подключённые редакторы) сохраняются.
 	auto previous = std::make_shared<ContextBuffer>(QStringLiteral("previous"));
 	QVERIFY(parent->setBuffer(QStringLiteral("copy"), previous));
 	QVERIFY(parent->copyBuffer(QStringLiteral("source"),
 		QStringLiteral("copy")));
-	QCOMPARE(parent->buffer(QStringLiteral("copy"))->text(),
-		QStringLiteral("data"));
-	QVERIFY(parent->buffer(QStringLiteral("copy")).get() != previous.get());
+	QCOMPARE(parent->buffer(QStringLiteral("copy")).get(), previous.get());
+	QCOMPARE(previous->text(), QStringLiteral("data"));
+	QCOMPARE(previous->mimeTypes(),
+		QStringList({ QStringLiteral("application/json") }));
 
 	// Неизвестный источник — отказ
 	QVERIFY(!parent->copyBuffer(QStringLiteral("missing"),
@@ -432,4 +449,62 @@ void TestEngine::testContext_BuffersEventFired() {
 	QCOMPARE(changed.count(), 1);
 	QCOMPARE(changed.at(0).at(0).toString(), QStringLiteral(".buffers"));
 	QCOMPARE(changed.at(0).at(1).toString(), QStringLiteral("doc"));
+}
+
+void TestEngine::testContextBuffer_WriteAccessSingleWriter() {
+	// Given: общий буфер и два разных владельца
+	ContextBuffer buffer(QStringLiteral("data"));
+	int first = 0;
+	int second = 0;
+
+	// When/Then: эксклюзивный доступ получает только первый
+	QVERIFY(buffer.requestWriteAccess(&first));
+	QVERIFY(buffer.hasWriteAccess(&first));
+	QCOMPARE(buffer.writeAccessOwner(), static_cast<const void*>(&first));
+	QVERIFY(!buffer.isWriteAccessFree());
+	QVERIFY(!buffer.requestWriteAccess(&second));
+	QVERIFY(!buffer.hasWriteAccess(&second));
+
+	// Повторный запрос тем же владельцем не отбирает доступ
+	QVERIFY(buffer.requestWriteAccess(&first));
+	QVERIFY(buffer.hasWriteAccess(&first));
+
+	// Чужой не может освободить доступ
+	QVERIFY(!buffer.releaseWriteAccess(&second));
+	QVERIFY(buffer.hasWriteAccess(&first));
+
+	// Писатель отдал доступ — его может запросить другой
+	QVERIFY(buffer.releaseWriteAccess(&first));
+	QVERIFY(buffer.isWriteAccessFree());
+	QVERIFY(buffer.requestWriteAccess(&second));
+	QVERIFY(buffer.hasWriteAccess(&second));
+	QVERIFY(!buffer.hasWriteAccess(&first));
+	QVERIFY(buffer.releaseWriteAccess(&second));
+}
+
+void TestEngine::testContextBuffer_ObserversSeeChanges() {
+	// Given
+	ContextBuffer buffer(QStringLiteral("abc"));
+	CountingBufferObserver observer;
+	buffer.addObserver(&observer);
+	int owner = 0;
+	const quint64 baseRevision = buffer.revision();
+
+	// When: правки через API и уведомление писателя
+	QVERIFY(buffer.insertText(QStringLiteral("X")));
+	QCOMPARE(buffer.revision(), baseRevision + 1);
+	QCOMPARE(observer.changed, 1);
+
+	QVERIFY(buffer.setText(QStringLiteral("other")));
+	QCOMPARE(observer.changed, 2);
+	QVERIFY(buffer.revision() > baseRevision + 1);
+
+	QVERIFY(buffer.requestWriteAccess(&owner));
+	QVERIFY(buffer.releaseWriteAccess(&owner));
+	QCOMPARE(observer.accessChanged, 2);
+
+	// После отписки уведомления не приходят
+	buffer.removeObserver(&observer);
+	QVERIFY(buffer.insertText(QStringLiteral("!")));
+	QCOMPARE(observer.changed, 2);
 }

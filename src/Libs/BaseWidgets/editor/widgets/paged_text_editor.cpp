@@ -39,6 +39,7 @@
 #include <QSet>
 #include <QTextCodec>
 #include <QTextLine>
+#include <QThread>
 #include <QTimer>
 #include <QWheelEvent>
 #include <QtConcurrent/QtConcurrentRun>
@@ -85,7 +86,12 @@ struct PagedTextEditor::Private {
 	qint64 fileSize = 0;
 	QVector<qint64> lineStarts;
 
-	PagedDocumentBuffer buffer;
+	PagedDocumentBuffer ownedBuffer;
+	/// Текущая модель: собственная либо предоставленная общим буфером.
+	PagedDocumentBuffer* buffer = &ownedBuffer;
+	/// Общий буфер из документа; nullptr — редактор работает с ownedBuffer.
+	std::shared_ptr<IPagedTextBuffer> source;
+	quint64 sourceRevision = 0;
 	PagedEditHistory history;
 	PagedLineChunks chunks;
 	PagedTextHighlighter highlighter;
@@ -105,6 +111,8 @@ struct PagedTextEditor::Private {
 	bool modified = false;
 	bool undoAvailable = false;
 	bool redoAvailable = false;
+	/// Последнее известное состояние доступа к общему буферу (для сигнала).
+	bool lastWriteAccess = true;
 	int spilledPages = 0;
 
 	QFutureWatcher<PagedIndexResult>* watcher = nullptr;
@@ -235,10 +243,21 @@ struct PagedTextEditor::Private {
 	void clearBlockState();
 	bool handleBlockKey(int key, int pageStep);
 	void paintCursors(PagedTextPaintModel& model) const;
+
+	// Общий буфер (IPagedTextBuffer).
+	bool canWrite() const;
+	/// Перечитать строки/метаданные из общего буфера после внешней правки.
+	void refreshFromSource();
+	/// Сообщить общему буферу о правке редактора-писателя.
+	void notifySourceChanged();
+	/// Заменить всё содержимое (форматирование общего буфера).
+	bool replaceAllText(const QString& text);
+	/// Обновить подписи и сигналы после смены прав доступа.
+	void updateAccessState();
 };
 
 void PagedTextEditor::Private::clearPages() {
-	buffer.clear();
+	buffer->clear();
 }
 
 QString PagedTextEditor::Private::indexTaskId() const {
@@ -257,7 +276,7 @@ QString PagedTextEditor::Private::lineAt(int line) const {
 	if (!ready || line < 0 || line >= lines) {
 		return QString();
 	}
-	return buffer.lineAt(line);
+	return buffer->lineAt(line);
 }
 
 QString PagedTextEditor::Private::visibleText(int line) const {
@@ -778,8 +797,13 @@ void PagedTextEditor::Private::updateScrollBars() {
 	horizontal->setSingleStep(qMax(1, charWidth));
 }
 
+bool PagedTextEditor::Private::canWrite() const {
+	// Собственный буфер всегда доступен для записи; общий — только писателю.
+	return !source || source->hasWriteAccess(q);
+}
+
 bool PagedTextEditor::Private::canEdit() const {
-	return ready && !indexing && !readOnly;
+	return ready && !indexing && !readOnly && canWrite();
 }
 
 void PagedTextEditor::Private::resetEditState() {
@@ -798,7 +822,7 @@ void PagedTextEditor::Private::resetEditState() {
 }
 
 void PagedTextEditor::Private::syncSpillState() {
-	const int spilled = buffer.spilledPageCount();
+	const int spilled = buffer->spilledPageCount();
 	if (spilled == spilledPages) {
 		return;
 	}
@@ -901,7 +925,7 @@ void PagedTextEditor::Private::applyCursorSet(
 		return;
 	}
 
-	const int total = qMax(1, buffer.lineCount());
+	const int total = qMax(1, buffer->lineCount());
 	const auto sanitize = [this, total](PagedCursorState cursor) {
 		cursor.line = qBound(0, cursor.line, total - 1);
 		cursor.column = qBound(0, cursor.column, lineAt(cursor.line).size());
@@ -1098,7 +1122,7 @@ bool PagedTextEditor::Private::applyEdits(const QVector<EditRange>& sourceEdits,
 	QVector<int> pages;
 	QSet<int> seenPages;
 	for (const EditRange& edit : edits) {
-		for (const int page : buffer.pagesForLines(edit.startLine, edit.endLine)) {
+		for (const int page : buffer->pagesForLines(edit.startLine, edit.endLine)) {
 			if (seenPages.contains(page)) {
 				continue;
 			}
@@ -1111,7 +1135,7 @@ bool PagedTextEditor::Private::applyEdits(const QVector<EditRange>& sourceEdits,
 	PagedEditRecord record;
 	record.before.reserve(pages.size());
 	for (const int page : pages) {
-		record.before.append({ page, buffer.pageSnapshot(page) });
+		record.before.append({ page, buffer->pageSnapshot(page) });
 	}
 	record.cursorBefore = primaryState();
 	record.extraCursorsBefore = extraCursors;
@@ -1131,13 +1155,13 @@ bool PagedTextEditor::Private::applyEdits(const QVector<EditRange>& sourceEdits,
 	});
 	for (const int index : order) {
 		const EditRange& edit = edits.at(index);
-		buffer.replace(edit.startLine, edit.startColumn, edit.endLine,
+		buffer->replace(edit.startLine, edit.startColumn, edit.endLine,
 			edit.endColumn, edit.text);
 	}
 
 	record.after.reserve(pages.size());
 	for (const int page : pages) {
-		record.after.append({ page, buffer.pageSnapshot(page) });
+		record.after.append({ page, buffer->pageSnapshot(page) });
 	}
 
 	// Набор курсоров: последний — основной.
@@ -1705,10 +1729,10 @@ void PagedTextEditor::Private::paintCursors(PagedTextPaintModel& model) const {
 }
 
 void PagedTextEditor::Private::syncModel() {
-	const int newLines = buffer.lineCount();
+	const int newLines = buffer->lineCount();
 	const bool lineCountChanged = newLines != lines;
 	lines = newLines;
-	maxLineLength = buffer.maxLineLength();
+	maxLineLength = buffer->maxLineLength();
 	highlighter.setLineCount(lines);
 	if (lineCountChanged) {
 		chunks.clear();
@@ -1720,7 +1744,7 @@ void PagedTextEditor::Private::syncModel() {
 		emit q->lineCountChanged(lines);
 	}
 
-	const bool newModified = buffer.hasChanges();
+	const bool newModified = buffer->hasChanges();
 	if (newModified != modified) {
 		modified = newModified;
 		emit q->modifiedChanged(modified);
@@ -1746,13 +1770,14 @@ void PagedTextEditor::Private::afterEdit() {
 	ensureCursorVisible();
 	emit q->cursorPositionChanged(cursorLine, cursorColumn);
 	scheduleSearchRefresh();
+	notifySourceChanged();
 }
 
 void PagedTextEditor::Private::applyHistoryState(const PagedCursorState& cursor,
 	const QVector<PagedCursorState>& extras) {
 	const int previousLines = lines;
-	lines = buffer.lineCount();
-	maxLineLength = buffer.maxLineLength();
+	lines = buffer->lineCount();
+	maxLineLength = buffer->maxLineLength();
 	chunks.clear();
 	highlighter.setLineCount(lines);
 	highlighter.invalidateAll();
@@ -1770,7 +1795,7 @@ void PagedTextEditor::Private::applyHistoryState(const PagedCursorState& cursor,
 		emit q->lineCountChanged(lines);
 	}
 
-	const bool newModified = buffer.hasChanges();
+	const bool newModified = buffer->hasChanges();
 	if (newModified != modified) {
 		modified = newModified;
 		emit q->modifiedChanged(modified);
@@ -1791,6 +1816,7 @@ void PagedTextEditor::Private::applyHistoryState(const PagedCursorState& cursor,
 	emit q->cursorPositionChanged(cursorLine, cursorColumn);
 	syncSpillState();
 	scheduleSearchRefresh();
+	notifySourceChanged();
 }
 
 bool PagedTextEditor::Private::replaceRange(int startLine, int startColumn,
@@ -1804,7 +1830,7 @@ bool PagedTextEditor::Private::replaceRange(int startLine, int startColumn,
 		std::swap(startColumn, endColumn);
 	}
 
-	const QVector<int> pages = buffer.pagesForLines(startLine, endLine);
+	const QVector<int> pages = buffer->pagesForLines(startLine, endLine);
 	if (pages.isEmpty()) {
 		return false;
 	}
@@ -1812,28 +1838,28 @@ bool PagedTextEditor::Private::replaceRange(int startLine, int startColumn,
 	PagedEditRecord record;
 	record.before.reserve(pages.size());
 	for (const int page : pages) {
-		record.before.append({ page, buffer.pageSnapshot(page) });
+		record.before.append({ page, buffer->pageSnapshot(page) });
 	}
 	record.cursorBefore = { cursorLine, cursorColumn, anchorLine, anchorColumn };
 
-	if (!buffer.replace(startLine, startColumn, endLine, endColumn, text)) {
+	if (!buffer->replace(startLine, startColumn, endLine, endColumn, text)) {
 		return false;
 	}
 	highlighter.invalidateFrom(startLine);
 
 	record.after.reserve(pages.size());
 	for (const int page : pages) {
-		record.after.append({ page, buffer.pageSnapshot(page) });
+		record.after.append({ page, buffer->pageSnapshot(page) });
 	}
 
 	// Курсор встаёт сразу за вставленным текстом.
 	const QStringList inserted = text.isEmpty()
 		? QStringList{ QString() } : text.split(QLatin1Char('\n'));
 	const int parts = inserted.size();
-	cursorLine = qBound(0, startLine + parts - 1, qMax(0, buffer.lineCount() - 1));
+	cursorLine = qBound(0, startLine + parts - 1, qMax(0, buffer->lineCount() - 1));
 	const int newColumn = parts == 1
 		? startColumn + inserted.first().size() : inserted.last().size();
-	cursorColumn = qBound(0, newColumn, buffer.lineAt(cursorLine).size());
+	cursorColumn = qBound(0, newColumn, buffer->lineAt(cursorLine).size());
 	anchorLine = cursorLine;
 	anchorColumn = cursorColumn;
 	searchSelectionActive = false;
@@ -1988,7 +2014,7 @@ void PagedTextEditor::Private::startSearch(const QString& query, bool jump) {
 	// Снимок буфера: изменённые страницы берутся из памяти, неизменённые
 	// по-прежнему читаются с диска. Копия разделяет строки (copy-on-write),
 	// поэтому стоит недорого.
-	const PagedDocumentBuffer snapshot = buffer;
+	const PagedDocumentBuffer snapshot = *buffer;
 	const Qt::CaseSensitivity caseSensitivity = searchCaseSensitive
 		? Qt::CaseSensitive : Qt::CaseInsensitive;
 	PagedTextEditor* widget = q;
@@ -2006,6 +2032,309 @@ void PagedTextEditor::Private::startSearch(const QString& query, bool jump) {
 						}, Qt::QueuedConnection);
 				});
 		}));
+}
+
+bool PagedTextEditor::attachBuffer(const std::shared_ptr<IPagedTextBuffer>& buffer,
+	bool requestWriteAccess) {
+	if (!buffer || !buffer->document()) {
+		return false;
+	}
+
+	detachBuffer();
+
+	BackgroundTaskRegistry::instance().endTask(d->indexTaskId());
+	BackgroundTaskRegistry::instance().endTask(d->searchTaskId());
+	if (d->currentFormatter) {
+		d->currentFormatter->stop();
+		d->currentFormatter->disconnect(this);
+		d->currentFormatter = nullptr;
+		BackgroundTaskRegistry::instance().endTask(d->formatTaskId());
+	}
+	if (d->cancelFlag) {
+		d->cancelFlag->store(true);
+	}
+	if (d->searchCancel) {
+		d->searchCancel->store(true);
+	}
+	d->generation++;
+	d->searchGeneration++;
+
+	d->source = buffer;
+	d->buffer = buffer->document();
+	d->sourceRevision = buffer->revision();
+
+	d->indexing = false;
+	d->ready = true;
+	d->error.clear();
+	d->lineStarts.clear();
+	d->path = buffer->path();
+	d->encodingName = buffer->encoding();
+	if (d->encodingName.isEmpty()) {
+		d->encodingName = QStringLiteral("UTF-8");
+	}
+	d->codec = QTextCodec::codecForName(d->encodingName.toLatin1());
+	if (!d->codec) {
+		d->codec = QTextCodec::codecForName("UTF-8");
+	}
+	d->fileSize = buffer->fileSize();
+
+	d->chunks.clear();
+	d->history.clear();
+	d->lines = 0;
+	d->maxLineLength = 0;
+	d->highlighter.setLineCount(0);
+	d->highlighter.invalidateAll();
+	d->cursorLine = 0;
+	d->cursorColumn = 0;
+	d->anchorLine = 0;
+	d->anchorColumn = 0;
+	d->extraCursors.clear();
+	d->searchSelectionActive = false;
+	d->rowOffsetPx = 0;
+	d->restoreLine = -1;
+	d->restoreCursorLine = -1;
+	d->restoreCursorColumn = 0;
+	d->searchMatches.clear();
+	d->searchTotal = 0;
+	d->searchCurrent = -1;
+	d->searching = false;
+	if (d->searchRefreshTimer) {
+		d->searchRefreshTimer->stop();
+	}
+
+	if (d->highlightingManager) {
+		setHighlightingPlugin(d->highlightingManager->pluginForFile(d->path));
+	}
+
+	d->resetEditState();
+	buffer->addObserver(this);
+	if (requestWriteAccess) {
+		buffer->requestWriteAccess(this);
+	}
+
+	d->syncModel();
+	d->updateScrollBars();
+	d->ensureCursorVisible();
+	viewport()->update();
+	emit searchCountChanged(0);
+	emit searchCurrentChanged(-1, 0);
+	emit cursorPositionChanged(d->cursorLine, d->cursorColumn);
+	d->updateAccessState();
+	return true;
+}
+
+void PagedTextEditor::detachBuffer() {
+	if (!d->source) {
+		return;
+	}
+
+	d->source->removeObserver(this);
+	d->source->releaseWriteAccess(this);
+	d->source.reset();
+	d->buffer = &d->ownedBuffer;
+	d->sourceRevision = 0;
+	d->lastWriteAccess = true;
+
+	// Возвращаемся к пустому собственному документу: иначе вид сохранил бы
+	// строки общего буфера, а модель уже была бы другой.
+	d->ownedBuffer.resetEmpty(d->encodingName.toLatin1());
+	d->path.clear();
+	d->lines = d->ownedBuffer.lineCount();
+	d->maxLineLength = 0;
+	d->fileSize = 0;
+	d->chunks.clear();
+	d->history.clear();
+	d->highlighter.setLineCount(d->lines);
+	d->highlighter.invalidateAll();
+	d->cursorLine = 0;
+	d->cursorColumn = 0;
+	d->anchorLine = 0;
+	d->anchorColumn = 0;
+	d->extraCursors.clear();
+	d->rowOffsetPx = 0;
+	d->restoreLine = -1;
+	d->restoreCursorLine = -1;
+	d->restoreCursorColumn = 0;
+	d->resetEditState();
+	d->updateScrollBars();
+	viewport()->update();
+	emit lineCountChanged(d->lines);
+	emit cursorPositionChanged(0, 0);
+	emit bufferWriteAccessChanged(true);
+}
+
+bool PagedTextEditor::hasAttachedBuffer() const {
+	return d->source != nullptr;
+}
+
+bool PagedTextEditor::hasBufferWriteAccess() const {
+	return d->canWrite();
+}
+
+bool PagedTextEditor::requestBufferWriteAccess() {
+	if (!d->source) {
+		return true;
+	}
+
+	if (!d->source->requestWriteAccess(this)) {
+		return false;
+	}
+
+	d->updateAccessState();
+	viewport()->update();
+	return true;
+}
+
+bool PagedTextEditor::releaseBufferWriteAccess() {
+	if (!d->source) {
+		return false;
+	}
+
+	if (!d->source->releaseWriteAccess(this)) {
+		return false;
+	}
+
+	d->updateAccessState();
+	viewport()->update();
+	return true;
+}
+
+void PagedTextEditor::pagedTextBufferChanged() {
+	if (!d->source) {
+		return;
+	}
+
+	// Уведомление может прийти из потока команды: обновляем виджет в его
+	// собственном потоке.
+	if (QThread::currentThread() != thread()) {
+		QMetaObject::invokeMethod(this, [this] {
+			pagedTextBufferChanged();
+		}, Qt::QueuedConnection);
+		return;
+	}
+
+	const quint64 revision = d->source->revision();
+	if (revision == d->sourceRevision) {
+		return;
+	}
+	d->sourceRevision = revision;
+
+	// Правку писателя редактор уже отразил в syncModel(): повторная
+	// перестройка вида не нужна. Но модель берём заново: реализация буфера
+	// могла её заменить.
+	d->buffer = d->source->document();
+	if (d->source->hasWriteAccess(this)) {
+		return;
+	}
+
+	d->refreshFromSource();
+}
+
+void PagedTextEditor::pagedTextBufferAccessChanged() {
+	if (!d->source) {
+		return;
+	}
+
+	if (QThread::currentThread() != thread()) {
+		QMetaObject::invokeMethod(this, [this] {
+			pagedTextBufferAccessChanged();
+		}, Qt::QueuedConnection);
+		return;
+	}
+
+	d->updateAccessState();
+}
+
+void PagedTextEditor::Private::notifySourceChanged() {
+	if (!source) {
+		return;
+	}
+
+	source->notifyChanged();
+	sourceRevision = source->revision();
+}
+
+void PagedTextEditor::Private::updateAccessState() {
+	const bool writable = canWrite();
+	if (writable != lastWriteAccess) {
+		lastWriteAccess = writable;
+		emit q->bufferWriteAccessChanged(writable);
+	}
+	q->viewport()->update();
+}
+
+void PagedTextEditor::Private::refreshFromSource() {
+	if (!source) {
+		return;
+	}
+
+	// Реализация буфера могла заменить модель: указатель берём заново.
+	buffer = source->document();
+	if (!buffer) {
+		return;
+	}
+
+	const int previousLines = lines;
+	lines = buffer->lineCount();
+	maxLineLength = buffer->maxLineLength();
+	fileSize = source->fileSize();
+	chunks.clear();
+	highlighter.setLineCount(lines);
+	highlighter.invalidateAll();
+	history.clear();
+
+	// Курсоры могли оказаться за концом изменившегося текста.
+	applyCursorSet(allCursors());
+	searchSelectionActive = false;
+	updateScrollBars();
+	ensureCursorVisible();
+	q->viewport()->update();
+
+	if (lines != previousLines) {
+		emit q->lineCountChanged(lines);
+	}
+
+	const bool newModified = buffer->hasChanges();
+	if (newModified != modified) {
+		modified = newModified;
+		emit q->modifiedChanged(modified);
+	}
+
+	if (undoAvailable) {
+		undoAvailable = false;
+		emit q->undoAvailableChanged(false);
+	}
+	if (redoAvailable) {
+		redoAvailable = false;
+		emit q->redoAvailableChanged(false);
+	}
+
+	emit q->cursorPositionChanged(cursorLine, cursorColumn);
+	syncSpillState();
+	scheduleSearchRefresh();
+}
+
+bool PagedTextEditor::Private::replaceAllText(const QString& text) {
+	if (!buffer || !canWrite()) {
+		return false;
+	}
+
+	const int total = buffer->lineCount();
+	if (total <= 0) {
+		return false;
+	}
+
+	if (!buffer->replace(0, 0, total - 1, buffer->lineAt(total - 1).size(), text)) {
+		return false;
+	}
+
+	chunks.clear();
+	highlighter.invalidateAll();
+	syncModel();
+	applyCursorSet(allCursors());
+	ensureCursorVisible();
+	notifySourceChanged();
+	return true;
 }
 
 PagedTextEditor::PagedTextEditor(QWidget* parent)
@@ -2050,7 +2379,7 @@ PagedTextEditor::PagedTextEditor(QWidget* parent)
 		d->fileSize = result.fileSize;
 		d->highlighter.setLineCount(d->lines);
 		d->highlighter.invalidateAll();
-		d->buffer.reset(d->path, d->encodingName.toLatin1(),
+		d->buffer->reset(d->path, d->encodingName.toLatin1(),
 			d->lineStarts, d->fileSize, d->maxLineLength);
 		d->ready = true;
 		d->error.clear();
@@ -2143,6 +2472,11 @@ PagedTextEditor::PagedTextEditor(QWidget* parent)
 }
 
 PagedTextEditor::~PagedTextEditor() {
+	if (d->source) {
+		d->source->removeObserver(this);
+		d->source->releaseWriteAccess(this);
+		d->source.reset();
+	}
 	BackgroundTaskRegistry::instance().endTask(d->indexTaskId());
 	BackgroundTaskRegistry::instance().endTask(d->searchTaskId());
 	if (d->currentFormatter) {
@@ -2166,6 +2500,8 @@ PagedTextEditor::~PagedTextEditor() {
 }
 
 void PagedTextEditor::openFile(const QString& path, const QString& encoding) {
+	// Открытие файла снова переводит редактор на собственный буфер.
+	detachBuffer();
 	BackgroundTaskRegistry::instance().endTask(d->indexTaskId());
 	BackgroundTaskRegistry::instance().endTask(d->searchTaskId());
 	if (d->currentFormatter) {
@@ -2256,6 +2592,7 @@ void PagedTextEditor::openFile(const QString& path, const QString& encoding) {
 }
 
 void PagedTextEditor::closeFile() {
+	detachBuffer();
 	BackgroundTaskRegistry::instance().endTask(d->indexTaskId());
 	BackgroundTaskRegistry::instance().endTask(d->searchTaskId());
 	if (d->currentFormatter) {
@@ -2289,6 +2626,7 @@ void PagedTextEditor::closeFile() {
 }
 
 void PagedTextEditor::newDocument() {
+	detachBuffer();
 	BackgroundTaskRegistry::instance().endTask(d->indexTaskId());
 	BackgroundTaskRegistry::instance().endTask(d->searchTaskId());
 	if (d->currentFormatter) {
@@ -2314,11 +2652,11 @@ void PagedTextEditor::newDocument() {
 	d->searchMatches.clear();
 	d->searchTotal = 0;
 	d->searchCurrent = -1;
-	d->buffer.resetEmpty(d->encodingName.toLatin1());
+	d->buffer->resetEmpty(d->encodingName.toLatin1());
 	d->path.clear();
 	d->lineStarts = { 0 };
 	d->fileSize = 0;
-	d->lines = d->buffer.lineCount();
+	d->lines = d->buffer->lineCount();
 	d->maxLineLength = 0;
 	d->indexing = false;
 	d->ready = true;
@@ -2523,15 +2861,21 @@ bool PagedTextEditor::setEncoding(const QString& encoding) {
 		return false;
 	}
 
+	// Кодировка общего буфера принадлежит его источнику: менять её из
+	// редактора нельзя, иначе изменится представление для всех владельцев.
+	if (d->source) {
+		return false;
+	}
+
 	// Перечитать файл можно только без несохранённых правок: иначе они
 	// пропали бы вместе со страницами в памяти.
-	if (d->buffer.hasChanges()) {
+	if (d->buffer->hasChanges()) {
 		return false;
 	}
 
 	if (d->path.isEmpty()) {
 		d->encodingName = encoding;
-		d->buffer.resetEmpty(encoding.toLatin1());
+		d->buffer->resetEmpty(encoding.toLatin1());
 		return true;
 	}
 
@@ -2546,7 +2890,8 @@ bool PagedTextEditor::setEncoding(const QString& encoding) {
 }
 
 bool PagedTextEditor::isReadOnly() const {
-	return d->readOnly;
+	// Явный режим «только чтение» либо общий буфер занят другим писателем.
+	return d->readOnly || !d->canWrite();
 }
 
 void PagedTextEditor::setReadOnly(bool readOnly) {
@@ -2554,32 +2899,32 @@ void PagedTextEditor::setReadOnly(bool readOnly) {
 }
 
 bool PagedTextEditor::isModified() const {
-	return d->buffer.hasChanges();
+	return d->buffer->hasChanges();
 }
 
 int PagedTextEditor::modifiedPageCount() const {
-	return d->buffer.dirtyPageCount();
+	return d->buffer->dirtyPageCount();
 }
 
 void PagedTextEditor::setMemoryBudget(qint64 bytes) {
-	d->buffer.setMemoryBudget(bytes);
+	d->buffer->setMemoryBudget(bytes);
 	d->syncSpillState();
 }
 
 qint64 PagedTextEditor::memoryBudget() const {
-	return d->buffer.memoryBudget();
+	return d->buffer->memoryBudget();
 }
 
 qint64 PagedTextEditor::bufferedBytes() const {
-	return d->buffer.bufferedBytes();
+	return d->buffer->bufferedBytes();
 }
 
 int PagedTextEditor::spilledPageCount() const {
-	return d->buffer.spilledPageCount();
+	return d->buffer->spilledPageCount();
 }
 
 QString PagedTextEditor::spillFilePath() const {
-	return d->buffer.spillFilePath();
+	return d->buffer->spillFilePath();
 }
 
 bool PagedTextEditor::save() {
@@ -2599,6 +2944,11 @@ bool PagedTextEditor::saveAs(const QString& path) {
 		emit saved(path, false, tr("Файл ещё не прочитан"));
 		return false;
 	}
+	if (!d->canWrite()) {
+		emit saved(path, false, tr(
+			"Общий буфер занят другим писателем: сохранение недоступно"));
+		return false;
+	}
 
 	QString error;
 	std::function<QString(const QString&)> lineTransform;
@@ -2608,7 +2958,47 @@ bool PagedTextEditor::saveAs(const QString& path) {
 			return Extensions::TextEdit::convertLeadingTabsToSpaces(line, width);
 		};
 	}
-	if (!d->buffer.saveTo(path, &error, lineTransform)) {
+
+	if (d->source) {
+		// Общий буфер записывает и переиндексирует его реализация: редактор
+		// не владеет моделью и не должен подменять её своей.
+		if (!d->source->saveTo(path, &error, lineTransform)) {
+			emit saved(path, false, error);
+			return false;
+		}
+
+		d->path = path;
+		d->sourceRevision = d->source->revision();
+		d->fileSize = d->source->fileSize();
+		d->lines = d->buffer->lineCount();
+		d->maxLineLength = d->buffer->maxLineLength();
+		d->chunks.clear();
+		d->highlighter.setLineCount(d->lines);
+		d->highlighter.invalidateAll();
+		d->history.clear();
+		d->applyCursorSet(d->allCursors());
+		d->updateScrollBars();
+		d->syncSpillState();
+
+		if (d->modified) {
+			d->modified = false;
+			emit modifiedChanged(false);
+		}
+		if (d->undoAvailable) {
+			d->undoAvailable = false;
+			emit undoAvailableChanged(false);
+		}
+		if (d->redoAvailable) {
+			d->redoAvailable = false;
+			emit redoAvailableChanged(false);
+		}
+
+		viewport()->update();
+		emit saved(path, true, QString());
+		return true;
+	}
+
+	if (!d->buffer->saveTo(path, &error, lineTransform)) {
 		emit saved(path, false, error);
 		return false;
 	}
@@ -2648,10 +3038,10 @@ bool PagedTextEditor::undo() {
 	}
 
 	for (const auto& entry : record.before) {
-		d->buffer.restorePage(entry.first, entry.second);
+		d->buffer->restorePage(entry.first, entry.second);
 	}
 	// Восстановленные страницы снова занимают память: держим её в пределе.
-	d->buffer.enforceMemoryBudget();
+	d->buffer->enforceMemoryBudget();
 	d->applyHistoryState(record.cursorBefore, record.extraCursorsBefore);
 	return true;
 }
@@ -2667,9 +3057,9 @@ bool PagedTextEditor::redo() {
 	}
 
 	for (const auto& entry : record.after) {
-		d->buffer.restorePage(entry.first, entry.second);
+		d->buffer->restorePage(entry.first, entry.second);
 	}
-	d->buffer.enforceMemoryBudget();
+	d->buffer->enforceMemoryBudget();
 	d->applyHistoryState(record.cursorAfter, record.extraCursorsAfter);
 	return true;
 }
@@ -2825,6 +3215,11 @@ bool PagedTextEditor::formatDocument() {
 		return false;
 	}
 
+	if (!d->canWrite()) {
+		emit formattingFailed(tr("Общий буфер занят другим писателем"));
+		return false;
+	}
+
 	// Форматирование читает и перезаписывает файл целиком: правки из памяти
 	// при этом потерялись бы, поэтому сначала нужно сохранить документ.
 	if (isModified()) {
@@ -2868,7 +3263,58 @@ bool PagedTextEditor::formatDocument() {
 			BackgroundTaskRegistry::instance().endTask(d->formatTaskId());
 
 			const bool changed = formattedText != d->formatSource;
-			if (changed) {
+			if (changed && d->source) {
+				// Общий буфер: результат форматирования остаётся в общей
+				// модели, а затем записывается тем же путём, что и save().
+				if (!d->canWrite()) {
+					emit formattingFailed(tr(
+						"Общий буфер занят другим писателем"));
+					return;
+				}
+
+				QString output = formattedText;
+				if (d->formatSource.contains(QStringLiteral("\r\n"))) {
+					output.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+					output.replace(QStringLiteral("\n"), QStringLiteral("\r\n"));
+				}
+
+				if (!d->replaceAllText(output)) {
+					emit formattingFailed(tr("Не удалось обновить общий буфер"));
+					return;
+				}
+
+				QString bufferError;
+				if (!d->source->saveTo(d->path, &bufferError, { })) {
+					emit formattingFailed(bufferError);
+					return;
+				}
+
+				d->sourceRevision = d->source->revision();
+				d->fileSize = d->source->fileSize();
+				d->lines = d->buffer->lineCount();
+				d->maxLineLength = d->buffer->maxLineLength();
+				d->chunks.clear();
+				d->highlighter.setLineCount(d->lines);
+				d->highlighter.invalidateAll();
+				d->history.clear();
+				d->applyCursorSet(d->allCursors());
+				d->updateScrollBars();
+				d->syncSpillState();
+				if (d->modified) {
+					d->modified = false;
+					emit modifiedChanged(false);
+				}
+				if (d->undoAvailable) {
+					d->undoAvailable = false;
+					emit undoAvailableChanged(false);
+				}
+				if (d->redoAvailable) {
+					d->redoAvailable = false;
+					emit redoAvailableChanged(false);
+				}
+				viewport()->update();
+			}
+			else if (changed) {
 				QString output = formattedText;
 				if (d->formatSource.contains(QStringLiteral("\r\n"))) {
 					output.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));

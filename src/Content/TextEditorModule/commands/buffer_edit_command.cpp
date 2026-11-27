@@ -118,6 +118,12 @@ bool BufferEditCommand::insertText(const std::shared_ptr<CommandContext>& contex
 		return false;
 	}
 
+	ContextBufferCommands::BufferWriteGuard access(buffer, context.get());
+	if (!access.acquired()) {
+		return fail(context, QStringLiteral(
+			"Буфер занят другим писателем: правка недоступна"));
+	}
+
 	QString text;
 	QString error;
 	if (!ContextBufferCommands::textArgument(context, text, error)) {
@@ -141,6 +147,12 @@ bool BufferEditCommand::deleteText(const std::shared_ptr<CommandContext>& contex
 		return false;
 	}
 
+	ContextBufferCommands::BufferWriteGuard access(buffer, context.get());
+	if (!access.acquired()) {
+		return fail(context, QStringLiteral(
+			"Буфер занят другим писателем: правка недоступна"));
+	}
+
 	if (!buffer->deleteAtCursors(backwards)) {
 		return fail(context, QStringLiteral(
 			"Удаление не выполнено: удалять нечего"));
@@ -155,6 +167,12 @@ bool BufferEditCommand::replaceRange(const std::shared_ptr<CommandContext>& cont
 	const auto buffer = resolveBuffer(context);
 	if (!buffer) {
 		return false;
+	}
+
+	ContextBufferCommands::BufferWriteGuard access(buffer, context.get());
+	if (!access.acquired()) {
+		return fail(context, QStringLiteral(
+			"Буфер занят другим писателем: правка недоступна"));
 	}
 
 	QString text;
@@ -185,6 +203,12 @@ bool BufferEditCommand::appendText(const std::shared_ptr<CommandContext>& contex
 	const auto buffer = resolveBuffer(context);
 	if (!buffer) {
 		return false;
+	}
+
+	ContextBufferCommands::BufferWriteGuard access(buffer, context.get());
+	if (!access.acquired()) {
+		return fail(context, QStringLiteral(
+			"Буфер занят другим писателем: правка недоступна"));
 	}
 
 	QString text;

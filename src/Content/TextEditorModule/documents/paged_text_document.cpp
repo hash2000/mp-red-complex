@@ -13,6 +13,7 @@
 #include "Libs/BaseWidgets/ribbon/document_ribbon.h"
 #include "Libs/BaseWidgets/ribbon/ribbon_button.h"
 #include "Libs/Engine/scripting/command_context.h"
+#include "Libs/Engine/scripting/command_context/context_buffer.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -35,6 +36,11 @@
 
 #include <algorithm>
 
+namespace {
+/// Имя буфера контекста, к которому подключается документ.
+const QString kDataBufferName = QStringLiteral("data");
+} // namespace
+
 struct PagedTextDocument::Private {
 	PagedTextDocument* q = nullptr;
 	PagedTextEditor* editor = nullptr;
@@ -48,6 +54,8 @@ struct PagedTextDocument::Private {
 	RibbonButton* cutButton = nullptr;
 	RibbonButton* copyButton = nullptr;
 	RibbonButton* pasteButton = nullptr;
+	RibbonButton* requestWriteAccessButton = nullptr;
+	RibbonButton* releaseWriteAccessButton = nullptr;
 	HighlightingPluginManager* highlighting = nullptr;
 	FormatterPluginManager* formatters = nullptr;
 
@@ -70,6 +78,11 @@ struct PagedTextDocument::Private {
 	QComboBox* highlightingCombo = nullptr;
 
 	QString path;
+
+	/// Общий буфер из контекста (`data`); nullptr — обычный файл/без имени.
+	std::shared_ptr<ContextBuffer> sharedBuffer;
+	QMetaObject::Connection bufferConnection;
+	QLabel* bufferModeLabel = nullptr;
 
 	/// Реестр стратегий Ctrl+Left/Right: хранит экземпляр стратегии, пока
 	/// жив документ, — редактор держит только указатель.
@@ -96,6 +109,12 @@ struct PagedTextDocument::Private {
 	/// по умолчанию (шрифт, перенос строк, кодировка, предел буфера).
 	void applyTextDefaults();
 	void showEncodingDialog();
+
+	/// Подключить общий буфер контекста и обновить состояние документа.
+	void attachSharedBuffer(const std::shared_ptr<ContextBuffer>& buffer);
+	void detachSharedBuffer();
+	/// Состояние доступа: кнопки запроса/передачи и подписи.
+	void updateBufferAccess();
 };
 
 void PagedTextDocument::Private::createRibbon() {
@@ -159,6 +178,25 @@ void PagedTextDocument::Private::createRibbon() {
 	pasteButton->setObjectName(QStringLiteral("PagedPasteButton"));
 	connect(pasteButton, &RibbonButton::clicked, q, [this] {
 		editor->paste();
+	});
+
+	requestWriteAccessButton = ribbon->addButton(editGroup, QStringLiteral("🔓"),
+		PagedTextDocument::tr("Запросить доступ на запись к общему буферу"));
+	requestWriteAccessButton->setObjectName(QStringLiteral("PagedRequestWriteAccessButton"));
+	connect(requestWriteAccessButton, &RibbonButton::clicked, q, [this] {
+		if (!editor->requestBufferWriteAccess() && statusLabel) {
+			statusLabel->setText(PagedTextDocument::tr(
+				"Общий буфер занят другим писателем"));
+		}
+		updateBufferAccess();
+	});
+
+	releaseWriteAccessButton = ribbon->addButton(editGroup, QStringLiteral("🔒"),
+		PagedTextDocument::tr("Отдать доступ на запись другому редактору"));
+	releaseWriteAccessButton->setObjectName(QStringLiteral("PagedReleaseWriteAccessButton"));
+	connect(releaseWriteAccessButton, &RibbonButton::clicked, q, [this] {
+		editor->releaseBufferWriteAccess();
+		updateBufferAccess();
 	});
 
 	formatButton = ribbon->addButton(editGroup, QStringLiteral("✨"),
@@ -278,9 +316,14 @@ void PagedTextDocument::Private::updateEditButtons() {
 	const bool readOnly = editor->isReadOnly();
 	const bool ready = editor->lineCount() > 0;
 	const bool hasSelection = editor->hasSelection();
+	const bool attached = sharedBuffer != nullptr;
+	const bool writable = editor->hasBufferWriteAccess();
 
 	if (saveButton) {
-		saveButton->setEnabled(editor->isModified());
+		// Сохранять общий буфер может только его писатель; собственный
+		// документ сохраняется и в режиме «только чтение».
+		saveButton->setEnabled(editor->isModified()
+			&& (!attached || writable));
 	}
 	if (undoButton) {
 		undoButton->setEnabled(editor->canUndo() && !readOnly);
@@ -296,6 +339,14 @@ void PagedTextDocument::Private::updateEditButtons() {
 	}
 	if (pasteButton) {
 		pasteButton->setEnabled(ready && !readOnly);
+	}
+	if (requestWriteAccessButton) {
+		requestWriteAccessButton->setVisible(attached);
+		requestWriteAccessButton->setEnabled(attached && !writable);
+	}
+	if (releaseWriteAccessButton) {
+		releaseWriteAccessButton->setVisible(attached);
+		releaseWriteAccessButton->setEnabled(attached && writable);
 	}
 }
 
@@ -322,11 +373,72 @@ void PagedTextDocument::Private::updateInfoLabels() {
 	if (spilledLabel) {
 		spilledLabel->setNum(editor->spilledPageCount());
 	}
-	if (statusLabel && !editor->isIndexing()) {
-		statusLabel->setText(editor->isModified()
-			? PagedTextDocument::tr("Есть несохранённые изменения")
-			: PagedTextDocument::tr("Готово"));
+	if (bufferModeLabel) {
+		if (!sharedBuffer) {
+			bufferModeLabel->setText(PagedTextDocument::tr("—"));
+		}
+		else {
+			bufferModeLabel->setText(editor->hasBufferWriteAccess()
+				? PagedTextDocument::tr("data: запись")
+				: PagedTextDocument::tr("data: только чтение"));
+		}
 	}
+	if (statusLabel && !editor->isIndexing()) {
+		if (sharedBuffer && !editor->hasBufferWriteAccess()) {
+			statusLabel->setText(PagedTextDocument::tr(
+				"Общий буфер занят: только чтение"));
+		}
+		else {
+			statusLabel->setText(editor->isModified()
+				? PagedTextDocument::tr("Есть несохранённые изменения")
+				: PagedTextDocument::tr("Готово"));
+		}
+	}
+}
+
+void PagedTextDocument::Private::updateBufferAccess() {
+	updateEditButtons();
+	updateInfoLabels();
+}
+
+void PagedTextDocument::Private::attachSharedBuffer(
+	const std::shared_ptr<ContextBuffer>& buffer) {
+	if (!buffer) {
+		return;
+	}
+
+	sharedBuffer = buffer;
+	path = buffer->path();
+
+	// Документ не знает о контексте буфера: редактору передаётся только
+	// интерфейс IPagedTextBuffer, который реализует ContextBuffer.
+	if (!editor->attachBuffer(buffer, /*requestWriteAccess*/ true)) {
+		sharedBuffer.reset();
+		return;
+	}
+
+	q->setTitle(path.isEmpty() ? PagedTextDocument::tr("Буфер данных")
+		: QFileInfo(path).fileName());
+	q->setModified(editor->isModified());
+	syncEncodingLabel();
+	syncHighlightingCombo();
+	updateFormatButton();
+	updateHighlightButton();
+	updateBufferAccess();
+	emit q->propertiesChanged();
+}
+
+void PagedTextDocument::Private::detachSharedBuffer() {
+	if (!sharedBuffer) {
+		return;
+	}
+
+	editor->detachBuffer();
+	sharedBuffer.reset();
+	path.clear();
+	q->setTitle(PagedTextDocument::tr("Без имени"));
+	q->setModified(false);
+	updateBufferAccess();
 }
 
 void PagedTextDocument::Private::saveDocument() {
@@ -334,6 +446,12 @@ void PagedTextDocument::Private::saveDocument() {
 }
 
 bool PagedTextDocument::Private::confirmDiscard() {
+	// Читатель общего буфера не может потерять чужие правки: они остаются
+	// в буфере и у писателя.
+	if (sharedBuffer && !editor->hasBufferWriteAccess()) {
+		return true;
+	}
+
 	if (!editor->isModified()) {
 		return true;
 	}
@@ -547,6 +665,11 @@ PagedTextDocument::PagedTextDocument(HighlightingPluginManager* highlighting,
 		d->updateEditButtons();
 		d->updateInfoLabels();
 	});
+	connect(d->editor, &PagedTextEditor::bufferWriteAccessChanged, this,
+		[this](bool) {
+			d->updateBufferAccess();
+			emit propertiesChanged();
+		});
 	connect(d->editor, &PagedTextEditor::undoAvailableChanged, this, [this](bool) {
 		d->updateEditButtons();
 	});
@@ -636,6 +759,7 @@ PagedTextDocument::PagedTextDocument(HighlightingPluginManager* highlighting,
 
 	setFocusProxy(d->editor);
 	setTitle(tr("Без имени"));
+	d->updateBufferAccess();
 }
 
 PagedTextDocument::~PagedTextDocument() = default;
@@ -763,6 +887,7 @@ QWidget* PagedTextDocument::Private::createInfoWidget(QWidget* parent) {
 	maxLineLabel = new QLabel(QString::number(editor->maxLineLength()), widget);
 	sizeLabel = new QLabel(QStringLiteral("%1 МБ")
 		.arg(QString::number(editor->fileSize() / (1024.0 * 1024.0), 'f', 1)), widget);
+	bufferModeLabel = new QLabel(widget);
 	statusLabel = new QLabel(editor->isIndexing() ? PagedTextDocument::tr("Индексация…")
 		: PagedTextDocument::tr("Готово"), widget);
 	dirtyPagesLabel = new QLabel(QString::number(editor->modifiedPageCount()), widget);
@@ -772,6 +897,7 @@ QWidget* PagedTextDocument::Private::createInfoWidget(QWidget* parent) {
 	form->addRow(PagedTextDocument::tr("Строк:"), linesLabel);
 	form->addRow(PagedTextDocument::tr("Самая длинная строка:"), maxLineLabel);
 	form->addRow(PagedTextDocument::tr("Размер файла:"), sizeLabel);
+	form->addRow(PagedTextDocument::tr("Общий буфер:"), bufferModeLabel);
 	form->addRow(PagedTextDocument::tr("Курсор:"), cursorLabel);
 	form->addRow(PagedTextDocument::tr("Изменённых страниц:"), dirtyPagesLabel);
 	form->addRow(PagedTextDocument::tr("Буфер памяти:"), bufferLabel);
@@ -818,6 +944,7 @@ QList<DocumentPropertyGroup> PagedTextDocument::createPropertyGroups(QWidget* pa
 }
 
 void PagedTextDocument::newFile() {
+	d->detachSharedBuffer();
 	d->path.clear();
 	setVariable(QStringLiteral("path"), QString());
 	d->editor->newDocument();
@@ -836,6 +963,7 @@ void PagedTextDocument::openFile(const QString& path) {
 		return;
 	}
 
+	d->detachSharedBuffer();
 	d->path = path;
 	setVariable(QStringLiteral("path"), path);
 	setTitle(QFileInfo(path).fileName());
@@ -849,6 +977,14 @@ void PagedTextDocument::openFile(const QString& path) {
 }
 
 bool PagedTextDocument::save() {
+	if (d->sharedBuffer && !d->editor->hasBufferWriteAccess()) {
+		if (d->statusLabel) {
+			d->statusLabel->setText(tr(
+				"Общий буфер занят другим писателем: сохранение недоступно"));
+		}
+		return false;
+	}
+
 	QString path = d->path;
 	if (path.isEmpty()) {
 		path = QFileDialog::getSaveFileName(this, tr("Сохранить файл"),
@@ -859,8 +995,8 @@ bool PagedTextDocument::save() {
 		}
 	}
 
-	// Запись выполняет редактор: он владеет изменёнными страницами.
-	// При ошибке он сообщает об этом сигналом saved().
+	// Запись выполняет редактор: он владеет изменёнными страницами либо
+	// передаёт запись общему буферу. При ошибке он сообщает сигналом saved().
 	if (!d->editor->saveAs(path)) {
 		return false;
 	}
@@ -881,6 +1017,13 @@ bool PagedTextDocument::save() {
 }
 
 void PagedTextDocument::refresh() {
+	// Общий буфер обновляется сам по уведомлениям его владельца: перечитывать
+	// файл здесь нельзя, иначе редактор потеряет связь с буфером.
+	if (d->sharedBuffer) {
+		d->updateInfoLabels();
+		return;
+	}
+
 	if (d->path.isEmpty() || d->editor->isIndexing()) {
 		return;
 	}
@@ -901,6 +1044,44 @@ void PagedTextDocument::onContextAttached() {
 	// документа: шрифт, перенос строк, кодировка и предел буфера.
 	d->applyTextDefaults();
 
+	if (d->bufferConnection) {
+		QObject::disconnect(d->bufferConnection);
+		d->bufferConnection = { };
+	}
+
+	// Буфер `data` мог появиться в контексте позже создания документа.
+	if (const auto ctx = context()) {
+		d->bufferConnection = QObject::connect(ctx.get(),
+			&CommandContext::bufferChanged, this,
+			[this](const QString&, const QString& name) {
+				if (name != kDataBufferName || !context()) {
+					return;
+				}
+
+				const auto buffer = context()->buffer(kDataBufferName);
+				if (!buffer) {
+					// Буфер убрали из контекста: документ возвращается к
+					// собственному пустому буферу.
+					d->detachSharedBuffer();
+					return;
+				}
+
+				if (d->sharedBuffer == buffer) {
+					return;
+				}
+
+				// Буфер появился позже или был заменён другой сущностью.
+				d->attachSharedBuffer(buffer);
+			});
+	}
+
+	// Если в контексте есть общий буфер `data`, документ работает с ним,
+	// а не с файлом: редактор получает только интерфейс буфера.
+	if (const auto buffer = context() ? context()->buffer(kDataBufferName) : nullptr) {
+		d->attachSharedBuffer(buffer);
+		return;
+	}
+
 	const auto path = variable(QStringLiteral("path"), QString()).toString();
 	if (path.isEmpty()) {
 		return;
@@ -912,6 +1093,15 @@ void PagedTextDocument::onContextAttached() {
 void PagedTextDocument::onContextVariableChanged(const QString& name, const QVariant& value) {
 	if (name != QLatin1String("path")) {
 		return;
+	}
+
+	if (d->sharedBuffer) {
+		const auto newPath = value.toString();
+		// Путь, совпадающий с текущим, — это сохранение общего буфера.
+		if (newPath.isEmpty() || newPath == d->path) {
+			return;
+		}
+		d->detachSharedBuffer();
 	}
 
 	const auto path = value.toString();

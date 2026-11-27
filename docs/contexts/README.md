@@ -238,8 +238,10 @@ auto existing = context->documentContext("notes");
   `ownBufferNames()` показывают видимые и собственные имена.
 - Буферы передаются **по ссылке**: `buffer()` возвращает тот же `shared_ptr`,
   поэтому правка видна всем контекстам-владельцам. Независимую копию создаёт
-  `copyBuffer(from, to)` (или `ContextBuffer::clone()`); существующий буфер
-  `to` заменяется копией, а изменения копии не влияют на источник.
+  `copyBuffer(from, to)` (или `ContextBuffer::clone()`); если собственный
+  буфер `to` уже есть, он обновляется на месте (`assignFrom`) — ссылки
+  владельцев и подключённые редакторы сохраняются, а данные копии независимы
+  от источника.
 - Отношение к базовому контексту задаёт тот же `VariablesMode`: `Lazy`,
   `Mutable`, `ReadOnly`, `Atomic`. В `Atomic` при переключении буферы
   копируются, как и переменные.
@@ -257,6 +259,20 @@ auto existing = context->documentContext("notes");
 - Данные хранит `PagedDocumentBuffer`, поэтому файл не читается целиком:
   `loadFile()/saveFile()` работают через индекс строк, а изменённые страницы
   при необходимости выгружаются в файл подкачки.
+- Доступ к содержимому — **один писатель, много читателей**:
+  `requestWriteAccess(owner)`, `releaseWriteAccess(owner)`,
+  `hasWriteAccess(owner)`, `isWriteAccessFree()`, `writeAccessOwner()`.
+  Писатель меняет общий `PagedDocumentBuffer` и вызывает `notifyChanged()`;
+  `revision()` и наблюдатели (`IPagedTextBufferObserver`) сообщают читателям
+  об изменениях. Как только писатель освободил доступ, его может запросить
+  любой другой редактор или команда.
+- `ContextBuffer` реализует `IPagedTextBuffer`
+  (`src/Libs/DataStream/paged_text/i_paged_text_buffer.h`), поэтому
+  `PagedTextEditor` работает с буфером через абстрактный интерфейс и ничего не
+  знает о `CommandContext`. `PagedTextDocument` при привязке контекста ищет
+  буфер `data` и передаёт его редактору: первый документ становится писателем,
+  остальные подключаются только для чтения. Подробнее —
+  [Виртуальный редактор](../editor/README.md#редактор-на-общем-буфере).
 
 ```cpp
 auto buffer = std::make_shared<ContextBuffer>(QStringLiteral("first\nsecond"));
@@ -267,12 +283,16 @@ const int size = buffer->selectionSize();
 // Копия независима, а buffer() отдаёт тот же shared_ptr.
 context->copyBuffer("doc", "backup");
 auto shared = context->buffer("doc");
+
+// Эксклюзивный доступ писателя; читатели получают уведомления.
+buffer->requestWriteAccess(editor);
+buffer->releaseWriteAccess(editor);
 ```
 
 Буферы меняются вместе с контекстом: `bufferChanged(contextName, bufferName)`
 приходит при создании, замене, удалении буфера и смене mime-типов. Правка
 содержимого — это изменение общей сущности, а не запись в контекст, поэтому
-отдельного сигнала у неё нет.
+отдельного сигнала у неё нет; о ней сообщают `revision()` и наблюдатели буфера.
 
 ### Команды TextEditorModule
 
@@ -289,6 +309,11 @@ auto shared = context->buffer("doc");
 Рабочий контекст задаёт параметр `context` (namespace), по умолчанию —
 вызывающая сторона. `buffer action=share` передаёт буфер по ссылке в
 `target-context`, `buffer action=copy` создаёт независимую копию.
+
+Команды, меняющие содержимое (`set-text`, `clear`, `buffer-edit`,
+`buffer-read action=into`), получают доступ писателя на время вызова. Если
+буфер занят редактором-писателем, команда сообщает об этом и ничего не меняет;
+после `releaseWriteAccess` правка снова доступна.
 
 ## См. также
 

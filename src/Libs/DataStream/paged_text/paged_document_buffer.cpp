@@ -238,6 +238,10 @@ bool PagedDocumentBuffer::hasFile() const {
 	return !filePath.isEmpty();
 }
 
+qint64 PagedDocumentBuffer::sourceFileSize() const {
+	return fileSize;
+}
+
 int PagedDocumentBuffer::countOf(const Page& page) const {
 	// Число строк хранится отдельно: изменённая страница может быть
 	// выгружена в файл подкачки и не иметь загруженного содержимого.

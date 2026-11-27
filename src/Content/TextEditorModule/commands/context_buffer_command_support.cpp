@@ -1,5 +1,6 @@
 #include "Content/TextEditorModule/commands/context_buffer_command_support.h"
 #include "Libs/Engine/scripting/command_context.h"
+#include "Libs/Engine/scripting/command_context/context_buffer.h"
 #include "Libs/Engine/scripting/command_controller.h"
 
 #include <QRegularExpression>
@@ -155,6 +156,24 @@ bool bufferNameArgument(const std::shared_ptr<CommandContext>& context,
 
 	return fail(context,
 		QStringLiteral("Не задано имя буфера: укажите name=..."));
+}
+
+BufferWriteGuard::BufferWriteGuard(const std::shared_ptr<ContextBuffer>& buffer,
+	const void* owner)
+	: buffer(buffer)
+	, owner(owner) {
+	hasAccess = this->buffer && this->owner
+		&& this->buffer->requestWriteAccess(this->owner);
+}
+
+BufferWriteGuard::~BufferWriteGuard() {
+	if (hasAccess) {
+		buffer->releaseWriteAccess(owner);
+	}
+}
+
+bool BufferWriteGuard::acquired() const {
+	return hasAccess;
 }
 
 } // namespace ContextBufferCommands

@@ -267,7 +267,7 @@ bool BufferReadCommand::readIntoBuffer(const std::shared_ptr<CommandContext>& co
 
 	auto targetBuffer = destination->buffer(target);
 	if (!targetBuffer) {
-		targetBuffer = std::make_shared<ContextBuffer>(value);
+		targetBuffer = std::make_shared<ContextBuffer>();
 		targetBuffer->setMimeTypes(buffer->mimeTypes());
 		if (!destination->setBuffer(target, targetBuffer)) {
 			return fail(context, QStringLiteral(
@@ -275,7 +275,16 @@ bool BufferReadCommand::readIntoBuffer(const std::shared_ptr<CommandContext>& co
 				.arg(target, destination->nameSpace()));
 		}
 	}
-	else if (!targetBuffer->setText(value)) {
+
+	// Получатель мог быть занят редактором-писателем: команда получает
+	// доступ на время записи и отпускает его в деструкторе guard.
+	ContextBufferCommands::BufferWriteGuard access(targetBuffer, context.get());
+	if (!access.acquired()) {
+		return fail(context, QStringLiteral(
+			"Буфер '%1' занят другим писателем: запись недоступна").arg(target));
+	}
+
+	if (!targetBuffer->setText(value)) {
 		return fail(context, QStringLiteral(
 			"Не удалось записать буфер '%1'").arg(target));
 	}

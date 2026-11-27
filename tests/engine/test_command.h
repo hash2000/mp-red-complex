@@ -70,6 +70,8 @@ private slots:
 	void testContext_BuffersCopy();
 	void testContext_BuffersMimeTypesAndRemove();
 	void testContext_BuffersEventFired();
+	void testContextBuffer_WriteAccessSingleWriter();
+	void testContextBuffer_ObserversSeeChanges();
 
 	// test_command_parser_command
 	void testParser_ParseCommand_ShouldReturnNameAndParameters();

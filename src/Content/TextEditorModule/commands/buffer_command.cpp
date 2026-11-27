@@ -165,9 +165,35 @@ bool BufferCommand::createBuffer(const std::shared_ptr<CommandContext>& context)
 		}
 	}
 
+	const QStringList mimeTypes = mimeTypesParameter(context,
+		{ QStringLiteral("text/plain") });
+
+	// Собственный буфер с таким именем обновляется на месте: редакторы,
+	// которые уже подключены к нему, сохраняют связь. Унаследованный буфер
+	// не трогаем — создаём собственный, чтобы не менять базовый контекст.
+	if (owner->ownBufferNames().contains(name)) {
+		const auto existing = owner->buffer(name);
+		if (!existing) {
+			return fail(context, QStringLiteral("Буфер '%1' не найден").arg(name));
+		}
+
+		ContextBufferCommands::BufferWriteGuard access(existing, context.get());
+		if (!access.acquired()) {
+			return fail(context, QStringLiteral(
+				"Буфер '%1' занят другим писателем: обновление недоступно")
+				.arg(name));
+		}
+
+		existing->setText(text);
+		existing->setMimeTypes(mimeTypes);
+		context->commandController()->printSuccess(
+			QStringLiteral("Буфер '%1' обновлён в %2: %3")
+				.arg(name, owner->nameSpace(), summary(*existing)));
+		return true;
+	}
+
 	auto buffer = std::make_shared<ContextBuffer>(text);
-	buffer->setMimeTypes(mimeTypesParameter(context,
-		{ QStringLiteral("text/plain") }));
+	buffer->setMimeTypes(mimeTypes);
 
 	if (!owner->setBuffer(name, buffer)) {
 		return fail(context, QStringLiteral(
@@ -204,7 +230,24 @@ bool BufferCommand::copyBuffer(const std::shared_ptr<CommandContext>& context) {
 	}
 
 	if (destination.get() == owner.get()) {
-		if (!owner->copyBuffer(name, target)) {
+		// Существующий собственный получатель обновляется на месте, поэтому
+		// на время копирования нужен доступ писателя.
+		if (owner->ownBufferNames().contains(target)) {
+			const auto existing = owner->buffer(target);
+			ContextBufferCommands::BufferWriteGuard access(existing, context.get());
+			if (!access.acquired()) {
+				return fail(context, QStringLiteral(
+					"Буфер '%1' занят другим писателем: копирование недоступно")
+					.arg(target));
+			}
+
+			if (!owner->copyBuffer(name, target)) {
+				return fail(context, QStringLiteral(
+					"Не удалось скопировать буфер '%1' в '%2' в контексте %3")
+					.arg(name, target, owner->nameSpace()));
+			}
+		}
+		else if (!owner->copyBuffer(name, target)) {
 			return fail(context, QStringLiteral(
 				"Не удалось скопировать буфер '%1' в '%2' в контексте %3")
 				.arg(name, target, owner->nameSpace()));
@@ -217,7 +260,24 @@ bool BufferCommand::copyBuffer(const std::shared_ptr<CommandContext>& context) {
 				.arg(name, owner->nameSpace()));
 		}
 
-		if (!destination->setBuffer(target, source->clone())) {
+		// Собственный получатель обновляется на месте; иначе в контексте
+		// появляется собственная копия (базовый буфер не меняется).
+		if (destination->ownBufferNames().contains(target)) {
+			const auto existing = destination->buffer(target);
+			ContextBufferCommands::BufferWriteGuard access(existing, context.get());
+			if (!access.acquired()) {
+				return fail(context, QStringLiteral(
+					"Буфер '%1' занят другим писателем: копирование недоступно")
+					.arg(target));
+			}
+
+			if (!existing || !existing->assignFrom(*source)) {
+				return fail(context, QStringLiteral(
+					"Не удалось обновить буфер '%1' в контексте %2")
+					.arg(target, destination->nameSpace()));
+			}
+		}
+		else if (!destination->setBuffer(target, source->clone())) {
 			return fail(context, QStringLiteral(
 				"Не удалось записать копию в контекст %1")
 				.arg(destination->nameSpace()));
@@ -290,14 +350,43 @@ bool BufferCommand::loadBuffer(const std::shared_ptr<CommandContext>& context) {
 		encoding = ContextBufferCommands::defaultEncoding(context);
 	}
 
+	const QStringList mimeTypes = mimeTypesParameter(context,
+		{ QStringLiteral("text/plain") });
+
+	// Собственный буфер загружается на месте: подключённые редакторы
+	// получают уведомление и остаются связанными с той же сущностью.
+	if (owner->ownBufferNames().contains(name)) {
+		const auto existing = owner->buffer(name);
+		if (!existing) {
+			return fail(context, QStringLiteral("Буфер '%1' не найден").arg(name));
+		}
+
+		ContextBufferCommands::BufferWriteGuard access(existing, context.get());
+		if (!access.acquired()) {
+			return fail(context, QStringLiteral(
+				"Буфер '%1' занят другим писателем: загрузка недоступна")
+				.arg(name));
+		}
+
+		QString error;
+		if (!existing->loadFile(path, encoding, &error)) {
+			return fail(context, error);
+		}
+		existing->setMimeTypes(mimeTypes);
+
+		context->commandController()->printSuccess(
+			QStringLiteral("Буфер '%1' загружен из %2 (%3): %4")
+				.arg(name, path, encoding, summary(*existing)));
+		return true;
+	}
+
 	auto buffer = std::make_shared<ContextBuffer>();
 	QString error;
 	if (!buffer->loadFile(path, encoding, &error)) {
 		return fail(context, error);
 	}
 
-	buffer->setMimeTypes(mimeTypesParameter(context,
-		{ QStringLiteral("text/plain") }));
+	buffer->setMimeTypes(mimeTypes);
 
 	if (!owner->setBuffer(name, buffer)) {
 		return fail(context, QStringLiteral(
@@ -444,6 +533,12 @@ bool BufferCommand::setBufferText(const std::shared_ptr<CommandContext>& context
 		return fail(context, QStringLiteral("Буфер '%1' не найден").arg(name));
 	}
 
+	ContextBufferCommands::BufferWriteGuard access(buffer, context.get());
+	if (!access.acquired()) {
+		return fail(context, QStringLiteral(
+			"Буфер '%1' занят другим писателем: правка недоступна").arg(name));
+	}
+
 	if (!buffer->setText(text)) {
 		return fail(context, QStringLiteral(
 			"Не удалось заменить содержимое буфера '%1'").arg(name));
@@ -516,6 +611,12 @@ bool BufferCommand::clearBuffer(const std::shared_ptr<CommandContext>& context) 
 	const auto buffer = owner ? owner->buffer(name) : nullptr;
 	if (!buffer) {
 		return fail(context, QStringLiteral("Буфер '%1' не найден").arg(name));
+	}
+
+	ContextBufferCommands::BufferWriteGuard access(buffer, context.get());
+	if (!access.acquired()) {
+		return fail(context, QStringLiteral(
+			"Буфер '%1' занят другим писателем: очистка недоступна").arg(name));
 	}
 
 	buffer->clear();

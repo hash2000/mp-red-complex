@@ -1,5 +1,6 @@
 #pragma once
 #include "Libs/BaseWidgets/extensions/text_edit_extensions.h"
+#include "Libs/DataStream/paged_text/i_paged_text_buffer.h"
 
 #include <QAbstractScrollArea>
 #include <QByteArray>
@@ -46,13 +47,40 @@ class ITextNavigationStrategy;
 /// область от верхнего курсора, Ctrl+D дублирует строку ниже. Копирование и
 /// вырезание без выделения работают со строкой целиком, а вставка
 /// распределяет строки буфера по курсорам.
-class PagedTextEditor : public QAbstractScrollArea {
+class PagedTextEditor : public QAbstractScrollArea, public IPagedTextBufferObserver {
 	Q_OBJECT
 public:
 	explicit PagedTextEditor(QWidget* parent = nullptr);
 	~PagedTextEditor() override;
 
+	/// Подключить общий буфер, предоставленный документом.
+	///
+	/// Редактор не знает, откуда буфер пришёл: он работает только с
+	/// интерфейсом IPagedTextBuffer. Если буфер уже занят писателем,
+	/// редактор подключается в режиме только чтения; освободившийся доступ
+	/// можно запросить методом requestBufferWriteAccess().
+	/// Возвращает false для пустого буфера.
+	bool attachBuffer(const std::shared_ptr<IPagedTextBuffer>& buffer,
+		bool requestWriteAccess = true);
+	/// Отключиться от общего буфера и вернуться к собственному.
+	void detachBuffer();
+	bool hasAttachedBuffer() const;
+	/// true — редактор владеет эксклюзивным доступом писателя либо работает
+	/// с собственным буфером (без общего).
+	bool hasBufferWriteAccess() const;
+	/// Запросить эксклюзивный доступ писателя у общего буфера.
+	/// false — буфер занят другим писателем.
+	bool requestBufferWriteAccess();
+	/// Отдать эксклюзивный доступ, не отключаясь от буфера.
+	bool releaseBufferWriteAccess();
+
+	/// IPagedTextBufferObserver: общий буфер изменился извне.
+	void pagedTextBufferChanged() override;
+	/// IPagedTextBufferObserver: права писателя изменились.
+	void pagedTextBufferAccessChanged() override;
+
 	/// Открыть файл. Индексация строк идёт в фоновом потоке.
+	/// Подключает собственный буфер: общий буфер отключается.
 	/// Поддерживаются UTF-8 и однобайтовые кодировки (QTextCodec);
 	/// UTF-16/UTF-32 в прототипе не поддерживаются.
 	void openFile(const QString& path, const QString& encoding = QStringLiteral("UTF-8"));
@@ -217,6 +245,8 @@ signals:
 	void bufferSpilled(int pages);
 	/// Файл записан; success=false — текст ошибки в errorMessage.
 	void saved(const QString& path, bool success, const QString& errorMessage);
+	/// Изменился эксклюзивный доступ к общему буферу (true — редактор пишет).
+	void bufferWriteAccessChanged(bool writable);
 
 protected:
 	bool event(QEvent* event) override;

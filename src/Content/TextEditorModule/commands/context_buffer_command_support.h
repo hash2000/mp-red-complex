@@ -51,4 +51,26 @@ bool fail(const std::shared_ptr<CommandContext>& context, const QString& message
 bool bufferNameArgument(const std::shared_ptr<CommandContext>& context,
 	QString& name);
 
+/// RAII-доступ писателя к общему буферу на время команды.
+///
+/// Команда, меняющая содержимое, обязана получить эксклюзивный доступ:
+/// иначе правка шла бы одновременно с редактором-писателем. Владелец —
+/// контекст команды; доступ освобождается в деструкторе.
+class BufferWriteGuard {
+public:
+	BufferWriteGuard(const std::shared_ptr<ContextBuffer>& buffer,
+		const void* owner);
+	~BufferWriteGuard();
+
+	BufferWriteGuard(const BufferWriteGuard&) = delete;
+	BufferWriteGuard& operator=(const BufferWriteGuard&) = delete;
+
+	bool acquired() const;
+
+private:
+	std::shared_ptr<ContextBuffer> buffer;
+	const void* owner = nullptr;
+	bool hasAccess = false;
+};
+
 } // namespace ContextBufferCommands

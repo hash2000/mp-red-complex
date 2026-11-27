@@ -54,6 +54,8 @@ public:
 	QString path() const;
 	QByteArray encodingName() const;
 	bool hasFile() const;
+	/// Размер исходного файла; 0 для документа без файла.
+	qint64 sourceFileSize() const;
 
 	/// Текущее число строк (после правок оно может отличаться от исходного).
 	int lineCount() const;

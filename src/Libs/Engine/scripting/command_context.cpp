@@ -615,6 +615,22 @@ bool CommandContext::copyBuffer(const QString& fromName, const QString& toName) 
 
 	// Копия всегда становится собственной записью контекста: именно так
 	// изменения копии не влияют ни на источник, ни на базовый контекст.
+	// Если получатель уже есть в этом контексте, обновляем его на месте —
+	// так редакторы, подключённые к буферу, не теряют связь с ним.
+	const auto existing = d->buffers.find(toName);
+	if (existing != d->buffers.end() && existing.value()) {
+		if (existing.value() == source) {
+			return true;
+		}
+
+		if (!existing.value()->assignFrom(*source)) {
+			return false;
+		}
+
+		emit bufferChanged(d->nameSpace, toName);
+		return true;
+	}
+
 	auto copy = source->clone();
 	d->buffers.insert(toName, copy);
 	emit bufferChanged(d->nameSpace, toName);

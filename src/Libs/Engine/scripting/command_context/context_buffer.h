@@ -1,8 +1,11 @@
 #pragma once
+#include "Libs/DataStream/paged_text/i_paged_text_buffer.h"
+
 #include <QString>
 #include <QStringList>
 #include <QVector>
 
+#include <functional>
 #include <memory>
 
 class PagedDocumentBuffer;
@@ -48,13 +51,18 @@ struct ContextBufferCursor {
 /// набора — как многокурсорный режим PagedTextEditor. На одной строке
 /// хранится не больше одного курсора; пустой набор заменяется одним
 /// курсором в начале буфера (курсор есть всегда, как в редакторе).
-class ContextBuffer {
+///
+/// Буфер реализует IPagedTextBuffer: редактор получает его от документа
+/// и работает с общим содержимым, не зная о CommandContext. Права доступа —
+/// один писатель, много читателей; писатель получает их через
+/// requestWriteAccess().
+class ContextBuffer : public IPagedTextBuffer {
 public:
 	/// Пустой буфер: одна пустая строка, курсор в начале и mime-тип
 	/// `text/plain`.
 	ContextBuffer();
 	explicit ContextBuffer(const QString& text);
-	~ContextBuffer();
+	~ContextBuffer() override;
 
 	// ------------------------------------------------------------------ mime
 	/// Набор mime-типов содержимого. Хранится в самом буфере: контексты,
@@ -86,9 +94,9 @@ public:
 	bool clear();
 
 	/// Файл-источник: если буфер создан через loadFile(), это его путь.
-	QString path() const;
+	QString path() const override;
 	bool hasFile() const;
-	QString encoding() const;
+	QString encoding() const override;
 	/// Есть ли несохранённые изменения (изменённые страницы модели).
 	bool hasChanges() const;
 	int changedPageCount() const;
@@ -97,7 +105,28 @@ public:
 	bool loadFile(const QString& path, const QString& encoding, QString* error);
 	/// Сохранить содержимое в файл; кодировка и перевод строки — как у
 	/// источника (для буфера без файла — UTF-8 и перевод строки платформы).
-	bool saveFile(const QString& path, QString* error) const;
+	bool saveFile(const QString& path, QString* error);
+
+	// ------------------------------------------------- IPagedTextBuffer
+	PagedDocumentBuffer* document() override;
+	const PagedDocumentBuffer* document() const override;
+	qint64 fileSize() const override;
+	quint64 revision() const override;
+	void notifyChanged() override;
+
+	bool requestWriteAccess(const void* owner) override;
+	bool releaseWriteAccess(const void* owner) override;
+	bool hasWriteAccess(const void* owner) const override;
+	bool isWriteAccessFree() const override;
+	const void* writeAccessOwner() const override;
+
+	void addObserver(IPagedTextBufferObserver* observer) override;
+	void removeObserver(IPagedTextBufferObserver* observer) override;
+
+	/// Записать содержимое и переиндексировать файл: изменённые страницы
+	/// становятся чистыми, path() указывает на записанный файл.
+	bool saveTo(const QString& path, QString* error,
+		const std::function<QString(const QString&)>& lineTransform = {}) override;
 
 	// --------------------------------------------------------------- курсоры
 	int cursorCount() const;
@@ -158,6 +187,13 @@ public:
 	/// Полная независимая копия: данные, mime-типы и набор курсоров.
 	/// Изменения копии не влияют на исходный буфер.
 	std::shared_ptr<ContextBuffer> clone() const;
+
+	/// Заменить содержимое копией другого буфера, сохранив саму сущность:
+	/// наблюдатели, права доступа и ссылки владельцев остаются прежними.
+	/// После копирования данные независимы от источника. Используется, когда
+	/// копируют в уже существующее имя: редакторы, подключённые к буферу,
+	/// не теряют связь с ним.
+	bool assignFrom(const ContextBuffer& other);
 
 	// --------------------------------------------------------- память, подкачка
 	void setMemoryBudget(qint64 bytes);

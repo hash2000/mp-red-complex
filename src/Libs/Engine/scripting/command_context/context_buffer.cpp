@@ -83,6 +83,30 @@ public:
 	QStringList mimeTypes { kTextPlainMime };
 	QVector<ContextBufferCursor> cursors;
 
+	/// Владелец эксклюзивного доступа писателя; nullptr — доступ свободен.
+	const void* writer = nullptr;
+	QVector<IPagedTextBufferObserver*> observers;
+	quint64 revision = 0;
+
+	void notifyAccessChanged() {
+		const QVector<IPagedTextBufferObserver*> current = observers;
+		for (IPagedTextBufferObserver* observer : current) {
+			if (observers.contains(observer)) {
+				observer->pagedTextBufferAccessChanged();
+			}
+		}
+	}
+
+	void notifyChanged() {
+		revision++;
+		const QVector<IPagedTextBufferObserver*> current = observers;
+		for (IPagedTextBufferObserver* observer : current) {
+			if (observers.contains(observer)) {
+				observer->pagedTextBufferChanged();
+			}
+		}
+	}
+
 	int lineCount() const {
 		return document ? document->lineCount() : 0;
 	}
@@ -328,6 +352,7 @@ public:
 
 		cursors = carets;
 		sanitizeCursors();
+		notifyChanged();
 		return true;
 	}
 
@@ -469,6 +494,7 @@ bool ContextBuffer::setText(const QString& text) {
 	}
 
 	d->cursors = { ContextBufferCursor::caret(0, 0) };
+	d->notifyChanged();
 	return true;
 }
 
@@ -481,6 +507,9 @@ bool ContextBuffer::replaceRange(int startLine, int startColumn, int endLine,
 	const bool replaced = d->document->replace(startLine, startColumn,
 		endLine, endColumn, text);
 	d->sanitizeCursors();
+	if (replaced) {
+		d->notifyChanged();
+	}
 	return replaced;
 }
 
@@ -547,10 +576,84 @@ bool ContextBuffer::loadFile(const QString& path, const QString& encoding,
 	d->document->reset(path, codecName, indexed.lineStarts,
 		indexed.fileSize, indexed.maxLineLength);
 	d->cursors = { ContextBufferCursor::caret(0, 0) };
+	d->notifyChanged();
 	return true;
 }
 
-bool ContextBuffer::saveFile(const QString& path, QString* error) const {
+PagedDocumentBuffer* ContextBuffer::document() {
+	return d->document.get();
+}
+
+const PagedDocumentBuffer* ContextBuffer::document() const {
+	return d->document.get();
+}
+
+qint64 ContextBuffer::fileSize() const {
+	return d->document ? d->document->sourceFileSize() : 0;
+}
+
+quint64 ContextBuffer::revision() const {
+	return d->revision;
+}
+
+void ContextBuffer::notifyChanged() {
+	d->notifyChanged();
+}
+
+bool ContextBuffer::requestWriteAccess(const void* owner) {
+	if (!owner) {
+		return false;
+	}
+
+	if (d->writer == owner) {
+		return true;
+	}
+
+	if (d->writer) {
+		return false;
+	}
+
+	d->writer = owner;
+	d->notifyAccessChanged();
+	return true;
+}
+
+bool ContextBuffer::releaseWriteAccess(const void* owner) {
+	if (!owner || d->writer != owner) {
+		return false;
+	}
+
+	d->writer = nullptr;
+	d->notifyAccessChanged();
+	return true;
+}
+
+bool ContextBuffer::hasWriteAccess(const void* owner) const {
+	return owner && d->writer == owner;
+}
+
+bool ContextBuffer::isWriteAccessFree() const {
+	return d->writer == nullptr;
+}
+
+const void* ContextBuffer::writeAccessOwner() const {
+	return d->writer;
+}
+
+void ContextBuffer::addObserver(IPagedTextBufferObserver* observer) {
+	if (!observer || d->observers.contains(observer)) {
+		return;
+	}
+
+	d->observers.append(observer);
+}
+
+void ContextBuffer::removeObserver(IPagedTextBufferObserver* observer) {
+	d->observers.removeAll(observer);
+}
+
+bool ContextBuffer::saveTo(const QString& path, QString* error,
+	const std::function<QString(const QString&)>& lineTransform) {
 	if (error) {
 		error->clear();
 	}
@@ -564,7 +667,34 @@ bool ContextBuffer::saveFile(const QString& path, QString* error) const {
 		return false;
 	}
 
-	return d->document->saveTo(path, error);
+	// Кодировку и перевод строки берём у модели: она помнит исходный файл.
+	const QByteArray codecName = d->document->encodingName();
+	if (!d->document->saveTo(path, error, lineTransform)) {
+		return false;
+	}
+
+	// После записи переиндексируем файл в той же модели: изменённые
+	// страницы становятся чистыми, а path() — путь записанного файла.
+	const PagedIndexResult indexed = indexPagedFile(path, nullptr);
+	if (!indexed.ok || indexed.cancelled) {
+		if (error) {
+			*error = indexed.error.isEmpty()
+				? QStringLiteral("Файл записан, но не удалось перечитать его: %1")
+					.arg(path)
+				: indexed.error;
+		}
+		return false;
+	}
+
+	d->document->reset(path, codecName, indexed.lineStarts,
+		indexed.fileSize, indexed.maxLineLength);
+	d->cursors = { ContextBufferCursor::caret(0, 0) };
+	d->notifyChanged();
+	return true;
+}
+
+bool ContextBuffer::saveFile(const QString& path, QString* error) {
+	return saveTo(path, error, { });
 }
 
 int ContextBuffer::cursorCount() const {
@@ -884,6 +1014,29 @@ std::shared_ptr<ContextBuffer> ContextBuffer::clone() const {
 	copy->d->mimeTypes = d->mimeTypes;
 	copy->d->cursors = d->cursors;
 	return copy;
+}
+
+bool ContextBuffer::assignFrom(const ContextBuffer& other) {
+	if (this == &other) {
+		return true;
+	}
+	if (!other.d->document) {
+		return false;
+	}
+
+	// Данные заменяются целиком, но writer и наблюдатели этого буфера
+	// остаются: именно они держат связь редакторов с общей сущностью.
+	// Модель копируется в существующий объект, поэтому указатель, который
+	// держит подключённый редактор, остаётся действительным.
+	if (!d->document) {
+		d->document = std::make_shared<PagedDocumentBuffer>();
+	}
+	*d->document = *other.d->document;
+	d->mimeTypes = other.d->mimeTypes;
+	d->cursors = other.d->cursors;
+	d->sanitizeCursors();
+	d->notifyChanged();
+	return true;
 }
 
 void ContextBuffer::setMemoryBudget(qint64 bytes) {

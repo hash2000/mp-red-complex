@@ -4,10 +4,13 @@
 #include "Libs/Engine/scripting/command_processor.h"
 #include "Libs/Resources/resources.h"
 
+#include "Libs/BaseWidgets/editor/widgets/paged_text_editor.h"
+
 #include "Content/TextEditorModule/commands/buffer_command.h"
 #include "Content/TextEditorModule/commands/buffer_cursor_command.h"
 #include "Content/TextEditorModule/commands/buffer_edit_command.h"
 #include "Content/TextEditorModule/commands/buffer_read_command.h"
+#include "Content/TextEditorModule/documents/paged_text_document.h"
 
 #include <QDir>
 #include <QFile>
@@ -77,6 +80,10 @@ private slots:
 	void testBufferCommands_ReadSelection();
 	void testBufferCommands_LoadAndSave();
 	void testBufferCommands_ContextParameterAndReadOnly();
+	void testPagedEditor_SharedBufferAccess();
+	void testPagedDocument_AttachesDataBuffer();
+	void testPagedDocument_DynamicDataBuffer();
+	void testBufferCommands_RespectWriterAccess();
 };
 
 void TestBufferCommands::testBufferCommands_CreateInfoListRemove() {
@@ -387,6 +394,164 @@ void TestBufferCommands::testBufferCommands_ContextParameterAndReadOnly() {
 	QVERIFY(!controller.runCommand(QStringLiteral("buffer"),
 		args({ { QStringLiteral("action"), QStringLiteral("list") },
 			{ QStringLiteral("context"), QStringLiteral(".missing") } }), global));
+}
+
+void TestBufferCommands::testPagedEditor_SharedBufferAccess() {
+	// Given: общий буфер и первый редактор-писатель
+	auto buffer = std::make_shared<ContextBuffer>(QStringLiteral("one\ntwo"));
+	PagedTextEditor writer;
+	QVERIFY(writer.attachBuffer(buffer));
+	QVERIFY(writer.hasAttachedBuffer());
+	QVERIFY(writer.hasBufferWriteAccess());
+	QVERIFY(!writer.isReadOnly());
+	QCOMPARE(writer.lineCount(), 2);
+	QCOMPARE(writer.lineText(1), QStringLiteral("two"));
+
+	// When: писатель правит общий буфер
+	writer.setCursorPosition(0, 0);
+	QVERIFY(writer.insertText(QStringLiteral("X\n")));
+	QCOMPARE(buffer->text(), QStringLiteral("X\none\ntwo"));
+
+	// Then: второй редактор получает только чтение
+	PagedTextEditor reader;
+	QVERIFY(reader.attachBuffer(buffer));
+	QVERIFY(!reader.hasBufferWriteAccess());
+	QVERIFY(reader.isReadOnly());
+	QCOMPARE(reader.lineCount(), 3);
+	QVERIFY(!reader.insertText(QStringLiteral("Y")));
+	QCOMPARE(buffer->text(), QStringLiteral("X\none\ntwo"));
+
+	// Правка писателя видна читателю без копирования данных
+	writer.setCursorPosition(2, 3);
+	QVERIFY(writer.insertText(QStringLiteral("!")));
+	QCOMPARE(buffer->text(), QStringLiteral("X\none\ntwo!"));
+	QCOMPARE(reader.lineCount(), 3);
+	QCOMPARE(reader.lineText(2), QStringLiteral("two!"));
+
+	// Писатель отдал доступ — читатель запрашивает его и становится писателем
+	QVERIFY(writer.releaseBufferWriteAccess());
+	QVERIFY(!writer.hasBufferWriteAccess());
+	QVERIFY(reader.requestBufferWriteAccess());
+	QVERIFY(reader.hasBufferWriteAccess());
+	reader.setCursorPosition(0, 0);
+	QVERIFY(reader.insertText(QStringLiteral("?")));
+	QCOMPARE(buffer->text(), QStringLiteral("?X\none\ntwo!"));
+
+	// Копирование в существующий буфер сохраняет сущность: редакторы не
+	// теряют указатель на модель и получают новое содержимое.
+	QVERIFY(reader.releaseBufferWriteAccess());
+	ContextBuffer replacement(QStringLiteral("fresh\nline"));
+	QVERIFY(buffer->assignFrom(replacement));
+	QCOMPARE(buffer->text(), QStringLiteral("fresh\nline"));
+	QCOMPARE(writer.lineText(0), QStringLiteral("fresh"));
+	QCOMPARE(reader.lineText(1), QStringLiteral("line"));
+}
+
+void TestBufferCommands::testPagedDocument_AttachesDataBuffer() {
+	// Given: в контексте-создателе есть буфер `data`
+	BufferCommandsTestController controller;
+	auto parent = controller.globalContext()->createScopedContext(
+		QStringLiteral("docs"));
+	auto buffer = std::make_shared<ContextBuffer>(QStringLiteral("alpha\nbeta"));
+	QVERIFY(parent->setBuffer(QStringLiteral("data"), buffer));
+
+	// When: документ создаётся в дочернем контексте
+	auto firstContext = parent->createScopedContext(QStringLiteral("editor1"));
+	PagedTextDocument first;
+	first.setContext(firstContext);
+
+	// Then: редактор подключён к общему буферу и пишет в него
+	QVERIFY(first.editor()->hasAttachedBuffer());
+	QVERIFY(first.editor()->hasBufferWriteAccess());
+	QCOMPARE(first.editor()->lineCount(), 2);
+	QCOMPARE(first.editor()->lineText(0), QStringLiteral("alpha"));
+
+	first.editor()->setCursorPosition(1, 4);
+	QVERIFY(first.editor()->insertText(QStringLiteral("!")));
+	QCOMPARE(buffer->text(), QStringLiteral("alpha\nbeta!"));
+
+	// Второй документ видит тот же буфер, но только для чтения
+	auto secondContext = parent->createScopedContext(QStringLiteral("editor2"));
+	PagedTextDocument second;
+	second.setContext(secondContext);
+	QVERIFY(second.editor()->hasAttachedBuffer());
+	QVERIFY(!second.editor()->hasBufferWriteAccess());
+	QVERIFY(second.editor()->isReadOnly());
+	QCOMPARE(second.editor()->lineText(1), QStringLiteral("beta!"));
+
+	// После передачи доступа второй документ может писать в общий буфер
+	QVERIFY(first.editor()->releaseBufferWriteAccess());
+	QVERIFY(second.editor()->requestBufferWriteAccess());
+	QVERIFY(second.editor()->hasBufferWriteAccess());
+	second.editor()->setCursorPosition(0, 0);
+	QVERIFY(second.editor()->insertText(QStringLiteral("A")));
+	QCOMPARE(buffer->text(), QStringLiteral("Aalpha\nbeta!"));
+}
+
+void TestBufferCommands::testPagedDocument_DynamicDataBuffer() {
+	// Given: документ создан в контексте без буфера `data`
+	BufferCommandsTestController controller;
+	auto context = controller.globalContext()->createScopedContext(
+		QStringLiteral("dynamic"));
+	PagedTextDocument document;
+	document.setContext(context);
+	QVERIFY(!document.editor()->hasAttachedBuffer());
+	QCOMPARE(document.editor()->lineCount(), 1);
+
+	// When: буфер появляется в контексте позже
+	auto buffer = std::make_shared<ContextBuffer>(
+		QStringLiteral("dynamic\nbuffer"));
+	QVERIFY(context->setBuffer(QStringLiteral("data"), buffer));
+
+	// Then: документ подключился к нему как писатель
+	QVERIFY(document.editor()->hasAttachedBuffer());
+	QVERIFY(document.editor()->hasBufferWriteAccess());
+	QCOMPARE(document.editor()->lineCount(), 2);
+	QCOMPARE(document.editor()->lineText(0), QStringLiteral("dynamic"));
+
+	// When: буфер убрали из контекста
+	QVERIFY(context->removeBuffer(QStringLiteral("data")));
+
+	// Then: документ вернулся к пустому собственному буферу
+	QVERIFY(!document.editor()->hasAttachedBuffer());
+	QCOMPARE(document.editor()->lineCount(), 1);
+	QVERIFY(document.editor()->lineText(0).isEmpty());
+}
+
+void TestBufferCommands::testBufferCommands_RespectWriterAccess() {
+	// Given: буфер занят редактором-писателем
+	BufferCommandsTestController controller;
+	auto global = controller.globalContext();
+	QVERIFY(controller.runCommand(QStringLiteral("buffer"),
+		args({ { QStringLiteral("action"), QStringLiteral("create") },
+			{ QStringLiteral("name"), QStringLiteral("doc") },
+			{ QStringLiteral("text"), QStringLiteral("abc") } }), global));
+	auto buffer = global->buffer(QStringLiteral("doc"));
+	QVERIFY(buffer);
+
+	PagedTextEditor writer;
+	QVERIFY(writer.attachBuffer(buffer));
+	QVERIFY(writer.hasBufferWriteAccess());
+
+	// When/Then: команда не может править занятый буфер
+	QVERIFY(!controller.runCommand(QStringLiteral("buffer-edit"),
+		args({ { QStringLiteral("action"), QStringLiteral("insert") },
+			{ QStringLiteral("name"), QStringLiteral("doc") },
+			{ QStringLiteral("text"), QStringLiteral("X") } }), global));
+	QVERIFY(!controller.runCommand(QStringLiteral("buffer"),
+		args({ { QStringLiteral("action"), QStringLiteral("set-text") },
+			{ QStringLiteral("name"), QStringLiteral("doc") },
+			{ QStringLiteral("text"), QStringLiteral("new") } }), global));
+	QCOMPARE(buffer->text(), QStringLiteral("abc"));
+
+	// When: писатель отдал доступ — команда получает его и правит буфер
+	QVERIFY(writer.releaseBufferWriteAccess());
+	QVERIFY(controller.runCommand(QStringLiteral("buffer-edit"),
+		args({ { QStringLiteral("action"), QStringLiteral("insert") },
+			{ QStringLiteral("name"), QStringLiteral("doc") },
+			{ QStringLiteral("text"), QStringLiteral("X") } }), global));
+	QCOMPARE(buffer->text(), QStringLiteral("Xabc"));
+	QCOMPARE(writer.lineText(0), QStringLiteral("Xabc"));
 }
 
 QTEST_MAIN(TestBufferCommands)
