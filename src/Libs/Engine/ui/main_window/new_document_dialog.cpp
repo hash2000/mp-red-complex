@@ -368,6 +368,10 @@ void NewDocumentDialog::Private::fillTypes() {
 	}
 
 	if (typeList->count() > 0) {
+		// Первую строку выбираем без сигнала: иначе updateDetails() отработает
+		// дважды (из currentItemChanged и из setupUi), и список переменных
+		// будет построен и тут же перестроен.
+		const QSignalBlocker blocker(typeList);
 		typeList->setCurrentRow(0);
 	}
 }
