@@ -15,11 +15,15 @@
 #include "Libs/Engine/scripting/command_controller.h"
 #include "Libs/Engine/scripting/command_processor.h"
 #include "Libs/Engine/services/services_registry.h"
+#include "Libs/Engine/themes/reading_layout_theme.h"
 #include "Libs/Engine/ui/main_window.h"
+#include "Libs/Resources/resources.h"
 #include "basewidgets/mock_lazy_tree_provider.h"
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QDir>
+#include <QFile>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -28,6 +32,7 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QStandardItemModel>
+#include <QTemporaryDir>
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <QtTest/QtTest>
@@ -83,8 +88,8 @@ public:
 /// документов и оболочки MainWindow в тестах активации узла.
 class TestCommandController : public CommandController {
 public:
-	TestCommandController()
-		: CommandController(nullptr, nullptr) {
+	explicit TestCommandController(Resources* resources = nullptr)
+		: CommandController(resources, nullptr) {
 	}
 
 	~TestCommandController() override = default;
@@ -137,6 +142,7 @@ private slots:
 	void nodeViewDocumentShowsSortedParameters();
 	void nodeViewCopyButtonsCopyNameAndValue();
 	void nodeViewKeepsRowsAtTopAndScrolls();
+	void nodeViewReadingInsetsComeFromTheme();
 	void nodeViewRefreshesOnNodeChange();
 	void scriptDialogOffersView();
 	void commandServiceCrud();
@@ -668,6 +674,57 @@ void TestSystemRouter::nodeViewKeepsRowsAtTopAndScrolls() {
 	QVERIFY2(topLeft.y() >= 0 && topLeft.y() < 10,
 		qPrintable(QStringLiteral("первый параметр не у верхнего края: y=%1")
 			.arg(topLeft.y())));
+
+	// Область чтения сдвинута от краёв документа: отступы задаёт тема
+	// (без контекста — умолчания ReadingLayoutTheme).
+	auto* view = document.view();
+	QVERIFY(view);
+	auto* viewLayout = view->layout();
+	QVERIFY(viewLayout);
+	const auto insets = ReadingLayoutTheme::defaultContentMargins();
+	QCOMPARE(viewLayout->contentsMargins(), insets);
+	const auto documentTopLeft = firstName->mapTo(&document, QPoint(0, 0));
+	QCOMPARE(documentTopLeft.x(), insets.left());
+	QVERIFY2(documentTopLeft.y() >= insets.top(),
+		qPrintable(QStringLiteral("первый параметр выше отступа области чтения: y=%1")
+			.arg(documentTopLeft.y())));
+}
+
+void TestSystemRouter::nodeViewReadingInsetsComeFromTheme() {
+	auto item = _service->createItem(QVariant(), QStringLiteral("Узел"));
+	QVERIFY(item);
+	QVERIFY(item->setProperty(QStringLiteral("title"), QStringLiteral("Текст")));
+	QVERIFY(item->setPropertyMimeTypes(QStringLiteral("title"),
+		{ QStringLiteral("text/plain") }));
+	QVERIFY(_service->updateItem(item));
+
+	// Given: тема задаёт отступы области чтения в reading.yaml.
+	QTemporaryDir dir;
+	QVERIFY(dir.isValid());
+	const auto themePath = dir.filePath(ReadingLayoutTheme::fileName());
+	const QByteArray themeText =
+		"content:\n  top: 10\n  right: 30\n  bottom: 8\n  left: 34\n";
+	QFile themeFile(themePath);
+	QVERIFY(themeFile.open(QIODevice::WriteOnly | QIODevice::Truncate));
+	QVERIFY(themeFile.write(themeText) == themeText.size());
+	themeFile.close();
+
+	Resources resources;
+	resources.Directories.set(QStringLiteral("path.theme"), QDir(dir.path()));
+	TestCommandController controller(&resources);
+
+	// When: документу назначается контекст с доступом к теме.
+	SystemRouterNodeViewDocument document(_service.get(), nullptr, item->id());
+	document.setContext(controller.globalContext()->createScopedContext(
+		QStringLiteral("system-router-node-view-theme")));
+
+	// Then: отступы области чтения берутся из темы и применяются к раскладке.
+	auto* view = document.view();
+	QVERIFY(view);
+	QCOMPARE(view->contentMargins(), QMargins(34, 10, 30, 8));
+	auto* viewLayout = view->layout();
+	QVERIFY(viewLayout);
+	QCOMPARE(viewLayout->contentsMargins(), QMargins(34, 10, 30, 8));
 }
 
 void TestSystemRouter::nodeViewRefreshesOnNodeChange() {

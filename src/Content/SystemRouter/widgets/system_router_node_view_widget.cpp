@@ -5,6 +5,7 @@
 #include "Content/SystemRouter/services/system_router_service.h"
 #include "Libs/BaseWidgets/properties/property_mime.h"
 #include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_node_glyph.h"
+#include "Libs/Engine/themes/reading_layout_theme.h"
 #include "Libs/Engine/ui/glyph_tool_button.h"
 
 #include <QCheckBox>
@@ -159,6 +160,8 @@ public:
 	QVariant nodeId;
 	LazyTreeNodePtr node;
 	QStringList names;
+	/// Отступы области чтения: документ передаёт значения из темы.
+	QMargins contentMargins = ReadingLayoutTheme::defaultContentMargins();
 
 	QLabel* glyphLabel = nullptr;
 	QLabel* nodeNameLabel = nullptr;
@@ -190,7 +193,10 @@ public:
 
 void SystemRouterNodeViewWidget::Private::setupUi() {
 	auto* layout = new QVBoxLayout(q);
-	layout->setContentsMargins(6, 6, 6, 6);
+	// Содержимое сдвинуто от верхнего края и краёв панели, как текстовая
+	// колонка в web-приложении: длинный список параметров так читается легче.
+	// Значения приходят из темы (ReadingLayoutTheme).
+	layout->setContentsMargins(contentMargins);
 	layout->setSpacing(4);
 
 	// Информация об узле: глиф и название (h3), затем идентификатор (h4).
@@ -635,4 +641,19 @@ void SystemRouterNodeViewWidget::refresh() {
 
 QStringList SystemRouterNodeViewWidget::propertyNames() const {
 	return d->names;
+}
+
+void SystemRouterNodeViewWidget::setContentMargins(const QMargins& margins) {
+	if (d->contentMargins == margins) {
+		return;
+	}
+
+	d->contentMargins = margins;
+	if (auto* rootLayout = layout()) {
+		rootLayout->setContentsMargins(margins);
+	}
+}
+
+QMargins SystemRouterNodeViewWidget::contentMargins() const {
+	return d->contentMargins;
 }

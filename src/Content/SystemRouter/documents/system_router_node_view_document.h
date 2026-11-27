@@ -21,6 +21,11 @@ class SystemRouterService;
 /// в диалоге скриптов и пунктом контекстного меню дерева. Идентификатор узла
 /// хранится в переменной контекста `nodeId`; при изменении узла в документе
 /// свойств просмотр обновляется.
+///
+/// Область чтения (заголовок узла и параметры) сдвинута от верхнего края и
+/// краёв панели, как текстовая колонка в web-приложении. Отступы задаёт тема
+/// (`assets/themes/{theme}/reading.yaml`); в коде их получает
+/// SystemRouterNodeViewWidget.
 class SystemRouterNodeViewDocument final : public DocumentWidget {
 	Q_OBJECT
 public:

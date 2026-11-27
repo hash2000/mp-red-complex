@@ -1,6 +1,7 @@
 #pragma once
 #include "Libs/BaseWidgets/tree_view/lazy_load/i_lazy_tree_node.h"
 
+#include <QMargins>
 #include <QStringList>
 #include <QVariant>
 #include <QWidget>
@@ -23,7 +24,9 @@ class SystemRouterService;
 /// узла в список не попадает.
 ///
 /// Виджет знает сервисы маршрутизатора, но не зависит от документа и его
-/// контекста: документ оборачивает виджет и ведёт состояние.
+/// контекста: документ оборачивает виджет и ведёт состояние. Отступы области
+/// чтения задаёт тема (`reading.yaml`): документ передаёт их через
+/// setContentMargins().
 class SystemRouterNodeViewWidget final : public QWidget {
 	Q_OBJECT
 public:
@@ -41,6 +44,12 @@ public:
 
 	/// Имена показанных параметров в порядке отображения.
 	QStringList propertyNames() const;
+
+	/// Отступы области чтения вокруг заголовка узла и списка параметров.
+	/// По умолчанию — ReadingLayoutTheme::defaultContentMargins(); документ
+	/// заменяет их значениями из темы.
+	void setContentMargins(const QMargins& margins);
+	QMargins contentMargins() const;
 
 signals:
 	/// Значение или имя параметра скопировано в буфер обмена.

@@ -3,6 +3,8 @@
 #include "Content/SystemRouter/widgets/system_router_node_view_widget.h"
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/Engine/themes/reading_layout_theme.h"
+#include "Libs/Resources/resources.h"
 
 #include <QVBoxLayout>
 
@@ -25,6 +27,7 @@ public:
 	QString generatedTitle;
 
 	void setupUi(SystemRouterCommandService* commandService);
+	void applyTheme();
 	void loadNode();
 	void updateTitle();
 	void reportWarning(const QString& message);
@@ -42,6 +45,28 @@ void SystemRouterNodeViewDocument::Private::setupUi(SystemRouterCommandService* 
 		[this](const QString& message) {
 			reportWarning(message);
 		});
+}
+
+void SystemRouterNodeViewDocument::Private::applyTheme() {
+	if (!view) {
+		return;
+	}
+
+	// Отступы области чтения — оформление, поэтому они приходят из темы.
+	// Без контекста и темы действуют умолчания ReadingLayoutTheme.
+	auto margins = ReadingLayoutTheme::defaultContentMargins();
+	const auto context = q->context();
+	CommandController* controller = context ? context->commandController() : nullptr;
+	Resources* resources = controller ? controller->resources() : nullptr;
+	if (resources) {
+		const auto themeDir = resources->Directories.get(QStringLiteral("path.theme"));
+		if (themeDir) {
+			margins = ReadingLayoutTheme::loadFromThemeDirectory(themeDir->absolutePath())
+				.contentMargins();
+		}
+	}
+
+	view->setContentMargins(margins);
 }
 
 void SystemRouterNodeViewDocument::Private::loadNode() {
@@ -133,6 +158,8 @@ bool SystemRouterNodeViewDocument::save() {
 }
 
 void SystemRouterNodeViewDocument::onContextAttached() {
+	d->applyTheme();
+
 	if (!d->service) {
 		return;
 	}
