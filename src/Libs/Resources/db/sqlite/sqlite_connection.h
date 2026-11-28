@@ -29,6 +29,9 @@ public:
 	bool beginTransaction();
 	bool commit();
 	bool rollback();
+	/// Открыта ли транзакция этим соединением (SQLite autocommit выключен).
+	/// Нужна, чтобы не начинать вложенную транзакцию из составной операции.
+	bool inTransaction() const;
 
 	// Информация о соединении
 	QString databaseName() const;

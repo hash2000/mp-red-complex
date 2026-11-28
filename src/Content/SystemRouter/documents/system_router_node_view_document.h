@@ -5,7 +5,6 @@
 #include <QVariant>
 #include <memory>
 
-class SystemRouterCommandService;
 class SystemRouterNodeViewWidget;
 class SystemRouterService;
 
@@ -32,8 +31,7 @@ public:
 	/// @param nodeId идентификатор узла; пустой — узел будет прочитан из
 	///        переменной контекста документа `nodeId` при привязке контекста.
 	explicit SystemRouterNodeViewDocument(SystemRouterService* service,
-		SystemRouterCommandService* commandService = nullptr, const QVariant& nodeId = {},
-		QWidget* parent = nullptr);
+		const QVariant& nodeId = {}, QWidget* parent = nullptr);
 	~SystemRouterNodeViewDocument() override;
 
 	QVariant nodeId() const;

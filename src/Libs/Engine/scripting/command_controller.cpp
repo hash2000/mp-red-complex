@@ -2,6 +2,7 @@
 #include "Libs/Engine/scripting/i_command.h"
 #include "Libs/Engine/scripting/command_processor.h"
 #include "Libs/Engine/scripting/command_context.h"
+#include "Libs/Engine/scripting/documents_active_context.h"
 #include "Libs/Engine/scripting/system_options/system_options_registry.h"
 #include "Libs/Engine/console/console_table.h"
 #include "Libs/Engine/console/console_json.h"
@@ -251,6 +252,13 @@ void CommandController::initSystemContexts() {
 	// Привилегированный контекст системных настроек: документ с ролью
 	// DocumentRule::SystemOptions работает в нём в режиме Mutable.
 	d->optionsContext = d->globalContext->optionsContext();
+
+	// Контекст активного документа публикуется в глобальной переменной
+	// `documents.active.context` (поле `namespace`): её обновляет MainWindow,
+	// когда пользователь выбирает документ в центральной области.
+	if (!d->globalContext->hasVariable(DocumentsActiveContext::variableName())) {
+		DocumentsActiveContext::set(d->globalContext, QString());
+	}
 
 	// Значения по умолчанию записываются в глобальный контекст, поэтому
 	// настройки существуют независимо от того, открыт ли их документ.

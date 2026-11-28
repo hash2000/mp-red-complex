@@ -2,8 +2,7 @@
 #include "Content/SystemRouter/documents/system_router_node_properties_document.h"
 #include "Content/SystemRouter/documents/system_router_node_view_document.h"
 #include "Content/SystemRouter/models/system_router_mime.h"
-#include "Content/SystemRouter/services/system_router_blob_service.h"
-#include "Content/SystemRouter/services/system_router_command_service.h"
+#include "Content/SystemRouter/models/system_router_script.h"
 #include "Content/SystemRouter/services/system_router_service.h"
 #include "Content/SystemRouter/widgets/system_router_script_dialog.h"
 #include "Content/SystemRouter/widgets/system_router_tree_widget.h"
@@ -39,20 +38,17 @@ bool hasMime(const QStringList& mimeTypes, const char* mimeType) {
 
 struct SystemRouterTreeDocument::Private {
 	SystemRouterService* service = nullptr;
-	SystemRouterCommandService* commandService = nullptr;
-	SystemRouterBlobService* blobService = nullptr;
+
 	SystemRouterTreeWidget* tree = nullptr;
 	bool updatingVariable = false;
 };
 
 SystemRouterTreeDocument::SystemRouterTreeDocument(SystemRouterService* service,
-	SystemRouterCommandService* commandService, SystemRouterBlobService* blobService,
 	QWidget* parent)
 	: DocumentWidget(parent)
 	, d(std::make_unique<Private>()) {
 	d->service = service;
-	d->commandService = commandService;
-	d->blobService = blobService;
+
 	d->tree = new SystemRouterTreeWidget(service, this);
 
 	auto* layout = new QVBoxLayout(this);
@@ -100,14 +96,14 @@ void SystemRouterTreeDocument::openNodeProperties(const LazyTreeNodePtr& node) {
 	}
 
 	auto* service = d->service;
-	auto* blobService = d->blobService;
+
 	openNodeDocument(node,
 		QStringLiteral("system-router-node-%1").arg(nodeId.toString()),
 		tr("Параметры: %1").arg(node->name()),
 		QStringLiteral("🛠"),
 		QStringLiteral("system-router-node-properties"),
-		[service, blobService, nodeId]() {
-			return new SystemRouterNodePropertiesDocument(service, blobService, nodeId);
+		[service, nodeId]() {
+			return new SystemRouterNodePropertiesDocument(service, nodeId);
 		});
 }
 
@@ -122,14 +118,14 @@ void SystemRouterTreeDocument::openNodeView(const LazyTreeNodePtr& node) {
 	}
 
 	auto* service = d->service;
-	auto* commandService = d->commandService;
+
 	openNodeDocument(node,
 		QStringLiteral("system-router-node-view-%1").arg(nodeId.toString()),
 		tr("Просмотр: %1").arg(node->name()),
 		QStringLiteral("🔍"),
 		QStringLiteral("system-router-node-view"),
-		[service, commandService, nodeId]() {
-			return new SystemRouterNodeViewDocument(service, commandService, nodeId);
+		[service, nodeId]() {
+			return new SystemRouterNodeViewDocument(service, nodeId);
 		});
 }
 
@@ -196,9 +192,9 @@ void SystemRouterTreeDocument::onNodeActivated(const LazyTreeNodePtr& node) {
 
 	// Привязанные команды: диалог предлагает запустить скрипт или посмотреть
 	// параметры узла. Диалог показывается и для одной команды.
-	const auto previews = d->commandService
-		? d->commandService->previewsForNode(node)
-		: QList<SystemRouterScriptPreview>();
+	// Контекст нужен для переменных-источников (application/x-mp-context-variable-source):
+	// например, имя контекста активного документа подставляется при выполнении.
+	const auto previews = SystemRouterScript::forNode(node, context());
 	if (!previews.isEmpty()) {
 		SystemRouterScriptDialog dialog(previews, this);
 		const int result = dialog.exec();
@@ -251,10 +247,8 @@ void SystemRouterTreeDocument::executePreview(const LazyTreeNodePtr& node,
 		return;
 	}
 
-	if (!preview.commandFound) {
-		controller->printError(preview.error.isEmpty()
-			? tr("Команда не найдена")
-			: preview.error);
+	if (!preview.error.isEmpty()) {
+		controller->printError(preview.error);
 		return;
 	}
 

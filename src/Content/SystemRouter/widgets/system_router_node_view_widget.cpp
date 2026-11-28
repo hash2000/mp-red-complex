@@ -1,7 +1,5 @@
 #include "Content/SystemRouter/widgets/system_router_node_view_widget.h"
-#include "Content/SystemRouter/models/system_router_command.h"
 #include "Content/SystemRouter/models/system_router_mime.h"
-#include "Content/SystemRouter/services/system_router_command_service.h"
 #include "Content/SystemRouter/services/system_router_service.h"
 #include "Libs/BaseWidgets/properties/property_mime.h"
 #include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_node_glyph.h"
@@ -156,7 +154,6 @@ public:
 
 	SystemRouterNodeViewWidget* q;
 	SystemRouterService* service = nullptr;
-	SystemRouterCommandService* commandService = nullptr;
 	QVariant nodeId;
 	LazyTreeNodePtr node;
 	QStringList names;
@@ -445,41 +442,11 @@ QWidget* SystemRouterNodeViewWidget::Private::createValueEditor(const QString& n
 }
 
 QWidget* SystemRouterNodeViewWidget::Private::createCommandEditor(const QVariant& value) {
-	const auto raw = value.toString().trimmed();
-	const auto linkToolTip = SystemRouterNodeViewWidget::tr("Ссылка на команду: %1")
-		.arg(raw.isEmpty() ? SystemRouterNodeViewWidget::tr("не задана") : raw);
-
-	if (commandService) {
-		const auto command = commandService->command(raw);
-		if (command.has_value()) {
-			// Показываем текст скрипта, а не идентификатор блока: скрипт —
-			// это и есть значение параметра-команды.
-			auto* editor = createMultilineEditor(command->script);
-			QStringList toolTip;
-			if (!command->description.trimmed().isEmpty()) {
-				toolTip.append(command->description);
-			}
-			if (command->version > 0) {
-				toolTip.append(SystemRouterNodeViewWidget::tr("Версия: %1").arg(command->version));
-			}
-			toolTip.append(linkToolTip);
-			editor->setToolTip(toolTip.join(QLatin1Char('\n')));
-			return editor;
-		}
-
-		auto* editor = createTextEditor(SystemRouterNodeViewWidget::tr("Команда не найдена: %1")
-			.arg(raw.isEmpty()
-				? SystemRouterNodeViewWidget::tr("ссылка не задана")
-				: raw));
-		editor->setToolTip(linkToolTip);
-		return editor;
-	}
-
-	auto* editor = createTextEditor(raw);
-	editor->setToolTip(linkToolTip);
+	// Значение свойства-команды — сам текст скрипта.
+	auto* editor = createMultilineEditor(value.toString());
+	editor->setToolTip(SystemRouterNodeViewWidget::tr("Скрипт узла"));
 	return editor;
 }
-
 QWidget* SystemRouterNodeViewWidget::Private::createImageEditor(const QVariant& value) {
 	const auto pixmap = pixmapForValue(value);
 	if (pixmap.isNull()) {
@@ -577,16 +544,10 @@ QString SystemRouterNodeViewWidget::Private::propertyTooltip(const QStringList& 
 
 QString SystemRouterNodeViewWidget::Private::propertyClipboardText(const QString& name,
 	const QStringList& mimeTypes) const {
+	Q_UNUSED(mimeTypes);
 	const auto value = node ? node->properties().value(name) : QVariant();
 
-	// Для параметра-команды значение — текст скрипта из data_blobs, а не GUID.
-	if (hasMime(mimeTypes, SystemRouterMime::kCommand) && commandService) {
-		const auto command = commandService->command(value.toString().trimmed());
-		if (command.has_value()) {
-			return command->script;
-		}
-	}
-
+	// Значение свойства-команды — сам текст скрипта, копируется как есть.
 	return valueToClipboardText(value);
 }
 
@@ -603,11 +564,10 @@ void SystemRouterNodeViewWidget::Private::copyToClipboard(const QString& text,
 }
 
 SystemRouterNodeViewWidget::SystemRouterNodeViewWidget(SystemRouterService* service,
-	SystemRouterCommandService* commandService, QWidget* parent)
+	QWidget* parent)
 	: QWidget(parent)
 	, d(std::make_unique<Private>(this)) {
 	d->service = service;
-	d->commandService = commandService;
 
 	setObjectName(QStringLiteral("SystemRouterNodeViewWidget"));
 	d->setupUi();

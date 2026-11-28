@@ -2,7 +2,7 @@
 #include "Content/SystemRouter/documents/system_router_node_view_document.h"
 #include "Content/SystemRouter/documents/system_router_tree_document.h"
 #include "Content/SystemRouter/models/system_router_mime.h"
-#include "Content/SystemRouter/services/system_router_command_service.h"
+#include "Content/SystemRouter/models/system_router_script.h"
 #include "Content/SystemRouter/services/system_router_service.h"
 #include "Content/SystemRouter/widgets/system_router_node_view_widget.h"
 #include "Content/SystemRouter/widgets/system_router_script_dialog.h"
@@ -40,49 +40,8 @@
 #include <memory>
 
 namespace {
-const QString kCommandId = QStringLiteral("11111111-1111-1111-1111-111111111111");
-const QString kSecondCommandId = QStringLiteral("22222222-2222-2222-2222-222222222222");
-
-class MockCommandsProvider final : public ISystemRouterCommandsProvider {
-public:
-	QList<SystemRouterCommand> stored;
-
-	QList<SystemRouterCommand> commands() const override {
-		return stored;
-	}
-
-	std::optional<SystemRouterCommand> command(const QString& id) const override {
-		const auto normalized = normalizeSystemRouterCommandId(id);
-		for (const auto& command : stored) {
-			if (command.id == normalized) {
-				return command;
-			}
-		}
-		return std::nullopt;
-	}
-
-	bool saveCommand(const SystemRouterCommand& command) override {
-		for (auto& storedCommand : stored) {
-			if (storedCommand.id == command.id) {
-				storedCommand = command;
-				return true;
-			}
-		}
-		stored.append(command);
-		return true;
-	}
-
-	bool removeCommand(const QString& id) override {
-		const auto normalized = normalizeSystemRouterCommandId(id);
-		for (int i = 0; i < stored.size(); i++) {
-			if (stored.at(i).id == normalized) {
-				stored.removeAt(i);
-				return true;
-			}
-		}
-		return false;
-	}
-};
+/// Скрипт команды: значение свойства с mime-типом application/x-mp-command.
+const QString kScript = QStringLiteral("authorize url={{url}}");
 
 /// Контроллер команд без процессора и сервисов: нужен только для контекста
 /// документов и оболочки MainWindow в тестах активации узла.
@@ -134,6 +93,7 @@ private slots:
 	void nodePropertiesDocument();
 	void nodePropertiesAlwaysExpanded();
 	void nodePropertiesGlyph();
+	void glyphSaveKeepsPropertyEditors();
 	void codeEditorPropertyUsesButton();
 	void doubleClickEmitsNodeActivated();
 	void doubleClickWithoutCommandTogglesNode();
@@ -145,9 +105,9 @@ private slots:
 	void nodeViewReadingInsetsComeFromTheme();
 	void nodeViewRefreshesOnNodeChange();
 	void scriptDialogOffersView();
-	void commandServiceCrud();
 	void rendersScriptParameters();
-	void previewsForNodeFindsCommands();
+	void previewsForNodeUsesPropertyValues();
+	void scriptSubstitutesContextVariableSource();
 	void scriptDialogShowsPreview();
 
 private:
@@ -252,7 +212,7 @@ void TestSystemRouter::nodePropertiesDocument() {
 		{ QStringLiteral("text/plain") });
 	QVERIFY(_service->updateItem(item));
 
-	SystemRouterNodePropertiesDocument document(_service.get(), nullptr, item->id());
+	SystemRouterNodePropertiesDocument document(_service.get(), item->id());
 	auto* list = document.findChild<PropertiesListWidget*>(
 		QStringLiteral("SystemRouterNodePropertiesList"));
 	QVERIFY(list);
@@ -266,7 +226,7 @@ void TestSystemRouter::nodePropertiesDocument() {
 		QStringList({ QStringLiteral("application/x-boolean") }));
 
 	QVERIFY(document.addProperty(QStringLiteral("script"),
-		{ QString::fromLatin1(SystemRouterMime::kCommand) }, kCommandId));
+		{ QString::fromLatin1(SystemRouterMime::kCommand) }, kScript));
 	QCOMPARE(item->propertyMimeTypes(QStringLiteral("script")),
 		QStringList({ QString::fromLatin1(SystemRouterMime::kCommand) }));
 
@@ -287,7 +247,7 @@ void TestSystemRouter::nodePropertiesAlwaysExpanded() {
 	auto item = _service->createItem(QVariant(), QStringLiteral("Узел"));
 	QVERIFY(item);
 
-	SystemRouterNodePropertiesDocument document(_service.get(), nullptr, item->id());
+	SystemRouterNodePropertiesDocument document(_service.get(), item->id());
 	auto* check = document.findChild<QCheckBox*>(QStringLiteral("SystemRouterAlwaysExpanded"));
 	QVERIFY(check);
 	QVERIFY(check->isEnabled());
@@ -314,7 +274,7 @@ void TestSystemRouter::nodePropertiesGlyph() {
 	auto item = _service->createItem(QVariant(), QStringLiteral("Узел"));
 	QVERIFY(item);
 
-	SystemRouterNodePropertiesDocument document(_service.get(), nullptr, item->id());
+	SystemRouterNodePropertiesDocument document(_service.get(), item->id());
 	auto* glyphEdit = document.findChild<QLineEdit*>(QStringLiteral("SystemRouterGlyphEdit"));
 	QVERIFY(glyphEdit);
 	QVERIFY(glyphEdit->isEnabled());
@@ -346,14 +306,14 @@ void TestSystemRouter::nodePropertiesGlyph() {
 void TestSystemRouter::codeEditorPropertyUsesButton() {
 	auto item = _service->createItem(QVariant(), QStringLiteral("Узел"));
 	QVERIFY(item);
-	item->setProperty(QStringLiteral("script"), kCommandId);
+	item->setProperty(QStringLiteral("script"), kScript);
 	item->setPropertyMimeTypes(QStringLiteral("script"),
 		{ QString::fromLatin1(SystemRouterMime::kCommand),
 			QString::fromLatin1(SystemRouterMime::kCommandParameter),
 			QString::fromLatin1(SystemRouterMime::kContextVariable) });
 	QVERIFY(_service->updateItem(item));
 
-	SystemRouterNodePropertiesDocument document(_service.get(), nullptr, item->id());
+	SystemRouterNodePropertiesDocument document(_service.get(), item->id());
 	QToolButton* editor = nullptr;
 	for (auto* button : document.findChildren<QToolButton*>()) {
 		if (button->property("propertyId").toString() == QStringLiteral("script")) {
@@ -364,6 +324,32 @@ void TestSystemRouter::codeEditorPropertyUsesButton() {
 
 	QVERIFY(editor);
 	QCOMPARE(editor->text(), QStringLiteral("..."));
+}
+
+void TestSystemRouter::glyphSaveKeepsPropertyEditors() {
+	auto item = _service->createItem(QVariant(), QStringLiteral("Узел"));
+	QVERIFY(item);
+	QVERIFY(item->setProperty(QStringLiteral("count"), 1));
+	QVERIFY(item->setPropertyMimeTypes(QStringLiteral("count"),
+		{ QStringLiteral("application/x-integer") }));
+	QVERIFY(_service->updateItem(item));
+
+	SystemRouterNodePropertiesDocument document(_service.get(), item->id());
+	auto* glyphEdit = document.findChild<QLineEdit*>(QStringLiteral("SystemRouterGlyphEdit"));
+	QVERIFY(glyphEdit);
+	auto* countEditor = findEditorByProperty<QWidget>(&document, QStringLiteral("count"));
+	QVERIFY(countEditor);
+
+	// Сохранение глифа приходит из editingFinished (потеря фокуса полем):
+	// список свойств перестраивать нельзя, иначе редакторы удаляются, пока
+	// фокус переходит на один из них.
+	glyphEdit->setText(QStringLiteral("⚙"));
+	QVERIFY(QMetaObject::invokeMethod(glyphEdit, "editingFinished"));
+
+	QCOMPARE(LazyTreeNodeGlyph::assigned(item), QStringLiteral("⚙"));
+	QVERIFY(document.findChild<QLineEdit*>(QStringLiteral("SystemRouterGlyphEdit")) == glyphEdit);
+	QVERIFY(findEditorByProperty<QWidget>(&document, QStringLiteral("count")) == countEditor);
+	QCOMPARE(document.glyph(), QStringLiteral("⚙"));
 }
 
 void TestSystemRouter::doubleClickEmitsNodeActivated() {
@@ -404,7 +390,7 @@ void TestSystemRouter::doubleClickWithoutCommandTogglesNode() {
 	root->setChildren(LazyTreeNodeList());
 	_provider->setChildren(root->id(), { child });
 
-	SystemRouterTreeDocument document(_service.get(), nullptr);
+	SystemRouterTreeDocument document(_service.get());
 	auto* view = document.tree()->treeView();
 	auto* model = qobject_cast<QStandardItemModel*>(view->model());
 	QVERIFY(model);
@@ -433,7 +419,7 @@ void TestSystemRouter::doubleClickWithParametersOpensView() {
 	TestCommandController controller;
 	MainWindow window(controller.globalContext(), nullptr, false);
 
-	SystemRouterTreeDocument document(_service.get(), nullptr);
+	SystemRouterTreeDocument document(_service.get());
 	document.setContext(controller.globalContext()->createScopedContext(
 		QStringLiteral("system-router-view-test")));
 
@@ -473,7 +459,7 @@ void TestSystemRouter::doubleClickWithHiddenParametersTogglesNode() {
 	_provider->setChildren(QVariant(), { root });
 	_provider->setChildren(root->id(), { child });
 
-	SystemRouterTreeDocument document(_service.get(), nullptr);
+	SystemRouterTreeDocument document(_service.get());
 	auto* view = document.tree()->treeView();
 	auto* model = qobject_cast<QStandardItemModel*>(view->model());
 	QVERIFY(model);
@@ -504,17 +490,12 @@ void TestSystemRouter::nodeViewDocumentShowsSortedParameters() {
 	QVERIFY(item->setProperty(LazyTreeNodeGlyph::propertyName(), QStringLiteral("⚙")));
 	QVERIFY(item->setPropertyMimeTypes(LazyTreeNodeGlyph::propertyName(),
 		{ QStringLiteral("text/plain") }));
-	QVERIFY(item->setProperty(QStringLiteral("script"), kCommandId));
+	QVERIFY(item->setProperty(QStringLiteral("script"), kScript));
 	QVERIFY(item->setPropertyMimeTypes(QStringLiteral("script"),
 		{ QString::fromLatin1(SystemRouterMime::kCommand) }));
 	QVERIFY(_service->updateItem(item));
 
-	MockCommandsProvider commandProvider;
-	commandProvider.stored.append(SystemRouterCommand{ kCommandId, 2,
-		QStringLiteral("Авторизация"), QStringLiteral("authorize url={{url}}") });
-	SystemRouterCommandService commandService(&commandProvider);
-
-	SystemRouterNodeViewDocument document(_service.get(), &commandService, item->id());
+	SystemRouterNodeViewDocument document(_service.get(), item->id());
 	auto* view = document.view();
 	QVERIFY(view);
 	QCOMPARE(view->propertyNames(), QStringList({ QStringLiteral("count"),
@@ -539,12 +520,11 @@ void TestSystemRouter::nodeViewDocumentShowsSortedParameters() {
 	QVERIFY(countEditor);
 	QCOMPARE(countEditor->text(), QStringLiteral("3"));
 
-	// Для ссылки на команду показывается текст скрипта, а не GUID блока.
+	// Значение свойства-команды — сам текст скрипта.
 	auto* commandEditor = findEditorByProperty<QPlainTextEdit>(view, QStringLiteral("script"));
 	QVERIFY(commandEditor);
-	QCOMPARE(commandEditor->toPlainText(), QStringLiteral("authorize url={{url}}"));
-	QVERIFY(!commandEditor->toPlainText().contains(kCommandId));
-	QVERIFY(commandEditor->toolTip().contains(QStringLiteral("Авторизация")));
+	QCOMPARE(commandEditor->toPlainText(), kScript);
+	QVERIFY(commandEditor->toolTip().contains(QStringLiteral("Скрипт узла")));
 
 	// Секретный параметр виден, но значение скрыто.
 	auto* secretLabel = findEditorByProperty<QLabel>(view, QStringLiteral("token"));
@@ -565,17 +545,12 @@ void TestSystemRouter::nodeViewCopyButtonsCopyNameAndValue() {
 	QVERIFY(item->setProperty(QStringLiteral("token"), QStringLiteral("секрет")));
 	QVERIFY(item->setPropertyMimeTypes(QStringLiteral("token"),
 		{ QString::fromLatin1(SystemRouterMime::kSecret), QStringLiteral("text/plain") }));
-	QVERIFY(item->setProperty(QStringLiteral("script"), kCommandId));
+	QVERIFY(item->setProperty(QStringLiteral("script"), kScript));
 	QVERIFY(item->setPropertyMimeTypes(QStringLiteral("script"),
 		{ QString::fromLatin1(SystemRouterMime::kCommand) }));
 	QVERIFY(_service->updateItem(item));
 
-	MockCommandsProvider commandProvider;
-	commandProvider.stored.append(SystemRouterCommand{ kCommandId, 2,
-		QStringLiteral("Авторизация"), QStringLiteral("authorize url={{url}}") });
-	SystemRouterCommandService commandService(&commandProvider);
-
-	SystemRouterNodeViewDocument document(_service.get(), &commandService, item->id());
+	SystemRouterNodeViewDocument document(_service.get(), item->id());
 	auto* view = document.view();
 	QVERIFY(view);
 
@@ -616,14 +591,14 @@ void TestSystemRouter::nodeViewCopyButtonsCopyNameAndValue() {
 	secretCopy->click();
 	QCOMPARE(spy.count(), 2);
 
-	// Для параметра-команды копируется текст скрипта, а не GUID блока.
+	// Для параметра-команды копируется текст скрипта.
 	auto* scriptCopy = findCopyButton(QStringLiteral("SystemRouterNodeViewCopyValue"),
 		QStringLiteral("script"));
 	QVERIFY(scriptCopy);
 	QVERIFY(scriptCopy->isEnabled());
 	scriptCopy->click();
 	QCOMPARE(spy.count(), 3);
-	QCOMPARE(spy.at(2).at(0).toString(), QStringLiteral("authorize url={{url}}"));
+	QCOMPARE(spy.at(2).at(0).toString(), kScript);
 }
 
 void TestSystemRouter::nodeViewKeepsRowsAtTopAndScrolls() {
@@ -637,7 +612,7 @@ void TestSystemRouter::nodeViewKeepsRowsAtTopAndScrolls() {
 	}
 	QVERIFY(_service->updateItem(item));
 
-	SystemRouterNodeViewDocument document(_service.get(), nullptr, item->id());
+	SystemRouterNodeViewDocument document(_service.get(), item->id());
 	document.resize(420, 200);
 	document.show();
 	QApplication::processEvents();
@@ -714,7 +689,7 @@ void TestSystemRouter::nodeViewReadingInsetsComeFromTheme() {
 	TestCommandController controller(&resources);
 
 	// When: документу назначается контекст с доступом к теме.
-	SystemRouterNodeViewDocument document(_service.get(), nullptr, item->id());
+	SystemRouterNodeViewDocument document(_service.get(), item->id());
 	document.setContext(controller.globalContext()->createScopedContext(
 		QStringLiteral("system-router-node-view-theme")));
 
@@ -735,7 +710,7 @@ void TestSystemRouter::nodeViewRefreshesOnNodeChange() {
 		{ QStringLiteral("text/plain") }));
 	QVERIFY(_service->updateItem(item));
 
-	SystemRouterNodeViewDocument document(_service.get(), nullptr, item->id());
+	SystemRouterNodeViewDocument document(_service.get(), item->id());
 	auto* view = document.view();
 	QVERIFY(view);
 	QCOMPARE(view->propertyNames(), QStringList({ QStringLiteral("title") }));
@@ -752,18 +727,13 @@ void TestSystemRouter::nodeViewRefreshesOnNodeChange() {
 }
 
 void TestSystemRouter::scriptDialogOffersView() {
-	MockCommandsProvider provider;
-	provider.stored.append(SystemRouterCommand{ kCommandId, 1,
-		QStringLiteral("Описание"), QStringLiteral("run") });
-
 	auto item = _service->createItem(QVariant(), QStringLiteral("Узел"));
 	QVERIFY(item);
-	QVERIFY(item->setProperty(QStringLiteral("script"), kCommandId));
+	QVERIFY(item->setProperty(QStringLiteral("script"), kScript));
 	QVERIFY(item->setPropertyMimeTypes(QStringLiteral("script"),
 		{ QString::fromLatin1(SystemRouterMime::kCommand) }));
 
-	SystemRouterCommandService commandService(&provider);
-	const auto previews = commandService.previewsForNode(item);
+	const auto previews = SystemRouterScript::forNode(item);
 	QCOMPARE(previews.size(), 1);
 
 	SystemRouterScriptDialog dialog(previews);
@@ -798,37 +768,6 @@ void TestSystemRouter::scriptDialogOffersView() {
 	QCOMPARE(dialog.result(), SystemRouterScriptDialog::ViewResult);
 }
 
-void TestSystemRouter::commandServiceCrud() {
-	MockCommandsProvider provider;
-	SystemRouterCommandService service(&provider);
-
-	SystemRouterCommand command;
-	command.id = kCommandId;
-	command.version = 2;
-	command.description = QStringLiteral("Авторизация");
-	command.script = QStringLiteral("authorize url={{first-url}}");
-	QVERIFY(service.saveCommand(command));
-	QCOMPARE(provider.stored.size(), 1);
-
-	const auto found = service.command(kCommandId);
-	QVERIFY(found.has_value());
-	QCOMPARE(found->version, 2);
-	QCOMPARE(found->description, QStringLiteral("Авторизация"));
-
-	command.version = 1;
-	command.script = QStringLiteral("authorize url={{first-url}}, token={{token}}");
-	QVERIFY(service.saveCommand(command));
-	QCOMPARE(provider.stored.size(), 1);
-
-	QVERIFY(service.removeCommand(kCommandId));
-	QVERIFY(provider.stored.isEmpty());
-
-	SystemRouterCommand invalid;
-	invalid.id = QStringLiteral("not-a-guid");
-	QVERIFY(!service.saveCommand(invalid));
-	QVERIFY(!service.lastError().isEmpty());
-}
-
 void TestSystemRouter::rendersScriptParameters() {
 	auto item = _service->createItem(QVariant(), QStringLiteral("Узел"));
 	QVERIFY(item);
@@ -851,29 +790,19 @@ void TestSystemRouter::rendersScriptParameters() {
 	item->setProperty(QStringLiteral("text"), QStringLiteral("line1\nline2"));
 	item->setPropertyMimeTypes(QStringLiteral("text"),
 		{ QString::fromLatin1(SystemRouterMime::kCommandParameter), QStringLiteral("text/x-multiline") });
-	item->setProperty(QStringLiteral("script"), kCommandId);
+	item->setProperty(QStringLiteral("script"), QStringLiteral(
+		"authorize url={{first-url}}, token={{first-token}}, "
+		"payload={{payload}}, count={{count}}, enabled={{enabled}}, "
+		"text={{text}}, missing={{missing}}"));
 	item->setPropertyMimeTypes(QStringLiteral("script"),
 		{ QString::fromLatin1(SystemRouterMime::kCommand) });
 
-	MockCommandsProvider provider;
-	SystemRouterCommand command;
-	command.id = kCommandId;
-	command.version = 1;
-	command.description = QStringLiteral("Проверка параметров");
-	command.script = QStringLiteral(
-		"authorize url={{first-url}}, token={{first-token}}, "
-		"payload={{payload}}, count={{count}}, enabled={{enabled}}, "
-		"text={{text}}, missing={{missing}}");
-	provider.stored.append(command);
-
-	SystemRouterCommandService commandService(&provider);
-	const auto previews = commandService.previewsForNode(item);
+	const auto previews = SystemRouterScript::forNode(item);
 	QCOMPARE(previews.size(), 1);
 
 	const auto& preview = previews.first();
-	QVERIFY(preview.commandFound);
+	QVERIFY(preview.error.isEmpty());
 	QCOMPARE(preview.propertyName, QStringLiteral("script"));
-	QCOMPARE(preview.commandId, kCommandId);
 	QVERIFY(preview.missingParameters.contains(QStringLiteral("missing")));
 	QCOMPARE(preview.renderedScript,
 		QStringLiteral("authorize url=\"https://www.google.com\", "
@@ -882,50 +811,68 @@ void TestSystemRouter::rendersScriptParameters() {
 			"missing=<<undefined>>"));
 }
 
-void TestSystemRouter::previewsForNodeFindsCommands() {
+void TestSystemRouter::previewsForNodeUsesPropertyValues() {
 	auto item = _service->createItem(QVariant(), QStringLiteral("Узел"));
 	QVERIFY(item);
-	item->setProperty(QStringLiteral("first"), kCommandId);
+	item->setProperty(QStringLiteral("first"), QStringLiteral("first script"));
 	item->setPropertyMimeTypes(QStringLiteral("first"),
 		{ QString::fromLatin1(SystemRouterMime::kCommand) });
-	item->setProperty(QStringLiteral("second"), QString::fromLatin1("{22222222-2222-2222-2222-222222222222}"));
+	item->setProperty(QStringLiteral("second"), QStringLiteral("second script"));
 	item->setPropertyMimeTypes(QStringLiteral("second"),
 		{ QStringLiteral("text/plain"), QString::fromLatin1(SystemRouterMime::kCommand) });
 
-	MockCommandsProvider provider;
-	provider.stored.append(SystemRouterCommand{ kCommandId, 1,
-		QStringLiteral("Первая"), QStringLiteral("first") });
-	provider.stored.append(SystemRouterCommand{ kSecondCommandId, 3,
-		QStringLiteral("Вторая"), QStringLiteral("second") });
-
-	SystemRouterCommandService commandService(&provider);
-	const auto previews = commandService.previewsForNode(item);
+	const auto previews = SystemRouterScript::forNode(item);
 	QCOMPARE(previews.size(), 2);
-	QCOMPARE(previews.at(0).commandId, kCommandId);
-	QVERIFY(previews.at(0).commandFound);
-	QCOMPARE(previews.at(0).renderedScript, QStringLiteral("first"));
-	QCOMPARE(previews.at(1).commandId, kSecondCommandId);
-	QVERIFY(previews.at(1).commandFound);
-	QCOMPARE(previews.at(1).command.version, 3);
+	QCOMPARE(previews.at(0).propertyName, QStringLiteral("first"));
+	QCOMPARE(previews.at(0).renderedScript, QStringLiteral("first script"));
+	QVERIFY(previews.at(0).error.isEmpty());
+	QCOMPARE(previews.at(1).propertyName, QStringLiteral("second"));
+	QCOMPARE(previews.at(1).renderedScript, QStringLiteral("second script"));
+	QVERIFY(previews.at(1).error.isEmpty());
+}
+
+void TestSystemRouter::scriptSubstitutesContextVariableSource() {
+	auto item = _service->createItem(QVariant(), QStringLiteral("Узел"));
+	QVERIFY(item);
+	item->setProperty(QStringLiteral("restore-context"),
+		QStringLiteral("variable action=set-many, context={{destination-context-name}}"));
+	item->setPropertyMimeTypes(QStringLiteral("restore-context"),
+		{ QString::fromLatin1(SystemRouterMime::kCommand) });
+	item->setProperty(QStringLiteral("destination-context-name"),
+		QStringLiteral("documents.active.context"));
+	item->setPropertyMimeTypes(QStringLiteral("destination-context-name"),
+		{ QString::fromLatin1(SystemRouterMime::kContextVariableSource) });
+
+	// В контексте есть переменная-источник: подставляется её значение.
+	TestCommandController controller;
+	QVariantMap active;
+	active.insert(QStringLiteral("namespace"), QStringLiteral(".documents.notes"));
+	controller.globalContext()->setVariable(QStringLiteral("documents.active.context"), active);
+
+	auto previews = SystemRouterScript::forNode(item, controller.globalContext());
+	QCOMPARE(previews.size(), 1);
+	QVERIFY2(previews.first().error.isEmpty(), qPrintable(previews.first().error));
+	QCOMPARE(previews.first().renderedScript,
+		QStringLiteral("variable action=set-many, context=\".documents.notes\""));
+	QVERIFY(previews.first().unresolvedContextVariables.isEmpty());
+
+	// Переменной нет — ошибка, запуск запрещён.
+	controller.globalContext()->removeVariable(QStringLiteral("documents.active.context"));
+	previews = SystemRouterScript::forNode(item, controller.globalContext());
+	QCOMPARE(previews.size(), 1);
+	QVERIFY(!previews.first().error.isEmpty());
+	QCOMPARE(previews.first().unresolvedContextVariables,
+		QStringList({ QStringLiteral("documents.active.context") }));
 }
 
 void TestSystemRouter::scriptDialogShowsPreview() {
-	MockCommandsProvider provider;
-	SystemRouterCommand command;
-	command.id = kCommandId;
-	command.version = 7;
-	command.description = QStringLiteral("Описание скрипта");
-	command.script = QStringLiteral("run {{missing}}");
-	provider.stored.append(command);
-
 	auto item = _service->createItem(QVariant(), QStringLiteral("Узел"));
 	QVERIFY(item);
-	item->setProperty(QStringLiteral("script"), kCommandId);
+	item->setProperty(QStringLiteral("script"), QStringLiteral("run {{missing}}"));
 	item->setPropertyMimeTypes(QStringLiteral("script"),
 		{ QString::fromLatin1(SystemRouterMime::kCommand) });
 
-	SystemRouterCommandService commandService(&provider);
-	const auto previews = commandService.previewsForNode(item);
+	const auto previews = SystemRouterScript::forNode(item);
 	QCOMPARE(previews.size(), 1);
 
 	SystemRouterScriptDialog dialog(previews);
@@ -937,7 +884,7 @@ void TestSystemRouter::scriptDialogShowsPreview() {
 	auto* code = dialog.findChild<QPlainTextEdit*>(QStringLiteral("SystemRouterScriptCode"));
 	QVERIFY(code);
 	QCOMPARE(code->toPlainText(), QStringLiteral("run <<undefined>>"));
-	QCOMPARE(dialog.selectedPreview().command.version, 7);
+	QVERIFY(dialog.selectedPreview().error.isEmpty());
 }
 
 QTEST_MAIN(TestSystemRouter)

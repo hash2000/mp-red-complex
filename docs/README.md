@@ -19,8 +19,8 @@
 | [Профили](profiles/README.md) | каталог настроек пользователя, профиль `default`, инициализация из `bootstrap.yaml`, доступ к базам |
 | [FetchApi](fetch-api/README.md) | REST-запросы: модель, сервис, контекст, документ, TLS и ошибки |
 | [SystemRouter](system-router/README.md) | устройство модуля, таблицы, сервисы и точки интеграции |
-| [Узлы SystemRouter](system-router/nodes.md) | `nodes`, свойства, mime-типы, блоки, настройка через UI |
-| [Скрипты SystemRouter](system-router/scripts.md) | привязка команд, подстановка параметров, контекстные переменные |
+| [Узлы SystemRouter](system-router/nodes.md) | `nodes`, свойства, mime-типы, настройка через UI |
+| [Скрипты SystemRouter](system-router/scripts.md) | скрипты в свойствах, подстановка параметров, контекстные переменные |
 | [Релизы](releases/README.md) | тег версии, GitHub Actions, сборка архива и публикация релиза |
 | [Внешний вид](appearance/README.md) | стиль Fusion, палитра и шрифт; почему тема отличалась на разных машинах |
 
@@ -38,11 +38,10 @@ documents action=create, target=system-router, id=router
 help
 ```
 
-Посмотреть узлы и блоки SystemRouter:
+Посмотреть узлы SystemRouter:
 
 ```text
 system-router-routes
-system-router-blobs
 ```
 
 ## Соглашения

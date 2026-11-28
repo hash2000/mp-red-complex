@@ -1,5 +1,4 @@
 #include "Content/DatabaseModule/data_providers/lazy_nodes_data_provider_db.h"
-#include "Content/DatabaseModule/data_providers/data_blobs_provider_db.h"
 #include "Libs/BaseWidgets/properties/property_mime.h"
 #include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_builder.h"
 #include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_data_node.h"
@@ -15,8 +14,6 @@
 #include <QJsonObject>
 #include <QJsonParseError>
 #include <QRegularExpression>
-#include <QSet>
-#include <QUuid>
 
 namespace {
 
@@ -36,7 +33,6 @@ const QString kSqlSelectTemplate = R"(
 			t.id,
 			t.parent_id,
 			t.name,
-			t.data,
 			t.expanded,
 			case
 				when exists (
@@ -55,7 +51,6 @@ const QString kSqlSelectTemplate = R"(
 			c.id,
 			c.parent_id,
 			c.name,
-			c.data,
 			c.expanded,
 			case
 				when exists (
@@ -73,7 +68,6 @@ const QString kSqlSelectTemplate = R"(
 		loaded.id,
 		loaded.parent_id,
 		loaded.name,
-		loaded.data,
 		loaded.has_children,
 		loaded.expanded
 	from loaded
@@ -85,7 +79,6 @@ const QString kSqlSelectByIdTemplate = R"(
 		t.id,
 		t.parent_id,
 		t.name,
-		t.data,
 		t.expanded,
 		case
 			when exists (
@@ -110,8 +103,7 @@ const QString kSqlDeleteTemplate = R"(
 const QString kSqlUpdateTemplate = R"(
 	update {{table}} set
 		parent_id = :parent_id,
-		name = :name,
-		data = :data
+		name = :name
 	where id = :id
 )";
 
@@ -120,8 +112,8 @@ const QString kSqlUpdateExpandedTemplate = R"(
 )";
 
 const QString kSqlInsertTemplate = R"(
-	insert into {{table}} (parent_id, name, data, expanded)
-	values (:parent_id, :name, :data, :expanded)
+	insert into {{table}} (parent_id, name, expanded)
+	values (:parent_id, :name, :expanded)
 )";
 
 const QString kSqlSearchTemplate = R"(
@@ -180,7 +172,6 @@ const QString kSqlSearchTemplate = R"(
 		q.id,
 		q.parent_id,
 		q.name,
-		q.data,
 		cte.has_children,
 		cte.expanded
 	from cte
@@ -188,120 +179,49 @@ const QString kSqlSearchTemplate = R"(
 	order by q.name collate nocase, q.id
 )";
 
+/// Свойства узла: значение каждой строки — одна запись.
+const QString kSqlDeletePropertiesTemplate = R"(
+	delete from {{properties_table}} where source_id = :source_id
+)";
+
+const QString kSqlInsertPropertyTemplate = R"(
+	insert into {{properties_table}} (source_id, name, value)
+	values (:source_id, :name, :value)
+)";
+
+const QString kSqlInsertPropertyMimeTemplate = R"(
+	insert into {{mime_types_table}} (source_id, property_name, name)
+	values (:source_id, :property_name, :name)
+)";
+
+/// Свойства пачки загруженных узлов. Порядок вставки строк (rowid) сохраняет
+/// порядок mime-типов: первый mime-тип задаёт редактор значения.
+const QString kSqlSelectPropertiesTemplate = R"(
+	select source_id, name, value
+	from {{properties_table}}
+	where source_id in ({{ids}})
+	order by rowid
+)";
+
+const QString kSqlSelectPropertyMimeTypesTemplate = R"(
+	select source_id, property_name, name
+	from {{mime_types_table}}
+	where source_id in ({{ids}})
+	order by rowid
+)";
+
+/// Сколько узлов грузится одним запросом свойств: SQLite ограничивает число
+/// параметров одного запроса (по умолчанию 999), поэтому список режется.
+constexpr int kNodesPerPropertiesQuery = 400;
+
 QString quoteIdentifier(const QString& identifier) {
 	QString quoted = identifier;
 	quoted.replace('"', "\"\"");
 	return QStringLiteral("\"%1\"").arg(quoted);
 }
 
-/// Mime-типы свойства в JSON. Каноническая запись — массив строк.
-QJsonArray mimeTypesToJson(const QStringList& mimeTypes) {
-	QJsonArray result;
-	QSet<QString> seen;
-
-	for (const auto& mimeType : mimeTypes) {
-		const auto trimmed = mimeType.trimmed();
-		if (trimmed.isEmpty() || seen.contains(trimmed)) {
-			continue;
-		}
-
-		seen.insert(trimmed);
-		result.append(trimmed);
-	}
-
-	return result;
-}
-
-/// Чтение mime-типов свойства. Поддерживаются оба варианта из требований:
-/// массив строк и объект, где mime-типы — ключи (или значения при числовых
-/// ключах, например после преобразования списка в объект).
-QStringList mimeTypesFromJson(const QJsonValue& value) {
-	QStringList result;
-	QSet<QString> seen;
-
-	const auto add = [&result, &seen](const QString& raw) {
-		const auto trimmed = raw.trimmed();
-		if (trimmed.isEmpty() || seen.contains(trimmed)) {
-			return;
-		}
-
-		seen.insert(trimmed);
-		result.append(trimmed);
-	};
-
-	if (value.isArray()) {
-		for (const auto& item : value.toArray()) {
-			if (item.isString()) {
-				add(item.toString());
-			}
-		}
-	}
-	else if (value.isObject()) {
-		const auto object = value.toObject();
-		bool numericKeys = !object.isEmpty();
-		for (auto it = object.constBegin(); it != object.constEnd(); it++) {
-			bool ok = false;
-			it.key().toInt(&ok);
-			if (!ok) {
-				numericKeys = false;
-				break;
-			}
-		}
-
-		for (auto it = object.constBegin(); it != object.constEnd(); it++) {
-			if (numericKeys) {
-				if (it.value().isString()) {
-					add(it.value().toString());
-				}
-			}
-			else {
-				add(it.key());
-			}
-		}
-	}
-	else if (value.isString()) {
-		add(value.toString());
-	}
-
-	return result;
-}
-
-QJsonValue propertyValueToJson(const QVariant& value) {
-	if (!value.isValid() || value.isNull()) {
-		return QJsonValue::Null;
-	}
-
-	// QColor не сериализуется QJsonValue напрямую: храним цвет строкой.
-	if (value.metaType().id() == QMetaType::QColor) {
-		return QJsonValue(value.value<QColor>().name(QColor::HexArgb));
-	}
-
-	if (value.metaType().id() == QMetaType::QByteArray) {
-		return QJsonValue(QString::fromLatin1(value.toByteArray().toBase64()));
-	}
-
-	const auto json = QJsonValue::fromVariant(value);
-	return json.isUndefined() ? QJsonValue(value.toString()) : json;
-}
-
-QVariant propertyValueFromJson(const QJsonValue& value, const QStringList& mimeTypes) {
-	if (value.isNull() || value.isUndefined()) {
-		return {};
-	}
-
-	const auto primary = PropertyMime::primaryMimeType(mimeTypes);
-	if (PropertyMime::editorType(primary) == PropertyType::Color && value.isString()) {
-		const QColor color(value.toString());
-		if (color.isValid()) {
-			return color;
-		}
-	}
-
-	return value.toVariant();
-}
-
-/// Текстовое представление значения для таблицы data_blobs.
-QString propertyValueToBlobText(const QVariant& value) {
+/// Текстовое представление значения свойства для `nodes_properties.value`.
+QString propertyValueToText(const QVariant& value) {
 	if (!value.isValid() || value.isNull()) {
 		return {};
 	}
@@ -331,28 +251,45 @@ QString propertyValueToBlobText(const QVariant& value) {
 	return value.toString();
 }
 
-/// Восстанавливает значение свойства из текста data_blobs по mime-типам.
-QVariant propertyValueFromBlobText(const QString& text, const QStringList& mimeTypes) {
+/// Восстанавливает значение свойства из текста `nodes_properties.value` по
+/// mime-типам: boolean, числа и цвета разбираются по типу, JSON — в структуру,
+/// остальное остаётся текстом.
+QVariant propertyValueFromText(const QString& text, const QStringList& mimeTypes) {
 	const auto primary = PropertyMime::primaryMimeType(mimeTypes);
-	const auto type = PropertyMime::editorType(primary);
-
-	if (type == PropertyType::Boolean) {
+	switch (PropertyMime::editorType(primary)) {
+	case PropertyType::Boolean:
 		return text.trimmed().compare(QStringLiteral("true"), Qt::CaseInsensitive) == 0;
-	}
-	if (type == PropertyType::Number) {
-		bool ok = false;
+	case PropertyType::Number:
 		if (PropertyMime::isInteger(primary)) {
+			bool ok = false;
 			const auto number = text.toLongLong(&ok);
 			return ok ? QVariant(number) : QVariant(0);
 		}
 
-		const auto number = text.toDouble(&ok);
-		return ok ? QVariant(number) : QVariant(0.0);
-	}
-	if (type == PropertyType::Color) {
+		{
+			bool ok = false;
+			const auto number = text.toDouble(&ok);
+			return ok ? QVariant(number) : QVariant(0.0);
+		}
+	case PropertyType::Color: {
 		const QColor color(text);
 		if (color.isValid()) {
 			return color;
+		}
+
+		return text;
+	}
+	default:
+		break;
+	}
+
+	if (primary.trimmed().compare(QLatin1String(PropertyMimeType::kJson),
+		Qt::CaseInsensitive) == 0) {
+		QJsonParseError error;
+		const auto document = QJsonDocument::fromJson(text.toUtf8(), &error);
+		if (error.error == QJsonParseError::NoError && !document.isNull()) {
+			return document.isArray() ? QVariant(document.array().toVariantList())
+				: QVariant(document.object().toVariantMap());
 		}
 	}
 
@@ -368,13 +305,19 @@ public:
 		: q(parent)
 		, databasesService(databasesService)
 		, databaseName(databaseName)
-		, tableName(tableName) {
-		blobs = std::make_unique<DataBlobsProviderDb>(databasesService, databaseName);
-		const QString quotedTable = quoteIdentifier(tableName);
+		, tableName(tableName)
+		, propertiesTable(tableName + QStringLiteral("_properties"))
+		, mimeTypesTable(tableName + QStringLiteral("_properties_mime_types")) {
 
-		const auto build = [&quotedTable](const QString& sql, const QString& scope = {}) {
+		const QString quotedTable = quoteIdentifier(tableName);
+		const QString quotedProperties = quoteIdentifier(propertiesTable);
+		const QString quotedMimeTypes = quoteIdentifier(mimeTypesTable);
+
+		const auto build = [&](const QString& sql, const QString& scope = {}) {
 			QString result = sql;
 			result.replace("{{table}}", quotedTable);
+			result.replace("{{properties_table}}", quotedProperties);
+			result.replace("{{mime_types_table}}", quotedMimeTypes);
 			result.replace("{{scope}}", scope);
 			return result;
 		};
@@ -388,13 +331,22 @@ public:
 		sqlUpdate = build(kSqlUpdateTemplate);
 		sqlUpdateExpanded = build(kSqlUpdateExpandedTemplate);
 		sqlSearch = build(kSqlSearchTemplate);
+		sqlDeleteProperties = build(kSqlDeletePropertiesTemplate);
+		sqlInsertProperty = build(kSqlInsertPropertyTemplate);
+		sqlInsertPropertyMime = build(kSqlInsertPropertyMimeTemplate);
+		sqlSelectProperties = build(kSqlSelectPropertiesTemplate);
+		sqlSelectPropertyMimeTypes = build(kSqlSelectPropertyMimeTypesTemplate);
 	}
 
 	LazyNodesDataProviderDb* q;
 	DatabasesService* databasesService;
 	QString databaseName;
 	QString tableName;
-	std::unique_ptr<DataBlobsProviderDb> blobs;
+	/// Таблица свойств узлов: `<table>_properties`.
+	QString propertiesTable;
+	/// Таблица mime-типов свойств: `<table>_properties_mime_types`.
+	QString mimeTypesTable;
+
 
 	QString sqlSelectRoots;
 	QString sqlSelectChildren;
@@ -404,13 +356,25 @@ public:
 	QString sqlUpdate;
 	QString sqlUpdateExpanded;
 	QString sqlSearch;
+	QString sqlDeleteProperties;
+	QString sqlInsertProperty;
+	QString sqlInsertPropertyMime;
+	QString sqlSelectProperties;
+	QString sqlSelectPropertyMimeTypes;
 
 	mutable QString lastError;
 
 	SQLiteConnection* connection() const;
 	LazyTreeNodeList readNodes(const std::unique_ptr<SQLiteReader>& reader) const;
-	void readProperties(const std::unique_ptr<SQLiteReader>& reader, const LazyTreeNodePtr& node) const;
-	bool bindProperties(SQLiteReader& reader, const LazyTreeNodePtr& node);
+
+	/// Загрузить свойства узлов: значения и mime-типы из таблиц свойств.
+	void loadProperties(const LazyTreeNodeList& nodes) const;
+	bool loadPropertiesChunk(SQLiteConnection* connection,
+		const LazyTreeNodeList& chunk) const;
+
+	/// Заменить свойства узла в таблицах свойств (вызывается в транзакции).
+	bool saveProperties(SQLiteConnection* connection, const LazyTreeNodePtr& node);
+
 };
 
 SQLiteConnection* LazyNodesDataProviderDb::Private::connection() const {
@@ -453,8 +417,6 @@ LazyTreeNodeList LazyNodesDataProviderDb::Private::readNodes(
 			node->setParentId(parentId);
 		}
 
-		readProperties(reader, node);
-
 		if (reader->value("has_children").toLongLong() > 0) {
 			// Дети есть, но по умолчанию их нужно загружать отдельным
 			// запросом. Узлы, пришедшие в составе раскрытой ветки, получат
@@ -468,130 +430,217 @@ LazyTreeNodeList LazyNodesDataProviderDb::Private::readNodes(
 	return result;
 }
 
-void LazyNodesDataProviderDb::Private::readProperties(
-	const std::unique_ptr<SQLiteReader>& reader, const LazyTreeNodePtr& node) const {
-	const QString raw = reader->value("data").toString();
-	if (raw.isEmpty()) {
+void LazyNodesDataProviderDb::Private::loadProperties(const LazyTreeNodeList& nodes) const {
+	if (nodes.empty()) {
 		return;
 	}
 
-	QJsonParseError error;
-	const QJsonDocument document = QJsonDocument::fromJson(raw.toUtf8(), &error);
-	if (error.error != QJsonParseError::NoError) {
-		qWarning() << "LazyNodesDataProviderDb: JSON parse error:" << error.errorString();
+	auto* database = connection();
+	if (!database) {
 		return;
 	}
 
-	if (!document.isObject()) {
-		qWarning() << "LazyNodesDataProviderDb: expected JSON object";
-		return;
-	}
-
-	const auto object = document.object();
-	for (auto it = object.constBegin(); it != object.constEnd(); it++) {
-		const auto name = it.key();
-		const auto entry = it.value();
-
-		// Старый формат: значение свойства лежало прямо в JSON.
-		if (!entry.isObject()) {
-			node->setProperty(name, entry.toVariant());
-			continue;
+	// Число параметров одного запроса ограничено, поэтому узлы читаются
+	// пачками по kNodesPerPropertiesQuery.
+	for (size_t offset = 0; offset < nodes.size(); offset += kNodesPerPropertiesQuery) {
+		LazyTreeNodeList chunk;
+		for (size_t index = offset;
+			index < nodes.size() && index < offset + kNodesPerPropertiesQuery; index++) {
+			chunk.push_back(nodes[index]);
 		}
 
-		const auto entryObject = entry.toObject();
-		const bool structured = entryObject.contains(QStringLiteral("value"))
-			|| entryObject.contains(QStringLiteral("value_blob"))
-			|| entryObject.contains(QStringLiteral("mime"));
-		if (!structured) {
-			node->setProperty(name, entry.toVariant());
-			continue;
+		if (!loadPropertiesChunk(database, chunk)) {
+			return;
 		}
-
-		const auto mimeTypes = mimeTypesFromJson(entryObject.value(QStringLiteral("mime")));
-		node->setPropertyMimeTypes(name, mimeTypes);
-
-		const auto blobId = entryObject.value(QStringLiteral("value_blob")).toString().trimmed();
-		if (!blobId.isEmpty()) {
-			node->setPropertyValueBlobId(name, blobId);
-		}
-
-		// Если записаны оба поля, приоритет у value.
-		if (entryObject.contains(QStringLiteral("value"))) {
-			node->setProperty(name,
-				propertyValueFromJson(entryObject.value(QStringLiteral("value")), mimeTypes));
-			continue;
-		}
-
-		if (blobId.isEmpty()) {
-			node->setProperty(name, QVariant());
-			continue;
-		}
-
-		const auto blob = blobs ? blobs->blob(blobId) : std::nullopt;
-		if (!blob.has_value()) {
-			qWarning() << "LazyNodesDataProviderDb: blob not found" << blobId;
-			node->setProperty(name, QVariant());
-			continue;
-		}
-
-		node->setProperty(name, propertyValueFromBlobText(blob->data, mimeTypes));
 	}
 }
 
-bool LazyNodesDataProviderDb::Private::bindProperties(SQLiteReader& reader,
-	const LazyTreeNodePtr& node) {
-	lastError.clear();
+bool LazyNodesDataProviderDb::Private::loadPropertiesChunk(SQLiteConnection* connection,
+	const LazyTreeNodeList& chunk) const {
+	QStringList placeholders;
+	QHash<QString, LazyTreeNodePtr> byId;
+	QVariantList ids;
 
-	if (!node || node->properties().isEmpty()) {
-		reader.bindValue(":data", QStringLiteral("{}"));
+	for (int index = 0; index < static_cast<int>(chunk.size()); index++) {
+		const auto& node = chunk[index];
+		if (!node) {
+			continue;
+		}
+
+		placeholders << QStringLiteral(":id%1").arg(index);
+		ids << node->id();
+		byId.insert(node->id().toString(), node);
+	}
+
+	if (placeholders.isEmpty()) {
 		return true;
 	}
 
-	QJsonObject root;
-	const auto properties = node->properties();
-	for (auto it = properties.constBegin(); it != properties.constEnd(); it++) {
-		const auto name = it.key();
-		const auto mimeTypes = node->propertyMimeTypes(name);
-		QJsonObject entry;
-		entry.insert(QStringLiteral("mime"), mimeTypesToJson(mimeTypes));
+	const auto idList = placeholders.join(QStringLiteral(", "));
 
-		if (node->propertyValueIsBlob(name)) {
-			auto blobId = node->propertyValueBlobId(name).trimmed();
-			if (blobId.isEmpty()) {
-				blobId = QUuid::createUuid().toString(QUuid::WithoutBraces);
-				node->setPropertyValueBlobId(name, blobId);
-			}
+	// Сначала mime-типы: от них зависит, хранится ли значение в блоке.
+	QHash<QString, QHash<QString, QStringList>> mimeTypes;
+	{
+		auto sql = sqlSelectPropertyMimeTypes;
+		sql.replace(QStringLiteral("{{ids}}"), idList);
 
-			DataBlob blob;
-			blob.id = blobId;
-			if (blobs) {
-				const auto existing = blobs->blob(blobId);
-				if (existing.has_value()) {
-					blob.version = existing->version;
-					blob.description = existing->description;
-				}
-			}
-			blob.data = propertyValueToBlobText(it.value());
-
-			if (!blobs || !blobs->saveBlob(blob)) {
-				lastError = blobs ? blobs->lastError()
-					: QStringLiteral("Поставщик блоков данных не задан");
-				qWarning() << "LazyNodesDataProviderDb: blob save failed" << blobId << lastError;
-				return false;
-			}
-
-			entry.insert(QStringLiteral("value_blob"), blobId);
-		}
-		else {
-			entry.insert(QStringLiteral("value"), propertyValueToJson(it.value()));
+		auto reader = connection->prepare(sql);
+		if (!reader) {
+			lastError = connection->lastError();
+			return false;
 		}
 
-		root.insert(name, entry);
+		for (int index = 0; index < static_cast<int>(chunk.size()); index++) {
+			if (chunk[index]) {
+				reader->bindValue(QStringLiteral(":id%1").arg(index), chunk[index]->id());
+			}
+		}
+
+		while (reader->next()) {
+			const auto nodeId = reader->value(QStringLiteral("source_id")).toString();
+			const auto property = reader->value(QStringLiteral("property_name")).toString();
+			const auto mimeType = reader->value(QStringLiteral("name")).toString();
+			if (nodeId.isEmpty() || property.isEmpty() || mimeType.isEmpty()) {
+				continue;
+			}
+
+			mimeTypes[nodeId][property].append(mimeType);
+		}
 	}
 
-	const QJsonDocument document(root);
-	const QString text = QString::fromUtf8(document.toJson(QJsonDocument::Compact));
-	reader.bindValue(":data", text);
+	for (auto nodeIt = mimeTypes.cbegin(); nodeIt != mimeTypes.cend(); nodeIt++) {
+		const auto node = byId.value(nodeIt.key());
+		if (!node) {
+			continue;
+		}
+
+		const auto& properties = nodeIt.value();
+		for (auto it = properties.cbegin(); it != properties.cend(); it++) {
+			node->setPropertyMimeTypes(it.key(), it.value());
+		}
+	}
+
+	auto sql = sqlSelectProperties;
+	sql.replace(QStringLiteral("{{ids}}"), idList);
+
+	auto reader = connection->prepare(sql);
+	if (!reader) {
+		lastError = connection->lastError();
+		return false;
+	}
+
+	for (int index = 0; index < static_cast<int>(chunk.size()); index++) {
+		if (chunk[index]) {
+			reader->bindValue(QStringLiteral(":id%1").arg(index), chunk[index]->id());
+		}
+	}
+
+	while (reader->next()) {
+		const auto node = byId.value(reader->value(QStringLiteral("source_id")).toString());
+		if (!node) {
+			continue;
+		}
+
+		const auto name = reader->value(QStringLiteral("name")).toString();
+		if (name.isEmpty()) {
+			continue;
+		}
+
+		const auto stored = reader->value(QStringLiteral("value"));
+		if (!stored.isValid() || stored.isNull()) {
+			node->setProperty(name, QVariant());
+			continue;
+		}
+
+		const auto text = stored.toString();
+		const auto mimeList = node->propertyMimeTypes(name);
+
+		node->setProperty(name, propertyValueFromText(text, mimeList));
+	}
+
+	return true;
+}
+
+bool LazyNodesDataProviderDb::Private::saveProperties(SQLiteConnection* connection,
+	const LazyTreeNodePtr& node) {
+	if (!connection || !node) {
+		return false;
+	}
+
+	lastError.clear();
+
+	// Свойства узла заменяются целиком: прежние строки удаляются, mime-типы
+	// уходят каскадом. Поэтому update() одинаково работает и для новых
+	// параметров, и для удалённых.
+	auto remove = connection->prepare(sqlDeleteProperties);
+	if (!remove) {
+		lastError = connection->lastError();
+		return false;
+	}
+
+	remove->bindValue(QStringLiteral(":source_id"), node->id());
+	if (!remove->exec()) {
+		lastError = connection->lastError();
+		qWarning() << "LazyNodesDataProviderDb: delete properties failed for id"
+			<< node->id() << lastError;
+		return false;
+	}
+
+	const auto properties = node->properties();
+	if (properties.isEmpty()) {
+		return true;
+	}
+
+	auto insertProperty = connection->prepare(sqlInsertProperty);
+	auto insertMime = connection->prepare(sqlInsertPropertyMime);
+	if (!insertProperty || !insertMime) {
+		lastError = connection->lastError();
+		return false;
+	}
+
+	for (auto it = properties.cbegin(); it != properties.cend(); it++) {
+		const auto name = it.key();
+		QVariant stored;
+
+		// Значение свойства хранится текстом прямо в nodes_properties.value:
+		// отдельных записей-блоков нет.
+		if (it.value().isValid()) {
+			stored = propertyValueToText(it.value());
+		}
+
+		// Запрос переиспользуется: перед повторным биндингом его нужно
+		// сбросить (после exec() параметры повторно не привязываются).
+		insertProperty->reset();
+		insertProperty->bindValue(QStringLiteral(":source_id"), node->id());
+		insertProperty->bindValue(QStringLiteral(":name"), name);
+		insertProperty->bindValue(QStringLiteral(":value"), stored);
+		if (!insertProperty->exec()) {
+			lastError = connection->lastError();
+			qWarning() << "LazyNodesDataProviderDb: property insert failed for id"
+				<< node->id() << name << lastError;
+			return false;
+		}
+
+		const auto mimeTypes = node->propertyMimeTypes(name);
+		for (const auto& mimeType : mimeTypes) {
+			const auto mime = mimeType.trimmed();
+			if (mime.isEmpty()) {
+				continue;
+			}
+
+			insertMime->reset();
+			insertMime->bindValue(QStringLiteral(":source_id"), node->id());
+			insertMime->bindValue(QStringLiteral(":property_name"), name);
+			insertMime->bindValue(QStringLiteral(":name"), mime);
+			if (!insertMime->exec()) {
+				lastError = connection->lastError();
+				qWarning() << "LazyNodesDataProviderDb: property mime insert failed for id"
+					<< node->id() << name << lastError;
+				return false;
+			}
+		}
+	}
+
 	return true;
 }
 
@@ -645,7 +694,9 @@ LazyTreeNodeList LazyNodesDataProviderDb::get(const QVariant& parentId) const {
 	// Запрос возвращает не только детей запрошенного узла, но и вложенные
 	// узлы раскрытых веток: собираем из плоского списка дерево. Узлы, чьи
 	// дети не пришли, остаются ленивыми (пустой список в readNodes).
-	return LazyTreeBuilder::buildFromFlat(d->readNodes(reader));
+	auto nodes = d->readNodes(reader);
+	d->loadProperties(nodes);
+	return LazyTreeBuilder::buildFromFlat(nodes);
 }
 
 LazyTreeNodePtr LazyNodesDataProviderDb::getNode(const QVariant& id) const {
@@ -665,8 +716,13 @@ LazyTreeNodePtr LazyNodesDataProviderDb::getNode(const QVariant& id) const {
 	}
 
 	reader->bindValue(":id", id);
-	const auto nodes = d->readNodes(reader);
-	return nodes.empty() ? nullptr : nodes.front();
+	auto nodes = d->readNodes(reader);
+	if (nodes.empty()) {
+		return nullptr;
+	}
+
+	d->loadProperties(nodes);
+	return nodes.front();
 }
 
 LazyTreeNodeList LazyNodesDataProviderDb::search(const QString& text) const {
@@ -683,7 +739,8 @@ LazyTreeNodeList LazyNodesDataProviderDb::search(const QString& text) const {
 
 	reader->bindValue(":search_text", text);
 
-	const auto nodes = d->readNodes(reader);
+	auto nodes = d->readNodes(reader);
+	d->loadProperties(nodes);
 	return LazyTreeBuilder::buildFromFlat(nodes);
 }
 
@@ -720,22 +777,45 @@ bool LazyNodesDataProviderDb::update(const LazyTreeNodePtr& node) {
 		return false;
 	}
 
-	auto statement = connection->prepare(d->sqlUpdate);
-	if (!statement) {
+	// Узел и его свойства обновляются одной транзакцией: иначе при ошибке
+	// свойства остались бы удалёнными без новых значений.
+	const bool ownTransaction = !connection->inTransaction();
+	if (ownTransaction && !connection->beginTransaction()) {
 		d->lastError = connection->lastError();
 		return false;
 	}
 
-	if (!d->bindProperties(*statement, node)) {
+	const auto fail = [this, connection, ownTransaction](const QString& error) {
+		d->lastError = error;
+		if (ownTransaction) {
+			connection->rollback();
+		}
 		return false;
+	};
+
+	auto statement = connection->prepare(d->sqlUpdate);
+	if (!statement) {
+		return fail(connection->lastError());
 	}
+
 	statement->bindValue(":parent_id", node->parentId());
 	statement->bindValue(":name", node->name());
 	statement->bindValue(":id", node->id());
 
 	if (!statement->exec()) {
+		qWarning() << "LazyNodesDataProviderDb: update failed for id" << node->id()
+			<< connection->lastError();
+		return fail(connection->lastError());
+	}
+
+	// Свойства пишутся после узла: statement ещё держит подготовленный запрос,
+	// но других обращений к нему нет.
+	if (!d->saveProperties(connection, node)) {
+		return fail(d->lastError);
+	}
+
+	if (ownTransaction && !connection->commit()) {
 		d->lastError = connection->lastError();
-		qWarning() << "LazyNodesDataProviderDb: update failed for id" << node->id() << d->lastError;
 		return false;
 	}
 
@@ -752,27 +832,49 @@ bool LazyNodesDataProviderDb::add(const LazyTreeNodePtr& node) {
 		return false;
 	}
 
-	auto statement = connection->prepare(d->sqlInsert);
-	if (!statement) {
+	// Узел и его свойства сохраняются одной транзакцией: при ошибке в
+	// свойствах узел не должен остаться без параметров.
+	const bool ownTransaction = !connection->inTransaction();
+	if (ownTransaction && !connection->beginTransaction()) {
 		d->lastError = connection->lastError();
 		return false;
+	}
+
+	const auto fail = [this, connection, ownTransaction](const QString& error) {
+		d->lastError = error;
+		if (ownTransaction) {
+			connection->rollback();
+		}
+		return false;
+	};
+
+	auto statement = connection->prepare(d->sqlInsert);
+	if (!statement) {
+		return fail(connection->lastError());
 	}
 
 	statement->bindValue(":parent_id", node->parentId());
 	statement->bindValue(":name", node->name());
 	statement->bindValue(":expanded", node->expanded() ? 1 : 0);
-	if (!d->bindProperties(*statement, node)) {
-		return false;
-	}
 
 	if (!statement->exec()) {
-		d->lastError = connection->lastError();
-		qWarning() << "LazyNodesDataProviderDb: insert failed for name" << node->name() << d->lastError;
-		return false;
+		qWarning() << "LazyNodesDataProviderDb: insert failed for name" << node->name()
+			<< connection->lastError();
+		return fail(connection->lastError());
 	}
 
 	const qint64 lastInsertId = statement->lastInsert();
 	node->setId(QVariant::fromValue(lastInsertId));
+
+	if (!d->saveProperties(connection, node)) {
+		return fail(d->lastError);
+	}
+
+	if (ownTransaction && !connection->commit()) {
+		d->lastError = connection->lastError();
+		return false;
+	}
+
 	onNodeInserted(node, lastInsertId);
 
 	return true;

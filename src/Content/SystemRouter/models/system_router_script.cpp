@@ -1,6 +1,8 @@
-#include "Content/SystemRouter/services/system_router_command_service.h"
+#include "Content/SystemRouter/models/system_router_script.h"
 #include "Content/SystemRouter/models/system_router_mime.h"
 #include "Libs/BaseWidgets/properties/property_mime.h"
+#include "Libs/Engine/scripting/command_context.h"
+#include "Libs/Engine/scripting/documents_active_context.h"
 
 #include <QColor>
 #include <QJsonArray>
@@ -9,7 +11,8 @@
 #include <QJsonValue>
 #include <QRegularExpression>
 #include <QSet>
-#include <QUuid>
+
+#include <optional>
 
 namespace {
 
@@ -20,7 +23,8 @@ QString formatMimeType(const QStringList& mimeTypes) {
 			|| mime == QLatin1String(SystemRouterMime::kCommand)
 			|| mime == QLatin1String(SystemRouterMime::kCommandParameter)
 			|| mime == QLatin1String(SystemRouterMime::kShared)
-			|| mime == QLatin1String(SystemRouterMime::kContextVariable)) {
+			|| mime == QLatin1String(SystemRouterMime::kContextVariable)
+			|| mime == QLatin1String(SystemRouterMime::kContextVariableSource)) {
 			continue;
 		}
 
@@ -87,113 +91,40 @@ QString jsonValue(const QVariant& value) {
 	return result.isEmpty() ? QStringLiteral("\"\"") : result;
 }
 
+/// Значение переменной-источника: свойство хранит имя переменной контекста
+/// (например, `documents.active.context`). У дескрипторов контекста полное имя
+/// лежит в поле `namespace` (см. DocumentsActiveContext), у остальных значение
+/// берётся как есть. Пустое значение считается отсутствующим.
+std::optional<QVariant> resolveContextVariable(const std::shared_ptr<CommandContext>& context,
+	const QString& name) {
+	if (!context || name.isEmpty() || !context->hasVariable(name)) {
+		return std::nullopt;
+	}
+
+	const auto value = context->variable(name);
+	if (value.metaType().id() == QMetaType::QVariantMap) {
+		const auto nameSpace = value.toMap()
+			.value(DocumentsActiveContext::namespaceKey()).toString().trimmed();
+		if (nameSpace.isEmpty()) {
+			return std::nullopt;
+		}
+
+		return QVariant(nameSpace);
+	}
+
+	if (value.toString().trimmed().isEmpty()) {
+		return std::nullopt;
+	}
+
+	return value;
+}
+
 } // namespace
 
-class SystemRouterCommandService::Private {
-public:
-	explicit Private(SystemRouterCommandService* parent)
-		: q(parent) {
-	}
+namespace SystemRouterScript {
 
-	SystemRouterCommandService* q;
-	ISystemRouterCommandsProvider* provider = nullptr;
-	QString lastError;
-
-	void clearError() {
-		lastError.clear();
-	}
-
-	bool fail(const QString& message) {
-		lastError = message;
-		emit q->errorOccurred(message);
-		return false;
-	}
-};
-
-SystemRouterCommandService::SystemRouterCommandService(ISystemRouterCommandsProvider* provider,
-	QObject* parent)
-	: QObject(parent)
-	, d(std::make_unique<Private>(this)) {
-	d->provider = provider;
-}
-
-SystemRouterCommandService::~SystemRouterCommandService() = default;
-
-ISystemRouterCommandsProvider* SystemRouterCommandService::dataProvider() const {
-	return d->provider;
-}
-
-QList<SystemRouterCommand> SystemRouterCommandService::commands() const {
-	if (!d->provider) {
-		d->lastError = tr("Поставщик команд не задан");
-		return {};
-	}
-
-	auto result = d->provider->commands();
-	d->lastError = d->provider->lastError();
-	return result;
-}
-
-std::optional<SystemRouterCommand> SystemRouterCommandService::command(const QString& id) const {
-	if (!d->provider) {
-		d->lastError = tr("Поставщик команд не задан");
-		return std::nullopt;
-	}
-
-	const auto normalized = normalizeSystemRouterCommandId(id);
-	if (normalized.isEmpty()) {
-		return std::nullopt;
-	}
-
-	auto result = d->provider->command(normalized);
-	d->lastError = d->provider->lastError();
-	return result;
-}
-
-bool SystemRouterCommandService::saveCommand(const SystemRouterCommand& command) {
-	d->clearError();
-
-	if (!d->provider) {
-		return d->fail(tr("Поставщик команд не задан"));
-	}
-
-	const auto normalized = normalizeSystemRouterCommandId(command.id);
-	if (normalized.isEmpty() || QUuid::fromString(normalized).isNull()) {
-		return d->fail(tr("Идентификатор команды должен быть GUID"));
-	}
-
-	SystemRouterCommand stored = command;
-	stored.id = normalized;
-	stored.version = command.version > 0 ? command.version : 1;
-
-	if (!d->provider->saveCommand(stored)) {
-		return d->fail(d->provider->lastError());
-	}
-
-	return true;
-}
-
-bool SystemRouterCommandService::removeCommand(const QString& id) {
-	d->clearError();
-
-	if (!d->provider) {
-		return d->fail(tr("Поставщик команд не задан"));
-	}
-
-	const auto normalized = normalizeSystemRouterCommandId(id);
-	if (normalized.isEmpty()) {
-		return d->fail(tr("Идентификатор команды не задан"));
-	}
-
-	if (!d->provider->removeCommand(normalized)) {
-		return d->fail(d->provider->lastError());
-	}
-
-	return true;
-}
-
-QList<SystemRouterScriptPreview> SystemRouterCommandService::previewsForNode(
-	const LazyTreeNodePtr& node) const {
+QList<SystemRouterScriptPreview> forNode(const LazyTreeNodePtr& node,
+	const std::shared_ptr<CommandContext>& context) {
 	QList<SystemRouterScriptPreview> result;
 	if (!node) {
 		return result;
@@ -208,50 +139,36 @@ QList<SystemRouterScriptPreview> SystemRouterCommandService::previewsForNode(
 
 		SystemRouterScriptPreview preview;
 		preview.propertyName = it.key();
-		preview.commandId = normalizeSystemRouterCommandId(it.value().toString());
 
-		if (preview.commandId.isEmpty()) {
-			preview.error = tr("Ссылка на команду не задана");
+		// Скрипт — это само значение свойства; отдельной записи команды нет.
+		const auto script = it.value().toString();
+		if (script.trimmed().isEmpty()) {
+			preview.error = QObject::tr("Скрипт не задан");
 			result.append(preview);
 			continue;
 		}
 
-		if (!d->provider) {
-			preview.error = tr("Поставщик команд не задан");
-			result.append(preview);
-			continue;
+		preview.renderedScript = render(script, node, context,
+			&preview.missingParameters, &preview.unresolvedContextVariables);
+		if (!preview.unresolvedContextVariables.isEmpty()) {
+			preview.error = QObject::tr("В контексте нет переменной: %1")
+				.arg(preview.unresolvedContextVariables.join(QStringLiteral(", ")));
 		}
-
-		if (QUuid::fromString(preview.commandId).isNull()) {
-			preview.error = tr("Некорректная ссылка на команду: %1").arg(preview.commandId);
-			result.append(preview);
-			continue;
-		}
-
-		const auto command = this->command(preview.commandId);
-		if (!command.has_value()) {
-			preview.error = tr("Команда не найдена: %1").arg(preview.commandId);
-			result.append(preview);
-			continue;
-		}
-
-		preview.command = *command;
-		preview.commandFound = true;
-		preview.renderedScript = renderScript(command->script, node,
-			&preview.missingParameters);
 		result.append(preview);
 	}
 
 	return result;
 }
 
-QString SystemRouterCommandService::renderScript(const QString& script,
-	const LazyTreeNodePtr& node, QStringList* missingParameters) const {
+QString render(const QString& script, const LazyTreeNodePtr& node,
+	const std::shared_ptr<CommandContext>& context,
+	QStringList* missingParameters, QStringList* unresolvedContextVariables) {
 	static const QRegularExpression expression(QStringLiteral(R"(\{\{\s*([^{}]+?)\s*\}\})"));
 
 	QString result;
 	int last = 0;
 	QSet<QString> missing;
+	QSet<QString> unresolved;
 
 	auto iterator = expression.globalMatch(script);
 	while (iterator.hasNext()) {
@@ -260,19 +177,40 @@ QString SystemRouterCommandService::renderScript(const QString& script,
 
 		const auto name = match.captured(1).trimmed();
 		bool found = false;
+		bool unresolvedSource = false;
 		if (node) {
 			const auto properties = node->properties();
 			const auto property = properties.constFind(name);
-			if (property != properties.constEnd()
-				&& hasMimeType(node->propertyMimeTypes(name), SystemRouterMime::kCommandParameter)) {
-				result += formatParameterValue(node->propertyMimeTypes(name), property.value());
-				found = true;
+			if (property != properties.constEnd()) {
+				const auto mimeTypes = node->propertyMimeTypes(name);
+				if (hasMimeType(mimeTypes, SystemRouterMime::kCommandParameter)) {
+					result += formatParameterValue(mimeTypes, property.value());
+					found = true;
+				}
+				else if (hasMimeType(mimeTypes, SystemRouterMime::kContextVariableSource)) {
+					// Значение свойства — имя переменной контекста; вместо
+					// параметра подставляется значение этой переменной.
+					unresolvedSource = true;
+					const auto sourceName = property.value().toString().trimmed();
+					const auto sourceValue = resolveContextVariable(context, sourceName);
+					if (sourceValue.has_value()) {
+						const auto sourceMimeTypes = context->variableMimeTypes(sourceName);
+						result += formatParameterValue(sourceMimeTypes, *sourceValue);
+						found = true;
+					}
+					else if (!unresolved.contains(sourceName)) {
+						unresolved.insert(sourceName);
+						if (unresolvedContextVariables) {
+							unresolvedContextVariables->append(sourceName);
+						}
+					}
+				}
 			}
 		}
 
 		if (!found) {
 			result += QStringLiteral("<<undefined>>");
-			if (!missing.contains(name)) {
+			if (!unresolvedSource && !missing.contains(name)) {
 				missing.insert(name);
 				if (missingParameters) {
 					missingParameters->append(name);
@@ -287,8 +225,7 @@ QString SystemRouterCommandService::renderScript(const QString& script,
 	return result;
 }
 
-QString SystemRouterCommandService::formatParameterValue(const QStringList& mimeTypes,
-	const QVariant& value) {
+QString formatParameterValue(const QStringList& mimeTypes, const QVariant& value) {
 	const auto mime = formatMimeType(mimeTypes);
 
 	if (mime == QLatin1String(PropertyMimeType::kBoolean)) {
@@ -329,6 +266,4 @@ QString SystemRouterCommandService::formatParameterValue(const QStringList& mime
 	return quotedValue(textValue(value));
 }
 
-QString SystemRouterCommandService::lastError() const {
-	return d->lastError;
-}
+} // namespace SystemRouterScript

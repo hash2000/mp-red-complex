@@ -16,14 +16,12 @@ bool hasMime(const QStringList& mimeTypes, const char* mimeType) {
 
 namespace SystemRouterMime {
 
-bool isCodeEditorProperty(const QStringList& mimeTypes) {
-	const bool command = hasMime(mimeTypes, kCommand);
-	const bool parameter = hasMime(mimeTypes, kCommandParameter);
-	const bool context = hasMime(mimeTypes, kContextVariable);
-
-	// В code-editor открывается специальный параметр команды, помеченный
-	// одновременно как команда, параметр команды или контекстная переменная.
-	return command || parameter || context;
+bool isCommandProperty(const QStringList& mimeTypes) {
+	// В code-editor открывается только скрипт команды: значение такого
+	// свойства — GUID записи commands. Значения параметров и контекстных
+	// переменных хранятся в свойстве как есть и редактируются обычным
+	// редактором значения.
+	return hasMime(mimeTypes, kCommand);
 }
 
 } // namespace SystemRouterMime

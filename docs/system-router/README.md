@@ -1,8 +1,7 @@
 # SystemRouter
 
 `SystemRouter` — модуль системного маршрутизатора: дерево узлов, привязка
-команд к узлам, выполнение скриптов и хранение крупных значений в отдельных
-блоках.
+команд к узлам и выполнение скриптов.
 
 Каталог модуля: `src/Content/SystemRouter/`.
 
@@ -10,13 +9,13 @@
 
 | Часть | Назначение |
 |---|---|
-| `models/` | `SystemRouterDataNode`, mime-типы, команды и preview-скрипты |
-| `data_providers/` | доступ к таблицам `nodes` и `data_blobs` |
-| `services/` | `SystemRouterService`, `SystemRouterCommandService`, `SystemRouterBlobService` |
+| `models/` | `SystemRouterDataNode`, mime-типы, сборка скриптов (`SystemRouterScript`) |
+| `data_providers/` | доступ к таблице `nodes` и её свойствам |
+| `services/` | `SystemRouterService` |
 | `documents/` | дерево, свойства узла, просмотр узла, выполнение скриптов |
 | `widgets/` | `SystemRouterTreeWidget`, диалог выбора скрипта |
 | `commands/` | консольные команды модуля |
-| `tests/` | `TestSystemRouter`, `TestSystemRouterCommandsDb` |
+| `tests/` | `TestSystemRouter`, `TestSystemRouterDb` |
 
 ## 2. Хранилище
 
@@ -27,26 +26,34 @@ nodes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     parent_id INTEGER REFERENCES nodes(id) ON DELETE CASCADE,
     name TEXT NOT NULL,
-    data TEXT NOT NULL DEFAULT '{}'
+    expanded INTEGER NOT NULL DEFAULT 0
 )
 
-data_blobs (
-    id TEXT PRIMARY KEY,
-    version INTEGER NOT NULL DEFAULT 1,
-    description TEXT NOT NULL DEFAULT '',
-    data TEXT NOT NULL DEFAULT ''
+nodes_properties (
+    source_id INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    value TEXT,
+    PRIMARY KEY (source_id, name)
+)
+
+nodes_properties_mime_types (
+    source_id INTEGER NOT NULL,
+    property_name TEXT NOT NULL,
+    name TEXT NOT NULL,
+    PRIMARY KEY (source_id, property_name, name)
 )
 ```
 
-Миграции: `src/Configurations/stores/migrations/system_router/`.
+Миграция: `src/Configurations/stores/migrations/system_router/`.
 
-- `20261120090000` — создание `nodes` и `commands`;
-- `20261120130000` — переименование `commands` → `data_blobs`,
-  `script` → `data`.
+- `20261128090000` — актуальная схема целиком: `nodes`, `nodes_properties`,
+  `nodes_properties_mime_types`.
 
-Если используется существующий профиль, в его `bootstrap.yaml` должно быть имя
-`system_router`, а в `stores/system_router.yaml` — запись о миграции
-`20261120130000`, иначе таблица `data_blobs` не появится.
+Истории миграций нет: выпусков программы ещё не было, поэтому одна миграция
+создаёт сразу самую новую схему, а откат (`-down.sql`) удаляет все таблицы
+хранилища. Если используется существующий профиль, в его `bootstrap.yaml`
+должно быть имя `system_router`, а в `stores/system_router.yaml` — эта
+миграция; профиль с базой старого формата нужно создать заново.
 
 ## 3. Узлы
 
@@ -55,12 +62,15 @@ data_blobs (
 Кратко:
 
 - узел — запись `nodes`; имя уникально среди соседей без учёта регистра;
-- свойства узла хранятся в `nodes.data` как JSON;
-- крупные значения и параметры команд выносятся в `data_blobs`;
-- для команды в свойстве хранится GUID, а скрипт лежит в `data_blobs`.
+- свойства узла хранятся построчно в `nodes_properties` (значение) и
+  `nodes_properties_mime_types` (mime-типы);
+- значение любого свойства лежит текстом прямо в `nodes_properties.value`;
+- свойство-команда (`application/x-mp-command`) хранит свой текст скрипта:
+  отдельных записей команд и блоков нет.
 
 Провайдер узлов — `SystemRouterDataProviderDb`; он создаёт
-`SystemRouterDataNode`, который решает, какие значения писать в `value_blob`.
+`SystemRouterDataNode`. Значения свойств читает и пишет
+`LazyNodesDataProviderDb` — всегда текстом, без ссылок на другие таблицы.
 
 ## 4. Дерево
 
@@ -90,15 +100,13 @@ data_blobs (
 - добавить/удалить свойство;
 - изменить набор mime-типов;
 - изменить значение;
-- открыть code-editor для свойств-блоков.
+- открыть code-editor со скриптом команды.
 
 Изменения сохраняются сразу, отдельной кнопки «Сохранить» нет.
 
-Свойства с маркерами `application/x-mp-command`,
-`application/x-mp-command-parameter` или `application/x-mp-context-variable`
-отображаются кнопкой и открывают code-editor. Для свойства-команды
-редактируется скрипт команды, для параметра/контекстной переменной — значение
-блока.
+Кнопкой показывается только свойство-команда (`application/x-mp-command`): по
+нажатию открывается code-editor со скриптом команды. Остальные свойства
+редактируются обычным редактором значения по mime-типу.
 
 ## 6. Просмотр узла
 
@@ -115,8 +123,8 @@ data_blobs (
 - каждый параметр — блок: название (h3) и рядом маленькие значки копирования
   имени и значения, под названием — виджет значения (h4);
 - вид значения выбирается по mime-типу (текст, число, флаг, цвет,
-  изображение, JSON/XML/INI, многострочный текст, команда — показывается текст
-  скрипта, а не GUID блока);
+  изображение, JSON/XML/INI, многострочный текст; значение свойства-команды —
+  текст скрипта);
 - `application/x-mp-secret` — параметр виден, значение скрыто и не копируется;
 - `application/x-mp-hidden` — параметр не показывается вовсе;
 - свойство глифа (`glyph`/`icon`) не показывается.
@@ -136,56 +144,48 @@ data_blobs (
 
 Подробно: [scripts.md](scripts.md).
 
-- `application/x-mp-command` — GUID команды; имя свойства используется как
-  название скрипта в интерфейсе;
+- `application/x-mp-command` — текст скрипта команды; имя свойства используется
+  как название скрипта в интерфейсе;
 - `application/x-mp-command-parameter` — значение для `{{имя}}` в тексте
   скрипта;
 - `application/x-mp-context-variable` — переменная, передаваемая в
   `CommandContext` при выполнении и не участвующая в подстановке;
+- `application/x-mp-context-variable-source` — значение свойства — имя
+  переменной контекста; при выполнении вместо параметра подставляется её
+  значение;
 - `application/x-mp-shared` — разрешает передать переменную в контекст
   создаваемого документа;
 - `application/x-mp-secret` — значение не показывается в просмотре узла;
 - `application/x-mp-hidden` — параметр не показывается в просмотре узла.
 
-## 8. Блоки данных
+## 8. Скрипты в свойствах
 
-`data_blobs` используется и для команд, и для значений свойств. В JSON
-свойства блок обозначается `value_blob`:
+Скрипт команды — это значение свойства узла с mime-типом
+`application/x-mp-command`. Никаких отдельных записей нет: текст лежит в
+`nodes_properties.value` вместе с остальными значениями.
 
-```json
-{
-  "script": {
-    "mime": ["application/x-mp-command-parameter", "text/x-multiline"],
-    "value_blob": "11111111-1111-1111-1111-111111111111"
-  }
-}
+```sql
+-- nodes_properties:            authorize | authorize url={{first-url}}
+-- nodes_properties_mime_types: (authorize, application/x-mp-command)
 ```
 
-Если в JSON есть одновременно `value` и `value_blob`, при чтении побеждает
-`value`.
-
-Сервис: `SystemRouterBlobService` — чтение, создание, сохранение и удаление
-блоков.
+Сборка скриптов с подстановкой параметров — `SystemRouterScript`
+(`models/system_router_script.*`): `forNode()` собирает preview-скрипты узла,
+`render()` подставляет `{{параметр}}`. Скрипт из code-editor сохраняется прямо
+в значение свойства.
 
 ## 9. Консольные команды
 
 ```text
-system-router-blobs
 system-router-routes
-system-router-save-blob
 ```
 
-- `system-router-blobs` — таблица всех `data_blobs`;
-- `system-router-routes` — таблица всех `nodes`;
-- `system-router-save-blob` — служебное сохранение `data` по `blobId` из
-  контекста code-editor.
+- `system-router-routes` — таблица всех `nodes` с их свойствами.
 
 ## 10. Интеграция
 
 - `SystemRouterService` — операции над узлами;
-- `SystemRouterCommandService` — CRUD команд и сборка `previewsForNode()`;
-- `SystemRouterBlobService` — блоки;
-- `SystemRouterDataProviderDb`, `SystemRouterCommandsProviderDb` — доступ к БД;
+- `SystemRouterDataProviderDb` — доступ к БД;
 - `WidgetsBuilder` регистрирует `system-router`,
   `system-router-node-properties`, `system-router-node-view` и `code-editor`;
 - `ApplicationController` регистрирует команды модуля.

@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 <#
 .SYNOPSIS
 	Общие функции скриптов запуска тестов RedComplex.
@@ -37,7 +37,7 @@ function Get-RedComplexTestSuites {
 		[pscustomobject]@{
 			Name        = 'system-router'
 			Description = 'SystemRouter: узлы, свойства, команды и блоки данных'
-			Tests       = @('TestSystemRouter', 'TestSystemRouterCommandsDb')
+			Tests       = @('TestSystemRouter', 'TestSystemRouterDb')
 		},
 		[pscustomobject]@{
 			Name        = 'ui'

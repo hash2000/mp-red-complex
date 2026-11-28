@@ -657,11 +657,12 @@ void TestEngine::testContext_ReferenceBootstrap() {
 	};
 
 	// Настройки вынесены в stores/<имя>.yaml и читаются по списку stores.items.
+	// У каждого хранилища одна миграция: она описывает актуальную схему.
 	const auto* fetch = findStore(QStringLiteral("fetch_api"));
 	QVERIFY(fetch);
 	QCOMPARE(fetch->wal.checkInterval, 60000);
 	QCOMPARE(fetch->wal.maxSizeMb, 40);
-	QCOMPARE(fetch->migrations.size(), size_t(2));
+	QCOMPARE(fetch->migrations.size(), size_t(1));
 	QVERIFY(!fetch->encrypted);
 
 	const auto* messages = findStore(QStringLiteral("messages"));
@@ -670,7 +671,7 @@ void TestEngine::testContext_ReferenceBootstrap() {
 
 	const auto* router = findStore(QStringLiteral("system_router"));
 	QVERIFY(router);
-	QCOMPARE(router->migrations.size(), size_t(3));
+	QCOMPARE(router->migrations.size(), size_t(1));
 
 	const auto* accounts = findStore(QStringLiteral("accounts"));
 	QVERIFY(accounts);

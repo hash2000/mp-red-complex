@@ -8,7 +8,6 @@
 
 #include <memory>
 
-class SystemRouterCommandService;
 class SystemRouterService;
 
 /// Виджет просмотра параметров узла (только чтение).
@@ -31,7 +30,7 @@ class SystemRouterNodeViewWidget final : public QWidget {
 	Q_OBJECT
 public:
 	explicit SystemRouterNodeViewWidget(SystemRouterService* service,
-		SystemRouterCommandService* commandService = nullptr, QWidget* parent = nullptr);
+		QWidget* parent = nullptr);
 	~SystemRouterNodeViewWidget() override;
 
 	/// Узел для просмотра; пустой идентификатор очищает список параметров.

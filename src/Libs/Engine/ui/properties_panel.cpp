@@ -3,7 +3,16 @@
 #include "Libs/Engine/ui/doc_widget.h"
 #include "Libs/BaseWidgets/properties/properties_group_widget.h"
 #include "Libs/BaseWidgets/properties/properties_list_widget.h"
+#include "Libs/BaseWidgets/properties/property_mime.h"
+#include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_node_clipboard.h"
+#include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_node_glyph.h"
 #include "Libs/Engine/scripting/command_context.h"
+#include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/Engine/scripting/documents/i_document_state_clipboard.h"
+#include "Libs/Engine/scripting/widgets/i_document_metadata.h"
+#include "Libs/Engine/scripting/widgets/widget_registry.h"
+#include "Libs/Engine/scripting/documents_active_context.h"
+#include "Libs/Engine/services/services_registry.h"
 
 #include <QClipboard>
 #include <QColor>
@@ -11,6 +20,7 @@
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QHash>
+#include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPointer>
@@ -28,6 +38,50 @@ const QString kDocumentGroup = QStringLiteral("document");
 const QString kTabGroup = QStringLiteral("tab");
 const QString kContextGroup = QStringLiteral("context");
 const QString kContextVariablesGroup = QStringLiteral("context.variables");
+
+/// Имя параметра узла, значение которого — ссылка на команду восстановления
+/// состояния контекста.
+const QString kRestoreCommandProperty = QStringLiteral("restore-context");
+/// Параметр узла: имя переменной контекста, в который вернуть состояние.
+const QString kDestinationContextProperty = QStringLiteral("destination-context-name");
+
+/// Есть ли среди mime-типов указанный (без учёта регистра).
+bool hasMimeType(const QStringList& mimeTypes, const char* mimeType) {
+	for (const auto& raw : mimeTypes) {
+		if (raw.trimmed().compare(QLatin1String(mimeType), Qt::CaseInsensitive) == 0) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+/// Mime-типы состояния документа: служебные пометки узла (команда, параметр
+/// команды, контекстная переменная) в контекст документа не возвращаются.
+QStringList documentStateMimeTypes(const QStringList& mimeTypes) {
+	return PropertyMime::valueMimeTypes(mimeTypes, {
+		QString::fromLatin1(PropertyMimeType::kCommand),
+		QString::fromLatin1(PropertyMimeType::kCommandParameter)
+	});
+}
+
+/// Структурированное значение переменной контекста хранится JSON-документом
+/// (так его записывает команда `variable`).
+QVariant contextValue(const QStringList& mimeTypes, const QVariant& value) {
+	if (!hasMimeType(mimeTypes, PropertyMimeType::kJson)) {
+		return value;
+	}
+
+	const auto type = value.metaType().id();
+	if (type == QMetaType::QJsonDocument) {
+		return value;
+	}
+	if (type == QMetaType::QVariantMap || type == QMetaType::QVariantList) {
+		return QVariant::fromValue(QJsonDocument::fromVariant(value));
+	}
+
+	return value;
+}
 
 /// Текстовое представление значения переменной контекста для списка свойств.
 QString variableValueText(const QVariant& value) {
@@ -89,6 +143,8 @@ struct PropertiesPanel::Private {
 	QPointer<DocumentWidget> doc;
 
 	QLabel* header = nullptr;
+	QToolButton* copyNodeBtn = nullptr;
+	QToolButton* pasteNodeBtn = nullptr;
 	QToolButton* refreshBtn = nullptr;
 	QScrollArea* scroll = nullptr;
 	QLabel* empty = nullptr;
@@ -128,6 +184,15 @@ struct PropertiesPanel::Private {
 	QWidget* createContextVariables(QWidget* parent);
 	/// Видимые переменные контекста документа в виде свойств только для чтения.
 	QList<PropertyData> contextProperties() const;
+
+	// ------------------------------------------------- состояние документа
+	/// Контекст, состояние которого сохраняется: документ панели.
+	std::shared_ptr<CommandContext> stateContext() const;
+	/// JSON узла с переменными контекста и параметром-командой восстановления.
+	LazyTreeNodeClipboard::Item clipboardItem() const;
+	/// Сообщение об ошибке копирования/вставки: в консоль и подписчикам.
+	void reportError(const QString& message) const;
+	void reportSuccess(const QString& message) const;
 };
 
 void PropertiesPanel::Private::rebuild() {
@@ -148,6 +213,8 @@ void PropertiesPanel::Private::buildNow() {
 
 	updateHeader();
 	refreshBtn->setEnabled(doc != nullptr);
+	copyNodeBtn->setEnabled(doc && doc->context());
+	pasteNodeBtn->setEnabled(doc && doc->context());
 
 	if (!doc) {
 		empty->setText(PropertiesPanel::tr("Нет выбранного документа"));
@@ -425,8 +492,18 @@ PropertiesPanel::PropertiesPanel(QWidget* parent)
 	auto* top = new QHBoxLayout;
 	d->header = new QLabel(this);
 	d->header->setObjectName(QStringLiteral("PropertiesPanelHeader"));
+
+	// Сохранение и восстановление состояния документа: JSON узла в буфере
+	// обмена можно вставить в дерево системного маршрутизатора.
+	d->copyNodeBtn = new GlyphToolButton(QStringLiteral("📋"), tr("Копировать узел"), this);
+	d->copyNodeBtn->setObjectName(QStringLiteral("PropertiesCopyNodeButton"));
+	d->pasteNodeBtn = new GlyphToolButton(QStringLiteral("📥"), tr("Вставить узел"), this);
+	d->pasteNodeBtn->setObjectName(QStringLiteral("PropertiesPasteNodeButton"));
+
 	d->refreshBtn = new GlyphToolButton(QStringLiteral("⟳"), tr("Обновить"), this);
 	top->addWidget(d->header, 1);
+	top->addWidget(d->copyNodeBtn);
+	top->addWidget(d->pasteNodeBtn);
 	top->addWidget(d->refreshBtn);
 
 	d->scroll = new QScrollArea(this);
@@ -447,6 +524,14 @@ PropertiesPanel::PropertiesPanel(QWidget* parent)
 			d->doc->refresh();
 			d->rebuild();
 		}
+	});
+
+	connect(d->copyNodeBtn, &QToolButton::clicked, this, [this] {
+		copyNodeToClipboard();
+	});
+
+	connect(d->pasteNodeBtn, &QToolButton::clicked, this, [this] {
+		pasteNodeFromClipboard();
 	});
 
 	d->rebuild();
@@ -561,4 +646,220 @@ QStringList PropertiesPanel::groupIds() const {
 	auto ids = d->groups.keys();
 	ids.sort();
 	return ids;
+}
+
+// --------------------------------------------------- состояние документа
+std::shared_ptr<CommandContext> PropertiesPanel::Private::stateContext() const {
+	return doc ? doc->context() : nullptr;
+}
+
+void PropertiesPanel::Private::reportError(const QString& message) const {
+	if (const auto context = doc ? doc->context() : nullptr) {
+		if (auto* controller = context->commandController()) {
+			controller->printError(message);
+		}
+	}
+
+	emit q->errorOccurred(message);
+}
+
+void PropertiesPanel::Private::reportSuccess(const QString& message) const {
+	if (const auto context = doc ? doc->context() : nullptr) {
+		if (auto* controller = context->commandController()) {
+			controller->printSuccess(message);
+		}
+	}
+}
+
+LazyTreeNodeClipboard::Item PropertiesPanel::Private::clipboardItem() const {
+	LazyTreeNodeClipboard::Item item;
+
+	const auto context = stateContext();
+	if (!context) {
+		return item;
+	}
+
+	// Имя узла — значение переменной `title` контекста документа.
+	item.name = context->variable(QStringLiteral("title")).toString().trimmed();
+
+	// Параметры узла — переменные из метаданных типа документа: в узел
+	// попадает только то, что документ считает своим состоянием. В узле они
+	// помечаются как контекстные переменные (при выполнении узла становятся
+	// переменными контекста команды).
+	const IDocumentMetadata* metadata = nullptr;
+	if (auto* controller = context->commandController()) {
+		if (auto* widgets = controller->widgets()) {
+			const auto type = doc ? doc->xtype() : QString();
+			metadata = widgets->documentMetadata(
+				type.isEmpty() && doc ? doc->className() : type);
+		}
+	}
+
+	QList<DocumentVariable> metadataVariables;
+	if (metadata) {
+		metadataVariables = metadata->variables();
+	}
+	else {
+		// У типа нет метаданных: сохраняем все собственные переменные.
+		const auto own = context->ownVariables();
+		for (auto it = own.cbegin(); it != own.cend(); it++) {
+			metadataVariables.append({ it.key(), {} });
+		}
+	}
+
+	for (const auto& variable : metadataVariables) {
+		if (!context->hasVariable(variable.name)) {
+			continue;
+		}
+
+		LazyTreeNodeClipboard::Property property;
+		property.value = context->variable(variable.name);
+
+		QStringList mimeTypes = context->variableMimeTypes(variable.name);
+		if (mimeTypes.isEmpty()) {
+			mimeTypes = LazyTreeNodeClipboard::inferredMimeTypes(property.value);
+		}
+		for (const auto& mimeType : variable.mimeTypes) {
+			if (!mimeTypes.contains(mimeType, Qt::CaseInsensitive)) {
+				mimeTypes.append(mimeType);
+			}
+		}
+		mimeTypes << QString::fromLatin1(PropertyMimeType::kContextVariable);
+		property.mimeTypes = mimeTypes;
+
+		item.properties.insert(variable.name, property);
+	}
+
+	// Глиф узла: в метаданных типа документа его нет, но без него состояние
+	// документа теряет назначенный значок. Пустой глиф не сохраняется — узел
+	// получит глиф по умолчанию.
+	const auto glyphName = LazyTreeNodeGlyph::propertyName();
+	if (!item.properties.contains(glyphName) && context->hasVariable(glyphName)) {
+		const auto glyph = context->variable(glyphName).toString().trimmed();
+		if (!glyph.isEmpty()) {
+			LazyTreeNodeClipboard::Property property;
+			property.value = glyph;
+			property.mimeTypes = { QString::fromLatin1(PropertyMimeType::kText),
+				QString::fromLatin1(PropertyMimeType::kContextVariable) };
+			item.properties.insert(glyphName, property);
+		}
+	}
+
+	// Параметр-команда: перезаписывает переменные контекста. Имя контекста
+	// не зашивается в текст: узел хранит параметр `destination-context-name`
+	// с именем переменной, значение которой подставится при выполнении.
+	IDocumentStateClipboard* clipboard = nullptr;
+	if (auto* controller = context->commandController()) {
+		if (auto* services = controller->services()) {
+			clipboard = services->get<IDocumentStateClipboard>();
+		}
+	}
+
+	QString error;
+	if (!clipboard) {
+		error = PropertiesPanel::tr(
+			"Сохранение состояния недоступно: сервис команд не зарегистрирован");
+	}
+	else {
+		const auto script = clipboard->createRestoreCommand(&error);
+		if (!script.isEmpty()) {
+			LazyTreeNodeClipboard::Property command;
+			command.value = script;
+			command.mimeTypes = { QString::fromLatin1(PropertyMimeType::kCommand) };
+			item.properties.insert(kRestoreCommandProperty, command);
+
+			// Имя переменной контекста, в который вернуть состояние: при
+			// выполнении команды вместо параметра подставится её значение.
+			LazyTreeNodeClipboard::Property destination;
+			destination.value = DocumentsActiveContext::variableName();
+			destination.mimeTypes = {
+				QString::fromLatin1(PropertyMimeType::kContextVariableSource) };
+			item.properties.insert(kDestinationContextProperty, destination);
+			error.clear();
+		}
+	}
+
+	if (!error.isEmpty()) {
+		reportError(error);
+	}
+
+	return item;
+}
+
+QJsonObject PropertiesPanel::nodeClipboardJson() const {
+	return LazyTreeNodeClipboard::toJson(d->clipboardItem());
+}
+
+bool PropertiesPanel::copyNodeToClipboard() {
+	if (!d->doc || !d->doc->context()) {
+		d->reportError(tr("Нет документа с контекстом для сохранения состояния"));
+		return false;
+	}
+
+	const auto item = d->clipboardItem();
+	if (item.isEmpty()) {
+		d->reportError(tr("Не удалось собрать состояние документа"));
+		return false;
+	}
+
+	if (!LazyTreeNodeClipboard::copyToClipboard(item)) {
+		d->reportError(tr("Не удалось записать состояние документа в буфер обмена"));
+		return false;
+	}
+
+	d->reportSuccess(tr("Состояние документа «%1» скопировано в буфер обмена")
+		.arg(d->doc->title()));
+	return true;
+}
+
+bool PropertiesPanel::pasteNodeFromClipboard() {
+	const auto context = d->stateContext();
+	if (!context) {
+		d->reportError(tr("Нет документа с контекстом для восстановления состояния"));
+		return false;
+	}
+
+	LazyTreeNodeClipboard::Item item;
+	QString error;
+	if (!LazyTreeNodeClipboard::pasteFromClipboard(&item, &error)) {
+		d->reportError(error);
+		return false;
+	}
+
+	int updated = 0;
+	QStringList notWritten;
+	for (auto it = item.properties.cbegin(); it != item.properties.cend(); it++) {
+		const auto& property = it.value();
+		// Параметры узла (команда и имя контекста-получателя) относятся
+		// к дереву маршрутизатора, а не к состоянию контекста.
+		if (hasMimeType(property.mimeTypes, PropertyMimeType::kCommand)
+			|| hasMimeType(property.mimeTypes, PropertyMimeType::kContextVariableSource)) {
+			continue;
+		}
+
+		if (!context->setVariable(it.key(), contextValue(property.mimeTypes, property.value))) {
+			notWritten.append(it.key());
+			continue;
+		}
+
+		const auto mimeTypes = documentStateMimeTypes(property.mimeTypes);
+		if (!mimeTypes.isEmpty()) {
+			context->setVariableMimeTypes(it.key(), mimeTypes);
+		}
+		updated++;
+	}
+
+	if (updated == 0) {
+		d->reportError(tr("В буфере обмена нет переменных контекста документа"));
+		return false;
+	}
+
+	if (!notWritten.isEmpty()) {
+		d->reportError(tr("Не удалось обновить переменные: %1")
+			.arg(notWritten.join(QStringLiteral(", "))));
+	}
+
+	d->updateContext();
+	d->reportSuccess(tr("Обновлены переменные контекста: %1").arg(updated));
+	return true;
 }

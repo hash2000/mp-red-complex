@@ -8,12 +8,34 @@ class DatabasesService;
 
 /// Поставщик узлов дерева для типовой таблицы SQLite.
 ///
-/// Ожидаемая структура таблицы:
-///   id        INTEGER PRIMARY KEY AUTOINCREMENT
-///   parent_id INTEGER NULL REFERENCES <table>(id)
-///   name      TEXT NOT NULL
-///   data      TEXT NOT NULL — JSON-объект со свойствами узла ({} для пустых)
-///   expanded  INTEGER NOT NULL DEFAULT 0 — признак «узел всегда открыт»
+/// Ожидаемая структура таблиц (`<table>` — имя таблицы узлов):
+///   <table> (
+///     id        INTEGER PRIMARY KEY AUTOINCREMENT
+///     parent_id INTEGER NULL REFERENCES <table>(id) ON DELETE CASCADE
+///     name      TEXT NOT NULL
+///     expanded  INTEGER NOT NULL DEFAULT 0 — признак «узел всегда открыт»
+///   )
+///   <table>_properties (
+///     source_id INTEGER NOT NULL REFERENCES <table>(id) ON DELETE CASCADE
+///     name      TEXT NOT NULL
+///     value     TEXT
+///     PRIMARY KEY (source_id, name)
+///   )
+///   <table>_properties_mime_types (
+///     source_id     INTEGER NOT NULL
+///     property_name TEXT NOT NULL
+///     name          TEXT NOT NULL
+///     PRIMARY KEY (source_id, property_name, name)
+///     FOREIGN KEY (source_id, property_name)
+///       REFERENCES <table>_properties(source_id, name) ON DELETE CASCADE
+///   )
+///
+/// Свойства узла хранятся построчно, а не JSON-объектом в колонке `data`:
+/// значение — в `<table>_properties.value`, mime-типы — в
+/// `<table>_properties_mime_types.name`. Порядок mime-типов значим (первый
+/// задаёт редактор значения), поэтому при чтении он восстанавливается по
+/// порядку вставки строк (rowid). Значения свойств пишутся текстом как есть:
+/// отдельных записей-блоков и ссылок на них нет.
 ///
 /// Узлы с expanded = 1 загружаются сразу вместе с вложенными узлами, поэтому
 /// при загрузке дерева пользователь видит раскрытыми «важные» для него ветки.

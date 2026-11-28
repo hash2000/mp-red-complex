@@ -17,8 +17,6 @@ public:
 	QList<SystemRouterScriptPreview> previews;
 	QListWidget* list = nullptr;
 	QLabel* title = nullptr;
-	QLabel* version = nullptr;
-	QLabel* description = nullptr;
 	QPlainTextEdit* code = nullptr;
 	QLabel* warning = nullptr;
 	QPushButton* startButton = nullptr;
@@ -27,13 +25,9 @@ public:
 	int currentIndex = 0;
 
 	QString displayName(const SystemRouterScriptPreview& preview) const {
-		if (!preview.propertyName.trimmed().isEmpty()) {
-			return preview.propertyName;
-		}
-		if (!preview.command.description.trimmed().isEmpty()) {
-			return preview.command.description;
-		}
-		return preview.commandId;
+		return preview.propertyName.trimmed().isEmpty()
+			? SystemRouterScriptDialog::tr("скрипт")
+			: preview.propertyName;
 	}
 
 	void select(int index) {
@@ -46,12 +40,6 @@ public:
 		const auto& preview = previews.at(currentIndex);
 
 		title->setText(displayName(preview));
-		version->setText(SystemRouterScriptDialog::tr("Версия обработчика: %1")
-			.arg(preview.commandFound ? QString::number(preview.command.version)
-				: QStringLiteral("—")));
-		description->setText(preview.command.description.trimmed().isEmpty()
-			? SystemRouterScriptDialog::tr("Описание не задано")
-			: preview.command.description);
 		code->setPlainText(preview.renderedScript);
 
 		QStringList messages;
@@ -66,7 +54,7 @@ public:
 		warning->setVisible(!messages.isEmpty());
 
 		if (startButton) {
-			startButton->setEnabled(preview.commandFound);
+			startButton->setEnabled(preview.error.isEmpty());
 		}
 		if (viewButton) {
 			viewButton->setEnabled(true);
@@ -100,14 +88,6 @@ SystemRouterScriptDialog::SystemRouterScriptDialog(
 	d->title->setObjectName(QStringLiteral("SystemRouterScriptTitle"));
 	right->addWidget(d->title);
 
-	d->version = new QLabel(this);
-	d->version->setObjectName(QStringLiteral("SystemRouterScriptVersion"));
-	right->addWidget(d->version);
-
-	d->description = new QLabel(this);
-	d->description->setObjectName(QStringLiteral("SystemRouterScriptDescription"));
-	d->description->setWordWrap(true);
-	right->addWidget(d->description);
 
 	d->code = new QPlainTextEdit(this);
 	d->code->setObjectName(QStringLiteral("SystemRouterScriptCode"));
@@ -156,14 +136,12 @@ SystemRouterScriptDialog::SystemRouterScriptDialog(
 	for (int i = 0; i < d->previews.size(); i++) {
 		const auto& preview = d->previews.at(i);
 		auto* item = new QListWidgetItem(d->displayName(preview), d->list);
-		item->setToolTip(preview.command.description);
+		item->setToolTip(preview.propertyName);
 	}
 
 	if (d->previews.isEmpty()) {
 		d->list->addItem(tr("Скрипты не найдены"));
 		d->title->setText(tr("Скрипты не найдены"));
-		d->version->setText(tr("Версия обработчика: —"));
-		d->description->setText(tr("У узла нет привязанных команд"));
 		d->warning->setVisible(false);
 		d->startButton->setEnabled(false);
 		d->viewButton->setEnabled(false);

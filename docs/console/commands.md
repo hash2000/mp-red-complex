@@ -49,6 +49,8 @@ variable action=get, name=documents.text.encoding
 variable action=get, name=documents.text.encoding, raw=true
 variable action=set, name=count, value=3, mime=application/x-integer
 variable action=set, name=enabled, value=true, mime=application/x-boolean
+variable action=set-many, context=.documents.editor
+variable action=set-many, context=.documents.editor, names=<<json>>["title","path"]<</json>>
 variable action=remove, name=count
 
 buffers
@@ -57,12 +59,21 @@ buffers context=.documents.editor
 
 - `variables` — таблица видимых переменных: имя, значение, mime-типы,
   происхождение (`собственная`/`унаследованная`).
-- `variable` — `get` (по умолчанию), `set`, `remove`; `mime` задаёт тип
-  значения (`application/x-integer`, `application/x-number`,
+- `variable` — `get` (по умолчанию), `set`, `set-many`, `remove`; `mime` задаёт
+  тип значения (`application/x-integer`, `application/x-number`,
   `application/x-boolean`, `application/json`, `application/xml`,
   `text/x-ini`). Без `mime` сохраняются текущие типы переменной, а для новой
   переменной тип выводится из значения DSL (число, bool, JSON/XML/INI-блок);
   обычный текст получает `text/plain`.
+- `set-many` перезаписывает сразу несколько переменных: значения и mime-типы
+  берутся из контекста-источника (`source=<namespace>`, по умолчанию —
+  вызывающая сторона), приёмник — `context`. Без `names` переносятся все
+  собственные переменные источника. Служебные пометки узла маршрутизатора
+  (`application/x-mp-command`, `application/x-mp-command-parameter`,
+  `application/x-mp-context-variable`, `application/x-mp-context-variable-source`)
+  в контекст не возвращаются. Так
+  восстанавливает состояние документа узел, сохранённый кнопкой «Копировать
+  узел» панели свойств (см. [Документы](../documents/README.md)).
 - `buffers` — таблица видимых буферов: имя, строки, mime-типы, курсоры,
   занятость доступа писателя и происхождение. Содержимое буферов не
   читается, поэтому команда не сканирует большие файлы.
@@ -151,35 +162,6 @@ fetch-api action=send, location="https://self-signed.local",
 `fetch-api.complete`. Из консоли результат попадает в глобальный контекст,
 из документа — в контекст документа.
 
-## `system-router-save-blob`
-
-```text
-system-router-save-blob
-```
-
-Служебная команда, обычно вызываемая из документа свойств SystemRouter по
-событию `document.save.complete`. Не принимает параметров: читает переменные
-`blobId` и `data` из контекста, в котором вызвана, и сохраняет `data` в
-`data_blobs`.
-
-В обычной консольной сессии этих переменных нет, поэтому команда вернёт
-ошибку. Используйте её через контекст code-editor или свойства узла.
-
-## `system-router-blobs`
-
-```text
-system-router-blobs
-```
-
-Выводит таблицу всех записей `data_blobs`:
-
-- `id` — GUID блока;
-- `version` — версия;
-- `description` — описание;
-- `data` — содержимое.
-
-Команда ничего не меняет.
-
 ## `system-router-routes`
 
 ```text
@@ -191,7 +173,7 @@ system-router-routes
 - `id`;
 - `parent_id`;
 - `name`;
-- `data` — JSON свойств узла (mime + `value`/`value_blob`).
+- `properties` — свойства узла (mime-типы и значение).
 
 Команда обходит дерево рекурсивно, включая лениво загруженные узлы.
 

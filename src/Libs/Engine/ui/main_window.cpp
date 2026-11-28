@@ -14,6 +14,7 @@
 #include "Libs/Engine/ui/command_console.h"
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/Engine/scripting/documents_active_context.h"
 #include "Libs/Engine/scripting/widgets/widget_registry.h"
 #include "Libs/Engine/scripting/widgets/i_document_metadata.h"
 
@@ -94,6 +95,9 @@ struct MainWindow::Private {
 	void activateDocument(const QString& id);
 	void deactivateDocument();
 	QString idOfDocument(DocumentWidget* doc) const;
+	/// Опубликовать контекст документа центральной области в глобальной
+	/// переменной `documents.active.context` (nullptr — активного нет).
+	void publishActiveDocumentContext(DocumentWidget* doc);
 
 	std::shared_ptr<CommandContext> context;
 	void track(const QString& id, WidgetKind kind, QWidget* widget, const QString& title,
@@ -272,6 +276,7 @@ void MainWindow::Private::wireSignals() {
 			properties->setDocument(doc);   // «Свойства» следуют за активным документом
 		updateWindowTitle(doc);
 		activateDocument(idOfDocument(doc));
+		publishActiveDocumentContext(doc);
 	});
 
 	// Правая сторона
@@ -819,6 +824,20 @@ void MainWindow::Private::deactivateDocument() {
 			context->notifyDocumentDeactivated();
 		}
 	}
+}
+
+void MainWindow::Private::publishActiveDocumentContext(DocumentWidget* doc) {
+	// Активным документом считается документ, выбранный в центральной
+	// области: панели справа и снизу его не подменяют.
+	auto globalContext = doc && doc->context()
+		? doc->context()->globalContext()
+		: (controller ? controller->globalContext() : std::shared_ptr<CommandContext>());
+	if (!globalContext) {
+		return;
+	}
+
+	DocumentsActiveContext::set(globalContext,
+		doc && doc->context() ? doc->context()->nameSpace() : QString());
 }
 
 std::optional<MainWindow::WidgetKind> MainWindow::widgetKind(const QString& id) const {

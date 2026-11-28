@@ -158,6 +158,15 @@ bool SQLiteConnection::rollback() {
 	return execute("ROLLBACK");
 }
 
+bool SQLiteConnection::inTransaction() const {
+	if (!d->db) {
+		return false;
+	}
+
+	// Вне транзакции SQLite работает в режиме autocommit.
+	return sqlite3_get_autocommit(d->db) == 0;
+}
+
 QString SQLiteConnection::databaseName() const {
 	return d->dbPath;
 }

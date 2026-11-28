@@ -3,6 +3,7 @@
 #include "Libs/Engine/scripting/command_controller.h"
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_processor.h"
+#include "Libs/Engine/scripting/documents_active_context.h"
 #include "Libs/Engine/services/services_registry.h"
 #include "Libs/Engine/ui/doc_area.h"
 #include "Libs/Engine/ui/doc_widget.h"
@@ -128,6 +129,7 @@ private slots:
 	void variableChangeIsNotified();
 	void documentAttachmentIsNotified();
 	void documentActivationIsNotified();
+	void activeDocumentContextIsPublished();
 	void existingDocumentInvocationIsNotified();
 	void registryDescribesTypes();
 	void singletoneDocumentKeepsXtypeName();
@@ -443,6 +445,37 @@ void TestUiZones::documentActivationIsNotified() {
 	QCOMPARE(window.activeDocumentId(), QStringLiteral("two"));
 	QCOMPARE(firstDeactivated.count(), 1);
 	QCOMPARE(secondActivated.count(), 1);
+}
+
+void TestUiZones::activeDocumentContextIsPublished() {
+	TestCommandController controller;
+	WidgetFixture fixture(controller);
+	MainWindow window(controller.globalContext(), nullptr, false);
+
+	QVERIFY(window.createWidget(QStringLiteral("one"),
+		MainWindow::WidgetKind::Document, QStringLiteral("Первый"), QString(),
+		[&fixture] { return fixture.built++, new QLabel; }));
+	QCOMPARE(DocumentsActiveContext::nameSpace(controller.globalContext()),
+		QStringLiteral(".documents.one"));
+
+	QVERIFY(window.createWidget(QStringLiteral("two"),
+		MainWindow::WidgetKind::Document, QStringLiteral("Второй"), QString(),
+		[&fixture] { return fixture.built++, new QLabel; }));
+	QCOMPARE(DocumentsActiveContext::nameSpace(controller.globalContext()),
+		QStringLiteral(".documents.two"));
+
+	// Переключение вкладки в центральной области публикует её контекст.
+	window.showWidget(QStringLiteral("one"));
+	QCOMPARE(DocumentsActiveContext::nameSpace(controller.globalContext()),
+		QStringLiteral(".documents.one"));
+
+	// Активным документом считается документ центральной области:
+	// боковая панель его не подменяет.
+	QVERIFY(window.createWidget(QStringLiteral("panel"),
+		MainWindow::WidgetKind::SidePanel, QStringLiteral("Панель"), QString(),
+		[&fixture] { return fixture.built++, new QLabel; }));
+	QCOMPARE(DocumentsActiveContext::nameSpace(controller.globalContext()),
+		QStringLiteral(".documents.one"));
 }
 
 void TestUiZones::existingDocumentInvocationIsNotified() {

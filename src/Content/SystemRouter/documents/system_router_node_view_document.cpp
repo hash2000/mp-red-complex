@@ -26,19 +26,19 @@ public:
 	/// переименовал вкладку, его значение не перезаписывается.
 	QString generatedTitle;
 
-	void setupUi(SystemRouterCommandService* commandService);
+	void setupUi();
 	void applyTheme();
 	void loadNode();
 	void updateTitle();
 	void reportWarning(const QString& message);
 };
 
-void SystemRouterNodeViewDocument::Private::setupUi(SystemRouterCommandService* commandService) {
+void SystemRouterNodeViewDocument::Private::setupUi() {
 	auto* layout = new QVBoxLayout(q);
 	layout->setContentsMargins(0, 0, 0, 0);
 	layout->setSpacing(0);
 
-	view = new SystemRouterNodeViewWidget(service, commandService, q);
+	view = new SystemRouterNodeViewWidget(service, q);
 	layout->addWidget(view);
 
 	QObject::connect(view, &SystemRouterNodeViewWidget::errorOccurred, q,
@@ -107,7 +107,7 @@ void SystemRouterNodeViewDocument::Private::reportWarning(const QString& message
 }
 
 SystemRouterNodeViewDocument::SystemRouterNodeViewDocument(SystemRouterService* service,
-	SystemRouterCommandService* commandService, const QVariant& nodeId, QWidget* parent)
+	const QVariant& nodeId, QWidget* parent)
 	: DocumentWidget(parent)
 	, d(std::make_unique<Private>(this)) {
 	d->service = service;
@@ -118,7 +118,7 @@ SystemRouterNodeViewDocument::SystemRouterNodeViewDocument(SystemRouterService* 
 	setTitle(tr("Просмотр узла"));
 	d->generatedTitle = title();
 
-	d->setupUi(commandService);
+	d->setupUi();
 	d->loadNode();
 
 	// Узел мог измениться в документе свойств: просмотр обновляется по

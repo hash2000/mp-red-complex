@@ -66,6 +66,7 @@ class TestContextCommands : public QObject {
 private slots:
 	void testVariablesCommand_ListsOwnAndInherited();
 	void testVariableCommand_GetSetRemoveAndMime();
+	void testVariableCommand_SetManyOverwritesContextState();
 	void testBuffersCommand_ListsVisibleBuffers();
 };
 
@@ -143,6 +144,56 @@ void TestContextCommands::testVariableCommand_GetSetRemoveAndMime() {
 	// Неизвестная переменная — ошибка
 	QVERIFY(!controller.run(
 		QStringLiteral("variable action=get, name=missing"), parent, output));
+}
+
+void TestContextCommands::testVariableCommand_SetManyOverwritesContextState() {
+	// Given: контекст-источник с состоянием документа и контекст-приёмник
+	ContextCommandsTestController controller;
+	auto source = controller.globalContext()->createScopedContext(
+		QStringLiteral("snapshot"));
+	auto target = controller.globalContext()->createDocumentContext(
+		QStringLiteral("notes"));
+
+	QVERIFY(source->setVariable(QStringLiteral("title"), QStringLiteral("Заметки")));
+	QVERIFY(source->setVariable(QStringLiteral("count"), 3));
+	source->setVariableMimeType(QStringLiteral("count"),
+		QStringLiteral("application/x-integer"));
+	QVERIFY(source->setVariable(QStringLiteral("flag"), true));
+	// Служебные пометки узла маршрутизатора в состояние документа не входят.
+	source->setVariableMimeTypes(QStringLiteral("title"),
+		{ QStringLiteral("text/plain"),
+			QStringLiteral("application/x-mp-context-variable"),
+			QStringLiteral("application/x-mp-command-parameter") });
+
+	QSignalSpy output(&controller, &CommandController::outputRequested);
+
+	// When: команда узла перезаписывает переменные указанного контекста
+	QVERIFY(controller.run(
+		QStringLiteral("variable action=set-many, context=\".documents.notes\""),
+		source, output));
+
+	// Then
+	QCOMPARE(target->variable(QStringLiteral("title")).toString(),
+		QStringLiteral("Заметки"));
+	QCOMPARE(target->variable(QStringLiteral("count")).toInt(), 3);
+	QCOMPARE(target->variableMimeTypes(QStringLiteral("count")),
+		QStringList({ QStringLiteral("application/x-integer") }));
+	QCOMPARE(target->variable(QStringLiteral("flag")).toBool(), true);
+	QCOMPARE(target->variableMimeTypes(QStringLiteral("title")),
+		QStringList({ QStringLiteral("text/plain") }));
+
+	// When: задан список имён — переносятся только они
+	QVERIFY(source->setVariable(QStringLiteral("other"), QStringLiteral("x")));
+	QVERIFY(controller.run(QStringLiteral(
+		"variable action=set-many, context=\".documents.notes\", "
+		"names=<<json>>[\"other\"]<</json>>"), source, output));
+
+	QCOMPARE(target->variable(QStringLiteral("other")).toString(), QStringLiteral("x"));
+
+	// Неизвестный контекст — ошибка
+	QVERIFY(!controller.run(
+		QStringLiteral("variable action=set-many, context=\".documents.missing\""),
+		source, output));
 }
 
 void TestContextCommands::testBuffersCommand_ListsVisibleBuffers() {

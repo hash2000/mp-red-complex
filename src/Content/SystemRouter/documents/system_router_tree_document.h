@@ -6,8 +6,6 @@
 #include <memory>
 
 class LazyTreeWidget;
-class SystemRouterBlobService;
-class SystemRouterCommandService;
 class SystemRouterService;
 struct SystemRouterScriptPreview;
 
@@ -21,8 +19,7 @@ class SystemRouterTreeDocument final : public DocumentWidget {
 	Q_OBJECT
 public:
 	explicit SystemRouterTreeDocument(SystemRouterService* service,
-		SystemRouterCommandService* commandService = nullptr,
-		SystemRouterBlobService* blobService = nullptr, QWidget* parent = nullptr);
+		QWidget* parent = nullptr);
 	~SystemRouterTreeDocument() override;
 
 	LazyTreeWidget* tree() const;

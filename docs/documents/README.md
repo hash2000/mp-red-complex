@@ -384,6 +384,89 @@ connect(ribbon, &DocumentRibbon::propertiesRequested, this,  // значок ⚙
 обновляется по сигналу `CommandContext::variableChanged`, но создаётся только
 после раскрытия группы. У документа без контекста группа не создаётся.
 
+### Сохранение и восстановление состояния документа
+
+В заголовке панели свойств, левее кнопки «Обновить», две кнопки:
+
+| Кнопка | Тултип | Действие |
+|---|---|---|
+| 📋 `PropertiesCopyNodeButton` | «Копировать узел» | JSON узла с состоянием контекста → буфер обмена |
+| 📥 `PropertiesPasteNodeButton` | «Вставить узел» | переменные контекста ← данные узла из буфера обмена |
+
+Обе кнопки доступны, только когда у документа есть контекст. API панели:
+`nodeClipboardJson()`, `copyNodeToClipboard()`, `pasteNodeFromClipboard()`,
+сигнал `errorOccurred(message)`.
+
+JSON узла (формат `LazyTreeNodeClipboard`,
+`src/Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_node_clipboard.*`):
+
+```json
+{
+  "item": {
+    "name": "Заметки",
+    "properties": {
+      "path": {
+        "value": "C:/data/notes.txt",
+        "mime-types": [
+          "text/x-file-path",
+          "application/x-mp-context-variable"
+        ]
+      },
+      "destination-context-name": {
+        "value": "documents.active.context",
+        "mime-types": [ "application/x-mp-context-variable-source" ]
+      },
+      "restore-context": {
+        "value": "variable action=set-many, context={{destination-context-name}}",
+        "mime-types": [ "application/x-mp-command" ]
+      }
+    }
+  }
+}
+```
+
+- `name` — значение переменной `title` контекста документа;
+- `properties` — переменные из **метаданных типа документа**
+  (`IDocumentMetadata::variables`, например
+  `FetchApiDocumentMetadata::variables`): переменные, которых нет в метаданных,
+  в состояние не попадают. У типа без метаданных берутся все собственные
+  переменные контекста (`ownVariables()`). К каждому набору mime-типов
+  добавляется `application/x-mp-context-variable` (при выполнении узла
+  переменная попадает в контекст команды);
+- дополнительно всегда сохраняется `glyph` (значок узла), даже если его нет в
+  метаданных: без него копия узла теряет назначенный глиф. Пустой глиф не
+  сохраняется — узел получает глиф по умолчанию;
+- `destination-context-name` — имя переменной контекста, в который нужно
+  вернуть состояние: значение `documents.active.context`, mime-тип
+  `application/x-mp-context-variable-source`. При выполнении команды вместо
+  параметра подставляется значение этой переменной;
+- `restore-context` — параметр-команда: текст скрипта, который перезаписывает
+  переменные контекста. Скрипт собирает `IDocumentStateClipboard`
+  (`src/Libs/Engine/scripting/documents/i_document_state_clipboard.h`),
+  реализация — `SystemRouterDocumentStateClipboard`:
+  `variable action=set-many, context={{destination-context-name}}`.
+  Идентификатор узла в JSON не записывается, поэтому при вставке в дерево узел
+  создаётся по данным JSON, а не дублированием записи.
+
+Контекст для команды не зашивается в текст: узел хранит параметр
+`destination-context-name` со значением `documents.active.context`, а при
+выполнении команды вместо `{{destination-context-name}}` подставляется значение
+этой переменной — текущий документ центральной области. `MainWindow` пишет туда
+полное имя контекста (поле `namespace`: `showWidget`, переключение вкладки,
+закрытие). Панели справа и снизу активный документ не подменяют, поэтому узел
+дерева можно держать в боковой панели. Помощник — `DocumentsActiveContext`
+(`src/Libs/Engine/scripting/documents_active_context.*`):
+
+```cpp
+DocumentsActiveContext::set(globalContext, ".documents.notes");
+const QString nameSpace = DocumentsActiveContext::nameSpace(globalContext);
+```
+
+Вставка JSON обновляет значения переменных контекста документа: свойства из
+буфера применяются к контексту (`setVariable` + mime-типы), параметр-команда
+пропускается, служебные mime-типы снимаются. Сам узел вставляется в дерево
+маршрутизатора — см. [Узлы SystemRouter](../system-router/nodes.md#13-копирование-и-вставка-узлов).
+
 ## 9. Code editor: `path` и `data`
 
 `CodeEditorDocument` поддерживает два режима:
@@ -401,8 +484,8 @@ connect(ribbon, &DocumentRibbon::propertiesRequested, this,  // значок ⚙
    не показывается.
 4. После успешного сохранения отправляется `document.save.complete`.
 
-Используйте этот режим для значений SystemRouter: свойства с блоком
-открываются в code-editor, а сохранение возвращает текст в `data_blobs`.
+Используйте этот режим для скриптов SystemRouter: свойство-команда открывается
+в code-editor, а сохранение записывает текст обратно в значение свойства.
 
 ## 10. Вкладки: цвет, порядок и группировка
 

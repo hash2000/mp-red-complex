@@ -23,6 +23,15 @@ inline constexpr const char* kUriList = "text/uri-list";
 inline constexpr const char* kShared = "application/x-mp-shared";
 /// Значение свойства передаётся в CommandContext как переменная.
 inline constexpr const char* kContextVariable = "application/x-mp-context-variable";
+/// Свойство — параметр команды: его значение подставляется в `{{параметр}}`
+/// скрипта.
+inline constexpr const char* kCommandParameter = "application/x-mp-command-parameter";
+/// Значение свойства — имя переменной контекста: при выполнении команды вместо
+/// него подставляется значение этой переменной.
+inline constexpr const char* kContextVariableSource =
+	"application/x-mp-context-variable-source";
+/// Значение свойства — ссылка на команду (GUID записи в commands).
+inline constexpr const char* kCommand = "application/x-mp-command";
 /// Секретные данные: свойство показывается, а его значение — нет.
 inline constexpr const char* kSecret = "application/x-mp-secret";
 /// Скрытое свойство: в документе просмотра оно не отображается вовсе.

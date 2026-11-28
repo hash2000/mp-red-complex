@@ -68,6 +68,14 @@ public:
 	/// Развернуть узел и всех его родителей, прокрутить к нему.
 	void expandAndSelectNode(const QVariant& id);
 
+	/// Прокрутить к узлу и выбрать его, раскрыв только родителей: сам узел
+	/// остаётся закрытым (так показывается только что вставленная ветка).
+	void revealNode(const QVariant& id);
+
+	/// Загрузить детей узла, если они ещё не загружены (ленивый узел).
+	/// true — дети загружены (или их нет); false — загрузка не удалась.
+	bool ensureChildrenLoaded(const QVariant& id);
+
 	/// Добавить узел и запустить редактирование имени.
 	bool addNodeAndStartEdit(QStandardItem* parentItem, LazyTreeNodePtr newNode);
 

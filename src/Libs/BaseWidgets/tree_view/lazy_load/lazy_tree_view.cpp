@@ -564,6 +564,52 @@ void LazyTreeView::expandAndSelectNode(const QVariant& id) {
 	setFocus();
 }
 
+void LazyTreeView::revealNode(const QVariant& id) {
+	QStandardItem* item = findNode(id);
+	if (!item) {
+		return;
+	}
+
+	for (QStandardItem* parent = item->parent(); parent; parent = parent->parent()) {
+		if (parent == d->invisibleRoot()) {
+			continue;
+		}
+
+		const QModelIndex parentIndex = d->model->indexFromItem(parent);
+		if (parentIndex.isValid()) {
+			setExpanded(parentIndex, true);
+		}
+	}
+
+	const QModelIndex index = d->model->indexFromItem(item);
+	if (!index.isValid()) {
+		return;
+	}
+
+	// Сам узел не раскрываем: вставленная ветка должна остаться закрытой.
+	scrollTo(index, QAbstractItemView::PositionAtCenter);
+	setCurrentIndex(index);
+}
+
+bool LazyTreeView::ensureChildrenLoaded(const QVariant& id) {
+	if (!d->provider) {
+		return false;
+	}
+
+	QStandardItem* item = d->parentItemForId(id);
+	if (!item) {
+		return false;
+	}
+
+	const auto state = LazyTreeNodeRole::nodeStateByItem(item);
+	if (!state || !state->needFetchChildren()) {
+		return true;
+	}
+
+	d->requestChildren(item);
+	return !state->needFetchChildren();
+}
+
 bool LazyTreeView::moveNode(const QVariant& nodeId, const QVariant& newParentId, int row) {
 	if (!d->provider) {
 		return false;

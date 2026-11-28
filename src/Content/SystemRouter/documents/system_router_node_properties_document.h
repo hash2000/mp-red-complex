@@ -12,7 +12,6 @@ class QComboBox;
 class QLabel;
 class QLineEdit;
 class QToolButton;
-class SystemRouterBlobService;
 class SystemRouterService;
 
 /// Документ параметров узла системного маршрутизатора.
@@ -30,8 +29,7 @@ public:
 	/// @param nodeId идентификатор узла; пустой — узел будет прочитан из
 	///        переменной контекста документа `nodeId` при привязке контекста.
 	explicit SystemRouterNodePropertiesDocument(SystemRouterService* service,
-		SystemRouterBlobService* blobService = nullptr, const QVariant& nodeId = {},
-		QWidget* parent = nullptr);
+		const QVariant& nodeId = {}, QWidget* parent = nullptr);
 	~SystemRouterNodePropertiesDocument() override;
 
 	QVariant nodeId() const;

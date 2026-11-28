@@ -11,7 +11,8 @@
 
 namespace {
 
-QString nodeData(const LazyTreeNodePtr& node) {
+/// Свойства узла в виде JSON: значение и mime-типы.
+QString nodeProperties(const LazyTreeNodePtr& node) {
 	if (!node) {
 		return {};
 	}
@@ -23,15 +24,7 @@ QString nodeData(const LazyTreeNodePtr& node) {
 		property.insert(QStringLiteral("mime"),
 			QJsonArray::fromStringList(node->propertyMimeTypes(it.key())));
 
-		if (node->propertyValueIsBlob(it.key())
-			&& !node->propertyValueBlobId(it.key()).isEmpty()) {
-			property.insert(QStringLiteral("value_blob"),
-				node->propertyValueBlobId(it.key()));
-		}
-		else {
-			property.insert(QStringLiteral("value"),
-				QJsonValue::fromVariant(it.value()));
-		}
+		property.insert(QStringLiteral("value"), QJsonValue::fromVariant(it.value()));
 
 		data.insert(it.key(), property);
 	}
@@ -59,7 +52,8 @@ QString SystemRouterRoutesCommand::description() const {
 QString SystemRouterRoutesCommand::help() const {
 	return QStringLiteral(
 		"system-router-routes\n"
-		"Выводит таблицу со всеми записями nodes: id, parent_id, name, data.");
+		"Выводит таблицу со всеми записями nodes: id, parent_id, name, "
+		"properties (свойства узла).");
 }
 
 bool SystemRouterRoutesCommand::execute(std::shared_ptr<CommandContext> context) {
@@ -83,13 +77,13 @@ bool SystemRouterRoutesCommand::execute(std::shared_ptr<CommandContext> context)
 	}
 
 	ConsoleTable table({ QStringLiteral("id"), QStringLiteral("parent_id"),
-		QStringLiteral("name"), QStringLiteral("data") });
+		QStringLiteral("name"), QStringLiteral("properties") });
 	for (const auto& node : nodes) {
 		table.addRow({
 			node->id(),
 			node->parentId(),
 			node->name(),
-			nodeData(node)
+			nodeProperties(node)
 			});
 	}
 

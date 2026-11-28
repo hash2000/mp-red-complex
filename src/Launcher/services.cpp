@@ -7,13 +7,12 @@
 #include "Content/FetchApiModule/services/fetch_service.h"
 
 // SystemRouter
-#include "Content/DatabaseModule/data_providers/data_blobs_provider_db.h"
-#include "Content/SystemRouter/data_providers/system_router_commands_provider_db.h"
 #include "Content/SystemRouter/data_providers/system_router_data_provider_db.h"
-#include "Content/SystemRouter/data_providers/system_router_db.h"
-#include "Content/SystemRouter/services/system_router_blob_service.h"
-#include "Content/SystemRouter/services/system_router_command_service.h"
+#include "Content/SystemRouter/services/system_router_document_state_clipboard.h"
 #include "Content/SystemRouter/services/system_router_service.h"
+
+// IDocumentStateClipboard — интерфейс Engine, реализуется модулем SystemRouter.
+#include "Libs/Engine/scripting/documents/i_document_state_clipboard.h"
 
 // DatabasesService
 #include "Content/DatabaseModule/services/database_backup_service.h"
@@ -41,12 +40,7 @@ public:
 		, globalContext(std::move(context))
 		, usersRegistryDataProvider([this] {	return std::make_unique<UsersRegistryDataProviderDb>(databasesService.get()); })
 		, systemRouterDataProvider([this] {	return std::make_unique<SystemRouterDataProviderDb>(databasesService.get()); })
-		, systemRouterCommandsProvider([this] {	return std::make_unique<SystemRouterCommandsProviderDb>(databasesService.get()); })
-		, systemRouterBlobsProvider([this] {
-			return std::make_unique<DataBlobsProviderDb>(databasesService.get(),
-				QString::fromLatin1(SystemRouterDb::kDatabase),
-				QString::fromLatin1(SystemRouterDb::kDataBlobsTable));
-		})
+
 
 		// Services
 		, databasesService([this] {
@@ -64,8 +58,8 @@ private:
 	// Data Providers (остаются для обратной совместимости и writer'ов)
 	LazyPtr<IUsersRegistryDataProvider> usersRegistryDataProvider;
 	LazyPtr<SystemRouterDataProviderDb> systemRouterDataProvider;
-	LazyPtr<SystemRouterCommandsProviderDb> systemRouterCommandsProvider;
-	LazyPtr<DataBlobsProviderDb> systemRouterBlobsProvider;
+
+
 
 	// Services
 	LazyPtr<DatabasesService> databasesService;
@@ -104,14 +98,13 @@ public:
 				systemRouterDataProvider.get());
 		});
 
-		registerFactory<SystemRouterCommandService>([this]() {
-			return std::make_unique<SystemRouterCommandService>(
-				systemRouterCommandsProvider.get());
-		});
 
-		registerFactory<SystemRouterBlobService>([this]() {
-			return std::make_unique<SystemRouterBlobService>(
-				systemRouterBlobsProvider.get());
+
+
+		// Сохранение состояния документа в узле маршрутизатора: команда
+		// восстановления переменных контекста живёт в хранилище SystemRouter.
+		registerFactory<IDocumentStateClipboard>([this]() {
+			return std::make_unique<SystemRouterDocumentStateClipboard>();
 		});
 
 		registerFactory<HighlightingPluginManager>([this] {

@@ -57,7 +57,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\run-tests.ps1
 | `services` | `TestItemsService`, `TestInventoriesService` |
 | `engine` | `TestEngine` |
 | `database` | `TestDatabasesService`, `TestLazyNodesDataProviderDb` |
-| `system-router` | `TestSystemRouter`, `TestSystemRouterCommandsDb` |
+| `system-router` | `TestSystemRouter`, `TestSystemRouterDb` |
 | `ui` | `TestUiZones`, `TestDocumentTabs`, `TestPropertiesPanel`, `TestClassManager`, `TestHighlighters`, `TestCodeEditorSearch` |
 | `basewidgets` | `TestLazyTreeView`, `TestLazyTreeWidget` |
 | `all` | Объединение всех наборов (по умолчанию) |

@@ -1,6 +1,5 @@
 #include "Content/SystemRouter/documents/system_router_node_properties_document.h"
 #include "Content/SystemRouter/models/system_router_mime.h"
-#include "Content/SystemRouter/services/system_router_blob_service.h"
 #include "Content/SystemRouter/services/system_router_service.h"
 #include "Libs/BaseWidgets/properties/properties_list_widget.h"
 #include "Libs/BaseWidgets/properties/property_descriptor_dialog.h"
@@ -14,15 +13,13 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QHBoxLayout>
-#include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPointer>
-#include <QSet>
+#include <QHash>
 #include <QSignalBlocker>
 #include <QStyle>
 #include <QToolButton>
-#include <QUuid>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -68,10 +65,9 @@ public:
 
 	SystemRouterNodePropertiesDocument* q;
 	SystemRouterService* service = nullptr;
-	SystemRouterBlobService* blobService = nullptr;
 	QVariant nodeId;
 	LazyTreeNodePtr node;
-	QSet<CommandContext*> connectedEditors;
+	QHash<CommandContext*, QString> editorProperties;
 
 	QLabel* header = nullptr;
 	QCheckBox* expandedCheck = nullptr;
@@ -97,10 +93,9 @@ public:
 	QString selectedProperty() const;
 	PropertyData propertyData(const QString& name, const QVariant& value) const;
 	void onPropertyButtonClick(const QString& name);
-	QString ensureBlob(const QString& name);
-	QString valueToBlobText(const QVariant& value) const;
-	void openBlobEditor(const QString& name);
-	void connectEditorContext(const std::shared_ptr<CommandContext>& context);
+	void openCommandEditor(const QString& name);
+	void connectEditorContext(const std::shared_ptr<CommandContext>& context,
+		const QString& name);
 };
 
 void SystemRouterNodePropertiesDocument::Private::setupUi() {
@@ -330,13 +325,11 @@ PropertyData SystemRouterNodePropertiesDocument::Private::propertyData(const QSt
 		? SystemRouterNodePropertiesDocument::tr("Mime-типы не заданы")
 		: SystemRouterNodePropertiesDocument::tr("Mime-типы: %1").arg(mimeTypes.join(QStringLiteral(", ")));
 
-	if (SystemRouterMime::isCodeEditorProperty(mimeTypes)) {
+	if (SystemRouterMime::isCommandProperty(mimeTypes)) {
+		// Значение свойства-команды — сам текст скрипта; кнопка открывает
+		// его в code-editor.
 		data.type = PropertyType::Button;
 		data.tooltip += SystemRouterNodePropertiesDocument::tr("\nОткрыть в редакторе кода");
-		const auto command = node ? node->properties().value(name).toString() : QString();
-		if (!command.isEmpty()) {
-			data.tooltip += SystemRouterNodePropertiesDocument::tr("\nКоманда: %1").arg(command);
-		}
 		return data;
 	}
 
@@ -371,90 +364,16 @@ void SystemRouterNodePropertiesDocument::Private::reportWarning(const QString& m
 	setStatus(message, false);
 }
 
-QString SystemRouterNodePropertiesDocument::Private::valueToBlobText(const QVariant& value) const {
-	const auto type = value.metaType().id();
-	if (type == QMetaType::QVariantMap || type == QMetaType::QVariantList) {
-		return QString::fromUtf8(
-			QJsonDocument::fromVariant(value).toJson(QJsonDocument::Compact));
-	}
-
-	return value.toString();
-}
-
-QString SystemRouterNodePropertiesDocument::Private::ensureBlob(const QString& name) {
-	if (!node) {
-		return {};
-	}
-
-	const auto mimeTypes = node->propertyMimeTypes(name);
-	const bool command = std::any_of(mimeTypes.cbegin(), mimeTypes.cend(),
-		[](const QString& mime) {
-			return mime.trimmed().compare(QLatin1String(SystemRouterMime::kCommand),
-				Qt::CaseInsensitive) == 0;
-		});
-
-	if (command) {
-		// Для команды значение свойства — GUID, он же идентификатор блока
-		// со скриптом в data_blobs.
-		const auto raw = node->properties().value(name).toString().trimmed();
-		if (raw.isEmpty()) {
-			reportError(SystemRouterNodePropertiesDocument::tr("Ссылка на команду не задана"));
-			return {};
-		}
-
-		const auto uuid = QUuid::fromString(raw);
-		const auto blobId = uuid.isNull() ? raw : uuid.toString(QUuid::WithoutBraces);
-		if (!blobService) {
-			reportError(SystemRouterNodePropertiesDocument::tr("Сервис блоков данных недоступен"));
-			return {};
-		}
-
-		if (!blobService->blob(blobId).has_value()
-			&& !blobService->saveData(blobId, QString())) {
-			reportError(blobService->lastError().isEmpty()
-				? SystemRouterNodePropertiesDocument::tr("Не удалось создать блок команды")
-				: blobService->lastError());
-			return {};
-		}
-
-		return blobId;
-	}
-
-	auto blobId = node->propertyValueBlobId(name).trimmed();
-	if (!blobId.isEmpty()) {
-		return blobId;
-	}
-
-	if (!blobService) {
-		reportError(SystemRouterNodePropertiesDocument::tr("Сервис блоков данных недоступен"));
-		return {};
-	}
-
-	blobId = blobService->createData(valueToBlobText(node->properties().value(name)));
-	if (blobId.isEmpty()) {
-		reportError(blobService->lastError().isEmpty()
-			? SystemRouterNodePropertiesDocument::tr("Не удалось создать блок данных")
-			: blobService->lastError());
-		return {};
-	}
-
-	node->setPropertyValueBlobId(name, blobId);
-	if (!persist()) {
-		blobService->removeBlob(blobId);
-		node->setPropertyValueBlobId(name, {});
-		return {};
-	}
-
-	return blobId;
-}
 
 void SystemRouterNodePropertiesDocument::Private::connectEditorContext(
-	const std::shared_ptr<CommandContext>& context) {
-	if (!context || connectedEditors.contains(context.get())) {
+	const std::shared_ptr<CommandContext>& context, const QString& name) {
+	if (!context || name.isEmpty() || editorProperties.contains(context.get())) {
 		return;
 	}
 
-	connectedEditors.insert(context.get());
+	// Редактор кода держит текст в переменной data: по событию сохранения
+	// записываем его в значение свойства-команды. Отдельных записей команд нет.
+	editorProperties.insert(context.get(), name);
 	QPointer<CommandContext> editorContext(context.get());
 	QObject::connect(context.get(), &CommandContext::eventFired, q,
 		[this, editorContext](const QString& eventName) {
@@ -462,51 +381,38 @@ void SystemRouterNodePropertiesDocument::Private::connectEditorContext(
 				return;
 			}
 
-			auto editor = editorContext->shared_from_this();
-			if (!editor) {
+			const auto name = editorProperties.value(editorContext.get());
+			if (name.isEmpty() || !node) {
 				return;
 			}
 
-			auto* controller = editor->commandController();
-			auto* processor = controller ? controller->commandProcessor() : nullptr;
-			if (!processor) {
+			const auto script = editorContext->variable(QStringLiteral("data")).toString();
+			const auto oldValue = node->properties().value(name);
+			if (!node->setProperty(name, script)) {
 				reportError(SystemRouterNodePropertiesDocument::tr(
-					"Процессор команд недоступен"));
+					"Не удалось записать скрипт свойства %1").arg(name));
 				return;
 			}
 
-			processor->execute(QStringLiteral("system-router-save-blob"), editor);
+			if (!persist()) {
+				node->setProperty(name, oldValue);
+				return;
+			}
+
 			q->refresh();
 		});
 	QObject::connect(context.get(), &QObject::destroyed, q, [this, raw = context.get()] {
-		connectedEditors.remove(raw);
+		editorProperties.remove(raw);
 	});
 }
 
-void SystemRouterNodePropertiesDocument::Private::openBlobEditor(const QString& name) {
+void SystemRouterNodePropertiesDocument::Private::openCommandEditor(const QString& name) {
 	if (!node || !q->context()) {
 		return;
 	}
 
 	const auto mimeTypes = node->propertyMimeTypes(name);
-	if (!SystemRouterMime::isCodeEditorProperty(mimeTypes)) {
-		return;
-	}
-
-	const auto blobId = ensureBlob(name);
-	if (blobId.isEmpty()) {
-		return;
-	}
-
-	if (!blobService) {
-		reportError(SystemRouterNodePropertiesDocument::tr("Сервис блоков данных недоступен"));
-		return;
-	}
-
-	const auto blob = blobService->blob(blobId);
-	if (!blob.has_value()) {
-		reportError(SystemRouterNodePropertiesDocument::tr("Блок данных не найден: %1")
-			.arg(blobId));
+	if (!SystemRouterMime::isCommandProperty(mimeTypes)) {
 		return;
 	}
 
@@ -519,19 +425,31 @@ void SystemRouterNodePropertiesDocument::Private::openBlobEditor(const QString& 
 		return;
 	}
 
-	const auto editorId = QStringLiteral("edit-value-blob-%1").arg(blobId);
+	// Скрипт — это значение свойства; редактор получает его как data и при
+	// сохранении возвращает обратно в свойство.
+	const auto script = node->properties().value(name).toString();
+
+	// Имя свойства может содержать пробелы и запятые: в id документа такие
+	// символы заменяем, иначе строка команды разберётся неправильно.
+	QString safeName;
+	safeName.reserve(name.size());
+	for (const auto& character : name) {
+		const bool allowed = character.isLetterOrNumber()
+			|| character == QLatin1Char('_') || character == QLatin1Char('.');
+		safeName += allowed ? character : QLatin1Char('-');
+	}
+
+	const auto editorId = QStringLiteral("edit-command-%1-%2")
+		.arg(node->id().toString(), safeName);
 	auto commandContext = q->context()->createScopedContext(
-		QStringLiteral("system-router-open-blob"));
-	commandContext->setVariable(QStringLiteral("data"), blob->data);
+		QStringLiteral("system-router-open-command"));
+	commandContext->setVariable(QStringLiteral("data"), script);
 	commandContext->setVariableMimeType(QStringLiteral("data"),
 		QString::fromLatin1(PropertyMimeType::kShared));
-	commandContext->setVariable(QStringLiteral("blobId"), blobId);
-	commandContext->setVariableMimeType(QStringLiteral("blobId"),
-		QString::fromLatin1(PropertyMimeType::kShared));
 
-	const auto command = QStringLiteral("documents action=create, target=code-editor, id=%1")
+	const auto commandLine = QStringLiteral("documents action=create, target=code-editor, id=%1")
 		.arg(editorId);
-	if (!processor->execute(command, commandContext)) {
+	if (!processor->execute(commandLine, commandContext)) {
 		reportError(SystemRouterNodePropertiesDocument::tr(
 			"Не удалось открыть редактор кода"));
 		return;
@@ -545,17 +463,14 @@ void SystemRouterNodePropertiesDocument::Private::openBlobEditor(const QString& 
 	}
 
 	auto editorContext = editor->context();
-	editorContext->setVariable(QStringLiteral("data"), blob->data);
-	editorContext->setVariable(QStringLiteral("blobId"), blobId);
+	editorContext->setVariable(QStringLiteral("data"), script);
 	editorContext->setVariableMimeType(QStringLiteral("data"),
 		QString::fromLatin1(PropertyMimeType::kShared));
-	editorContext->setVariableMimeType(QStringLiteral("blobId"),
-		QString::fromLatin1(PropertyMimeType::kShared));
-	connectEditorContext(editorContext);
+	connectEditorContext(editorContext, name);
 }
 
 void SystemRouterNodePropertiesDocument::Private::onPropertyButtonClick(const QString& name) {
-	openBlobEditor(name);
+	openCommandEditor(name);
 }
 
 void SystemRouterNodePropertiesDocument::Private::refreshSelector(const QString& preferredProperty) {
@@ -631,11 +546,10 @@ bool SystemRouterNodePropertiesDocument::Private::persist() {
 }
 
 SystemRouterNodePropertiesDocument::SystemRouterNodePropertiesDocument(SystemRouterService* service,
-	SystemRouterBlobService* blobService, const QVariant& nodeId, QWidget* parent)
+	const QVariant& nodeId, QWidget* parent)
 	: DocumentWidget(parent)
 	, d(std::make_unique<Private>(this)) {
 	d->service = service;
-	d->blobService = blobService;
 	d->nodeId = nodeId;
 
 	setObjectName(QStringLiteral("SystemRouterNodePropertiesDocument"));
@@ -699,8 +613,10 @@ bool SystemRouterNodePropertiesDocument::setGlyph(const QString& glyph) {
 		return false;
 	}
 
-	// Глиф хранится свойством узла: обновляем поле и список свойств.
-	d->rebuild();
+	// Список свойств не перестраиваем: сохранение приходит из editingFinished
+	// (потеря фокуса полем глифа), а перестройка удаляет редакторы, на один из
+	// которых фокус как раз переходит. Свойство глифа в списке не показывается.
+	d->updateGlyphEdit();
 	return true;
 }
 
@@ -721,14 +637,6 @@ bool SystemRouterNodePropertiesDocument::addProperty(const QString& name,
 		? PropertyMime::normalizeValue(value, primary)
 		: PropertyMime::defaultValue(primary);
 
-	const bool commandProperty = std::any_of(mimeTypes.cbegin(), mimeTypes.cend(),
-		[](const QString& mime) {
-			return mime.trimmed().compare(QLatin1String(SystemRouterMime::kCommand),
-				Qt::CaseInsensitive) == 0;
-		});
-	if (commandProperty && actualValue.toString().trimmed().isEmpty()) {
-		actualValue = QUuid::createUuid().toString(QUuid::WithoutBraces);
-	}
 
 	d->node->setProperty(trimmed, actualValue);
 	d->node->setPropertyMimeTypes(trimmed, mimeTypes);
@@ -810,14 +718,6 @@ bool SystemRouterNodePropertiesDocument::setPropertyMimeTypes(const QString& nam
 		return false;
 	}
 
-	const bool commandProperty = std::any_of(mimeTypes.cbegin(), mimeTypes.cend(),
-		[](const QString& mime) {
-			return mime.trimmed().compare(QLatin1String(SystemRouterMime::kCommand),
-				Qt::CaseInsensitive) == 0;
-		});
-	if (commandProperty && QUuid::fromString(oldValue.toString().trimmed()).isNull()) {
-		d->node->setProperty(name, QUuid::createUuid().toString(QUuid::WithoutBraces));
-	}
 
 	if (!d->persist()) {
 		d->node->setPropertyMimeTypes(name, oldMimeTypes);

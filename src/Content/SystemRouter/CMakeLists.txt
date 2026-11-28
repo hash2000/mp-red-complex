@@ -49,12 +49,12 @@ target_link_libraries(TestSystemRouter PRIVATE
 )
 set_target_properties(TestSystemRouter PROPERTIES CMAKE_AUTOMOC ON)
 
-qt_add_executable(TestSystemRouterCommandsDb tests/test_system_router_commands_db.cpp)
-target_include_directories(TestSystemRouterCommandsDb PRIVATE
+qt_add_executable(TestSystemRouterDb tests/test_system_router_db.cpp)
+target_include_directories(TestSystemRouterDb PRIVATE
 	${CMAKE_SOURCE_DIR}/src
 	${CMAKE_SOURCE_DIR}/tests
 )
-target_link_libraries(TestSystemRouterCommandsDb PRIVATE
+target_link_libraries(TestSystemRouterDb PRIVATE
 	Qt6::Core
 	Qt6::Gui
 	Qt6::Widgets
@@ -67,4 +67,10 @@ target_link_libraries(TestSystemRouterCommandsDb PRIVATE
 	RedComplexResources
 	RedComplexDatabaseModule
 )
-set_target_properties(TestSystemRouterCommandsDb PROPERTIES CMAKE_AUTOMOC ON)
+set_target_properties(TestSystemRouterDb PROPERTIES CMAKE_AUTOMOC ON)
+
+# Тесты берут SQL миграции прямо из эталонной конфигурации: схема проверяется
+# та же, что создаётся приложением.
+target_compile_definitions(TestSystemRouterDb PRIVATE
+	REDCOMPLEX_CONFIGURATIONS_DIR="${CMAKE_SOURCE_DIR}/src/Configurations"
+)
