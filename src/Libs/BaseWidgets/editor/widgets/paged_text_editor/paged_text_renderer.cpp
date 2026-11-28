@@ -2,8 +2,24 @@
 #include "Libs/DataStream/paged_text/text_layout.h"
 
 #include <QFontMetrics>
+#include <QPair>
 #include <QPainter>
 #include <QtMath>
+
+namespace {
+
+/// Каретка, отложенная до отрисовки gutter.
+///
+/// При горизонтальной прокрутке начало строки уходит под область номеров
+/// строк. Текст там прижимается, а каретка рисуется поверх gutter уже после
+/// него и остаётся видимой.
+struct PagedCaretLine {
+	qreal x = 0;
+	int y = 0;
+	int height = 0;
+};
+
+} // namespace
 
 void PagedTextRenderer::paint(QPainter& painter, const PagedTextPaintModel& model) {
 	const QFontMetrics metrics(model.font);
@@ -26,7 +42,19 @@ void PagedTextRenderer::paint(QPainter& painter, const PagedTextPaintModel& mode
 	const QColor searchColor = model.palette.highlight().color();
 	const QColor currentSearchColor = model.palette.highlight().color();
 
+	/// Подписи номеров строк: они рисуются поверх текста и вне прижима,
+	/// чтобы горизонтальная прокрутка не заезжала в область номеров.
+	QVector<QPair<QRectF, QString>> gutterLabels;
+	/// Каретки: рисуются последними, поверх gutter.
+	QVector<PagedCaretLine> carets;
+
 	painter.save();
+	// Область номеров строк не участвует в горизонтальной прокрутке: текст
+	// прижимается к её правой границе и не накладывается на номера.
+	if (gutter > 0) {
+		painter.setClipRect(QRect(gutter, 0, qMax(0, viewportWidth - gutter),
+			viewportHeight));
+	}
 	int y = -model.rowOffsetPx;
 	for (int line = model.firstLine; line < model.lineCount && y < viewportHeight; line++) {
 		const QString raw = model.rawLine ? model.rawLine(line) : QString();
@@ -53,10 +81,10 @@ void PagedTextRenderer::paint(QPainter& painter, const PagedTextPaintModel& mode
 			const int visualHeight = textLine.isValid()
 				? qMax(1, qCeil(textLine.height())) : lineHeight;
 			if (!textLine.isValid()) {
-				if (firstVisual && gutter > 0) {
-					painter.setPen(model.palette.placeholderText().color());
-					painter.drawText(QRectF(0, y, gutter - 8, visualHeight),
-						Qt::AlignRight | Qt::AlignVCenter, QString::number(line + 1));
+				if (firstVisual && gutter > 0 && model.lineNumbers) {
+					gutterLabels.append(qMakePair(
+						QRectF(0, y, gutter - 8, visualHeight),
+						QString::number(line + 1)));
 					firstVisual = false;
 				}
 
@@ -66,10 +94,8 @@ void PagedTextRenderer::paint(QPainter& painter, const PagedTextPaintModel& mode
 						if (caret.line != line) {
 							continue;
 						}
-						painter.setPen(model.palette.text().color());
-						painter.drawLine(
-							QPointF(gutter - horizontalOffset, y),
-							QPointF(gutter - horizontalOffset, y + visualHeight));
+						carets.append({ qreal(gutter - horizontalOffset),
+							y, visualHeight });
 					}
 				}
 
@@ -157,18 +183,15 @@ void PagedTextRenderer::paint(QPainter& painter, const PagedTextPaintModel& mode
 						continue;
 					}
 
-					const qreal cursorX = xAt(caret.column);
-					painter.setPen(model.palette.text().color());
-					painter.drawLine(
-						QPointF(gutter - horizontalOffset + cursorX, y),
-						QPointF(gutter - horizontalOffset + cursorX, y + visualHeight));
+					carets.append(
+						{ gutter - horizontalOffset + xAt(caret.column),
+							y, visualHeight });
 				}
 			}
 
 			if (firstVisual && gutter > 0 && model.lineNumbers) {
-				painter.setPen(model.palette.placeholderText().color());
-				painter.drawText(QRectF(0, y, gutter - 8, visualHeight),
-					Qt::AlignRight | Qt::AlignVCenter, QString::number(line + 1));
+				gutterLabels.append(qMakePair(QRectF(0, y, gutter - 8, visualHeight),
+					QString::number(line + 1)));
 				firstVisual = false;
 			}
 
@@ -177,4 +200,24 @@ void PagedTextRenderer::paint(QPainter& painter, const PagedTextPaintModel& mode
 	}
 
 	painter.restore();
+
+	// Номера строк рисуются после текста: прижим на время отрисовки текста
+	// уже снят, поэтому подписи остаются в своей области.
+	if (gutter > 0 && model.lineNumbers) {
+		painter.setPen(model.palette.placeholderText().color());
+		for (const auto& label : gutterLabels) {
+			painter.drawText(label.first, Qt::AlignRight | Qt::AlignVCenter,
+				label.second);
+		}
+	}
+
+	// Каретка рисуется последней: при горизонтальной прокрутке она может
+	// оказаться на области номеров строк, но должна оставаться видимой.
+	if (model.hasFocus) {
+		painter.setPen(model.palette.text().color());
+		for (const PagedCaretLine& caret : carets) {
+			painter.drawLine(QPointF(caret.x, caret.y),
+				QPointF(caret.x, caret.y + caret.height));
+		}
+	}
 }

@@ -237,7 +237,8 @@ void PagedTextDocument::Private::createRibbon() {
 	});
 
 	formatButton = ribbon->addButton(editGroup, QStringLiteral("✨"),
-		PagedTextDocument::tr("Форматировать файл (результат записывается в файл)"));
+		PagedTextDocument::tr("Форматировать документ (несохранённый — "
+			"только в памяти)"));
 	formatButton->setObjectName(QStringLiteral("PagedFormatButton"));
 	connect(formatButton, &RibbonButton::clicked, q, [this] {
 		formatDocument();
@@ -667,7 +668,10 @@ void PagedTextDocument::Private::applyTextDefaults() {
 	editor->setNavigationStrategy(
 		navigationStrategies.strategy(options.navigation));
 
-	if (!options.encoding.isEmpty()) {
+	// Глобальная кодировка — значение по умолчанию для нового документа.
+	// У уже открытого документа с правками её не применяем: иначе
+	// следующее сохранение закодировало бы файл не так, как он был открыт.
+	if (!options.encoding.isEmpty() && !editor->isModified()) {
 		editor->setEncoding(options.encoding);
 	}
 
@@ -764,19 +768,24 @@ void PagedTextDocument::Private::showEncodingDialog() {
 	}
 
 	const QString encoding = dialog.selectedEncoding();
-	if (encoding.isEmpty()) {
+	if (encoding.isEmpty() || encoding == editor->encoding()) {
 		return;
 	}
 
-	if (editor->isModified()) {
-		QMessageBox::warning(q, PagedTextDocument::tr("Кодировка"),
-			PagedTextDocument::tr("Есть несохранённые изменения: сохраните файл, "
-				"чтобы переоткрыть его в другой кодировке."));
+	// Смена кодировки работает и при несохранённых правках: неправленые
+	// страницы перечитываются в новой кодировке, а правки остаются текстом
+	// в памяти. Сохранение перед этим больше не требуется.
+	if (!editor->setEncoding(encoding)) {
+		if (editor->hasAttachedBuffer()) {
+			QMessageBox::warning(q, PagedTextDocument::tr("Кодировка"),
+				PagedTextDocument::tr("Кодировка общего буфера задаётся его "
+					"источником: в документе её сменить нельзя."));
+		}
 		return;
 	}
 
-	editor->setEncoding(encoding);
 	syncEncodingLabel();
+	updateInfoLabels();
 }
 
 PagedTextDocument::PagedTextDocument(QWidget* parent)

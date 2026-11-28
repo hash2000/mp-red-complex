@@ -21,7 +21,9 @@
 #include <QClipboard>
 #include <QContextMenuEvent>
 #include <QDateTime>
+#include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QFontDatabase>
 #include <QFutureWatcher>
 #include <QGuiApplication>
@@ -44,6 +46,7 @@
 #include <QWheelEvent>
 #include <QtConcurrent/QtConcurrentRun>
 #include <QtMath>
+#include <QUuid>
 
 #include <atomic>
 #include <algorithm>
@@ -102,6 +105,9 @@ struct PagedTextEditor::Private {
 	FormatterPluginManager* formatterManager = nullptr;
 	FormatterPlugin* currentFormatter = nullptr;
 	QString formatSource;
+	/// Временный файл, через который форматируется несохранённый документ;
+	/// живёт все время форматирования и удаляется вместе с ним.
+	QString formatTempPath;
 
 	/// Ширина отступа/табуляции, стратегии Tab и сохранения.
 	int tabWidth = TextLayout::kDefaultTabWidth;
@@ -199,6 +205,14 @@ struct PagedTextEditor::Private {
 	};
 
 	bool canEdit() const;
+	/// Прервать текущее форматирование и убрать его временный файл.
+	void cancelFormatting();
+	/// Удалить временный файл форматирования, если он есть.
+	void clearFormatTemp();
+	/// Подготовить текст для форматирования: для сохранённого документа без
+	/// правок он читается из файла, для несохранённого — из временного файла,
+	/// куда выгружено текущее содержимое (inMemory = true).
+	bool prepareFormatSource(QString& source, bool& inMemory, QString& error);
 	void resetEditState();
 	bool replaceRange(int startLine, int startColumn, int endLine, int endColumn,
 		const QString& text, int mergeKind);
@@ -272,6 +286,78 @@ QString PagedTextEditor::Private::searchTaskId() const {
 
 QString PagedTextEditor::Private::formatTaskId() const {
 	return QStringLiteral("paged-format:%1").arg(quintptr(q), 0, 16);
+}
+
+void PagedTextEditor::Private::cancelFormatting() {
+	if (currentFormatter) {
+		currentFormatter->stop();
+		currentFormatter->disconnect(q);
+		currentFormatter = nullptr;
+		BackgroundTaskRegistry::instance().endTask(formatTaskId());
+	}
+	clearFormatTemp();
+}
+
+void PagedTextEditor::Private::clearFormatTemp() {
+	if (formatTempPath.isEmpty()) {
+		return;
+	}
+	QFile::remove(formatTempPath);
+	formatTempPath.clear();
+}
+
+bool PagedTextEditor::Private::prepareFormatSource(QString& source, bool& inMemory,
+	QString& error) {
+	QTextCodec* textCodec = codec ? codec : QTextCodec::codecForName("UTF-8");
+	const auto decode = [textCodec](const QByteArray& bytes) {
+		QString text = textCodec ? textCodec->toUnicode(bytes)
+			: QString::fromUtf8(bytes);
+		if (text.startsWith(QChar(0xFEFF))) {
+			text.remove(0, 1);
+		}
+		return text;
+	};
+
+	// Несохранённый документ (нет пути или есть правки в памяти) нельзя
+	// прочитать с диска: выгружаем его текущее содержимое во временный файл,
+	// из него берём текст и держим файл до конца форматирования. Исходный
+	// файл при этом не меняется.
+	inMemory = path.isEmpty() || q->isModified();
+	QString sourcePath = path;
+	if (inMemory) {
+		QString suffix = QFileInfo(path).suffix();
+		if (suffix.isEmpty()) {
+			suffix = QStringLiteral("txt");
+		}
+		// Имя уникально, а файл ещё не создан: saveTo() пишет через
+		// QSaveFile (временный файл и переименование), поэтому открытый
+		// дескриптор QTemporaryFile здесь не подходит.
+		sourcePath = QDir::temp().filePath(QStringLiteral("paged-format-%1.%2")
+			.arg(QUuid::createUuid().toString(QUuid::WithoutBraces), suffix));
+		formatTempPath = sourcePath;
+
+		QString writeError;
+		if (!buffer->saveTo(sourcePath, &writeError, { })) {
+			error = writeError.isEmpty()
+				? q->tr("Не удалось записать временный файл: %1").arg(sourcePath)
+				: writeError;
+			clearFormatTemp();
+			return false;
+		}
+	}
+
+	QFile file(sourcePath);
+	if (!file.open(QIODevice::ReadOnly)) {
+		error = inMemory
+			? q->tr("Не удалось прочитать временный файл: %1").arg(sourcePath)
+			: q->tr("Не удалось открыть файл: %1").arg(sourcePath);
+		clearFormatTemp();
+		return false;
+	}
+	const QByteArray bytes = file.readAll();
+	file.close();
+	source = decode(bytes);
+	return true;
 }
 
 QString PagedTextEditor::Private::lineAt(int line) const {
@@ -2046,12 +2132,7 @@ bool PagedTextEditor::attachBuffer(const std::shared_ptr<IPagedTextBuffer>& buff
 
 	BackgroundTaskRegistry::instance().endTask(d->indexTaskId());
 	BackgroundTaskRegistry::instance().endTask(d->searchTaskId());
-	if (d->currentFormatter) {
-		d->currentFormatter->stop();
-		d->currentFormatter->disconnect(this);
-		d->currentFormatter = nullptr;
-		BackgroundTaskRegistry::instance().endTask(d->formatTaskId());
-	}
+	d->cancelFormatting();
 	if (d->cancelFlag) {
 		d->cancelFlag->store(true);
 	}
@@ -2512,12 +2593,7 @@ PagedTextEditor::~PagedTextEditor() {
 	}
 	BackgroundTaskRegistry::instance().endTask(d->indexTaskId());
 	BackgroundTaskRegistry::instance().endTask(d->searchTaskId());
-	if (d->currentFormatter) {
-		d->currentFormatter->stop();
-		d->currentFormatter->disconnect(this);
-		d->currentFormatter = nullptr;
-		BackgroundTaskRegistry::instance().endTask(d->formatTaskId());
-	}
+	d->cancelFormatting();
 	if (d->cancelFlag) {
 		d->cancelFlag->store(true);
 	}
@@ -2537,12 +2613,7 @@ void PagedTextEditor::openFile(const QString& path, const QString& encoding) {
 	detachBuffer();
 	BackgroundTaskRegistry::instance().endTask(d->indexTaskId());
 	BackgroundTaskRegistry::instance().endTask(d->searchTaskId());
-	if (d->currentFormatter) {
-		d->currentFormatter->stop();
-		d->currentFormatter->disconnect(this);
-		d->currentFormatter = nullptr;
-		BackgroundTaskRegistry::instance().endTask(d->formatTaskId());
-	}
+	d->cancelFormatting();
 	if (d->cancelFlag) {
 		d->cancelFlag->store(true);
 	}
@@ -2628,12 +2699,7 @@ void PagedTextEditor::closeFile() {
 	detachBuffer();
 	BackgroundTaskRegistry::instance().endTask(d->indexTaskId());
 	BackgroundTaskRegistry::instance().endTask(d->searchTaskId());
-	if (d->currentFormatter) {
-		d->currentFormatter->stop();
-		d->currentFormatter->disconnect(this);
-		d->currentFormatter = nullptr;
-		BackgroundTaskRegistry::instance().endTask(d->formatTaskId());
-	}
+	d->cancelFormatting();
 	if (d->cancelFlag) {
 		d->cancelFlag->store(true);
 	}
@@ -2662,12 +2728,7 @@ void PagedTextEditor::newDocument() {
 	detachBuffer();
 	BackgroundTaskRegistry::instance().endTask(d->indexTaskId());
 	BackgroundTaskRegistry::instance().endTask(d->searchTaskId());
-	if (d->currentFormatter) {
-		d->currentFormatter->stop();
-		d->currentFormatter->disconnect(this);
-		d->currentFormatter = nullptr;
-		BackgroundTaskRegistry::instance().endTask(d->formatTaskId());
-	}
+	d->cancelFormatting();
 	if (d->cancelFlag) {
 		d->cancelFlag->store(true);
 	}
@@ -2900,25 +2961,45 @@ bool PagedTextEditor::setEncoding(const QString& encoding) {
 		return false;
 	}
 
-	// Перечитать файл можно только без несохранённых правок: иначе они
-	// пропали бы вместе со страницами в памяти.
-	if (d->buffer->hasChanges()) {
+	if (!d->ready) {
 		return false;
-	}
-
-	if (d->path.isEmpty()) {
-		d->encodingName = encoding;
-		d->buffer->resetEmpty(encoding.toLatin1());
-		return true;
 	}
 
 	const int oldLine = verticalScrollBar()->value();
 	const int oldCursorLine = d->cursorLine;
 	const int oldCursorColumn = d->cursorColumn;
-	openFile(d->path, encoding);
-	d->restoreLine = oldLine;
-	d->restoreCursorLine = oldCursorLine;
-	d->restoreCursorColumn = oldCursorColumn;
+
+	// Документ с файлом и без правок перечитывается целиком: кодировка
+	// применяется к исходным байтам файла без потерь.
+	if (!d->path.isEmpty() && !d->buffer->hasChanges()) {
+		openFile(d->path, encoding);
+		d->restoreLine = oldLine;
+		d->restoreCursorLine = oldCursorLine;
+		d->restoreCursorColumn = oldCursorColumn;
+		return true;
+	}
+
+	// Несохранённый документ: новых байтов взять неоткуда, поэтому меняется
+	// кодировка самой модели. Неизменённые страницы при следующем обращении
+	// декодируются из файла уже новой кодировкой, а изменённые страницы
+	// остаются текстом в памяти — он не искажается, и его закодирует новая
+	// кодировка при сохранении.
+	d->encodingName = encoding;
+	d->codec = QTextCodec::codecForName(encoding.toLatin1());
+	if (!d->codec) {
+		d->codec = QTextCodec::codecForName("UTF-8");
+	}
+	d->buffer->setEncodingName(encoding.toLatin1());
+	d->chunks.clear();
+	d->highlighter.invalidateAll();
+	d->syncModel();
+
+	d->applyCursorSet(d->allCursors());
+	d->ensureCursorVisible();
+	verticalScrollBar()->setValue(qMin(oldLine, verticalScrollBar()->maximum()));
+	d->scheduleSearchRefresh();
+	emit cursorPositionChanged(d->cursorLine, d->cursorColumn);
+	viewport()->update();
 	return true;
 }
 
@@ -3282,31 +3363,22 @@ bool PagedTextEditor::formatDocument() {
 		return false;
 	}
 
-	// Форматирование читает и перезаписывает файл целиком: правки из памяти
-	// при этом потерялись бы, поэтому сначала нужно сохранить документ.
-	if (isModified()) {
-		emit formattingFailed(tr("Есть несохранённые изменения: сохраните файл "
-			"перед форматированием"));
-		return false;
-	}
-
-	QFile file(d->path);
-	if (!file.open(QIODevice::ReadOnly)) {
-		emit formattingFailed(tr("Не удалось открыть файл: %1").arg(d->path));
+	// Содержимое для форматирования готовится заранее: у сохранённого
+	// документа без правок это его файл, у несохранённого — временный файл
+	// с копией текущего содержимого.
+	QString source;
+	bool inMemory = false;
+	QString sourceError;
+	if (!d->prepareFormatSource(source, inMemory, sourceError)) {
+		emit formattingFailed(sourceError);
 		return false;
 	}
 
 	QTextCodec* codec = d->codec ? d->codec : QTextCodec::codecForName("UTF-8");
-	const QByteArray bytes = file.readAll();
-	file.close();
-	QString source = codec ? codec->toUnicode(bytes) : QString::fromUtf8(bytes);
-	if (source.startsWith(QChar(0xFEFF))) {
-		source.remove(0, 1);
-	}
-
 	auto* formatter = d->formatterManager->formatter(
 		d->highlighter.plugin()->languageInfo());
 	if (!formatter) {
+		d->clearFormatTemp();
 		return false;
 	}
 
@@ -3316,31 +3388,69 @@ bool PagedTextEditor::formatDocument() {
 		tr("Форматирование файла"));
 
 	connect(formatter, &FormatterPlugin::formattingFinished, this,
-		[this, formatter, codec](const QString& formattedText) {
+		[this, formatter, codec, inMemory](const QString& formattedText) {
 			if (d->currentFormatter != formatter) {
 				return;
 			}
 			d->currentFormatter = nullptr;
 			formatter->disconnect(this);
 			BackgroundTaskRegistry::instance().endTask(d->formatTaskId());
+			d->clearFormatTemp();
 
-			const bool changed = formattedText != d->formatSource;
-			if (changed && d->source) {
-				// Общий буфер: результат форматирования остаётся в общей
-				// модели, а затем записывается тем же путём, что и save().
+			// Перевод строки результата приводится к тому, что был в тексте:
+			// внешние форматтеры (prettier) всегда отвечают '\n'.
+			QString output = formattedText;
+			if (d->formatSource.contains(QStringLiteral("\r\n"))) {
+				output.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+				output.replace(QStringLiteral("\n"), QStringLiteral("\r\n"));
+			}
+
+			const bool changed = output != d->formatSource;
+			if (!changed) {
+				emit formattingFinished(false);
+				return;
+			}
+
+			// Модель редактора хранит строки без переводов строки: в страницы
+			// текст подставляется с '\n', а перевод строки документа
+			// сохраняется при записи файла.
+			QString modelText = formattedText;
+			modelText.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+			modelText.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+
+			const int oldLine = verticalScrollBar()->value();
+			const int oldCursorLine = d->cursorLine;
+			const int oldCursorColumn = d->cursorColumn;
+
+			if (inMemory) {
+				// Несохранённый документ: результат форматирования остаётся
+				// в памяти, а исходный файл (если он есть) не меняется —
+				// сохранить его пользователь может сам.
 				if (!d->canWrite()) {
 					emit formattingFailed(tr(
 						"Общий буфер занят другим писателем"));
 					return;
 				}
 
-				QString output = formattedText;
-				if (d->formatSource.contains(QStringLiteral("\r\n"))) {
-					output.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
-					output.replace(QStringLiteral("\n"), QStringLiteral("\r\n"));
+				d->history.clear();
+				if (!d->replaceAllText(modelText)) {
+					emit formattingFailed(d->source
+						? tr("Не удалось обновить общий буфер")
+						: tr("Не удалось обновить документ"));
+					return;
 				}
 
-				if (!d->replaceAllText(output)) {
+				setCursorPosition(oldCursorLine, oldCursorColumn);
+				verticalScrollBar()->setValue(
+					qMin(oldLine, verticalScrollBar()->maximum()));
+				emit formattingFinished(true);
+				return;
+			}
+
+			if (d->source) {
+				// Общий буфер: результат форматирования остаётся в общей
+				// модели, а затем записывается тем же путём, что и save().
+				if (!d->replaceAllText(modelText)) {
 					emit formattingFailed(tr("Не удалось обновить общий буфер"));
 					return;
 				}
@@ -3376,33 +3486,26 @@ bool PagedTextEditor::formatDocument() {
 					emit redoAvailableChanged(false);
 				}
 				viewport()->update();
-			}
-			else if (changed) {
-				QString output = formattedText;
-				if (d->formatSource.contains(QStringLiteral("\r\n"))) {
-					output.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
-					output.replace(QStringLiteral("\n"), QStringLiteral("\r\n"));
-				}
 
-				QSaveFile save(d->path);
-				if (!save.open(QIODevice::WriteOnly)
-					|| save.write(codec ? codec->fromUnicode(output)
-						: output.toUtf8()) < 0
-					|| !save.commit()) {
-					emit formattingFailed(tr("Не удалось записать файл: %1").arg(d->path));
-					return;
-				}
-
-				const int oldLine = verticalScrollBar()->value();
-				const int oldCursorLine = d->cursorLine;
-				const int oldCursorColumn = d->cursorColumn;
-				openFile(d->path, d->encodingName);
-				d->restoreLine = oldLine;
-				d->restoreCursorLine = oldCursorLine;
-				d->restoreCursorColumn = oldCursorColumn;
+				emit formattingFinished(true);
+				return;
 			}
 
-			emit formattingFinished(changed);
+			QSaveFile save(d->path);
+			if (!save.open(QIODevice::WriteOnly)
+				|| save.write(codec ? codec->fromUnicode(output)
+					: output.toUtf8()) < 0
+				|| !save.commit()) {
+				emit formattingFailed(tr("Не удалось записать файл: %1").arg(d->path));
+				return;
+			}
+
+			openFile(d->path, d->encodingName);
+			d->restoreLine = oldLine;
+			d->restoreCursorLine = oldCursorLine;
+			d->restoreCursorColumn = oldCursorColumn;
+
+			emit formattingFinished(true);
 		});
 
 	connect(formatter, &FormatterPlugin::formattingFailed, this,
@@ -3413,6 +3516,7 @@ bool PagedTextEditor::formatDocument() {
 			d->currentFormatter = nullptr;
 			formatter->disconnect(this);
 			BackgroundTaskRegistry::instance().endTask(d->formatTaskId());
+			d->clearFormatTemp();
 			emit formattingFailed(errorMessage);
 		});
 

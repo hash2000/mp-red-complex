@@ -1,6 +1,8 @@
 #include "Content/TextEditorModule/documents/code_editor_document.h"
 #include "Content/TextEditorModule/documents/paged_text_document.h"
 #include "Libs/Base/background_task_registry.h"
+#include "Libs/BaseWidgets/editor/formatters/formatter_plugin.h"
+#include "Libs/BaseWidgets/editor/formatters/formatter_plugin_manager.h"
 #include "Libs/BaseWidgets/editor/highlights/highlighter_plugin.h"
 #include "Libs/BaseWidgets/editor/highlights/highlighter_plugin_manager.h"
 #include "Libs/BaseWidgets/editor/language_info.h"
@@ -11,6 +13,7 @@
 #include "Libs/BaseWidgets/editor/widgets/paged_text_editor/paged_text_highlighter.h"
 #include "Libs/BaseWidgets/editor/widgets/paged_text_editor/paged_text_renderer.h"
 #include "Libs/Engine/scripting/command_context.h"
+#include "Libs/Engine/scripting/command_context/context_buffer.h"
 #include "Libs/Engine/scripting/command_controller.h"
 #include "Libs/Engine/scripting/system_options/system_option.h"
 #include "Libs/Engine/scripting/system_options/system_options_registry.h"
@@ -54,12 +57,17 @@ private slots:
 	void fontSizeAndWordWrap();
 	void gutterClickSelectsLine();
 	void longLineLoadsHorizontally();
+	void gutterStaysOutsideHorizontalScroll();
+	void caretAtLineStartIsVisibleNextToGutter();
+	void caretStaysVisibleWhenScrolledHorizontally();
 	void shiftSelectionCrossesLines();
 	void highlightingSpansByRules();
 	void searchReportsBackgroundProgress();
 	void switchFileUpdatesTitle();
 	void reopensInAnotherEncoding();
 	void reportsUnsupportedEncoding();
+	void changesEncodingOfUnsavedDocument();
+	void changesEncodingOfModifiedFile();
 	void insertTextAndUndo();
 	void enterAndBackspaceChangeLines();
 	void pasteFromClipboard();
@@ -81,6 +89,10 @@ private slots:
 	void spilledBufferSaves();
 	void spillFileIsRemovedAutomatically();
 	void newDocumentSpillsLargeContent();
+	void formatsUnsavedDocumentInMemory();
+	void formatsModifiedDocumentWithoutTouchingFile();
+	void formatsSavedDocumentInPlace();
+	void formatsSharedBufferInMemory();
 	void globalTextOptionsApply();
 	void tabSettingsAndSaveConversion();
 	void tokenNavigationAndScrolling();
@@ -256,6 +268,23 @@ public:
 	}
 
 	void install() override {
+	}
+};
+
+/// Форматтер для тестов: синхронно заменяет «bad» на «good».
+class TestFormatPlugin : public FormatterPlugin {
+public:
+	QString mimeType() const override {
+		return QStringLiteral("text/x-test");
+	}
+
+	void formatAsync(const QString& text) override {
+		QString formatted = text;
+		formatted.replace(QStringLiteral("bad"), QStringLiteral("good"));
+		emit formattingFinished(formatted);
+	}
+
+	void stop() override {
 	}
 };
 
@@ -640,6 +669,135 @@ void TestPagedTextEditor::longLineLoadsHorizontally() {
 	QCOMPARE(editor.lineText(0).size(), 5000);
 }
 
+void TestPagedTextEditor::gutterStaysOutsideHorizontalScroll() {
+	QImage image(200, 40, QImage::Format_ARGB32_Premultiplied);
+	image.fill(Qt::black);
+	QPainter painter(&image);
+
+	PagedTextPaintModel model;
+	model.viewport = image.rect();
+	model.palette.setColor(QPalette::Base, Qt::black);
+	model.palette.setColor(QPalette::AlternateBase, QColor(60, 60, 60));
+	model.palette.setColor(QPalette::Text, Qt::white);
+	model.palette.setColor(QPalette::PlaceholderText, QColor(90, 90, 90));
+	model.font = QFont(QStringLiteral("Consolas"));
+	model.font.setPointSize(12);
+	model.lineCount = 1;
+	model.gutterWidth = 32;
+	model.lineNumbers = true;
+	model.wrapped = false;
+	model.horizontalScroll = 40;
+	const QString line = QStringLiteral(
+		"0123456789012345678901234567890123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ");
+	model.displayLine = [line](int) { return line; };
+	model.rawLine = model.displayLine;
+
+	PagedTextRenderer::paint(painter, model);
+	painter.end();
+
+	// В области номеров строк нет белых пикселей текста: только фон и номер.
+	// Без прижима прокрученная строка рисовалась бы поверх номеров.
+	for (int x = 0; x < model.gutterWidth - 1; x++) {
+		for (int y = 0; y < image.height(); y++) {
+			const QColor pixel = image.pixelColor(x, y);
+			QVERIFY2(pixel.red() < 240,
+				qPrintable(QStringLiteral("текст наложился на номера строк: "
+					"(%1, %2) = %3").arg(x).arg(y).arg(pixel.name())));
+		}
+	}
+
+	// Правее gutter текст виден: прокрутка прокручивает текст, а не номера.
+	bool hasText = false;
+	for (int x = model.gutterWidth + 1; x < image.width() && !hasText; x++) {
+		for (int y = 0; y < image.height() && !hasText; y++) {
+			hasText = image.pixelColor(x, y).red() > 240;
+		}
+	}
+	QVERIFY(hasText);
+}
+
+void TestPagedTextEditor::caretAtLineStartIsVisibleNextToGutter() {
+	QImage image(160, 40, QImage::Format_ARGB32_Premultiplied);
+	image.fill(Qt::black);
+	QPainter painter(&image);
+
+	PagedTextPaintModel model;
+	model.viewport = image.rect();
+	model.palette.setColor(QPalette::Base, Qt::black);
+	model.palette.setColor(QPalette::AlternateBase, QColor(60, 60, 60));
+	model.palette.setColor(QPalette::Text, Qt::white);
+	model.palette.setColor(QPalette::PlaceholderText, QColor(90, 90, 90));
+	model.font = QFont(QStringLiteral("Consolas"));
+	model.font.setPointSize(12);
+	model.lineCount = 1;
+	model.gutterWidth = 32;
+	model.lineNumbers = true;
+	model.wrapped = false;
+	model.hasFocus = true;
+	// Пустая строка: кроме каретки в начале строки, у gutter ничего нет.
+	model.displayLine = [](int) { return QString(); };
+	model.rawLine = model.displayLine;
+	model.carets.append({ 0, 0 });
+
+	PagedTextRenderer::paint(painter, model);
+	painter.end();
+
+	// Каретка стоит на границе gutter: она не должна пропадать под его
+	// областью.
+	bool visible = false;
+	for (int x = model.gutterWidth - 1;
+		x <= model.gutterWidth + 1 && !visible; x++) {
+		for (int y = 0; y < image.height() && !visible; y++) {
+			const QColor pixel = image.pixelColor(x, y);
+			visible = pixel.red() > 200
+				&& pixel.green() > 200 && pixel.blue() > 200;
+		}
+	}
+	QVERIFY2(visible, "каретка в начале строки скрыта областью номеров строк");
+}
+
+void TestPagedTextEditor::caretStaysVisibleWhenScrolledHorizontally() {
+	QImage image(160, 40, QImage::Format_ARGB32_Premultiplied);
+	image.fill(Qt::black);
+	QPainter painter(&image);
+
+	PagedTextPaintModel model;
+	model.viewport = image.rect();
+	model.palette.setColor(QPalette::Base, Qt::black);
+	model.palette.setColor(QPalette::AlternateBase, QColor(60, 60, 60));
+	model.palette.setColor(QPalette::Text, Qt::white);
+	model.palette.setColor(QPalette::PlaceholderText, QColor(90, 90, 90));
+	model.font = QFont(QStringLiteral("Consolas"));
+	model.font.setPointSize(12);
+	model.lineCount = 1;
+	model.gutterWidth = 32;
+	model.lineNumbers = true;
+	model.wrapped = false;
+	model.hasFocus = true;
+	model.horizontalScroll = 20;
+	// Пустая строка: кроме каретки, в области номеров строк ничего нет.
+	model.displayLine = [](int) { return QString(); };
+	model.rawLine = model.displayLine;
+	model.carets.append({ 0, 0 });
+
+	PagedTextRenderer::paint(painter, model);
+	painter.end();
+
+	// Каретка в начале строки при прокрутке вправо уходит на область
+	// номеров строк (32 - 20 = 12) и должна рисоваться поверх неё.
+	const int caretX = model.gutterWidth - model.horizontalScroll;
+	bool visible = false;
+	for (int x = caretX - 2; x <= caretX + 2 && !visible; x++) {
+		for (int y = 0; y < image.height() && !visible; y++) {
+			const QColor pixel = image.pixelColor(x, y);
+			visible = pixel.red() > 200 && pixel.green() > 200
+				&& pixel.blue() > 200;
+		}
+	}
+	QVERIFY2(visible, "каретка в начале строки скрыта под областью номеров "
+		"строк");
+}
+
 void TestPagedTextEditor::shiftSelectionCrossesLines() {
 	QTemporaryDir dir;
 	QVERIFY(dir.isValid());
@@ -776,6 +934,90 @@ void TestPagedTextEditor::reportsUnsupportedEncoding() {
 	QCOMPARE(finished.first().at(0).toBool(), false);
 	QVERIFY(!finished.first().at(1).toString().isEmpty());
 	QCOMPARE(editor.lineCount(), 0);
+}
+
+void TestPagedTextEditor::changesEncodingOfUnsavedDocument() {
+	PagedTextEditor editor;
+	editor.resize(400, 300);
+	editor.newDocument();
+	QVERIFY(editor.insertText(QStringLiteral("привет\nмир")));
+	QVERIFY(editor.isModified());
+
+	QTextCodec* cp1251 = QTextCodec::codecForName("Windows-1251");
+	QVERIFY(cp1251);
+
+	// Сохранение не требуется: у документа без файла меняется кодировка
+	// модели, а набранный текст остаётся как есть и кодируется новой
+	// кодировкой при записи.
+	QVERIFY(editor.setEncoding(QStringLiteral("Windows-1251")));
+	QCOMPARE(editor.encoding(), QStringLiteral("Windows-1251"));
+	QCOMPARE(editor.lineText(0), QStringLiteral("привет"));
+	QCOMPARE(editor.lineText(1), QStringLiteral("мир"));
+	QCOMPARE(editor.lineCount(), 2);
+	QVERIFY(editor.isModified());
+
+	QTemporaryDir dir;
+	QVERIFY(dir.isValid());
+	const auto path = dir.filePath(QStringLiteral("cp1251-saved.txt"));
+	QVERIFY(editor.saveAs(path));
+	QTRY_VERIFY_WITH_TIMEOUT(!editor.isIndexing(), 10000);
+
+	QByteArray expected = cp1251->fromUnicode(QStringLiteral("привет"));
+	expected += kTestNewline;
+	expected += cp1251->fromUnicode(QStringLiteral("мир"));
+	QCOMPARE(readAllBytes(path), expected);
+	QVERIFY(!editor.isModified());
+	QCOMPARE(editor.lineText(0), QStringLiteral("привет"));
+}
+
+void TestPagedTextEditor::changesEncodingOfModifiedFile() {
+	QTemporaryDir dir;
+	QVERIFY(dir.isValid());
+	const auto path = dir.filePath(QStringLiteral("cp1251-many.txt"));
+
+	QTextCodec* cp1251 = QTextCodec::codecForName("Windows-1251");
+	QVERIFY(cp1251);
+
+	// Две страницы: первая останется чистой, вторая будет изменена до смены
+	// кодировки.
+	QStringList lines;
+	lines.reserve(2500);
+	lines.append(QStringLiteral("привет"));
+	for (int i = 1; i < 2499; i++) {
+		lines.append(QStringLiteral("строка %1").arg(i));
+	}
+	lines.append(QStringLiteral("мир"));
+	{
+		QFile file(path);
+		QVERIFY(file.open(QIODevice::WriteOnly));
+		file.write(cp1251->fromUnicode(lines.join(QLatin1Char('\n'))));
+	}
+	const QByteArray original = readAllBytes(path);
+
+	PagedTextEditor editor;
+	editor.resize(600, 400);
+	editor.openFile(path);
+	QTRY_VERIFY_WITH_TIMEOUT(!editor.isIndexing(), 10000);
+	QCOMPARE(editor.lineCount(), 2500);
+	QVERIFY(editor.lineText(0) != QStringLiteral("привет"));
+
+	// Правка на второй странице: она останется текстом в памяти.
+	const QString lastBefore = editor.lineText(2499);
+	editor.setCursorPosition(2499, 0);
+	QVERIFY(editor.insertText(QStringLiteral("edited ")));
+	QVERIFY(editor.isModified());
+
+	// Смена кодировки не требует сохранения и не трогает файл.
+	QVERIFY(editor.setEncoding(QStringLiteral("Windows-1251")));
+	QCOMPARE(editor.encoding(), QStringLiteral("Windows-1251"));
+
+	// Чистая страница перечитана из файла уже в новой кодировке...
+	QCOMPARE(editor.lineText(0), QStringLiteral("привет"));
+	QCOMPARE(editor.lineText(1), QStringLiteral("строка 1"));
+	// ...а изменённая строка осталась ровно тем, что было в редакторе.
+	QCOMPARE(editor.lineText(2499), QStringLiteral("edited ") + lastBefore);
+	QVERIFY(editor.isModified());
+	QCOMPARE(readAllBytes(path), original);
 }
 
 void TestPagedTextEditor::insertTextAndUndo() {
@@ -1413,6 +1655,150 @@ void TestPagedTextEditor::newDocumentSpillsLargeContent() {
 	QCOMPARE(editor.lineCount(), 3000);
 	QCOMPARE(editor.lineText(0), lines.at(0));
 	QCOMPARE(editor.lineText(2999), lines.at(2999));
+}
+
+void TestPagedTextEditor::formatsUnsavedDocumentInMemory() {
+	Resources resources;
+	FormatterPluginManager formatters(&resources);
+	formatters.registerPlugin(std::make_unique<TestFormatPlugin>());
+	TestHighlightingPlugin highlightingPlugin;
+
+	PagedTextEditor editor;
+	editor.resize(600, 400);
+	editor.setFormatterManager(&formatters);
+	editor.setHighlightingPlugin(&highlightingPlugin);
+	editor.newDocument();
+	QVERIFY(editor.insertText(QStringLiteral("bad one\nbad two")));
+	QVERIFY(editor.isModified());
+	QVERIFY(editor.filePath().isEmpty());
+
+	QSignalSpy started(&editor, &PagedTextEditor::formattingStarted);
+	QSignalSpy finished(&editor, &PagedTextEditor::formattingFinished);
+	QSignalSpy failed(&editor, &PagedTextEditor::formattingFailed);
+
+	// Документ без файла: сохранение не требуется, содержимое уходит во
+	// временный файл и возвращается в память.
+	QVERIFY2(editor.formatDocument(), failed.isEmpty() ? "formatDocument() == false"
+		: qPrintable(failed.last().at(0).toString()));
+	QCOMPARE(started.count(), 1);
+	QCOMPARE(finished.count(), 1);
+	QCOMPARE(finished.first().at(0).toBool(), true);
+	QCOMPARE(failed.count(), 0);
+	QVERIFY(!editor.isFormatting());
+	QCOMPARE(editor.lineCount(), 2);
+	QCOMPARE(editor.lineText(0), QStringLiteral("good one"));
+	QCOMPARE(editor.lineText(1), QStringLiteral("good two"));
+	QVERIFY(editor.isModified());
+	QVERIFY(editor.filePath().isEmpty());
+
+	// Форматирование — одна операция: прежняя история правок не применима.
+	QVERIFY(!editor.canUndo());
+}
+
+void TestPagedTextEditor::formatsModifiedDocumentWithoutTouchingFile() {
+	QTemporaryDir dir;
+	QVERIFY(dir.isValid());
+	const auto path = writeTextFile(dir.path(), QStringLiteral("format.txt"),
+		QByteArrayLiteral("bad line\n"));
+	QVERIFY(!path.isEmpty());
+	const QByteArray original = readAllBytes(path);
+
+	Resources resources;
+	FormatterPluginManager formatters(&resources);
+	formatters.registerPlugin(std::make_unique<TestFormatPlugin>());
+	TestHighlightingPlugin highlightingPlugin;
+
+	PagedTextEditor editor;
+	editor.resize(600, 400);
+	editor.setFormatterManager(&formatters);
+	editor.openFile(path);
+	QTRY_VERIFY_WITH_TIMEOUT(!editor.isIndexing(), 10000);
+	editor.setHighlightingPlugin(&highlightingPlugin);
+
+	QVERIFY(editor.insertText(QStringLiteral("new ")));
+	QVERIFY(editor.isModified());
+
+	QSignalSpy finished(&editor, &PagedTextEditor::formattingFinished);
+	QSignalSpy failed(&editor, &PagedTextEditor::formattingFailed);
+
+	QVERIFY2(editor.formatDocument(), failed.isEmpty() ? "formatDocument() == false"
+		: qPrintable(failed.last().at(0).toString()));
+	QCOMPARE(failed.count(), 0);
+	QCOMPARE(finished.count(), 1);
+	QCOMPARE(finished.first().at(0).toBool(), true);
+
+	// Результат — в памяти, файл на диске не изменился.
+	QCOMPARE(editor.lineText(0), QStringLiteral("new good line"));
+	QCOMPARE(editor.lineText(1), QString());
+	QVERIFY(editor.isModified());
+	QCOMPARE(editor.filePath(), path);
+	QCOMPARE(readAllBytes(path), original);
+}
+
+void TestPagedTextEditor::formatsSavedDocumentInPlace() {
+	QTemporaryDir dir;
+	QVERIFY(dir.isValid());
+	const auto path = writeTextFile(dir.path(), QStringLiteral("inplace.txt"),
+		QByteArrayLiteral("bad line\n"));
+	QVERIFY(!path.isEmpty());
+
+	Resources resources;
+	FormatterPluginManager formatters(&resources);
+	formatters.registerPlugin(std::make_unique<TestFormatPlugin>());
+	TestHighlightingPlugin highlightingPlugin;
+
+	PagedTextEditor editor;
+	editor.resize(600, 400);
+	editor.setFormatterManager(&formatters);
+	editor.openFile(path);
+	QTRY_VERIFY_WITH_TIMEOUT(!editor.isIndexing(), 10000);
+	editor.setHighlightingPlugin(&highlightingPlugin);
+	QVERIFY(!editor.isModified());
+
+	QSignalSpy finished(&editor, &PagedTextEditor::formattingFinished);
+	QVERIFY(editor.formatDocument());
+	QCOMPARE(finished.count(), 1);
+	QCOMPARE(finished.first().at(0).toBool(), true);
+
+	// Сохранённый документ без правок по-прежнему пишется на месте.
+	QTRY_VERIFY_WITH_TIMEOUT(!editor.isIndexing(), 10000);
+	QVERIFY(!editor.isModified());
+	QCOMPARE(editor.lineText(0), QStringLiteral("good line"));
+	QCOMPARE(readAllBytes(path), QByteArrayLiteral("good line\n"));
+}
+
+void TestPagedTextEditor::formatsSharedBufferInMemory() {
+	Resources resources;
+	FormatterPluginManager formatters(&resources);
+	formatters.registerPlugin(std::make_unique<TestFormatPlugin>());
+	TestHighlightingPlugin highlightingPlugin;
+
+	auto buffer = std::make_shared<ContextBuffer>(
+		QStringLiteral("bad one\nbad two"));
+
+	PagedTextEditor editor;
+	editor.resize(600, 400);
+	editor.setFormatterManager(&formatters);
+	QVERIFY(editor.attachBuffer(buffer));
+	editor.setHighlightingPlugin(&highlightingPlugin);
+	QVERIFY(editor.hasBufferWriteAccess());
+
+	QSignalSpy finished(&editor, &PagedTextEditor::formattingFinished);
+	QSignalSpy failed(&editor, &PagedTextEditor::formattingFailed);
+
+	QVERIFY2(editor.formatDocument(), failed.isEmpty() ? "formatDocument() == false"
+		: qPrintable(failed.last().at(0).toString()));
+	QCOMPARE(failed.count(), 0);
+	QCOMPARE(finished.count(), 1);
+
+	// Буфер без файла: результат остаётся в общей модели и доступен
+	// всем, кто держит тот же буфер.
+	QCOMPARE(buffer->lineAt(0), QStringLiteral("good one"));
+	QCOMPARE(buffer->lineAt(1), QStringLiteral("good two"));
+	QVERIFY(buffer->hasChanges());
+	QVERIFY(editor.isModified());
+	QVERIFY(buffer->path().isEmpty());
+	QCOMPARE(editor.lineText(0), QStringLiteral("good one"));
 }
 
 void TestPagedTextEditor::globalTextOptionsApply() {

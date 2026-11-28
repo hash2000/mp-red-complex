@@ -234,6 +234,40 @@ QByteArray PagedDocumentBuffer::encodingName() const {
 	return codecName;
 }
 
+bool PagedDocumentBuffer::setEncodingName(const QByteArray& encodingName) {
+	const QByteArray name = encodingName.isEmpty()
+		? QByteArray("UTF-8") : encodingName;
+	if (name == codecName) {
+		return false;
+	}
+
+	codecName = name;
+
+	// Чистые страницы декодируются заново из тех же байтов файла: индекс
+	// строк построен по байтам и от кодировки не зависит. Изменённые
+	// страницы — текст в памяти, его новая кодировка не перечитывает.
+	QList<int> loaded;
+	loaded.reserve(loadedOrder.size());
+	for (int i = 0; i < pages.size(); i++) {
+		Page& page = pages[i];
+		if (page.dirty) {
+			if (page.loaded) {
+				loaded.append(i);
+			}
+			continue;
+		}
+		page.lines.clear();
+		page.loaded = false;
+		page.memoryBytes = 0;
+	}
+	loadedOrder = loaded;
+
+	// BOM и перевод строки относятся к байтам файла: определяем их заново.
+	bom = false;
+	detectFileFacts(filePath);
+	return true;
+}
+
 bool PagedDocumentBuffer::hasFile() const {
 	return !filePath.isEmpty();
 }
