@@ -24,6 +24,11 @@ public:
 
 	void setReadonly(bool set = true);
 
+signals:
+	/// Содержимое изменилось (правка ячейки, добавление/удаление строки,
+	/// переключение флажка, смена табличного/текстового вида).
+	void changed();
+
 private slots:
 	void onToggleAll();
 	void onConvert();

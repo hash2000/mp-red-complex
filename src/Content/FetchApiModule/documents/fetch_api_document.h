@@ -30,6 +30,7 @@ public:
 
 	void refresh() override;
 	bool save() override;
+	void flushDocumentVariables() override;
 	QWidget* createPropertiesEditor(QWidget* parent) override;
 	QList<DocumentPropertyGroup> createPropertyGroups(QWidget* parent) override;
 
@@ -39,7 +40,7 @@ signals:
 
 protected:
 	void onContextAttached() override;
-	void onContextVariableChanged(const QString& name, const QVariant& value) override;
+	void applyDocumentVariable(const QString& name, const QVariant& value) override;
 
 private:
 	void applyContextToWidget();

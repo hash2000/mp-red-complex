@@ -125,6 +125,10 @@ FetchApiDocument::FetchApiDocument(FetchApiService* service, QWidget* parent)
 	// после перезапуска документ можно восстановить из переменных.
 	connect(d->widget, &FetchApiWidget::requestStarted,
 		this, &FetchApiDocument::writeRequestToContext);
+	// Правка полей запроса сразу переносится в контекст: состояние документа
+	// всегда актуально (UI → контекст).
+	connect(d->widget, &FetchApiWidget::requestEdited,
+		this, &FetchApiDocument::writeRequestToContext);
 	connect(d->widget, &FetchApiWidget::requestStarted, this, [this] {
 		if (d->sendButton) {
 			d->sendButton->setEnabled(false);
@@ -153,9 +157,7 @@ FetchApiWidget* FetchApiDocument::widget() const {
 }
 
 void FetchApiDocument::Private::writeContextVariable(const char* name, const QVariant& value) {
-	applying = true;
-	q->setVariable(QString::fromLatin1(name), value);
-	applying = false;
+	q->setDocumentVariable(QString::fromLatin1(name), value);
 }
 
 QList<PropertyData> FetchApiDocument::Private::requestProperties() const {
@@ -312,27 +314,30 @@ void FetchApiDocument::applyContextToWidget() {
 }
 
 void FetchApiDocument::writeRequestToContext() {
-	if (!context() || !d->widget) {
+	if (!context() || !d->widget || d->applying) {
 		return;
 	}
 
-	d->applying = true;
-
-	setVariable(FetchApiVariables::kLocation, d->widget->location());
-	setVariable(FetchApiVariables::kMethod,
+	// setDocumentVariable() поднимает защиту от обратной связи: применение
+	// этих же значений к полям не вызовет повторную запись.
+	setDocumentVariable(FetchApiVariables::kLocation, d->widget->location());
+	setDocumentVariable(FetchApiVariables::kMethod,
 		Format<FetchApiMethod>::format(d->widget->method()));
-	setVariable(FetchApiVariables::kBody, d->widget->bodyText());
-	setVariable(FetchApiVariables::kParams, d->widget->parametersFormatted());
-	setVariable(FetchApiVariables::kSslPolicy,
+	setDocumentVariable(FetchApiVariables::kBody, d->widget->bodyText());
+	setDocumentVariable(FetchApiVariables::kParams, d->widget->parametersFormatted());
+	setDocumentVariable(FetchApiVariables::kHeaders, d->widget->headersFormatted());
+	setDocumentVariable(FetchApiVariables::kSslPolicy,
 		Format<FetchApiSslPolicy>::format(d->widget->sslPolicy()));
-	setVariable(FetchApiVariables::kHandler,
+	setDocumentVariable(FetchApiVariables::kHandler,
 		Format<FetchApiHandlerType>::format(d->widget->handler()));
 
 	if (d->widget->sslPolicy() == FetchApiSslPolicy::TrustCustomCa) {
-		setVariable(FetchApiVariables::kSslCaFile, d->widget->caFile());
+		setDocumentVariable(FetchApiVariables::kSslCaFile, d->widget->caFile());
 	}
+}
 
-	d->applying = false;
+void FetchApiDocument::flushDocumentVariables() {
+	writeRequestToContext();
 }
 
 void FetchApiDocument::onRequestFinished(const FetchApiResult& result) {
@@ -360,10 +365,21 @@ void FetchApiDocument::onContextAttached() {
 	applyContextToWidget();
 }
 
-void FetchApiDocument::onContextVariableChanged(const QString& name, const QVariant& value) {
-	if (d->applying || !d->widget) {
+void FetchApiDocument::applyDocumentVariable(const QString& name, const QVariant& value) {
+	if (!d->widget) {
 		return;
 	}
+
+	// Поля обновляются без обратной записи в контекст: как только меняется
+	// переменная контекста, applyDocumentVariable() ставит защиту, и
+	// writeRequestToContext() её не обходит.
+	d->applying = true;
+	struct ApplyingGuard {
+		bool& flag;
+		~ApplyingGuard() {
+			flag = false;
+		}
+	} guard{ d->applying };
 
 	if (name == QLatin1String(FetchApiVariables::kLocation)
 		|| name == QLatin1String(FetchApiVariables::kUrlAlias)) {
@@ -389,6 +405,11 @@ void FetchApiDocument::onContextVariableChanged(const QString& name, const QVari
 		return;
 	}
 
+	if (name == QLatin1String(FetchApiVariables::kHeaders)) {
+		d->widget->setHeadersFormatted(value.toString());
+		return;
+	}
+
 	if (name == QLatin1String(FetchApiVariables::kSslPolicy)) {
 		if (const auto policy = sslPolicyFromContext(value)) {
 			d->widget->setSslPolicy(*policy);
@@ -411,7 +432,6 @@ void FetchApiDocument::onContextVariableChanged(const QString& name, const QVari
 		return;
 	}
 }
-
 QWidget* FetchApiDocument::createPropertiesEditor(QWidget* parent) {
 	auto* editor = DocumentWidget::createPropertiesEditor(parent);
 	auto* form = qobject_cast<QFormLayout*>(editor->layout());

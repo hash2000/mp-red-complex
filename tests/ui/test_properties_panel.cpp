@@ -592,9 +592,14 @@ void TestPropertiesPanel::copiesDocumentStateToClipboard() {
 
 	const auto properties = item.value(QStringLiteral("properties")).toObject();
 	QVERIFY(properties.contains(QStringLiteral("path")));
-	// Переменной нет в метаданных — в узел она не попадает.
-	QVERIFY(!properties.contains(QStringLiteral("internal")));
-	QVERIFY(!properties.contains(QStringLiteral("title")));
+	// В узел попадают все собственные переменные, но маркер контекстной
+	// переменной получают только параметры из метаданных и глиф.
+	QVERIFY(properties.contains(QStringLiteral("internal")));
+	const auto internalEntry = properties.value(QStringLiteral("internal")).toObject();
+	QCOMPARE(internalEntry.value(QStringLiteral("value")).toString(),
+		QStringLiteral("не для узла"));
+	QVERIFY(!internalEntry.value(QStringLiteral("mime-types")).toVariant().toStringList()
+		.contains(QStringLiteral("application/x-mp-context-variable")));
 
 	// Глиф не объявлен в метаданных, но всегда сохраняется: без него узел
 	// потеряет назначенный значок.

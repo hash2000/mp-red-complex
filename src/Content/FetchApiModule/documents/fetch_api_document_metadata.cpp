@@ -6,6 +6,7 @@ QList<DocumentVariable> FetchApiDocumentMetadata::variables() const {
 		{ QStringLiteral("method"), { QString::fromLatin1(DocumentVariableMime::kText) } },
 		{ QStringLiteral("body"), { QString::fromLatin1(DocumentVariableMime::kMultiline) } },
 		{ QStringLiteral("params"), { QString::fromLatin1(DocumentVariableMime::kMultiline) } },
+		{ QStringLiteral("headers"), { QString::fromLatin1(DocumentVariableMime::kMultiline) } },
 		{ QStringLiteral("ssl-policy"), { QString::fromLatin1(DocumentVariableMime::kText) } },
 		{ QStringLiteral("handler"), { QString::fromLatin1(DocumentVariableMime::kText) } },
 	};

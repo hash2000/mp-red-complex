@@ -26,7 +26,7 @@ public:
 
 protected:
 	void onContextAttached() override;
-	void onContextVariableChanged(const QString& name, const QVariant& value) override;
+	void applyDocumentVariable(const QString& name, const QVariant& value) override;
 
 private:
 	void printMessage(const QString& message, bool error);

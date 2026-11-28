@@ -38,9 +38,7 @@ DatabaseBackupDocument::DatabaseBackupDocument(DatabaseBackupService* service, Q
 				return;
 			}
 
-			d->applying = true;
-			setVariable(kStoreVariable, alias);
-			d->applying = false;
+			setDocumentVariable(kStoreVariable, alias);
 			emit propertiesChanged();
 		});
 	connect(d->widget, &DatabaseBackupWidget::statusChanged, this,
@@ -104,7 +102,7 @@ void DatabaseBackupDocument::onContextAttached() {
 	emit propertiesChanged();
 }
 
-void DatabaseBackupDocument::onContextVariableChanged(const QString& name, const QVariant& value) {
+void DatabaseBackupDocument::applyDocumentVariable(const QString& name, const QVariant& value) {
 	if (name != kStoreVariable || d->applying) {
 		return;
 	}

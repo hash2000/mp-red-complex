@@ -2,6 +2,7 @@
 #include <QColor>
 #include <QList>
 #include <QString>
+#include <QStringList>
 #include <QWidget>
 #include <QVariant>
 #include <memory>
@@ -92,6 +93,19 @@ public:
 	/// true, если переменная видна в контексте (собственная или унаследованная).
 	bool hasVariable(const QString& name) const;
 
+	/// Имена переменных состояния документа: из метаданных типа
+	/// (`IDocumentMetadata::variables`). Пустой список — у типа нет метаданных.
+	QStringList documentVariables() const;
+
+	/// Записать переменную состояния (UI → контекст). Пока идёт запись,
+	/// `applyDocumentVariable()` не вызывается, поэтому петли обратной связи нет.
+	bool setDocumentVariable(const QString& name, const QVariant& value);
+
+	/// Зафиксировать текущее состояние интерфейса в контексте. Панель свойств
+	/// вызывает перед копированием/сохранением состояния документа; документы
+	/// с отложенной записью (например, fetch-api) переопределяют.
+	virtual void flushDocumentVariables() {}
+
 	/// Редактор свойств (показывается в группе «Свойства документа»).
 	/// Базовая реализация возвращает QWidget с пустым QFormLayout — наследники
 	/// дополняют его строками.
@@ -136,6 +150,17 @@ protected:
 
 	/// Изменилась собственная переменная контекста документа.
 	virtual void onContextVariableChanged(const QString& name, const QVariant& value) {
+		Q_UNUSED(name);
+		Q_UNUSED(value);
+	}
+
+	/// Применить переменную состояния к интерфейсу документа (контекст → UI).
+	///
+	/// Вызывается для переменных из метаданных типа документа
+	/// (`IDocumentMetadata::variables`) при изменении их в контексте и при
+	/// привязке контекста. Вместе с `setDocumentVariable()` (UI → контекст) это
+	/// даёт двунаправленную связь полей документа и переменных контекста.
+	virtual void applyDocumentVariable(const QString& name, const QVariant& value) {
 		Q_UNUSED(name);
 		Q_UNUSED(value);
 	}

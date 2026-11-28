@@ -1,4 +1,5 @@
 #include "Content/FetchApiModule/documents/fetch_api_document.h"
+#include "Content/FetchApiModule/documents/fetch_api_document_metadata.h"
 #include "Content/FetchApiModule/models/fetch_api_result.h"
 #include "Content/FetchApiModule/models/fetch_opt.h"
 #include "Content/FetchApiModule/services/fetch_service.h"
@@ -14,6 +15,7 @@
 #include <QLineEdit>
 #include <QPlainTextEdit>
 #include <QSignalSpy>
+#include <QTableWidget>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QToolButton>
@@ -86,6 +88,8 @@ private slots:
 	void documentExposesSendProperties();
 	void documentRequestPropertiesChangeWidget();
 	void documentRequestPropertiesWriteContext();
+	void documentHeadersBidirectional();
+	void metadataContainsHeaders();
 	void documentRibbonSendsRequest();
 };
 
@@ -222,7 +226,7 @@ void TestFetchApi::resultInContext() {
 		QString::fromUtf8(result.data));
 	QCOMPARE(document->variable(QStringLiteral("content-type")).toString(),
 		QStringLiteral("application/json"));
-	QVERIFY(document->variable(QStringLiteral("headers")).toString()
+	QVERIFY(document->variable(QStringLiteral("response-headers")).toString()
 		.contains(QStringLiteral("Content-Type: application/json")));
 	QCOMPARE(document->variable(QStringLiteral("status-code")).toInt(), 201);
 	QCOMPARE(document->variable(QStringLiteral("status-text")).toString(),
@@ -560,6 +564,50 @@ void TestFetchApi::documentRequestPropertiesWriteContext() {
 		QStringLiteral("trust-custom-ca"));
 }
 
+void TestFetchApi::documentHeadersBidirectional() {
+	auto global = makeGlobalContext();
+	auto context = std::make_shared<CommandContext>(nullptr, global, QStringLiteral("doc"));
+
+	FetchApiDocument document(nullptr);
+	document.setContext(context);
+	QVERIFY(document.widget());
+
+	// Контекст → поля документа: `headers` — такой же параметр запроса,
+	// как body/params.
+	context->setVariable(QStringLiteral("headers"),
+		QStringLiteral("X-Test: 1"));
+	QCOMPARE(document.widget()->headersFormatted(), QStringLiteral("X-Test: 1"));
+
+	// Поля документа → контекст: правка заголовков пользователем сразу
+	// попадает в переменную (edited → requestEdited → writeRequestToContext).
+	auto* headersEditor = document.widget()->findChild<KeyValueEditorWidget*>(
+		QStringLiteral("FetchRequestHeaders"));
+	QVERIFY(headersEditor);
+	auto* table = headersEditor->findChild<QTableWidget*>();
+	QVERIFY(table);
+	QVERIFY(table->rowCount() >= 1);
+	table->item(0, 0)->setText(QStringLiteral("X-Other"));
+	table->item(0, 1)->setText(QStringLiteral("2"));
+	QCOMPARE(context->variable(QStringLiteral("headers")).toString(),
+		QStringLiteral("X-Other: 2"));
+
+	// Так же для тела запроса.
+	document.widget()->setBodyText(QStringLiteral("{\"a\":1}"));
+	QCOMPARE(context->variable(QStringLiteral("body")).toString(),
+		QStringLiteral("{\"a\":1}"));
+}
+
+void TestFetchApi::metadataContainsHeaders() {
+	FetchApiDocumentMetadata metadata;
+	QStringList names;
+	for (const auto& variable : metadata.variables()) {
+		names << variable.name;
+	}
+
+	QVERIFY(names.contains(QStringLiteral("headers")));
+	QVERIFY(names.contains(QStringLiteral("body")));
+	QVERIFY(names.contains(QStringLiteral("location")));
+}
 void TestFetchApi::documentRibbonSendsRequest() {
 	FetchApiDocument document(nullptr);
 	QVERIFY(document.widget());

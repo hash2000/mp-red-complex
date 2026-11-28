@@ -600,7 +600,7 @@ void CodeEditorDocument::Private::setPath(const QString& value) {
 	path = value;
 	// Путь — состояние документа, оно живёт в переменной контекста.
 	settingPath = true;
-	q->setVariable(QStringLiteral("path"), value);
+	q->setDocumentVariable(QStringLiteral("path"), value);
 	settingPath = false;
 }
 
@@ -888,7 +888,7 @@ void CodeEditorDocument::onContextAttached() {
 	}, Qt::QueuedConnection);
 }
 
-void CodeEditorDocument::onContextVariableChanged(const QString& name, const QVariant& value) {
+void CodeEditorDocument::applyDocumentVariable(const QString& name, const QVariant& value) {
 	if (d->settingPath) {
 		return;
 	}

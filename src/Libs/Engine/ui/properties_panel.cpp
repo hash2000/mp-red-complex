@@ -679,13 +679,19 @@ LazyTreeNodeClipboard::Item PropertiesPanel::Private::clipboardItem() const {
 		return item;
 	}
 
+	// Документ фиксирует текущее состояние интерфейса в контексте (например,
+	// fetch-api пишет поля запроса при каждой правке, но перед копированием
+	// это делается гарантированно).
+	if (doc) {
+		doc->flushDocumentVariables();
+	}
+
 	// Имя узла — значение переменной `title` контекста документа.
 	item.name = context->variable(QStringLiteral("title")).toString().trimmed();
 
-	// Параметры узла — переменные из метаданных типа документа: в узел
-	// попадает только то, что документ считает своим состоянием. В узле они
-	// помечаются как контекстные переменные (при выполнении узла становятся
-	// переменными контекста команды).
+	// Переменные состояния из метаданных типа документа: только они при
+	// выполнении узла попадают в контекст команды (маркер
+	// application/x-mp-context-variable).
 	const IDocumentMetadata* metadata = nullptr;
 	if (auto* controller = context->commandController()) {
 		if (auto* widgets = controller->widgets()) {
@@ -695,45 +701,58 @@ LazyTreeNodeClipboard::Item PropertiesPanel::Private::clipboardItem() const {
 		}
 	}
 
-	QList<DocumentVariable> metadataVariables;
+	QMap<QString, QStringList> metadataMimeTypes;
 	if (metadata) {
-		metadataVariables = metadata->variables();
-	}
-	else {
-		// У типа нет метаданных: сохраняем все собственные переменные.
-		const auto own = context->ownVariables();
-		for (auto it = own.cbegin(); it != own.cend(); it++) {
-			metadataVariables.append({ it.key(), {} });
+		for (const auto& variable : metadata->variables()) {
+			metadataMimeTypes.insert(variable.name, variable.mimeTypes);
 		}
 	}
 
-	for (const auto& variable : metadataVariables) {
-		if (!context->hasVariable(variable.name)) {
-			continue;
-		}
+	const auto glyphName = LazyTreeNodeGlyph::propertyName();
 
+	const auto addProperty = [&](const QString& name, bool contextVariable) {
 		LazyTreeNodeClipboard::Property property;
-		property.value = context->variable(variable.name);
+		property.value = context->variable(name);
 
-		QStringList mimeTypes = context->variableMimeTypes(variable.name);
+		QStringList mimeTypes = context->variableMimeTypes(name);
 		if (mimeTypes.isEmpty()) {
 			mimeTypes = LazyTreeNodeClipboard::inferredMimeTypes(property.value);
 		}
-		for (const auto& mimeType : variable.mimeTypes) {
+		for (const auto& mimeType : metadataMimeTypes.value(name)) {
 			if (!mimeTypes.contains(mimeType, Qt::CaseInsensitive)) {
 				mimeTypes.append(mimeType);
 			}
 		}
-		mimeTypes << QString::fromLatin1(PropertyMimeType::kContextVariable);
+		if (contextVariable) {
+			mimeTypes << QString::fromLatin1(PropertyMimeType::kContextVariable);
+		}
 		property.mimeTypes = mimeTypes;
 
-		item.properties.insert(variable.name, property);
+		item.properties.insert(name, property);
+	};
+
+	// В узел попадают все собственные переменные контекста: состояние
+	// документа сохраняется целиком. Маркер контекстной переменной получают
+	// только параметры из метаданных документа и глиф — остальные остаются
+	// в узле как обычные значения и в контекст команды не передаются.
+	const auto own = context->ownVariables();
+	for (auto it = own.cbegin(); it != own.cend(); it++) {
+		const bool contextVariable = metadataMimeTypes.contains(it.key())
+			|| it.key() == glyphName;
+		addProperty(it.key(), contextVariable);
+	}
+
+	// Параметры из метаданных, унаследованные из базового контекста.
+	for (auto it = metadataMimeTypes.cbegin(); it != metadataMimeTypes.cend(); it++) {
+		if (item.properties.contains(it.key()) || !context->hasVariable(it.key())) {
+			continue;
+		}
+		addProperty(it.key(), true);
 	}
 
 	// Глиф узла: в метаданных типа документа его нет, но без него состояние
 	// документа теряет назначенный значок. Пустой глиф не сохраняется — узел
 	// получит глиф по умолчанию.
-	const auto glyphName = LazyTreeNodeGlyph::propertyName();
 	if (!item.properties.contains(glyphName) && context->hasVariable(glyphName)) {
 		const auto glyph = context->variable(glyphName).toString().trimmed();
 		if (!glyph.isEmpty()) {

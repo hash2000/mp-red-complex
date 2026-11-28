@@ -128,6 +128,8 @@ namespace FetchApiVariables {
 	inline constexpr const char* kParams = "params";
 	inline constexpr const char* kParamsAlias = "query";
 	inline constexpr const char* kHeaders = "headers";
+	/// Заголовки ответа (отдельно от заголовков запроса headers).
+	inline constexpr const char* kResponseHeaders = "response-headers";
 	inline constexpr const char* kSslPolicy = "ssl-policy";
 	inline constexpr const char* kSslCaFile = "ssl-ca-file";
 	inline constexpr const char* kHandler = "handler";

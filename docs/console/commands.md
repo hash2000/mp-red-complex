@@ -156,7 +156,7 @@ fetch-api action=send, location="https://self-signed.local",
 | `content-type` | `Content-Type` запроса, если его нет в `headers` |
 | `show-editor` | `true` — открыть тело ответа в code-editor |
 
-Результат запроса пишется в контекст: `data`, `content-type`, `headers`,
+Результат запроса пишется в контекст: `data`, `content-type`, `response-headers`,
 `status-code`, `status-text`, `error`, `error-code`, `elapsed-ms`, `size`,
 `url`, `method`. После завершения отправляется событие
 `fetch-api.complete`. Из консоли результат попадает в глобальный контекст,

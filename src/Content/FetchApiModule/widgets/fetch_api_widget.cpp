@@ -287,6 +287,30 @@ void FetchApiWidget::Private::setupUi() {
 	QObject::connect(authTypeCombo, &QComboBox::currentIndexChanged, q,
 		[this](int) { updateAuthControls(); });
 
+	// Любая правка полей запроса: документ держит переменные контекста
+	// в актуальном состоянии (UI → контекст).
+	const auto notifyEdited = [this]() {
+		emit q->requestEdited();
+	};
+	QObject::connect(urlEdit, &QLineEdit::textChanged, q,
+		[notifyEdited](const QString&) { notifyEdited(); });
+	QObject::connect(methodCombo, &QComboBox::currentIndexChanged, q,
+		[notifyEdited](int) { notifyEdited(); });
+	QObject::connect(bodyEdit, &QPlainTextEdit::textChanged, q,
+		[notifyEdited]() { notifyEdited(); });
+	QObject::connect(paramsEditor, &KeyValueEditorWidget::changed, q,
+		[notifyEdited]() { notifyEdited(); });
+	QObject::connect(headersEditor, &KeyValueEditorWidget::changed, q,
+		[notifyEdited]() { notifyEdited(); });
+	QObject::connect(authTypeCombo, &QComboBox::currentIndexChanged, q,
+		[notifyEdited](int) { notifyEdited(); });
+	QObject::connect(authNameEdit, &QLineEdit::textChanged, q,
+		[notifyEdited](const QString&) { notifyEdited(); });
+	QObject::connect(authValueEdit, &QLineEdit::textChanged, q,
+		[notifyEdited](const QString&) { notifyEdited(); });
+	QObject::connect(authAddToCombo, &QComboBox::currentIndexChanged, q,
+		[notifyEdited](int) { notifyEdited(); });
+
 	updateAuthControls();
 }
 

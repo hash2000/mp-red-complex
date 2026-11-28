@@ -65,6 +65,9 @@ public slots:
 	void sendRequest();
 
 signals:
+	/// Пользователь изменил параметры запроса (адрес, метод, тело, параметры,
+	/// заголовки, авторизацию): документ переносит их в переменные контекста.
+	void requestEdited();
 	void requestStarted();
 	void requestFinished(const FetchApiResult& result);
 	void requestFailed(const QString& message);
