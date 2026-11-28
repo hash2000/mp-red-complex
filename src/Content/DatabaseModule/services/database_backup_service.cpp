@@ -18,8 +18,6 @@ namespace {
 constexpr const char* kBackupDirectoryName = "backups";
 constexpr const char* kBackupExtension = ".db";
 constexpr const char* kBeforeRestoreSuffix = "-before-restore";
-constexpr int kDefaultWalInterval = 60000;
-constexpr int kDefaultWalMaxSizeMb = 20;
 
 void assignError(QString* error, const QString& message) {
 	if (error) {
@@ -34,12 +32,6 @@ bool validAlias(const QString& alias) {
 
 QString timestampFor(const QDateTime& time) {
 	return time.toString(QStringLiteral("yyyyMMdd-HHmmss-zzz"));
-}
-
-bool positiveValue(const QVariant& value, int fallback) {
-	bool ok = false;
-	const int result = value.toInt(&ok);
-	return ok && result > 0 ? result : fallback;
 }
 
 /// Скопировать файл и убедиться, что размер копии совпадает с исходником.
@@ -75,16 +67,7 @@ public:
 
 	DatabaseBackupService* q = nullptr;
 	Resources* resources = nullptr;
-	std::shared_ptr<CommandContext> globalContext;
 	DatabasesService* databases = nullptr;
-
-	std::shared_ptr<CommandContext> storeContext(const QString& alias) const {
-		if (!globalContext || !validAlias(alias)) {
-			return nullptr;
-		}
-
-		return globalContext->context(QStringLiteral(".store.%1").arg(alias));
-	}
 
 	QString backupsRoot() const {
 		if (!resources) {
@@ -135,32 +118,33 @@ std::optional<DatabaseStoreInfo> DatabaseBackupService::Private::storeInfo(const
 		return std::nullopt;
 	}
 
-	const auto context = storeContext(alias);
-	if (!context) {
+	const auto database = databases->database(alias);
+	if (!database) {
+		return std::nullopt;
+	}
+	const auto type = databases->databaseType(database->type);
+	if (!type) {
 		return std::nullopt;
 	}
 
 	DatabaseStoreInfo info;
-	info.alias = alias;
-	info.path = databases->databasePath(alias);
+	info.alias = database->name;
+	info.type = database->type;
+	info.path = database->resolvedPath;
 	if (info.path.isEmpty()) {
 		return std::nullopt;
 	}
 
-	info.encrypted = context->variable(QStringLiteral("encrypted"), false).toBool();
+	info.encrypted = type->encrypted;
 	// Профилю по умолчанию доступны только открытые базы: зашифрованные
-	// хранилища не показываются в списке и не участвуют в операциях с копиями.
+	// базы не показываются в списке и не участвуют в операциях с копиями.
 	if (info.encrypted && resources && !resources->allowsEncryptedStores()) {
-		qWarning() << "DatabaseBackupService: encrypted store is not available for the current profile:"
+		qWarning() << "DatabaseBackupService: encrypted database is not available for the current profile:"
 			<< alias;
 		return std::nullopt;
 	}
-	info.walCheckInterval = positiveValue(
-		context->variable(QStringLiteral("wal.checkInterval"), kDefaultWalInterval),
-		kDefaultWalInterval);
-	info.walMaxSizeMb = positiveValue(
-		context->variable(QStringLiteral("wal.maxSizeMb"), kDefaultWalMaxSizeMb),
-		kDefaultWalMaxSizeMb);
+	info.walCheckInterval = type->walCheckInterval;
+	info.walMaxSizeMb = type->walMaxSizeMb;
 
 	const QFileInfo file(info.path);
 	info.fileExists = file.exists() && file.isFile();
@@ -179,8 +163,8 @@ DatabaseBackupService::DatabaseBackupService(Resources* resources,
 	std::shared_ptr<CommandContext> globalContext, DatabasesService* databases, QObject* parent)
 	: QObject(parent)
 	, d(std::make_unique<Private>(this)) {
+	Q_UNUSED(globalContext);
 	d->resources = resources;
-	d->globalContext = std::move(globalContext);
 	d->databases = databases;
 }
 
@@ -202,25 +186,16 @@ QString DatabaseBackupService::backupDirectory(const QString& alias) const {
 
 QList<DatabaseStoreInfo> DatabaseBackupService::stores() const {
 	QList<DatabaseStoreInfo> result;
-	const auto storesContext = d->globalContext
-		? d->globalContext->context(QStringLiteral(".store"))
-		: nullptr;
-	if (!storesContext) {
+	if (!d->databases) {
 		return result;
 	}
 
-	for (const auto& context : storesContext->childContexts()) {
-		if (!context) {
-			continue;
-		}
-		if (auto info = d->storeInfo(context->name())) {
+	for (const auto& database : d->databases->databases()) {
+		if (auto info = d->storeInfo(database.name)) {
 			result.append(*info);
 		}
 	}
 
-	std::sort(result.begin(), result.end(), [](const DatabaseStoreInfo& left, const DatabaseStoreInfo& right) {
-		return left.alias < right.alias;
-	});
 	return result;
 }
 
@@ -243,7 +218,7 @@ std::optional<DatabaseBackupInfo> DatabaseBackupService::createBackup(const QStr
 	const auto normalized = alias.trimmed().toLower();
 	const auto info = d->storeInfo(normalized);
 	if (!info) {
-		assignError(error, tr("Хранилище «%1» не зарегистрировано в контексте .store").arg(alias));
+		assignError(error, tr("База «%1» не зарегистрирована").arg(alias));
 		return std::nullopt;
 	}
 	if (!d->databases) {
@@ -306,7 +281,7 @@ bool DatabaseBackupService::restoreBackup(const QString& alias, const QString& b
 	const auto normalized = alias.trimmed().toLower();
 	const auto info = d->storeInfo(normalized);
 	if (!info) {
-		assignError(error, tr("Хранилище «%1» не зарегистрировано в контексте .store").arg(alias));
+		assignError(error, tr("База «%1» не зарегистрирована").arg(alias));
 		return false;
 	}
 	if (!d->databases) {
@@ -404,7 +379,7 @@ bool DatabaseBackupService::removeBackup(const QString& alias, const QString& ba
 	assignError(error, QString());
 	const auto normalized = alias.trimmed().toLower();
 	if (!d->storeInfo(normalized)) {
-		assignError(error, tr("Хранилище «%1» не зарегистрировано в контексте .store").arg(alias));
+		assignError(error, tr("База «%1» не зарегистрирована").arg(alias));
 		return false;
 	}
 
@@ -416,7 +391,7 @@ bool DatabaseBackupService::removeBackup(const QString& alias, const QString& ba
 
 	const auto directory = backupDirectory(normalized);
 	if (directory.isEmpty() || !isInsideDirectory(directory, file.absoluteFilePath())) {
-		assignError(error, tr("Файл не принадлежит каталогу копий хранилища «%1»").arg(normalized));
+		assignError(error, tr("Файл не принадлежит каталогу копий базы «%1»").arg(normalized));
 		return false;
 	}
 

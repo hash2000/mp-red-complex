@@ -1,4 +1,4 @@
-﻿RedComplex — переносимая сборка для Windows x64
+RedComplex — переносимая сборка для Windows x64
 ================================================
 
 Запуск
@@ -28,7 +28,7 @@ Launcher.exe        приложение
 platforms\, tls\,   плагины Qt (платформа Windows, стили, HTTPS, форматы изображений)
 styles\ и другие
 Configurations\     эталонная конфигурация: bootstrap.yaml, applications, assets,
-                    stores, dataflow
+                    database_types, dataflow
 version.txt         версия сборки
 LICENSE             лицензия проекта
 

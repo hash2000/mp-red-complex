@@ -144,6 +144,25 @@ ILazyNodesDataProvider* LazyTreeView::provider() const {
 	return d->provider;
 }
 
+void LazyTreeView::setProvider(ILazyNodesDataProvider* provider) {
+	if (d->provider == provider) {
+		return;
+	}
+
+	// Открытая правка узла обращается к прежнему поставщику: завершаем её до
+	// подмены, иначе closeEditor запишет данные уже в другую базу.
+	d->finishCurrentEditing();
+	d->provider = provider;
+
+	auto* rootItem = d->model->invisibleRootItem();
+	rootItem->removeRows(0, rootItem->rowCount());
+	d->rootNode = provider ? provider->createRootNode() : LazyTreeNodePtr();
+	if (!d->rootNode) {
+		d->rootNode = std::make_shared<LazyTreeDataNode>();
+	}
+	d->prepareRootItem();
+}
+
 QString LazyTreeView::defaultGlyph() {
 	return LazyTreeNodeGlyph::defaultGlyph();
 }

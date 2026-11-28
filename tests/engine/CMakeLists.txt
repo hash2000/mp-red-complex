@@ -31,7 +31,8 @@ target_link_libraries(TestEngine PRIVATE
 		RedComplexGraphics
 )
 
-# Тест проверяет эталонную конфигурацию хранилищ: bootstrap.yaml и stores/<имя>.yaml.
+# Тест проверяет эталонную конфигурацию типов баз: bootstrap.yaml и
+# database_types/<имя>.yaml.
 target_compile_definitions(TestEngine PRIVATE
     REDCOMPLEX_CONFIGURATIONS_DIR="${CMAKE_SOURCE_DIR}/src/Configurations"
 )

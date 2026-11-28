@@ -10,8 +10,9 @@
 
 namespace {
 
-constexpr const char* kStoresContextName = "store";
-constexpr const char* kStoresContextNamespace = ".store";
+constexpr const char* kDatabaseContextName = "database";
+constexpr const char* kDatabaseTypesContextName = "types";
+constexpr const char* kDatabaseTypesNamespace = ".database.types";
 constexpr const char* kWalCheckIntervalVariable = "wal.checkInterval";
 constexpr const char* kWalMaxSizeMbVariable = "wal.maxSizeMb";
 
@@ -27,8 +28,9 @@ public:
 	CommandController* commandController;
 
 	// Владение контекстами: в CommandController они хранятся слабыми ссылками.
-	std::shared_ptr<CommandContext> storesContext;
-	std::map<QString, std::shared_ptr<CommandContext>> stores;
+	std::shared_ptr<CommandContext> databaseContext;
+	std::shared_ptr<CommandContext> databaseTypesContext;
+	std::map<QString, std::shared_ptr<CommandContext>> databaseTypes;
 };
 
 BootstrapContextBuilder::BootstrapContextBuilder(CommandController* commandController)
@@ -49,32 +51,37 @@ void BootstrapContextBuilder::reload(const BootstrapConfig::Config& config) {
 		return;
 	}
 
-	// При первом вызове создаём корневой контекст `.store`.
-	if (!d->storesContext) {
-		d->storesContext = globalContext->createScopedContext(QString::fromLatin1(kStoresContextName));
+	// При первом вызове создаём корневые контексты `.database.types`.
+	if (!d->databaseContext) {
+		d->databaseContext = globalContext->createScopedContext(
+			QString::fromLatin1(kDatabaseContextName));
+	}
+	if (!d->databaseTypesContext) {
+		d->databaseTypesContext = d->databaseContext->createScopedContext(
+			QString::fromLatin1(kDatabaseTypesContextName));
 	}
 
-	std::map<QString, std::shared_ptr<CommandContext>> actualStores;
+	std::map<QString, std::shared_ptr<CommandContext>> actualTypes;
 
-	for (const auto& store : config.stores) {
-		if (store.name.isEmpty()) {
-			qWarning() << "BootstrapContextBuilder: store without a name";
+	for (const auto& databaseType : config.databaseTypes) {
+		if (databaseType.name.isEmpty()) {
+			qWarning() << "BootstrapContextBuilder: database type without a name";
 			continue;
 		}
 
 		// Переиспользуем существующий контекст или создаём новый.
-		const auto existing = d->stores.find(store.name);
-		auto context = (existing != d->stores.end())
+		const auto existing = d->databaseTypes.find(databaseType.name);
+		auto context = (existing != d->databaseTypes.end())
 			? existing->second
-			: d->storesContext->createScopedContext(store.name);
+			: d->databaseTypesContext->createScopedContext(databaseType.name);
 
-		// Обновляем переменные из bootstrap.yaml: вначале открываем для записи (режим Lazy),
-		// устанавливаем значения, затем закрываем для дальнейших изменений (режим ReadOnly).
+		// Обновляем переменные из описания типа: вначале открываем для записи
+		// (режим Lazy), затем закрываем для дальнейших изменений (ReadOnly).
 		context->setVariablesMode(CommandContext::VariablesMode::Lazy);
-		context->setVariable("path", store.path);
-		context->setVariable("encrypted", store.encrypted);
+		context->setVariable("description", databaseType.description);
+		context->setVariable("encrypted", databaseType.encrypted);
 		QVariantList migrations;
-		for (const auto& migration : store.migrations) {
+		for (const auto& migration : databaseType.migrations) {
 			QVariantMap item;
 			item.insert("version", QVariant::fromValue(migration.version));
 			item.insert("description", migration.description);
@@ -83,17 +90,19 @@ void BootstrapContextBuilder::reload(const BootstrapConfig::Config& config) {
 			migrations.append(item);
 		}
 		context->setVariable("migrations", migrations);
-		context->setVariable(QString::fromLatin1(kWalCheckIntervalVariable), store.wal.checkInterval);
-		context->setVariable(QString::fromLatin1(kWalMaxSizeMbVariable), store.wal.maxSizeMb);
+		context->setVariable(QString::fromLatin1(kWalCheckIntervalVariable),
+			databaseType.wal.checkInterval);
+		context->setVariable(QString::fromLatin1(kWalMaxSizeMbVariable),
+			databaseType.wal.maxSizeMb);
 		context->setVariablesMode(CommandContext::VariablesMode::ReadOnly);
 
-		actualStores[store.name] = context;
+		actualTypes[databaseType.name] = context;
 
 		qDebug() << "Bootstrap context:" << context->nameSpace()
-			<< kWalCheckIntervalVariable << store.wal.checkInterval
-			<< kWalMaxSizeMbVariable << store.wal.maxSizeMb;
+			<< kWalCheckIntervalVariable << databaseType.wal.checkInterval
+			<< kWalMaxSizeMbVariable << databaseType.wal.maxSizeMb;
 	}
 
-	// Хранилища, которых больше нет в конфигурации, отпускаем.
-	d->stores = std::move(actualStores);
+	// Типы, которых больше нет в конфигурации, отпускаем.
+	d->databaseTypes = std::move(actualTypes);
 }

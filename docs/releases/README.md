@@ -127,7 +127,7 @@ RedComplex-0.1.0-win64/
   platforms\, tls\,     плагины Qt: платформа Windows, стили, HTTPS,
   styles\, ...          форматы изображений и т. д.
   Configurations\       эталонная конфигурация (bootstrap.yaml, applications,
-                        assets, stores, dataflow)
+                        assets, database_types, dataflow)
   README.txt            инструкция для пользователя
   LICENSE
   version.txt

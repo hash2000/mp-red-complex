@@ -1,9 +1,12 @@
 #include "Content/DatabaseModule/services/databases_service.h"
 #include "Content/SystemRouter/data_providers/system_router_data_provider_db.h"
+#include "Content/SystemRouter/documents/system_router_tree_document.h"
+#include "Content/SystemRouter/widgets/system_router_databases_widget.h"
 #include "Content/SystemRouter/models/system_router_mime.h"
 #include "Content/SystemRouter/commands/system_router_routes_command.h"
 #include "Content/SystemRouter/services/system_router_document_state_clipboard.h"
 #include "Content/SystemRouter/services/system_router_service.h"
+#include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_widget.h"
 #include "Libs/Engine/services/services_registry.h"
 #include "Libs/Resources/db/sqlite/sqlite_connection.h"
 #include "Libs/Resources/db/sqlite/sqlite_reader.h"
@@ -11,8 +14,12 @@
 #include "Libs/Engine/scripting/command_controller.h"
 #include "Libs/Resources/resources.h"
 
+#include <QComboBox>
 #include <QFile>
+#include <QPushButton>
 #include <QTemporaryDir>
+#include <QToolButton>
+#include <QTreeWidget>
 #include <QtTest/QtTest>
 
 #include <memory>
@@ -25,7 +32,7 @@ constexpr qint64 kMigrationVersion = 20261128090000LL;
 /// схемой, что и приложение, а не с её копией в тесте.
 QString migrationSql(const QString& fileName) {
 	QFile file(QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR)
-		+ QStringLiteral("/stores/migrations/system_router/") + fileName);
+		+ QStringLiteral("/database_types/migrations/system_router/") + fileName);
 	if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
 		qWarning() << "TestSystemRouterDb: cannot read migration" << fileName;
 		return {};
@@ -80,11 +87,16 @@ private slots:
 	void routesCommand();
 	void documentStateClipboardCreatesRestoreScript();
 	void migrationDescribesCurrentSchema();
+	void switchesDatabases();
+	void treeDocumentSelectsDatabase();
+	void databasesWidgetListsRouterDatabases();
 
 private:
 	std::unique_ptr<QTemporaryDir> _directory;
 	std::unique_ptr<Resources> _resources;
 	std::unique_ptr<TestController> _controller;
+	std::shared_ptr<CommandContext> _databaseContext;
+	std::shared_ptr<CommandContext> _typesContext;
 	std::shared_ptr<CommandContext> _storeContext;
 	std::unique_ptr<DatabasesService> _databases;
 };
@@ -94,11 +106,13 @@ void TestSystemRouterDb::init() {
 	QVERIFY(_directory->isValid());
 
 	_resources = std::make_unique<Resources>();
+	_resources->Directories.set(QStringLiteral("path.profile"), _directory->path());
 	_resources->Directories.set(QStringLiteral("path.databases"), _directory->path());
 
 	_controller = std::make_unique<TestController>(_resources.get());
-	auto store = _controller->globalContext()->createScopedContext(QStringLiteral("store"));
-	_storeContext = store->createScopedContext(QStringLiteral("system_router"));
+	_databaseContext = _controller->globalContext()->createScopedContext(QStringLiteral("database"));
+	_typesContext = _databaseContext->createScopedContext(QStringLiteral("types"));
+	_storeContext = _typesContext->createScopedContext(QStringLiteral("system_router"));
 
 	QVariantMap migration;
 	migration.insert(QStringLiteral("version"), QVariant::fromValue(kMigrationVersion));
@@ -118,6 +132,8 @@ void TestSystemRouterDb::init() {
 void TestSystemRouterDb::cleanup() {
 	_databases.reset();
 	_storeContext.reset();
+	_typesContext.reset();
+	_databaseContext.reset();
 	_controller.reset();
 	_resources.reset();
 	_directory.reset();
@@ -256,6 +272,79 @@ void TestSystemRouterDb::migrationDescribesCurrentSchema() {
 	QVERIFY2(!nodeColumns.contains(QStringLiteral("data")),
 		qPrintable(nodeColumns.join(QStringLiteral(", "))));
 	QVERIFY(nodeColumns.contains(QStringLiteral("expanded")));
+}
+
+void TestSystemRouterDb::switchesDatabases() {
+	QString error;
+	QVERIFY2(_databases->createDatabase(QStringLiteral("router_2"),
+		QStringLiteral("system_router"), QString(), &error), qPrintable(error));
+
+	SystemRouterService service(_databases.get());
+	QCOMPARE(service.database(), QStringLiteral("system_router"));
+	auto* firstProvider = service.dataProvider();
+
+	auto firstRoot = service.createItem({}, QStringLiteral("Корень первой базы"));
+	QVERIFY(firstRoot);
+
+	QVERIFY2(service.setDatabase(QStringLiteral("router_2")), qPrintable(service.lastError()));
+	QCOMPARE(service.database(), QStringLiteral("router_2"));
+	QVERIFY(service.dataProvider() != firstProvider);
+	QVERIFY(service.rootNodes().empty());
+
+	auto secondRoot = service.createItem({}, QStringLiteral("Корень второй базы"));
+	QVERIFY(secondRoot);
+
+	QVERIFY(service.setDatabase(QStringLiteral("system_router")));
+	const auto roots = service.rootNodes();
+	QCOMPARE(roots.size(), size_t(1));
+	QCOMPARE(roots.front()->name(), QStringLiteral("Корень первой базы"));
+
+	// База другого типа сервису не подходит.
+	QVERIFY(!service.setDatabase(QStringLiteral("unknown")));
+	QVERIFY(!service.lastError().isEmpty());
+}
+
+void TestSystemRouterDb::treeDocumentSelectsDatabase() {
+	QString error;
+	QVERIFY2(_databases->createDatabase(QStringLiteral("router_2"),
+		QStringLiteral("system_router"), QString(), &error), qPrintable(error));
+
+	SystemRouterService service(_databases.get());
+	SystemRouterTreeDocument document(&service);
+
+	auto* combo = document.findChild<QComboBox*>(QStringLiteral("SystemRouterDatabaseCombo"));
+	QVERIFY(combo);
+	QCOMPARE(combo->count(), 2);
+	QCOMPARE(combo->currentData().toString(), QStringLiteral("system_router"));
+
+	auto* manage = document.findChild<QToolButton*>(
+		QStringLiteral("SystemRouterManageDatabases"));
+	QVERIFY(manage);
+
+	const int index = combo->findData(QStringLiteral("router_2"));
+	QVERIFY(index >= 0);
+	combo->setCurrentIndex(index);
+	QCOMPARE(service.database(), QStringLiteral("router_2"));
+	QCOMPARE(document.tree()->provider(), service.dataProvider());
+}
+
+void TestSystemRouterDb::databasesWidgetListsRouterDatabases() {
+	QString error;
+	QVERIFY2(_databases->createDatabase(QStringLiteral("router_2"),
+		QStringLiteral("system_router"), QString(), &error), qPrintable(error));
+
+	SystemRouterDatabasesWidget widget(_databases.get());
+	auto* list = widget.findChild<QTreeWidget*>(QStringLiteral("SystemRouterDatabasesList"));
+	QVERIFY(list);
+	QCOMPARE(list->topLevelItemCount(), 2);
+
+	auto* deleteButton = widget.findChild<QPushButton*>(
+		QStringLiteral("SystemRouterDatabasesDelete"));
+	QVERIFY(deleteButton);
+	QVERIFY(widget.selectDatabase(QStringLiteral("system_router")));
+	QVERIFY(!deleteButton->isEnabled());
+	QVERIFY(widget.selectDatabase(QStringLiteral("router_2")));
+	QVERIFY(deleteButton->isEnabled());
 }
 
 QTEST_MAIN(TestSystemRouterDb)

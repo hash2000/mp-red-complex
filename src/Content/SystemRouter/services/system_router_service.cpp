@@ -1,4 +1,7 @@
 #include "Content/SystemRouter/services/system_router_service.h"
+#include "Content/SystemRouter/data_providers/system_router_data_provider_db.h"
+#include "Content/SystemRouter/data_providers/system_router_db.h"
+#include "Content/DatabaseModule/services/databases_service.h"
 
 #include <QSet>
 
@@ -12,6 +15,10 @@ public:
 
 	SystemRouterService* q;
 	ILazyNodesDataProvider* provider = nullptr;
+	/// Поставщик, созданный самим сервисом для активной базы.
+	std::unique_ptr<ILazyNodesDataProvider> ownedProvider;
+	DatabasesService* databases = nullptr;
+	QString databaseName;
 	QString lastError;
 
 	void clearError() {
@@ -76,10 +83,83 @@ SystemRouterService::SystemRouterService(ILazyNodesDataProvider* provider, QObje
 	d->provider = provider;
 }
 
+SystemRouterService::SystemRouterService(DatabasesService* databases,
+	const QString& database, QObject* parent)
+	: QObject(parent)
+	, d(std::make_unique<Private>(this)) {
+	d->databases = databases;
+
+	const auto requested = database.trimmed().isEmpty()
+		? QString::fromLatin1(SystemRouterDb::kDatabase)
+		: database.trimmed().toLower();
+	auto info = databases ? databases->database(requested) : std::nullopt;
+	if (!info || info->type != QString::fromLatin1(SystemRouterDb::kType)) {
+		info = databases
+			? databases->database(QString::fromLatin1(SystemRouterDb::kDatabase))
+			: std::nullopt;
+	}
+
+	if (info) {
+		d->databaseName = info->name;
+		d->ownedProvider = std::make_unique<SystemRouterDataProviderDb>(databases,
+			d->databaseName);
+		d->provider = d->ownedProvider.get();
+	}
+}
+
 SystemRouterService::~SystemRouterService() = default;
 
 ILazyNodesDataProvider* SystemRouterService::dataProvider() const {
 	return d->provider;
+}
+
+DatabasesService* SystemRouterService::databasesService() const {
+	return d->databases;
+}
+
+QString SystemRouterService::database() const {
+	return d->databaseName;
+}
+
+QList<DatabaseInfo> SystemRouterService::availableDatabases() const {
+	if (!d->databases) {
+		return {};
+	}
+
+	return d->databases->databases(QString::fromLatin1(SystemRouterDb::kType));
+}
+
+bool SystemRouterService::setDatabase(const QString& name) {
+	d->clearError();
+
+	if (!d->databases) {
+		return d->fail(tr("Реестр баз данных недоступен"));
+	}
+
+	const auto info = d->databases->database(name);
+	if (!info) {
+		return d->fail(tr("База «%1» не найдена").arg(name));
+	}
+	if (info->type != QString::fromLatin1(SystemRouterDb::kType)) {
+		return d->fail(tr("База «%1» имеет тип «%2», а не system_router")
+			.arg(info->name, info->type));
+	}
+	if (info->name == d->databaseName) {
+		return true;
+	}
+
+	// Прежний поставщик остаётся жив до конца сигнала: обработчик
+	// databaseChanged переключает дерево и при этом завершает открытую
+	// правку узла, которой ещё нужен старый поставщик.
+	auto retiredProvider = std::move(d->ownedProvider);
+	auto provider = std::make_unique<SystemRouterDataProviderDb>(d->databases, info->name);
+	d->ownedProvider = std::move(provider);
+	d->provider = d->ownedProvider.get();
+	d->databaseName = info->name;
+
+	emit databaseChanged(d->databaseName);
+	Q_UNUSED(retiredProvider);
+	return true;
 }
 
 LazyTreeNodeList SystemRouterService::rootNodes() const {

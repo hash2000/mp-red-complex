@@ -7,7 +7,6 @@
 #include "Content/FetchApiModule/services/fetch_service.h"
 
 // SystemRouter
-#include "Content/SystemRouter/data_providers/system_router_data_provider_db.h"
 #include "Content/SystemRouter/services/system_router_document_state_clipboard.h"
 #include "Content/SystemRouter/services/system_router_service.h"
 
@@ -39,7 +38,6 @@ public:
 		: resources(res)
 		, globalContext(std::move(context))
 		, usersRegistryDataProvider([this] {	return std::make_unique<UsersRegistryDataProviderDb>(databasesService.get()); })
-		, systemRouterDataProvider([this] {	return std::make_unique<SystemRouterDataProviderDb>(databasesService.get()); })
 
 
 		// Services
@@ -57,7 +55,6 @@ private:
 private:
 	// Data Providers (остаются для обратной совместимости и writer'ов)
 	LazyPtr<IUsersRegistryDataProvider> usersRegistryDataProvider;
-	LazyPtr<SystemRouterDataProviderDb> systemRouterDataProvider;
 
 
 
@@ -94,8 +91,7 @@ public:
 		});
 
 		registerFactory<SystemRouterService>([this]() {
-			return std::make_unique<SystemRouterService>(
-				systemRouterDataProvider.get());
+			return std::make_unique<SystemRouterService>(databasesService.get());
 		});
 
 

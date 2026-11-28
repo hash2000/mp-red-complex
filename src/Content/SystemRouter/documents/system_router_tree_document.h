@@ -30,6 +30,9 @@ public:
 	/// Открыть документ просмотра узла (только чтение).
 	void openNodeView(const LazyTreeNodePtr& node);
 
+	/// Открыть документ управления базами маршрутизации (синглтон).
+	void openDatabasesManager();
+
 	void refresh() override;
 	bool save() override;
 	QWidget* createPropertiesEditor(QWidget* parent) override;

@@ -31,6 +31,8 @@ public:
 	~LazyTreeWidget() override;
 
 	ILazyNodesDataProvider* provider() const;
+	/// Переключить панель на другого поставщика и перечитать дерево.
+	void setProvider(ILazyNodesDataProvider* provider);
 	LazyTreeView* treeView() const;
 	LazyTreeView* searchView() const;
 	QLineEdit* searchLineEdit() const;

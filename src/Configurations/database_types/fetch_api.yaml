@@ -1,5 +1,5 @@
-# Настройки хранилища fetch_api (модуль FetchApi).
-# Хранилище загружается, пока его имя есть в stores.items в bootstrap.yaml.
+# Описание типа базы fetch_api (модуль FetchApi).
+# Тип загружается, пока его имя есть в database-types.items в bootstrap.yaml.
 name: fetch_api
 
 wal:
@@ -11,5 +11,5 @@ wal:
 migrations:
   - version: 20261128090000
     description: Initialize database
-    up: stores/migrations/fetch_api/20261128090000-up-Initialize-database.sql
-    down: stores/migrations/fetch_api/20261128090000-down.sql
+    up: database_types/migrations/fetch_api/20261128090000-up-Initialize-database.sql
+    down: database_types/migrations/fetch_api/20261128090000-down.sql

@@ -32,6 +32,8 @@ tabs:
     system-router-node-properties: "#c678dd"
     Content.SystemRouter.SystemRouterNodeView: "#56b6c2"
     system-router-node-view: "#56b6c2"
+    Content.SystemRouter.SystemRouterDatabases: "#e5c07b"
+    system-router-databases: "#e5c07b"
 
     # DatabaseModule
     Content.Database.DatabaseBackup: "#4ec9b0"
@@ -82,6 +84,8 @@ tabs:
     system-router-node-properties: "🛠"
     Content.SystemRouter.SystemRouterNodeView: "🔍"
     system-router-node-view: "🔍"
+    Content.SystemRouter.SystemRouterDatabases: "🗄"
+    system-router-databases: "🗄"
 
     # DatabaseModule
     Content.Database.DatabaseBackup: "💾"

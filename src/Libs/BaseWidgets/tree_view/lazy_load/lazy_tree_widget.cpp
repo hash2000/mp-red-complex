@@ -104,6 +104,23 @@ ILazyNodesDataProvider* LazyTreeWidget::provider() const {
 	return d->provider;
 }
 
+void LazyTreeWidget::setProvider(ILazyNodesDataProvider* provider) {
+	if (d->provider == provider) {
+		return;
+	}
+
+	if (d->isSearchMode) {
+		d->searchTreeView->setNodes(LazyTreeNodeList());
+		onBackToNormalView();
+	}
+
+	d->provider = provider;
+	d->normalTreeView->setProvider(provider);
+	d->searchTreeView->setProvider(provider);
+	d->loadTreeData();
+	d->updateActions();
+}
+
 LazyTreeView* LazyTreeWidget::treeView() const {
 	return d->normalTreeView;
 }

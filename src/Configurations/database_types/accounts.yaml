@@ -1,0 +1,13 @@
+# Описание типа базы accounts (реестр пользователей).
+# Тип загружается, пока его имя есть в database-types.items в bootstrap.yaml.
+name: accounts
+
+wal:
+  checkInterval: 120000
+  maxSizeMb: 20
+
+migrations:
+  - version: 20251113181900
+    description: Initialize database
+    up: database_types/migrations/accounts/20251113181900-up-Initialize-database.sql
+    down: database_types/migrations/accounts/20251113181900-down.sql

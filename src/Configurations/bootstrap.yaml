@@ -13,10 +13,10 @@ appearance:
     viewport:
       xtype: BaseViewport
 
-# Только перечисление хранилищ. Настройки каждого хранилища лежат отдельно
-# в stores/<имя>.yaml (path, encrypted, wal, migrations). Чтобы отключить
-# хранилище, уберите его имя из items — файл настроек останется на месте.
-stores:
+# Только перечисление типов баз. Описание каждого типа лежит отдельно
+# в database_types/<имя>.yaml (encrypted, wal, migrations). Чтобы отключить
+# тип, уберите его имя из items — файл описания останется на месте.
+database-types:
   items:
     - fetch_api
     - messages

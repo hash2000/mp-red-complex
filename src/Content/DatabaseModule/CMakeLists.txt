@@ -25,6 +25,7 @@ target_link_libraries(RedComplexDatabaseModule
 		RedComplexBase
 		RedComplexBaseWidgets
 		RedComplexResources
+		yaml-cpp::yaml-cpp
 )
 
 find_package(Qt6 REQUIRED COMPONENTS Test)

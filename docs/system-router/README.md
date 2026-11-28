@@ -19,7 +19,10 @@
 
 ## 2. Хранилище
 
-База: `system_router`. Таблицы:
+Тип базы: `system_router`. База по умолчанию называется так же —
+`system_router`, файл `data/system_router.db` профиля. Баз этого типа может
+быть несколько: их список хранится в `<path.profile>/databases.yaml`, а
+выбранная база открывается в дереве. Таблицы типа:
 
 ```sql
 nodes (
@@ -44,16 +47,16 @@ nodes_properties_mime_types (
 )
 ```
 
-Миграция: `src/Configurations/stores/migrations/system_router/`.
+Миграция: `src/Configurations/database_types/migrations/system_router/`.
 
 - `20261128090000` — актуальная схема целиком: `nodes`, `nodes_properties`,
   `nodes_properties_mime_types`.
 
 Истории миграций нет: выпусков программы ещё не было, поэтому одна миграция
 создаёт сразу самую новую схему, а откат (`-down.sql`) удаляет все таблицы
-хранилища. Если используется существующий профиль, в его `bootstrap.yaml`
-должно быть имя `system_router`, а в `stores/system_router.yaml` — эта
-миграция; профиль с базой старого формата нужно создать заново.
+типа. Если используется существующий профиль, в его `bootstrap.yaml` должно
+быть имя `system_router` (`database-types.items`), а в
+`database_types/system_router.yaml` — эта миграция.
 
 ## 3. Узлы
 
@@ -74,10 +77,19 @@ nodes_properties_mime_types (
 
 ## 4. Дерево
 
-`SystemRouterTreeDocument` содержит `SystemRouterTreeWidget` — наследник
-`LazyTreeWidget`/`LazyTreeView`.
+`SystemRouterTreeDocument` содержит строку выбора базы и
+`SystemRouterTreeWidget` — наследник `LazyTreeWidget`/`LazyTreeView`.
 
-Возможности:
+Над деревом:
+
+- комбо `SystemRouterDatabaseCombo` — базы типа `system_router`; при выборе
+  дерево перечитывается из выбранной базы;
+- кнопка `SystemRouterManageDatabases` («Управление базами маршрутизации») —
+  открывает документ-синглтон `system-router-databases`.
+
+Выбранная база хранится в переменной контекста документа `database`.
+
+Возможности дерева:
 
 - добавление, переименование, удаление, перемещение узлов;
 - контекстное меню «Просмотр…» и «Свойства…»;
@@ -184,13 +196,38 @@ system-router-routes
 
 ## 10. Интеграция
 
-- `SystemRouterService` — операции над узлами;
-- `SystemRouterDataProviderDb` — доступ к БД;
+- `SystemRouterService` — операции над узлами и выбор базы (`setDatabase`);
+- `SystemRouterDataProviderDb` — доступ к выбранной базе;
+- `SystemRouterDatabasesDocument` / `SystemRouterDatabasesWidget` — документ и
+  панель управления базами типа `system_router`;
 - `WidgetsBuilder` регистрирует `system-router`,
-  `system-router-node-properties`, `system-router-node-view` и `code-editor`;
+  `system-router-databases`, `system-router-node-properties`,
+  `system-router-node-view` и `code-editor`;
 - `ApplicationController` регистрирует команды модуля.
 
-## 11. См. также
+## 11. Управление базами
+
+Документ `system-router-databases` (синглтон) показывает базы типа
+`system_router`: имя, путь к файлу и состояние. Открывается кнопкой «Базы»
+рядом с комбо или командой:
+
+```text
+documents action=create, target=system-router-databases
+```
+
+Доступны действия:
+
+| Действие | Что делает |
+|---|---|
+| «Создать» | новая пустая база со схемой типа; путь можно не указывать |
+| «Копировать» | копия выбранной базы вместе с данными |
+| «Удалить» | удаляет базу из реестра и её файл (база по умолчанию защищена) |
+| «Обновить» | перечитывает реестр |
+
+Путь может быть пустым (`data/<имя>.db`), относительным (от каталога `data`)
+или абсолютным. Создание и копирование сразу применяют миграции типа.
+
+## 12. См. также
 
 - [Узлы](nodes.md)
 - [Скрипты](scripts.md)

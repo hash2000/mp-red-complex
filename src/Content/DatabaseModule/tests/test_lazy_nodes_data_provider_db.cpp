@@ -96,6 +96,8 @@ private:
 	std::unique_ptr<QTemporaryDir> _directory;
 	std::unique_ptr<Resources> _resources;
 	std::unique_ptr<TestController> _controller;
+	std::shared_ptr<CommandContext> _databaseContext;
+	std::shared_ptr<CommandContext> _typesContext;
 	std::shared_ptr<CommandContext> _menuContext;
 	std::unique_ptr<DatabasesService> _databases;
 	std::unique_ptr<LazyNodesDataProviderDb> _provider;
@@ -108,11 +110,13 @@ void TestLazyNodesDataProviderDb::init() {
 	QVERIFY(_directory->isValid());
 
 	_resources = std::make_unique<Resources>();
+	_resources->Directories.set("path.profile", _directory->path());
 	_resources->Directories.set("path.databases", _directory->path());
 
 	_controller = std::make_unique<TestController>(_resources.get());
-	auto store = _controller->globalContext()->createScopedContext("store");
-	_menuContext = store->createScopedContext("system_menu");
+	_databaseContext = _controller->globalContext()->createScopedContext("database");
+	_typesContext = _databaseContext->createScopedContext("types");
+	_menuContext = _typesContext->createScopedContext("system_menu");
 
 	QVariantMap migration;
 	migration.insert("version", QVariant::fromValue(kMigrationVersion));
@@ -133,6 +137,8 @@ void TestLazyNodesDataProviderDb::cleanup() {
 	_provider.reset();
 	_databases.reset();
 	_menuContext.reset();
+	_typesContext.reset();
+	_databaseContext.reset();
 	_controller.reset();
 	_resources.reset();
 	_directory.reset();

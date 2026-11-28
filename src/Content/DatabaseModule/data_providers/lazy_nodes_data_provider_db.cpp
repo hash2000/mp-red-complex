@@ -387,7 +387,7 @@ SQLiteConnection* LazyNodesDataProviderDb::Private::connection() const {
 
 	auto* result = databasesService->connection(databaseName);
 	if (!result) {
-		lastError = QStringLiteral("Не удалось открыть хранилище «%1»").arg(databaseName);
+		lastError = QStringLiteral("Не удалось открыть базу «%1»").arg(databaseName);
 		qWarning() << "LazyNodesDataProviderDb:" << lastError;
 	}
 

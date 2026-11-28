@@ -11,17 +11,18 @@
   namespace глобального контекста. Повторные вызовы дают разные узлы, если
   namespace ещё не занят; для поиска используйте `context(ns)`.
 - Namespace вложенного контекста имеет вид `.родитель.ребёнок`, например
-  `.store.system_router`.
+  `.database.types.system_router`.
 - Владелец контекста хранит `std::shared_ptr`. Ссылки на детей в реестре —
   слабые: если родитель не держит `shared_ptr`, узел может исчезнуть.
 - Контексты команд, создаваемые `CommandProcessor`, **не регистрируются** в
   глобальном дереве и живут только на время вызова команды.
 
 ```cpp
-auto store = controller->globalContext()->createScopedContext("store");
-auto systemRouter = store->createScopedContext("system_router");
+auto database = controller->globalContext()->createScopedContext("database");
+auto types = database->createScopedContext("types");
+auto systemRouter = types->createScopedContext("system_router");
 
-auto found = controller->globalContext()->context(".store.system_router");
+auto found = controller->globalContext()->context(".database.types.system_router");
 ```
 
 Для одноразовой работы создавайте дочерний контекст и сохраняйте его в

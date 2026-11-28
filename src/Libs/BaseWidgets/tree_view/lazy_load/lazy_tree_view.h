@@ -34,6 +34,9 @@ public:
 	~LazyTreeView() override;
 
 	ILazyNodesDataProvider* provider() const;
+	/// Переключить представление на другого поставщика: модель очищается,
+	/// корневой узел создаётся заново. Дерево заполняет вызывающая сторона.
+	void setProvider(ILazyNodesDataProvider* provider);
 
 	/// Глиф по умолчанию для узлов без назначенного глифа.
 	static QString defaultGlyph();

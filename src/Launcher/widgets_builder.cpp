@@ -10,6 +10,7 @@
 #include "Content/FetchApiModule/documents/fetch_api_document.h"
 #include "Content/FetchApiModule/documents/fetch_api_document_metadata.h"
 #include "Content/FetchApiModule/services/fetch_service.h"
+#include "Content/SystemRouter/documents/system_router_databases_document.h"
 #include "Content/SystemRouter/documents/system_router_node_properties_document.h"
 #include "Content/SystemRouter/documents/system_router_node_view_document.h"
 #include "Content/SystemRouter/documents/system_router_tree_document.h"
@@ -258,8 +259,22 @@ void WidgetsBuilder::Private::registerAll() {
 				handler.parent) : nullptr;
 		});
 
-	// Резервное копирование баз данных, зарегистрированных в контекстах
-	// `.store.<alias>`. Документ-синглтон: одновременно открыт один менеджер
+	// Управление базами маршрутизации: список баз типа system_router,
+	// создание, копирование и удаление. Документ-синглтон.
+	registry->registerFactory({ "Content.SystemRouter.SystemRouterDatabases",
+		"system-router-databases", /*singletone*/ true,
+		QStringLiteral("Управление базами маршрутизации") },
+		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
+			auto* services = servicesFor(type, handler);
+			auto* service = requiredService<SystemRouterService>(services, type,
+				"SystemRouterService");
+			return service && service->databasesService()
+				? new SystemRouterDatabasesDocument(service->databasesService(), handler.parent)
+				: nullptr;
+		});
+
+	// Резервное копирование баз данных, зарегистрированных в
+	// `DatabasesService`. Документ-синглтон: одновременно открыт один менеджер
 	// копий, повторное создание активирует его.
 	registry->registerFactory({ "Content.Database.DatabaseBackup", "database-backup",
 		/*singletone*/ true, QStringLiteral("Резервное копирование баз данных") },
@@ -270,7 +285,7 @@ void WidgetsBuilder::Private::registerAll() {
 		});
 
 	// Диалог создания документа показывает обязательную переменную `store`:
-	// по ней документ восстанавливает выбранное хранилище.
+	// по ней документ восстанавливает выбранную базу.
 	registry->registerDocumentMetadata(QStringLiteral("Content.Database.DatabaseBackup"),
 		std::make_unique<DatabaseBackupDocumentMetadata>());
 

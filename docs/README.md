@@ -15,7 +15,8 @@
 | [Виртуальный редактор](editor/README.md) | большие файлы: страницы в памяти, карта изменённых страниц, undo/redo, сохранение, буферы контекста |
 | [Консоль](console/README.md) | синтаксис команд, контекст команды, `ICommand`, регистрация и вывод |
 | [Команды консоли](console/commands.md) | встроенные команды, параметры и примеры |
-| [Резервное копирование БД](database-backup/README.md) | копии файлов хранилищ `.store`, восстановление, страховочные копии |
+| [Резервное копирование БД](database-backup/README.md) | копии файлов баз из реестра `DatabasesService`, восстановление, страховочные копии |
+| [Типы баз данных](database-types/README.md) | типы (схема, шифрование, WAL) и реестр баз: путь, создание, копирование, удаление |
 | [Профили](profiles/README.md) | каталог настроек пользователя, профиль `default`, инициализация из `bootstrap.yaml`, доступ к базам |
 | [FetchApi](fetch-api/README.md) | REST-запросы: модель, сервис, контекст, документ, TLS и ошибки |
 | [SystemRouter](system-router/README.md) | устройство модуля, таблицы, сервисы и точки интеграции |
@@ -54,8 +55,8 @@ system-router-routes
   диалоги допустимы только для вопросов пользователю (выбор файла, подтверждение
   удаления и т. п.).
 - Любое изменение схемы БД оформляется миграцией в
-  `src/Configurations/stores/migrations/<store>/` и добавляется в
-  `src/Configurations/bootstrap.yaml`.
+  `src/Configurations/database_types/migrations/<тип>/` и добавляется в
+  `src/Configurations/bootstrap.yaml` (`database-types.items`).
 
 ## Исходники
 

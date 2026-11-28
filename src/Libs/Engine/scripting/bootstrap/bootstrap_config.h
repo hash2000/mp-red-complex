@@ -25,9 +25,12 @@ struct Migration {
 	QString down;
 };
 
-struct Store {
+/// Тип базы данных: строгое описание того, что и как хранится.
+/// Файл типа лежит в database_types/<имя>.yaml; путь к файлу базы сюда не
+/// входит — он задаётся у каждой базы отдельно.
+struct DatabaseType {
 	QString name;
-	QString path;
+	QString description;
 	bool encrypted = false;
 	std::list<Migration> migrations;
 
@@ -37,9 +40,18 @@ struct Store {
 	} wal;
 };
 
+/// Системный алиас базы: имя, путь и тип. Пока системных алиасов нет,
+/// структура и разбор готовы для будущего блока `databases` в bootstrap.yaml.
+struct DatabaseAlias {
+	QString name;
+	QString type;
+	QString path;
+};
+
 struct Config {
 	Appearance appearance;
-	std::list<Store> stores;
+	std::list<DatabaseType> databaseTypes;
+	std::list<DatabaseAlias> databases;
 };
 
 Config loadBootstrap(const QString& path);
