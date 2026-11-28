@@ -1,4 +1,5 @@
 #include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/Base/background_task_registry.h"
 #include "Libs/Engine/scripting/i_command.h"
 #include "Libs/Engine/scripting/command_processor.h"
 #include "Libs/Engine/scripting/command_context.h"
@@ -34,6 +35,8 @@ public:
 	std::shared_ptr<CommandContext> optionsContext;
 	std::unique_ptr<SystemOptionsRegistry> systemOptions;
 	std::unique_ptr<WidgetRegistry> widgetRegistry;
+	/// Фоновые задачи приложения: один реестр на контроллер.
+	std::unique_ptr<BackgroundTaskRegistry> backgroundTasks;
 	QPointer<MainWindow> mainWindow;
 	Resources* resources;
 
@@ -55,6 +58,7 @@ CommandController::CommandController(Resources* resources, QObject* parent)
 	d->globalContext = std::make_shared<CommandContext>(this, std::shared_ptr<CommandContext>() /*is global context*/, "");
 	d->widgetRegistry = std::make_unique<WidgetRegistry>();
 	d->systemOptions = std::make_unique<SystemOptionsRegistry>();
+	d->backgroundTasks = std::make_unique<BackgroundTaskRegistry>();
 	d->registerSystemOptions();
 }
 
@@ -276,6 +280,10 @@ WidgetRegistry* CommandController::widgets() const {
 
 SystemOptionsRegistry* CommandController::systemOptions() const {
 	return d->systemOptions.get();
+}
+
+BackgroundTaskRegistry* CommandController::backgroundTasks() const {
+	return d->backgroundTasks.get();
 }
 
 MainWindow* CommandController::mainWindow() const {

@@ -1,10 +1,5 @@
 #include "Libs/Base/background_task_registry.h"
 
-BackgroundTaskRegistry& BackgroundTaskRegistry::instance() {
-	static BackgroundTaskRegistry registry;
-	return registry;
-}
-
 BackgroundTaskRegistry::BackgroundTaskRegistry(QObject* parent)
 	: QObject(parent) {
 }

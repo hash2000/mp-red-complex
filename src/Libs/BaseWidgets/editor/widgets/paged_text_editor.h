@@ -14,6 +14,7 @@
 class QContextMenuEvent;
 class QInputMethodEvent;
 class QWheelEvent;
+class BackgroundTaskRegistry;
 class FormatterPlugin;
 class FormatterPluginManager;
 class HighlightingPlugin;
@@ -187,6 +188,12 @@ public:
 
 	void setHighlightingManager(HighlightingPluginManager* manager);
 	void setFormatterManager(FormatterPluginManager* manager);
+	/// Реестр фоновых задач приложения (индексация, поиск, форматирование).
+	///
+	/// Приходит от документа, который берёт его из своего контекста
+	/// (`CommandController::backgroundTasks()`). nullptr — задачи не
+	/// регистрируются, поведение редактора не меняется.
+	void setBackgroundTaskRegistry(BackgroundTaskRegistry* registry);
 	/// Включить подсветку по плагину; nullptr — без подсветки.
 	bool setHighlightingPlugin(HighlightingPlugin* plugin);
 	HighlightingPlugin* highlightingPlugin() const;

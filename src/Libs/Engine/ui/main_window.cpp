@@ -201,7 +201,11 @@ void MainWindow::Private::buildUi() {
 
 	// Статус-бар
 	q->statusBar()->addWidget(new QLabel(MainWindow::tr("Готово")));
-	q->statusBar()->addPermanentWidget(new BackgroundTasksIndicator(q));
+	// Реестр фоновых задач создаёт CommandController; окно берёт его из
+	// контекста (глобального синглтона больше нет).
+	auto* taskController = context ? context->commandController() : nullptr;
+	q->statusBar()->addPermanentWidget(new BackgroundTasksIndicator(
+		taskController ? taskController->backgroundTasks() : nullptr, q));
 	statusDoc = new QLabel;
 	q->statusBar()->addPermanentWidget(statusDoc);
 

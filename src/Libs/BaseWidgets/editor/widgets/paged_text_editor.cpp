@@ -35,6 +35,7 @@
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPointer>
 #include <QResizeEvent>
 #include <QScrollBar>
 #include <QSaveFile>
@@ -108,6 +109,14 @@ struct PagedTextEditor::Private {
 	/// Временный файл, через который форматируется несохранённый документ;
 	/// живёт все время форматирования и удаляется вместе с ним.
 	QString formatTempPath;
+	/// Реестр фоновых задач приложения. Приходит от документа из контекста
+	/// (`CommandController`), поэтому глобального синглтона нет; nullptr —
+	/// задачи не регистрируются.
+	QPointer<BackgroundTaskRegistry> tasks;
+	/// Идентификаторы задач постоянны: вычисляются один раз в конструкторе.
+	QString indexId;
+	QString searchId;
+	QString formatId;
 
 	/// Ширина отступа/табуляции, стратегии Tab и сохранения.
 	int tabWidth = TextLayout::kDefaultTabWidth;
@@ -164,9 +173,15 @@ struct PagedTextEditor::Private {
 	QTimer* searchRefreshTimer = nullptr;
 
 	void clearPages();
-	QString indexTaskId() const;
-	QString searchTaskId() const;
-	QString formatTaskId() const;
+	const QString& indexTaskId() const;
+	const QString& searchTaskId() const;
+	const QString& formatTaskId() const;
+	/// Зарегистрировать фоновую задачу, если реестр доступен.
+	void beginBackgroundTask(const QString& id, const QString& label);
+	/// Завершить фоновую задачу, если реестр доступен.
+	void endBackgroundTask(const QString& id);
+	/// Завершить задачи чтения файла: индексацию и поиск.
+	void endFileTasks();
 	QString lineAt(int line) const;
 	QString visibleText(int line) const;
 	int lineLimit(int line) const;
@@ -276,16 +291,34 @@ void PagedTextEditor::Private::clearPages() {
 	buffer->clear();
 }
 
-QString PagedTextEditor::Private::indexTaskId() const {
-	return QStringLiteral("paged-index:%1").arg(quintptr(q), 0, 16);
+const QString& PagedTextEditor::Private::indexTaskId() const {
+	return indexId;
 }
 
-QString PagedTextEditor::Private::searchTaskId() const {
-	return QStringLiteral("paged-search:%1").arg(quintptr(q), 0, 16);
+const QString& PagedTextEditor::Private::searchTaskId() const {
+	return searchId;
 }
 
-QString PagedTextEditor::Private::formatTaskId() const {
-	return QStringLiteral("paged-format:%1").arg(quintptr(q), 0, 16);
+const QString& PagedTextEditor::Private::formatTaskId() const {
+	return formatId;
+}
+
+void PagedTextEditor::Private::beginBackgroundTask(const QString& id,
+	const QString& label) {
+	if (tasks) {
+		tasks->beginTask(id, label);
+	}
+}
+
+void PagedTextEditor::Private::endBackgroundTask(const QString& id) {
+	if (tasks) {
+		tasks->endTask(id);
+	}
+}
+
+void PagedTextEditor::Private::endFileTasks() {
+	endBackgroundTask(indexTaskId());
+	endBackgroundTask(searchTaskId());
 }
 
 void PagedTextEditor::Private::cancelFormatting() {
@@ -293,7 +326,7 @@ void PagedTextEditor::Private::cancelFormatting() {
 		currentFormatter->stop();
 		currentFormatter->disconnect(q);
 		currentFormatter = nullptr;
-		BackgroundTaskRegistry::instance().endTask(formatTaskId());
+		endBackgroundTask(formatTaskId());
 	}
 	clearFormatTemp();
 }
@@ -2086,13 +2119,13 @@ void PagedTextEditor::Private::startSearch(const QString& query, bool jump) {
 	q->viewport()->update();
 
 	if (!ready || query.isEmpty()) {
-		BackgroundTaskRegistry::instance().endTask(searchTaskId());
+		endBackgroundTask(searchTaskId());
 		emit q->searchCountChanged(0);
 		return;
 	}
 
 	emit q->searchCountChanged(-1);
-	BackgroundTaskRegistry::instance().beginTask(searchTaskId(),
+	beginBackgroundTask(searchTaskId(),
 		PagedTextEditor::tr("Поиск: %1").arg(query));
 	auto cancel = std::make_shared<std::atomic_bool>(false);
 	searchCancel = cancel;
@@ -2130,8 +2163,7 @@ bool PagedTextEditor::attachBuffer(const std::shared_ptr<IPagedTextBuffer>& buff
 
 	detachBuffer();
 
-	BackgroundTaskRegistry::instance().endTask(d->indexTaskId());
-	BackgroundTaskRegistry::instance().endTask(d->searchTaskId());
+	d->endFileTasks();
 	d->cancelFormatting();
 	if (d->cancelFlag) {
 		d->cancelFlag->store(true);
@@ -2456,6 +2488,13 @@ PagedTextEditor::PagedTextEditor(QWidget* parent)
 	, d(std::make_unique<Private>()) {
 	d->q = this;
 
+	// Идентификаторы фоновых задач постоянны на время жизни виджета:
+	// вычисляем их один раз, а не на каждый beginTask()/endTask().
+	const quintptr widgetId = quintptr(this);
+	d->indexId = QStringLiteral("paged-index:%1").arg(widgetId, 0, 16);
+	d->searchId = QStringLiteral("paged-search:%1").arg(widgetId, 0, 16);
+	d->formatId = QStringLiteral("paged-format:%1").arg(widgetId, 0, 16);
+
 	setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
 	setFocusPolicy(Qt::StrongFocus);
 	setFrameShape(QFrame::NoFrame);
@@ -2470,7 +2509,7 @@ PagedTextEditor::PagedTextEditor(QWidget* parent)
 			return;
 		}
 
-		BackgroundTaskRegistry::instance().endTask(d->indexTaskId());
+		d->endBackgroundTask(d->indexTaskId());
 		d->indexing = false;
 		const PagedIndexResult result = d->watcher->result();
 		if (d->activeGeneration != d->generation) {
@@ -2528,7 +2567,7 @@ PagedTextEditor::PagedTextEditor(QWidget* parent)
 		if (!d) {
 			return;
 		}
-		BackgroundTaskRegistry::instance().endTask(d->searchTaskId());
+		d->endBackgroundTask(d->searchTaskId());
 		d->searching = false;
 		const PagedSearchOutcome outcome = d->searchWatcher->result();
 		if (d->searchActiveGeneration != d->searchGeneration || outcome.cancelled) {
@@ -2591,8 +2630,7 @@ PagedTextEditor::~PagedTextEditor() {
 		d->source->releaseWriteAccess(this);
 		d->source.reset();
 	}
-	BackgroundTaskRegistry::instance().endTask(d->indexTaskId());
-	BackgroundTaskRegistry::instance().endTask(d->searchTaskId());
+	d->endFileTasks();
 	d->cancelFormatting();
 	if (d->cancelFlag) {
 		d->cancelFlag->store(true);
@@ -2611,8 +2649,7 @@ PagedTextEditor::~PagedTextEditor() {
 void PagedTextEditor::openFile(const QString& path, const QString& encoding) {
 	// Открытие файла снова переводит редактор на собственный буфер.
 	detachBuffer();
-	BackgroundTaskRegistry::instance().endTask(d->indexTaskId());
-	BackgroundTaskRegistry::instance().endTask(d->searchTaskId());
+	d->endFileTasks();
 	d->cancelFormatting();
 	if (d->cancelFlag) {
 		d->cancelFlag->store(true);
@@ -2685,8 +2722,7 @@ void PagedTextEditor::openFile(const QString& path, const QString& encoding) {
 	d->cancelFlag = cancel;
 	d->activeGeneration = d->generation;
 	d->indexing = true;
-	BackgroundTaskRegistry::instance().beginTask(d->indexTaskId(),
-		tr("Индексация файла"));
+	d->beginBackgroundTask(d->indexTaskId(), tr("Индексация файла"));
 	viewport()->update();
 
 	d->watcher->setFuture(QtConcurrent::run(
@@ -2697,8 +2733,7 @@ void PagedTextEditor::openFile(const QString& path, const QString& encoding) {
 
 void PagedTextEditor::closeFile() {
 	detachBuffer();
-	BackgroundTaskRegistry::instance().endTask(d->indexTaskId());
-	BackgroundTaskRegistry::instance().endTask(d->searchTaskId());
+	d->endFileTasks();
 	d->cancelFormatting();
 	if (d->cancelFlag) {
 		d->cancelFlag->store(true);
@@ -2726,8 +2761,7 @@ void PagedTextEditor::closeFile() {
 
 void PagedTextEditor::newDocument() {
 	detachBuffer();
-	BackgroundTaskRegistry::instance().endTask(d->indexTaskId());
-	BackgroundTaskRegistry::instance().endTask(d->searchTaskId());
+	d->endFileTasks();
 	d->cancelFormatting();
 	if (d->cancelFlag) {
 		d->cancelFlag->store(true);
@@ -3307,6 +3341,37 @@ void PagedTextEditor::setFormatterManager(FormatterPluginManager* manager) {
 	d->formatterManager = manager;
 }
 
+void PagedTextEditor::setBackgroundTaskRegistry(BackgroundTaskRegistry* registry) {
+	if (d->tasks == registry) {
+		return;
+	}
+
+	// При смене реестра снимаем задачи в прежнем: иначе они остались бы
+	// висеть в его индикаторе.
+	if (d->tasks) {
+		d->endFileTasks();
+		d->endBackgroundTask(d->formatTaskId());
+	}
+
+	d->tasks = registry;
+	if (!d->tasks) {
+		return;
+	}
+
+	// Реестр может подключиться, когда задачи уже идут: документ получает
+	// контекст и передаёт реестр, даже если файл уже открывается.
+	if (d->indexing) {
+		d->beginBackgroundTask(d->indexTaskId(), tr("Индексация файла"));
+	}
+	if (d->searching) {
+		d->beginBackgroundTask(d->searchTaskId(),
+			tr("Поиск: %1").arg(d->searchText));
+	}
+	if (d->currentFormatter) {
+		d->beginBackgroundTask(d->formatTaskId(), tr("Форматирование файла"));
+	}
+}
+
 bool PagedTextEditor::setHighlightingPlugin(HighlightingPlugin* plugin) {
 	if (d->highlighter.plugin() == plugin) {
 		return false;
@@ -3384,8 +3449,7 @@ bool PagedTextEditor::formatDocument() {
 
 	d->currentFormatter = formatter;
 	d->formatSource = source;
-	BackgroundTaskRegistry::instance().beginTask(d->formatTaskId(),
-		tr("Форматирование файла"));
+	d->beginBackgroundTask(d->formatTaskId(), tr("Форматирование файла"));
 
 	connect(formatter, &FormatterPlugin::formattingFinished, this,
 		[this, formatter, codec, inMemory](const QString& formattedText) {
@@ -3394,7 +3458,7 @@ bool PagedTextEditor::formatDocument() {
 			}
 			d->currentFormatter = nullptr;
 			formatter->disconnect(this);
-			BackgroundTaskRegistry::instance().endTask(d->formatTaskId());
+			d->endBackgroundTask(d->formatTaskId());
 			d->clearFormatTemp();
 
 			// Перевод строки результата приводится к тому, что был в тексте:
@@ -3515,7 +3579,7 @@ bool PagedTextEditor::formatDocument() {
 			}
 			d->currentFormatter = nullptr;
 			formatter->disconnect(this);
-			BackgroundTaskRegistry::instance().endTask(d->formatTaskId());
+			d->endBackgroundTask(d->formatTaskId());
 			d->clearFormatTemp();
 			emit formattingFailed(errorMessage);
 		});

@@ -1,12 +1,13 @@
 #include "Libs/BaseWidgets/widgets/background_tasks_indicator.h"
-#include "Libs/Base/background_task_registry.h"
 
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QTimer>
 
-BackgroundTasksIndicator::BackgroundTasksIndicator(QWidget* parent)
+BackgroundTasksIndicator::BackgroundTasksIndicator(BackgroundTaskRegistry* registry,
+	QWidget* parent)
 	: QWidget(parent)
+	, tasks(registry)
 	, label(new QLabel(this))
 	, timer(new QTimer(this)) {
 	setObjectName(QStringLiteral("BackgroundTasksIndicator"));
@@ -23,18 +24,20 @@ BackgroundTasksIndicator::BackgroundTasksIndicator(QWidget* parent)
 		frame = (frame + 1) % 8;
 		updateText();
 	});
-	connect(&BackgroundTaskRegistry::instance(),
-		&BackgroundTaskRegistry::tasksChanged, this, [this] {
-			refresh();
-		});
+	if (tasks) {
+		connect(tasks, &BackgroundTaskRegistry::tasksChanged, this,
+			[this] {
+				refresh();
+			});
+	}
 
 	hide();
 	refresh();
 }
 
 void BackgroundTasksIndicator::refresh() {
-	const int count = BackgroundTaskRegistry::instance().taskCount();
-	if (count <= 0) {
+	labels = tasks ? tasks->labels() : QStringList();
+	if (labels.isEmpty()) {
 		timer->stop();
 		hide();
 		return;
@@ -53,7 +56,6 @@ void BackgroundTasksIndicator::updateText() {
 		QStringLiteral("⠸"), QStringLiteral("⠼"), QStringLiteral("⠴"),
 		QStringLiteral("⠦"), QStringLiteral("⠧")
 	};
-	const QStringList labels = BackgroundTaskRegistry::instance().labels();
 	if (labels.isEmpty()) {
 		hide();
 		return;

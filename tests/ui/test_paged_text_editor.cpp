@@ -63,6 +63,7 @@ private slots:
 	void shiftSelectionCrossesLines();
 	void highlightingSpansByRules();
 	void searchReportsBackgroundProgress();
+	void documentRegistersTasksInControllerRegistry();
 	void switchFileUpdatesTitle();
 	void reopensInAnotherEncoding();
 	void reportsUnsupportedEncoding();
@@ -858,17 +859,49 @@ void TestPagedTextEditor::searchReportsBackgroundProgress() {
 	file.write(lines.join(QLatin1Char('\n')).toUtf8());
 	file.close();
 
+	BackgroundTaskRegistry tasks;
 	PagedTextEditor editor;
 	editor.resize(500, 300);
+	editor.setBackgroundTaskRegistry(&tasks);
 	editor.openFile(path);
 	QTRY_VERIFY_WITH_TIMEOUT(!editor.isIndexing(), 15000);
 
 	QSignalSpy progress(&editor, &PagedTextEditor::searchProgressChanged);
 	editor.setSearchQuery(QStringLiteral("quick"));
-	QVERIFY(BackgroundTaskRegistry::instance().taskCount() > 0);
+	QVERIFY(tasks.taskCount() > 0);
 	QTRY_VERIFY_WITH_TIMEOUT(editor.searchMatchCount() > 0, 15000);
-	QTRY_COMPARE_WITH_TIMEOUT(BackgroundTaskRegistry::instance().taskCount(), 0, 15000);
+	QTRY_COMPARE_WITH_TIMEOUT(tasks.taskCount(), 0, 15000);
 	QVERIFY(progress.count() > 0);
+}
+
+void TestPagedTextEditor::documentRegistersTasksInControllerRegistry() {
+	QTemporaryDir dir;
+	QVERIFY(dir.isValid());
+	const auto path = dir.filePath(QStringLiteral("paged-tasks.txt"));
+
+	QStringList lines;
+	for (int i = 0; i < 20000; i++) {
+		lines.append(makeLine(i));
+	}
+	QFile file(path);
+	QVERIFY(file.open(QIODevice::WriteOnly));
+	file.write(lines.join(QLatin1Char('\n')).toUtf8());
+	file.close();
+
+	TestCommandController controller;
+	QVERIFY(controller.backgroundTasks() != nullptr);
+
+	// Реестр задач принадлежит контроллеру: документ берёт его из своего
+	// контекста и передаёт редактору, глобального синглтона нет.
+	PagedTextDocument document;
+	document.setContext(controller.globalContext()->createDocumentContext(
+		QStringLiteral("paged-tasks")));
+	document.openFile(path);
+	QTRY_VERIFY_WITH_TIMEOUT(!document.editor()->isIndexing(), 15000);
+
+	document.editor()->setSearchQuery(QStringLiteral("quick"));
+	QVERIFY(controller.backgroundTasks()->taskCount() > 0);
+	QTRY_COMPARE_WITH_TIMEOUT(controller.backgroundTasks()->taskCount(), 0, 15000);
 }
 
 void TestPagedTextEditor::switchFileUpdatesTitle() {

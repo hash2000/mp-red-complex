@@ -14,6 +14,7 @@
 #include "Libs/BaseWidgets/ribbon/ribbon_button.h"
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_context/context_buffer.h"
+#include "Libs/Engine/scripting/command_controller.h"
 
 #include <QAction>
 #include <QCheckBox>
@@ -1291,6 +1292,13 @@ void PagedTextDocument::refresh() {
 }
 
 void PagedTextDocument::onContextAttached() {
+	// Фоновые задачи редактора (индексация, поиск, форматирование)
+	// регистрируются в реестре контроллера: документ берёт его из своего
+	// контекста, как и остальные общие инстансы (WidgetRegistry, сервисы).
+	if (auto* controller = context() ? context()->commandController() : nullptr) {
+		d->editor->setBackgroundTaskRegistry(controller->backgroundTasks());
+	}
+
 	// Глобальные параметры текста — значения по умолчанию для нового
 	// документа: шрифт, перенос строк, кодировка и предел буфера.
 	d->applyTextDefaults();
