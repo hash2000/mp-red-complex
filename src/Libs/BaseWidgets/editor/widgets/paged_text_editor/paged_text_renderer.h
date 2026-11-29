@@ -42,6 +42,8 @@ struct PagedTextPaintModel {
 	bool wrapped = false;
 	bool lineNumbers = true;
 	bool hasFocus = false;
+	/// Подсвечивать строки, на которых стоят курсоры.
+	bool highlightCursorLines = true;
 
 	/// Курсоры и выделения многокурсорного режима.
 	QVector<PagedTextSelection> selections;

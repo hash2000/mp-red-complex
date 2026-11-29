@@ -83,6 +83,7 @@ struct PagedTextEditor::Private {
 	bool wrapLines = false;
 	bool showLineNumbers = true;
 	bool readOnly = false;
+	bool cursorLineHighlightEnabled = true;
 	QString error;
 
 	int lines = 0;
@@ -3650,6 +3651,20 @@ void PagedTextEditor::setLineNumbersVisible(bool visible) {
 	emit lineNumbersVisibleChanged(visible);
 }
 
+bool PagedTextEditor::isCursorLineHighlightEnabled() const {
+	return d->cursorLineHighlightEnabled;
+}
+
+void PagedTextEditor::setCursorLineHighlightEnabled(bool enabled) {
+	if (d->cursorLineHighlightEnabled == enabled) {
+		return;
+	}
+
+	d->cursorLineHighlightEnabled = enabled;
+	viewport()->update();
+	emit cursorLineHighlightEnabledChanged(enabled);
+}
+
 int PagedTextEditor::tabWidth() const {
 	return d->tabWidth;
 }
@@ -3846,6 +3861,7 @@ void PagedTextEditor::paintEvent(QPaintEvent* event) {
 	model.wrapped = d->wrapLines;
 	model.lineNumbers = d->showLineNumbers;
 	model.hasFocus = hasFocus();
+	model.highlightCursorLines = d->cursorLineHighlightEnabled;
 	d->paintCursors(model);
 	model.token = d->selectedToken();
 	model.searchMatches = &d->searchMatches;

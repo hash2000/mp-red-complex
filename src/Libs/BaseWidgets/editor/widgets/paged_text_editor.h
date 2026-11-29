@@ -219,6 +219,12 @@ public:
 	bool lineNumbersVisible() const;
 	void setLineNumbersVisible(bool visible);
 
+	/// Подсвечивать строки, на которых стоят курсоры. По умолчанию включено.
+	/// Подсветка — фон строки во всю ширину области текста; каретка рисуется
+	/// поверх неё.
+	bool isCursorLineHighlightEnabled() const;
+	void setCursorLineHighlightEnabled(bool enabled);
+
 	/// Ширина отступа и табуляции в символах.
 	int tabWidth() const;
 	void setTabWidth(int spaces);
@@ -256,6 +262,7 @@ signals:
 	void fontSizeChanged(int size);
 	void wordWrapChanged(bool enabled);
 	void lineNumbersVisibleChanged(bool visible);
+	void cursorLineHighlightEnabledChanged(bool enabled);
 	void highlightingChanged();
 	void highlightingEnabledChanged(bool enabled);
 	void formattingStarted();

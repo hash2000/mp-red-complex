@@ -78,6 +78,7 @@ struct PagedTextDocument::Private {
 	QLabel* spilledLabel = nullptr;
 	QCheckBox* caseSensitiveCheck = nullptr;
 	QCheckBox* lineNumbersCheck = nullptr;
+	QCheckBox* cursorLineHighlightCheck = nullptr;
 	QComboBox* fontSizeCombo = nullptr;
 	QComboBox* wordWrapCombo = nullptr;
 	QComboBox* highlightingCombo = nullptr;
@@ -920,6 +921,13 @@ PagedTextDocument::PagedTextDocument(HighlightingPluginManager* highlighting,
 				d->lineNumbersCheck->setChecked(visible);
 			}
 		});
+	connect(d->editor, &PagedTextEditor::cursorLineHighlightEnabledChanged, this,
+		[this](bool enabled) {
+			if (d->cursorLineHighlightCheck) {
+				const QSignalBlocker blocker(d->cursorLineHighlightCheck);
+				d->cursorLineHighlightCheck->setChecked(enabled);
+			}
+		});
 	connect(d->editor, &PagedTextEditor::highlightingChanged, this, [this] {
 		d->syncHighlightingCombo();
 		d->updateFormatButton();
@@ -1048,6 +1056,18 @@ QWidget* PagedTextDocument::createPropertiesEditor(QWidget* parent) {
 		[this](bool checked) {
 			d->editor->setLineNumbersVisible(checked);
 		});
+
+	d->cursorLineHighlightCheck = new QCheckBox(widget);
+	d->cursorLineHighlightCheck->setObjectName(QStringLiteral("PagedCursorLineHighlight"));
+	d->cursorLineHighlightCheck->setToolTip(tr(
+		"Подсвечивать строки, на которых стоят курсоры"));
+	d->cursorLineHighlightCheck->setChecked(
+		d->editor->isCursorLineHighlightEnabled());
+	connect(d->cursorLineHighlightCheck, &QCheckBox::toggled, this,
+		[this](bool checked) {
+			d->editor->setCursorLineHighlightEnabled(checked);
+		});
+	form->addRow(tr("Подсветка строк с курсорами:"), d->cursorLineHighlightCheck);
 
 	// Предел памяти под изменённые страницы: при превышении они уходят во
 	// временный файл в системном каталоге temp.

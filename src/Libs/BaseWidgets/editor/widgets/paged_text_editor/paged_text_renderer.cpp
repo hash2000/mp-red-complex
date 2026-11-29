@@ -4,6 +4,7 @@
 #include <QFontMetrics>
 #include <QPair>
 #include <QPainter>
+#include <QSet>
 #include <QtMath>
 
 namespace {
@@ -42,6 +43,22 @@ void PagedTextRenderer::paint(QPainter& painter, const PagedTextPaintModel& mode
 	const QColor searchColor = model.palette.highlight().color();
 	const QColor currentSearchColor = model.palette.highlight().color();
 
+	/// Строки с курсорами: фоновая подсветка всей логической строки.
+	QSet<int> cursorLines;
+	if (model.highlightCursorLines) {
+		for (const PagedTextCaret& caret : model.carets) {
+			cursorLines.insert(caret.line);
+		}
+	}
+
+	QColor cursorLineColor = model.palette.highlight().color();
+	cursorLineColor.setAlpha(45);
+	const auto paintCursorLine = [&painter, &cursorLineColor, gutter, viewportWidth](
+		int y, int height) {
+		painter.fillRect(QRect(gutter, y, qMax(0, viewportWidth - gutter), height),
+			cursorLineColor);
+	};
+
 	/// Подписи номеров строк: они рисуются поверх текста и вне прижима,
 	/// чтобы горизонтальная прокрутка не заезжала в область номеров.
 	QVector<QPair<QRectF, QString>> gutterLabels;
@@ -59,6 +76,7 @@ void PagedTextRenderer::paint(QPainter& painter, const PagedTextPaintModel& mode
 	for (int line = model.firstLine; line < model.lineCount && y < viewportHeight; line++) {
 		const QString raw = model.rawLine ? model.rawLine(line) : QString();
 		const QString text = model.displayLine ? model.displayLine(line) : raw;
+		const bool cursorLine = cursorLines.contains(line);
 
 		QVector<QTextLayout::FormatRange> formats;
 		if (model.highlightSpans) {
@@ -81,6 +99,9 @@ void PagedTextRenderer::paint(QPainter& painter, const PagedTextPaintModel& mode
 			const int visualHeight = textLine.isValid()
 				? qMax(1, qCeil(textLine.height())) : lineHeight;
 			if (!textLine.isValid()) {
+				if (cursorLine) {
+					paintCursorLine(y, visualHeight);
+				}
 				if (firstVisual && gutter > 0 && model.lineNumbers) {
 					gutterLabels.append(qMakePair(
 						QRectF(0, y, gutter - 8, visualHeight),
@@ -108,6 +129,10 @@ void PagedTextRenderer::paint(QPainter& painter, const PagedTextPaintModel& mode
 			const auto xAt = [&textLine](int column) {
 				return textLine.cursorToX(column);
 			};
+
+			if (cursorLine) {
+				paintCursorLine(y, visualHeight);
+			}
 
 			if (!model.token.isEmpty() && model.token.size() >= 2) {
 				int position = text.indexOf(model.token, 0, Qt::CaseSensitive);

@@ -24,6 +24,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QFontMetrics>
 #include <QGuiApplication>
 #include <QImage>
 #include <QLabel>
@@ -60,6 +61,8 @@ private slots:
 	void gutterStaysOutsideHorizontalScroll();
 	void caretAtLineStartIsVisibleNextToGutter();
 	void caretStaysVisibleWhenScrolledHorizontally();
+	void cursorLineHighlightCanBeToggled();
+	void cursorLineHighlightInDocumentProperties();
 	void shiftSelectionCrossesLines();
 	void highlightingSpansByRules();
 	void searchReportsBackgroundProgress();
@@ -797,6 +800,85 @@ void TestPagedTextEditor::caretStaysVisibleWhenScrolledHorizontally() {
 	}
 	QVERIFY2(visible, "каретка в начале строки скрыта под областью номеров "
 		"строк");
+}
+
+void TestPagedTextEditor::cursorLineHighlightCanBeToggled() {
+	QImage image(200, 80, QImage::Format_ARGB32_Premultiplied);
+	image.fill(Qt::black);
+	QPainter painter(&image);
+
+	PagedTextPaintModel model;
+	model.viewport = image.rect();
+	model.palette.setColor(QPalette::Base, Qt::black);
+	model.palette.setColor(QPalette::Text, Qt::white);
+	model.palette.setColor(QPalette::Highlight, QColor(220, 0, 0));
+	model.font = QFont(QStringLiteral("Consolas"));
+	model.font.setPointSize(12);
+	model.lineCount = 2;
+	model.gutterWidth = 0;
+	model.lineNumbers = false;
+	model.wrapped = false;
+	model.displayLine = [](int line) {
+		return line == 0 ? QStringLiteral("first") : QStringLiteral("second");
+	};
+	model.rawLine = model.displayLine;
+	model.carets.append({ 0, 0 });
+
+	const int lineHeight = QFontMetrics(model.font).height();
+	const int sampleX = image.width() - 20;
+
+	// Включено по умолчанию: строка с курсором подсвечена, соседняя — нет.
+	QVERIFY(model.highlightCursorLines);
+	PagedTextRenderer::paint(painter, model);
+	painter.end();
+	QVERIFY2(image.pixelColor(sampleX, lineHeight / 2).red() > 0,
+		"строка с курсором не подсвечена");
+	QCOMPARE(image.pixelColor(sampleX, lineHeight + lineHeight / 2).red(), 0);
+
+	// Выключено: подсветка исчезает, остаётся обычный фон.
+	QImage plain(200, 80, QImage::Format_ARGB32_Premultiplied);
+	plain.fill(Qt::black);
+	QPainter plainPainter(&plain);
+	model.highlightCursorLines = false;
+	PagedTextRenderer::paint(plainPainter, model);
+	plainPainter.end();
+	QCOMPARE(plain.pixelColor(sampleX, lineHeight / 2).red(), 0);
+
+	// Сам редактор переключает настройку и сообщает об изменении.
+	PagedTextEditor editor;
+	QVERIFY(editor.isCursorLineHighlightEnabled());
+	QSignalSpy changed(&editor, &PagedTextEditor::cursorLineHighlightEnabledChanged);
+	editor.setCursorLineHighlightEnabled(false);
+	QVERIFY(!editor.isCursorLineHighlightEnabled());
+	QCOMPARE(changed.count(), 1);
+	editor.setCursorLineHighlightEnabled(true);
+	QVERIFY(editor.isCursorLineHighlightEnabled());
+	QCOMPARE(changed.count(), 2);
+}
+
+void TestPagedTextEditor::cursorLineHighlightInDocumentProperties() {
+	PagedTextDocument document;
+	auto* editor = document.editor();
+	QVERIFY(editor);
+	QVERIFY(editor->isCursorLineHighlightEnabled());
+
+	// Параметр находится в свойствах документа и включён по умолчанию.
+	auto* properties = document.createPropertiesEditor(&document);
+	QVERIFY(properties);
+	auto* check = properties->findChild<QCheckBox*>(
+		QStringLiteral("PagedCursorLineHighlight"));
+	QVERIFY(check);
+	QVERIFY(check->isChecked());
+
+	// Выключение в свойствах сразу меняет редактор.
+	check->setChecked(false);
+	QVERIFY(!editor->isCursorLineHighlightEnabled());
+	check->setChecked(true);
+	QVERIFY(editor->isCursorLineHighlightEnabled());
+
+	// Изменение из редактора отражается в свойствах.
+	editor->setCursorLineHighlightEnabled(false);
+	QVERIFY(!check->isChecked());
 }
 
 void TestPagedTextEditor::shiftSelectionCrossesLines() {
