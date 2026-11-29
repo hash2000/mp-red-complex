@@ -18,6 +18,7 @@
 #include <QPalette>
 #include <QPixmap>
 #include <QPlainTextEdit>
+#include <QResizeEvent>
 #include <QScrollArea>
 #include <QTimer>
 #include <QToolButton>
@@ -144,6 +145,54 @@ QStringList sortedPropertyNames(const LazyTreeNodePtr& node) {
 	return names;
 }
 
+/// Содержимое прокручиваемой области: колонка чтения ограниченной ширины,
+/// центрированная по горизонтали.
+///
+/// QScrollArea растягивает содержимое на ширину viewport. Чтобы получить
+/// колонку как на сайтах для чтения, отступы раскладки увеличиваются на
+/// половину свободного места слева и справа. Вертикальная прокрутка при этом
+/// остаётся у правого края QScrollArea, то есть за пределами колонки.
+class ReadingContentWidget final : public QWidget {
+public:
+	explicit ReadingContentWidget(QWidget* parent = nullptr)
+		: QWidget(parent) {
+	}
+
+	QVBoxLayout* columnLayout = nullptr;
+
+	void setReadingMetrics(const QMargins& margins, int maxWidth) {
+		contentMargins = margins;
+		contentMaxWidth = qMax(1, maxWidth);
+		updateMargins();
+	}
+
+protected:
+	void resizeEvent(QResizeEvent* event) override {
+		QWidget::resizeEvent(event);
+		updateMargins();
+	}
+
+private:
+	void updateMargins() {
+		if (!columnLayout) {
+			return;
+		}
+
+		// Остаток от деления на 2 отдаём правой стороне: колонка остаётся
+		// ровно ограниченной максимальной ширины, а расхождение в центре —
+		// не больше пикселя.
+		const int freeSpace = width() - contentMaxWidth;
+		const int leftSide = freeSpace > 0 ? freeSpace / 2 : 0;
+		const int rightSide = freeSpace > 0 ? freeSpace - leftSide : 0;
+		columnLayout->setContentsMargins(contentMargins.left() + leftSide,
+			contentMargins.top(), contentMargins.right() + rightSide,
+			contentMargins.bottom());
+	}
+
+	QMargins contentMargins = ReadingLayoutTheme::defaultContentMargins();
+	int contentMaxWidth = ReadingLayoutTheme::defaultContentMaxWidth();
+};
+
 } // namespace
 
 class SystemRouterNodeViewWidget::Private {
@@ -159,6 +208,8 @@ public:
 	QStringList names;
 	/// Отступы области чтения: документ передаёт значения из темы.
 	QMargins contentMargins = ReadingLayoutTheme::defaultContentMargins();
+	/// Предел ширины колонки чтения: документ передаёт значение из темы.
+	int contentMaxWidth = ReadingLayoutTheme::defaultContentMaxWidth();
 
 	QLabel* glyphLabel = nullptr;
 	QLabel* nodeNameLabel = nullptr;
@@ -167,14 +218,17 @@ public:
 	QLabel* status = nullptr;
 	QTimer* statusTimer = nullptr;
 	QScrollArea* scroll = nullptr;
-	QWidget* content = nullptr;
+	ReadingContentWidget* content = nullptr;
 	QVBoxLayout* contentLayout = nullptr;
+	QWidget* parameters = nullptr;
+	QVBoxLayout* parametersLayout = nullptr;
 
 	void setupUi();
 	void loadNode();
 	void rebuild();
 	void clearParameters();
 	void updateHeader();
+	void applyReadingMetrics();
 	void addParameter(const QString& name, const QStringList& mimeTypes);
 	QWidget* createValueEditor(const QString& name, const QStringList& mimeTypes);
 	QWidget* createCommandEditor(const QVariant& value);
@@ -190,15 +244,29 @@ public:
 
 void SystemRouterNodeViewWidget::Private::setupUi() {
 	auto* layout = new QVBoxLayout(q);
-	// Содержимое сдвинуто от верхнего края и краёв панели, как текстовая
-	// колонка в web-приложении: длинный список параметров так читается легче.
-	// Значения приходят из темы (ReadingLayoutTheme).
-	layout->setContentsMargins(contentMargins);
-	layout->setSpacing(4);
+	// Корневая раскладка без отступов: вертикальная прокрутка должна стоять
+	// у края документа, а не внутри области чтения.
+	layout->setContentsMargins(0, 0, 0, 0);
+	layout->setSpacing(0);
+
+	scroll = new QScrollArea(q);
+	scroll->setObjectName(QStringLiteral("SystemRouterNodeViewScroll"));
+	scroll->setWidgetResizable(true);
+	scroll->setFrameShape(QFrame::NoFrame);
+	scroll->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+	scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+	scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+
+	content = new ReadingContentWidget(scroll);
+	content->setObjectName(QStringLiteral("SystemRouterNodeViewContent"));
+	contentLayout = new QVBoxLayout(content);
+	content->columnLayout = contentLayout;
+	contentLayout->setContentsMargins(0, 0, 0, 0);
+	contentLayout->setSpacing(4);
 
 	// Информация об узле: глиф и название (h3), затем идентификатор (h4).
 	// Отступы, цвета и размеры шрифтов задаёт тема (system-router.qss).
-	auto* header = new QWidget(q);
+	auto* header = new QWidget(content);
 	header->setObjectName(QStringLiteral("SystemRouterNodeViewHeader"));
 	auto* headerLayout = new QVBoxLayout(header);
 	headerLayout->setContentsMargins(0, 0, 0, 0);
@@ -226,29 +294,31 @@ void SystemRouterNodeViewWidget::Private::setupUi() {
 	nodeIdLabel->setWordWrap(true);
 	headerLayout->addWidget(nodeIdLabel);
 
-	layout->addWidget(header);
+	contentLayout->addWidget(header);
 
-	scroll = new QScrollArea(q);
-	scroll->setObjectName(QStringLiteral("SystemRouterNodeViewScroll"));
-	scroll->setWidgetResizable(true);
-	scroll->setFrameShape(QFrame::NoFrame);
-	scroll->setAlignment(Qt::AlignLeft | Qt::AlignTop);
-	scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+	// Блоки параметров вынесены в отдельный контейнер: при обновлении узла
+	// удаляются только они, заголовок остаётся на месте.
+	parameters = new QWidget(content);
+	parameters->setObjectName(QStringLiteral("SystemRouterNodeViewParameters"));
+	parametersLayout = new QVBoxLayout(parameters);
+	parametersLayout->setContentsMargins(0, 0, 0, 0);
+	parametersLayout->setSpacing(6);
+	contentLayout->addWidget(parameters);
 
-	content = new QWidget(scroll);
-	content->setObjectName(QStringLiteral("SystemRouterNodeViewContent"));
-	contentLayout = new QVBoxLayout(content);
-	contentLayout->setContentsMargins(0, 0, 0, 0);
-	contentLayout->setSpacing(6);
-
-	scroll->setWidget(content);
-	layout->addWidget(scroll, 1);
-
-	empty = new QLabel(SystemRouterNodeViewWidget::tr("У узла нет параметров"), q);
+	empty = new QLabel(SystemRouterNodeViewWidget::tr("У узла нет параметров"), content);
 	empty->setObjectName(QStringLiteral("SystemRouterNodeViewEmpty"));
 	empty->setAlignment(Qt::AlignLeft | Qt::AlignTop);
 	empty->setWordWrap(true);
-	layout->addWidget(empty, 1);
+	empty->hide();
+	contentLayout->addWidget(empty);
+
+	// Распорка забирает свободное место по вертикали: параметры остаются
+	// компактными у верхнего края, а при большом количестве появляется
+	// вертикальная прокрутка.
+	contentLayout->addStretch(1);
+
+	scroll->setWidget(content);
+	layout->addWidget(scroll, 1);
 
 	status = new QLabel(q);
 	status->setObjectName(QStringLiteral("SystemRouterNodeViewStatus"));
@@ -261,6 +331,17 @@ void SystemRouterNodeViewWidget::Private::setupUi() {
 	statusTimer->setSingleShot(true);
 	statusTimer->setInterval(3000);
 	QObject::connect(statusTimer, &QTimer::timeout, status, &QLabel::hide);
+
+	applyReadingMetrics();
+}
+
+void SystemRouterNodeViewWidget::Private::applyReadingMetrics() {
+	if (content) {
+		content->setReadingMetrics(contentMargins, contentMaxWidth);
+	}
+	if (status) {
+		status->setContentsMargins(contentMargins.left(), 4, contentMargins.right(), 4);
+	}
 }
 
 void SystemRouterNodeViewWidget::Private::loadNode() {
@@ -271,7 +352,7 @@ void SystemRouterNodeViewWidget::Private::loadNode() {
 }
 
 void SystemRouterNodeViewWidget::Private::clearParameters() {
-	while (QLayoutItem* item = contentLayout->takeAt(0)) {
+	while (QLayoutItem* item = parametersLayout->takeAt(0)) {
 		if (auto* widget = item->widget()) {
 			widget->hide();
 			widget->setParent(nullptr);
@@ -323,13 +404,10 @@ void SystemRouterNodeViewWidget::Private::rebuild() {
 		}
 	}
 
-	// Распорка забирает свободное место по вертикали: параметры остаются
-	// компактными у верхнего края, а при большом количестве появляется
-	// вертикальная прокрутка.
-	contentLayout->addStretch(1);
-
+	// Заголовок и список параметров прокручиваются вместе: вертикальная
+	// прокрутка идёт вдоль края документа, как на странице для чтения.
 	const bool hasParameters = !names.isEmpty();
-	scroll->setVisible(hasParameters);
+	parameters->setVisible(hasParameters);
 	empty->setVisible(!hasParameters);
 	empty->setText(node
 		? SystemRouterNodeViewWidget::tr("У узла нет параметров")
@@ -340,7 +418,7 @@ void SystemRouterNodeViewWidget::Private::addParameter(const QString& name,
 	const QStringList& mimeTypes) {
 	// Параметр — блок: строка названия (h3) со значками копирования, под ней
 	// виджет значения (h4). Оформление задаёт тема.
-	auto* block = new QWidget(content);
+	auto* block = new QWidget(parameters);
 	block->setObjectName(QStringLiteral("SystemRouterNodeViewParameter"));
 	auto* blockLayout = new QVBoxLayout(block);
 	blockLayout->setContentsMargins(0, 0, 0, 0);
@@ -391,7 +469,7 @@ void SystemRouterNodeViewWidget::Private::addParameter(const QString& name,
 	valueEditor->setProperty("propertyId", name);
 	blockLayout->addWidget(valueEditor);
 
-	contentLayout->addWidget(block);
+	parametersLayout->addWidget(block);
 }
 
 QWidget* SystemRouterNodeViewWidget::Private::createValueEditor(const QString& name,
@@ -609,11 +687,23 @@ void SystemRouterNodeViewWidget::setContentMargins(const QMargins& margins) {
 	}
 
 	d->contentMargins = margins;
-	if (auto* rootLayout = layout()) {
-		rootLayout->setContentsMargins(margins);
-	}
+	d->applyReadingMetrics();
 }
 
 QMargins SystemRouterNodeViewWidget::contentMargins() const {
 	return d->contentMargins;
+}
+
+void SystemRouterNodeViewWidget::setContentMaxWidth(int maxWidth) {
+	const int normalized = qMax(1, maxWidth);
+	if (d->contentMaxWidth == normalized) {
+		return;
+	}
+
+	d->contentMaxWidth = normalized;
+	d->applyReadingMetrics();
+}
+
+int SystemRouterNodeViewWidget::contentMaxWidth() const {
+	return d->contentMaxWidth;
 }

@@ -23,9 +23,9 @@ class SystemRouterService;
 /// узла в список не попадает.
 ///
 /// Виджет знает сервисы маршрутизатора, но не зависит от документа и его
-/// контекста: документ оборачивает виджет и ведёт состояние. Отступы области
-/// чтения задаёт тема (`reading.yaml`): документ передаёт их через
-/// setContentMargins().
+/// контекста: документ оборачивает виджет и ведёт состояние. Отступы и
+/// максимальную ширину области чтения задаёт тема (`reading.yaml`): документ
+/// передаёт их через setContentMargins()/setContentMaxWidth().
 class SystemRouterNodeViewWidget final : public QWidget {
 	Q_OBJECT
 public:
@@ -49,6 +49,12 @@ public:
 	/// заменяет их значениями из темы.
 	void setContentMargins(const QMargins& margins);
 	QMargins contentMargins() const;
+
+	/// Максимальная ширина колонки чтения (включая отступы). Колонка
+	/// центрируется по горизонтали, а вертикальная прокрутка остаётся у края
+	/// документа. По умолчанию — ReadingLayoutTheme::defaultContentMaxWidth().
+	void setContentMaxWidth(int maxWidth);
+	int contentMaxWidth() const;
 
 signals:
 	/// Значение или имя параметра скопировано в буфер обмена.

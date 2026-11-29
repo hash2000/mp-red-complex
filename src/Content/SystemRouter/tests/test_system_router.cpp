@@ -613,7 +613,9 @@ void TestSystemRouter::nodeViewKeepsRowsAtTopAndScrolls() {
 	QVERIFY(_service->updateItem(item));
 
 	SystemRouterNodeViewDocument document(_service.get(), item->id());
-	document.resize(420, 200);
+	// Широкий документ: колонка чтения должна быть ограничена по ширине и
+	// центрирована, а прокрутка — остаться у правого края.
+	document.resize(1200, 400);
 	document.show();
 	QApplication::processEvents();
 
@@ -633,9 +635,29 @@ void TestSystemRouter::nodeViewKeepsRowsAtTopAndScrolls() {
 		QStringLiteral("SystemRouterNodeViewScroll"));
 	QVERIFY(scroll);
 	QVERIFY(scroll->verticalScrollBar()->maximum() > 0);
+	QCOMPARE(scroll->verticalScrollBar()->value(), 0);
 
-	// Первый блок прижат к верхнему левому краю области просмотра,
-	// а не центрируется по её высоте.
+	auto* view = document.view();
+	QVERIFY(view);
+	auto* viewLayout = view->layout();
+	QVERIFY(viewLayout);
+	// Корневая раскладка без полей: прокрутка стоит у края документа.
+	QCOMPARE(viewLayout->contentsMargins(), QMargins());
+	QCOMPARE(scroll->mapTo(view, QPoint(scroll->width() - 1, 0)).x(), view->width() - 1);
+
+	// Колонка чтения ограничена по ширине и центрирована: отступы раскладки
+	// увеличены на половину свободного места слева и справа.
+	const auto insets = ReadingLayoutTheme::defaultContentMargins();
+	const auto layoutMargins = contentLayout->contentsMargins();
+	const int leftSide = layoutMargins.left() - insets.left();
+	const int rightSide = layoutMargins.right() - insets.right();
+	QVERIFY2(leftSide > 0, "колонка не центрирована в широком документе");
+	QVERIFY2(qAbs(leftSide - rightSide) <= 1, "центрирование неравномерно");
+	const int columnWidth = content->width() - layoutMargins.left() - layoutMargins.right();
+	const int expectedWidth = ReadingLayoutTheme::defaultContentMaxWidth()
+		- insets.left() - insets.right();
+	QCOMPARE(columnWidth, expectedWidth);
+
 	QLabel* firstName = nullptr;
 	for (auto* label : content->findChildren<QLabel*>(
 		QStringLiteral("SystemRouterNodeViewParameterName"))) {
@@ -646,23 +668,15 @@ void TestSystemRouter::nodeViewKeepsRowsAtTopAndScrolls() {
 	}
 	QVERIFY(firstName);
 	const auto topLeft = firstName->mapTo(scroll->viewport(), QPoint(0, 0));
-	QVERIFY2(topLeft.y() >= 0 && topLeft.y() < 10,
-		qPrintable(QStringLiteral("первый параметр не у верхнего края: y=%1")
-			.arg(topLeft.y())));
-
-	// Область чтения сдвинута от краёв документа: отступы задаёт тема
-	// (без контекста — умолчания ReadingLayoutTheme).
-	auto* view = document.view();
-	QVERIFY(view);
-	auto* viewLayout = view->layout();
-	QVERIFY(viewLayout);
-	const auto insets = ReadingLayoutTheme::defaultContentMargins();
-	QCOMPARE(viewLayout->contentsMargins(), insets);
-	const auto documentTopLeft = firstName->mapTo(&document, QPoint(0, 0));
-	QCOMPARE(documentTopLeft.x(), insets.left());
-	QVERIFY2(documentTopLeft.y() >= insets.top(),
+	QCOMPARE(topLeft.x(), layoutMargins.left());
+	QVERIFY2(topLeft.y() >= layoutMargins.top(),
 		qPrintable(QStringLiteral("первый параметр выше отступа области чтения: y=%1")
-			.arg(documentTopLeft.y())));
+			.arg(topLeft.y())));
+	// Заголовок узла прокручивается вместе с параметрами и стоит выше первого
+	// блока; параметры не центрируются по высоте области просмотра.
+	QVERIFY2(topLeft.y() < scroll->viewport()->height() / 2,
+		qPrintable(QStringLiteral("первый параметр слишком далеко от верхнего края: y=%1")
+			.arg(topLeft.y())));
 }
 
 void TestSystemRouter::nodeViewReadingInsetsComeFromTheme() {
@@ -673,12 +687,12 @@ void TestSystemRouter::nodeViewReadingInsetsComeFromTheme() {
 		{ QStringLiteral("text/plain") }));
 	QVERIFY(_service->updateItem(item));
 
-	// Given: тема задаёт отступы области чтения в reading.yaml.
+	// Given: тема задаёт отступы и ширину колонки в reading.yaml.
 	QTemporaryDir dir;
 	QVERIFY(dir.isValid());
 	const auto themePath = dir.filePath(ReadingLayoutTheme::fileName());
 	const QByteArray themeText =
-		"content:\n  top: 10\n  right: 30\n  bottom: 8\n  left: 34\n";
+		"content:\n  maxWidth: 640\n  top: 10\n  right: 30\n  bottom: 8\n  left: 34\n";
 	QFile themeFile(themePath);
 	QVERIFY(themeFile.open(QIODevice::WriteOnly | QIODevice::Truncate));
 	QVERIFY(themeFile.write(themeText) == themeText.size());
@@ -693,13 +707,22 @@ void TestSystemRouter::nodeViewReadingInsetsComeFromTheme() {
 	document.setContext(controller.globalContext()->createScopedContext(
 		QStringLiteral("system-router-node-view-theme")));
 
-	// Then: отступы области чтения берутся из темы и применяются к раскладке.
+	// Then: отступы и ширина берутся из темы и применяются к колонке чтения,
+	// а не к корневой раскладке (прокрутка остаётся у края документа).
 	auto* view = document.view();
 	QVERIFY(view);
 	QCOMPARE(view->contentMargins(), QMargins(34, 10, 30, 8));
+	QCOMPARE(view->contentMaxWidth(), 640);
 	auto* viewLayout = view->layout();
 	QVERIFY(viewLayout);
-	QCOMPARE(viewLayout->contentsMargins(), QMargins(34, 10, 30, 8));
+	QCOMPARE(viewLayout->contentsMargins(), QMargins());
+
+	auto* content = document.findChild<QWidget*>(
+		QStringLiteral("SystemRouterNodeViewContent"));
+	QVERIFY(content);
+	auto* contentLayout = qobject_cast<QVBoxLayout*>(content->layout());
+	QVERIFY(contentLayout);
+	QCOMPARE(contentLayout->contentsMargins(), QMargins(34, 10, 30, 8));
 }
 
 void TestSystemRouter::nodeViewRefreshesOnNodeChange() {

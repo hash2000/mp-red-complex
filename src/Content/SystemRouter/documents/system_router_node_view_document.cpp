@@ -52,21 +52,21 @@ void SystemRouterNodeViewDocument::Private::applyTheme() {
 		return;
 	}
 
-	// Отступы области чтения — оформление, поэтому они приходят из темы.
-	// Без контекста и темы действуют умолчания ReadingLayoutTheme.
-	auto margins = ReadingLayoutTheme::defaultContentMargins();
+	// Отступы и ширина колонки чтения — оформление, поэтому они приходят из
+	// темы. Без контекста и темы действуют умолчания ReadingLayoutTheme.
+	ReadingLayoutTheme theme;
 	const auto context = q->context();
 	CommandController* controller = context ? context->commandController() : nullptr;
 	Resources* resources = controller ? controller->resources() : nullptr;
 	if (resources) {
 		const auto themeDir = resources->Directories.get(QStringLiteral("path.theme"));
 		if (themeDir) {
-			margins = ReadingLayoutTheme::loadFromThemeDirectory(themeDir->absolutePath())
-				.contentMargins();
+			theme = ReadingLayoutTheme::loadFromThemeDirectory(themeDir->absolutePath());
 		}
 	}
 
-	view->setContentMargins(margins);
+	view->setContentMargins(theme.contentMargins());
+	view->setContentMaxWidth(theme.contentMaxWidth());
 }
 
 void SystemRouterNodeViewDocument::Private::loadNode() {
