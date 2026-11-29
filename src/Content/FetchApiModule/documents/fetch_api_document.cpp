@@ -103,7 +103,7 @@ FetchApiDocument::FetchApiDocument(FetchApiService* service, QWidget* parent)
 	// (тип запроса и обработка TLS) редактируются в панели «Свойства».
 	d->ribbon = new DocumentRibbon(this);
 	auto* requestGroup = d->ribbon->addGroup(tr("Запрос"));
-	d->sendButton = d->ribbon->addButton(requestGroup, tr("Отправить"),
+	d->sendButton = d->ribbon->addButton(requestGroup, QStringLiteral("📨"),
 		tr("Отправить запрос"), kRequestGroup);
 	connect(d->sendButton, &RibbonButton::clicked, this, [this] {
 		if (d->widget) {

@@ -2,7 +2,7 @@
 #include "Content/SystemRouter/models/system_router_mime.h"
 #include "Content/SystemRouter/services/system_router_service.h"
 #include "Libs/BaseWidgets/properties/property_mime.h"
-#include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_node_glyph.h"
+#include "Libs/BaseWidgets/tree_view/tree_node_glyph.h"
 #include "Libs/Engine/themes/reading_layout_theme.h"
 #include "Libs/Engine/ui/glyph_tool_button.h"
 
@@ -137,7 +137,7 @@ QPixmap pixmapForValue(const QVariant& value) {
 	return pixmap;
 }
 
-QStringList sortedPropertyNames(const LazyTreeNodePtr& node) {
+QStringList sortedPropertyNames(const TreeNodePtr& node) {
 	QStringList names = node ? node->properties().keys() : QStringList();
 	std::sort(names.begin(), names.end(), [](const QString& left, const QString& right) {
 		return QString::localeAwareCompare(left, right) < 0;
@@ -204,7 +204,7 @@ public:
 	SystemRouterNodeViewWidget* q;
 	SystemRouterService* service = nullptr;
 	QVariant nodeId;
-	LazyTreeNodePtr node;
+	TreeNodePtr node;
 	QStringList names;
 	/// Отступы области чтения: документ передаёт значения из темы.
 	QMargins contentMargins = ReadingLayoutTheme::defaultContentMargins();
@@ -364,7 +364,7 @@ void SystemRouterNodeViewWidget::Private::clearParameters() {
 
 void SystemRouterNodeViewWidget::Private::updateHeader() {
 	if (node) {
-		glyphLabel->setText(LazyTreeNodeGlyph::resolved(node));
+		glyphLabel->setText(TreeNodeGlyph::resolved(node));
 		glyphLabel->setVisible(true);
 		nodeNameLabel->setText(node->name());
 		nodeIdLabel->setText(SystemRouterNodeViewWidget::tr("id: %1")
@@ -395,7 +395,7 @@ void SystemRouterNodeViewWidget::Private::rebuild() {
 			const auto mimeTypes = node->propertyMimeTypes(name);
 			// Глиф узла — оформление, а не параметр; скрытые параметры
 			// в просмотр не попадают вовсе.
-			if (LazyTreeNodeGlyph::isProperty(name) || PropertyMime::isHidden(mimeTypes)) {
+			if (TreeNodeGlyph::isProperty(name) || PropertyMime::isHidden(mimeTypes)) {
 				continue;
 			}
 
@@ -664,7 +664,7 @@ QVariant SystemRouterNodeViewWidget::nodeId() const {
 	return d->nodeId;
 }
 
-LazyTreeNodePtr SystemRouterNodeViewWidget::node() const {
+TreeNodePtr SystemRouterNodeViewWidget::node() const {
 	return d->node;
 }
 

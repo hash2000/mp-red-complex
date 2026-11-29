@@ -226,6 +226,21 @@ QToolButton#RibbonToggle {
 }
 QToolButton#RibbonToggle:hover { color: #d4d4d4; background-color: #3e3e42; }
 
+/* Кнопка меню скрытых кнопок ленты (появляется при сужении окна). */
+QToolButton#RibbonOverflow {
+  color: #d4d4d4;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  font-size: 15px;
+  padding: 0px;
+}
+QToolButton#RibbonOverflow:hover {
+  color: #ffffff;
+  background-color: #094771;
+  border-color: #1177bb;
+}
+
 /* ---------- Центральная область ---------- */
 #DocumentArea, #EmptyPage { background:#1f1f1f; }
 #EmptyHint { color:#6e6e6e; font-size:13pt; }

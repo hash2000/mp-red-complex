@@ -1,4 +1,4 @@
-#include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_data_node.h"
+#include "Libs/BaseWidgets/tree_view/tree_data_node.h"
 #include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_node_clipboard.h"
 #include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_view.h"
 #include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_widget.h"
@@ -224,7 +224,7 @@ void TestLazyTreeWidget::selectionChangedIsForwarded() {
 
 	int selected = 0;
 	connect(_widget.get(), &LazyTreeWidget::selectionChanged, this,
-		[&selected](const LazyTreeNodePtr& value) {
+		[&selected](const TreeNodePtr& value) {
 			if (value) {
 				selected++;
 			}
@@ -305,7 +305,7 @@ void TestLazyTreeWidget::pasteNodeDuplicatesRecordUnderParent() {
 
 	QVERIFY(_widget->copyNodeToClipboard(source->id()));
 
-	LazyTreeNodePtr created;
+	TreeNodePtr created;
 	QVERIFY(_widget->pasteNodeFromClipboard(parent->id(), /*withChildren*/ false, &created));
 	QVERIFY(created);
 
@@ -344,7 +344,7 @@ void TestLazyTreeWidget::pasteWithChildrenKeepsHierarchy() {
 
 	QVERIFY(_widget->copyNodeToClipboard(source->id()));
 
-	LazyTreeNodePtr created;
+	TreeNodePtr created;
 	QVERIFY(_widget->pasteNodeFromClipboard(parent->id(), /*withChildren*/ true, &created));
 	QVERIFY(created);
 
@@ -381,7 +381,7 @@ void TestLazyTreeWidget::pasteNodeWithoutIdCreatesNamedNode() {
 	_provider->setChildren(QVariant(), {});
 	_widget = std::make_unique<LazyTreeWidget>(_provider.get());
 
-	LazyTreeNodePtr created;
+	TreeNodePtr created;
 	QVERIFY(_widget->pasteNodeFromClipboard(QVariant(), /*withChildren*/ false, &created));
 	QVERIFY(created);
 	QCOMPARE(created->name(), QStringLiteral("Из буфера"));

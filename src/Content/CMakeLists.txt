@@ -1,6 +1,7 @@
 add_subdirectory(TextEditorModule)
 add_subdirectory(ConsoleModule)
 add_subdirectory(DatabaseModule)
+add_subdirectory(DirectoryExplorerModule)
 add_subdirectory(FetchApiModule)
 add_subdirectory(MessagerModule)
 add_subdirectory(SystemRouter)

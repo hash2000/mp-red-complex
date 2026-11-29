@@ -15,6 +15,6 @@ public:
 		const QString& databaseName = QString());
 	~SystemRouterDataProviderDb() override;
 
-	LazyTreeNodePtr createTreeNode() override;
-	LazyTreeNodePtr createRootNode() override;
+	TreeNodePtr createTreeNode() override;
+	TreeNodePtr createRootNode() override;
 };

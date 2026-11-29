@@ -1,0 +1,18 @@
+#include "Content/DirectoryExplorerModule/documents/dual_explorer_document_metadata.h"
+
+QList<DocumentVariable> DualExplorerDocumentMetadata::variables() const {
+	return {
+		{ QStringLiteral("leftAddress"),
+			{ QString::fromLatin1(DocumentVariableMime::kText) } },
+		{ QStringLiteral("rightAddress"),
+			{ QString::fromLatin1(DocumentVariableMime::kText) } },
+		{ QStringLiteral("activePanel"),
+			{ QString::fromLatin1(DocumentVariableMime::kText) } },
+		{ QStringLiteral("activeAddress"),
+			{ QString::fromLatin1(DocumentVariableMime::kText) } },
+	};
+}
+
+QString DualExplorerDocumentMetadata::tooltipVariable() const {
+	return QStringLiteral("activeAddress");
+}

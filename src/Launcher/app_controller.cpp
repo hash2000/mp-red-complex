@@ -12,6 +12,7 @@
 #include "Content/ConsoleModule/commands/variables_command.h"
 #include "Content/ConsoleModule/commands/variable_command.h"
 #include "Content/ConsoleModule/commands/buffers_command.h"
+#include "Content/DirectoryExplorerModule/commands/directory_explorer_command.h"
 #include "Content/FetchApiModule/commands/fetch_api_cmd.h"
 #include "Content/UsersModule/commands/users_cmd.h"
 #include "Content/ConsoleModule/commands/echo_cmd.h"
@@ -60,6 +61,7 @@ void ApplicationController::initContext() {
 	commands->registerCommand(std::make_unique<WidgetZoneCommand>("info-panels", MainWindow::WidgetKind::BottomPanel, this));
 	commands->registerCommand(std::make_unique<WidgetZoneCommand>("side-panels", MainWindow::WidgetKind::SidePanel, this));
 	commands->registerCommand(std::make_unique<UsersCommand>(this));
+	commands->registerCommand(std::make_unique<DirectoryExplorerCommand>(this));
 	commands->registerCommand(std::make_unique<FetchApiCommand>(this));
 	commands->registerCommand(std::make_unique<SystemRouterRoutesCommand>(this));
 	commands->registerCommand(std::make_unique<BufferCommand>(this));

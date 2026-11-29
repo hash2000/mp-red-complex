@@ -7,6 +7,9 @@
 #include "Content/DatabaseModule/documents/database_backup_document.h"
 #include "Content/DatabaseModule/documents/database_backup_document_metadata.h"
 #include "Content/DatabaseModule/services/database_backup_service.h"
+#include "Content/DirectoryExplorerModule/documents/dual_explorer_document.h"
+#include "Content/DirectoryExplorerModule/documents/dual_explorer_document_metadata.h"
+#include "Content/DirectoryExplorerModule/services/directory_explorer_service.h"
 #include "Content/FetchApiModule/documents/fetch_api_document.h"
 #include "Content/FetchApiModule/documents/fetch_api_document_metadata.h"
 #include "Content/FetchApiModule/services/fetch_service.h"
@@ -228,6 +231,20 @@ void WidgetsBuilder::Private::registerAll() {
 	// Переменные, из которых документ восстанавливает запрос после открытия.
 	registry->registerDocumentMetadata(QStringLiteral("Content.FetchApi.FetchApi"),
 		std::make_unique<FetchApiDocumentMetadata>());
+
+	// Проводник: две панели с адресными строками и пошаговыми списками.
+	// Обычный документ — одновременно можно открыть несколько проводников,
+	// например для разных источников (диск, архив, сеть).
+	registry->registerFactory({ "Content.DirectoryExplorer.DualExplorer", "dual-explorer",
+		/*singletone*/ false, QStringLiteral("Проводник") },
+		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
+			auto* service = requiredService<DirectoryExplorerService>(
+				servicesFor(type, handler), type, "DirectoryExplorerService");
+			return service ? new DualExplorerDocument(service, handler.parent) : nullptr;
+		});
+
+	registry->registerDocumentMetadata(QStringLiteral("Content.DirectoryExplorer.DualExplorer"),
+		std::make_unique<DualExplorerDocumentMetadata>());
 
 	registry->registerFactory({ "Content.SystemRouter.SystemRouterTree", "system-router",
 		/*singletone*/ true, QStringLiteral("Системный маршрутизатор") },

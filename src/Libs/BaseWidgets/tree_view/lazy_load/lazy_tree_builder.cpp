@@ -35,7 +35,7 @@ bool isRootParent(const QVariant& parentId) {
 }
 
 /// Проверка, что цепочка родителей не возвращается к самому узлу.
-bool formsCycle(const LazyTreeNodePtr& node, const QHash<QString, LazyTreeNodePtr>& nodeMap) {
+bool formsCycle(const TreeNodePtr& node, const QHash<QString, TreeNodePtr>& nodeMap) {
 	QSet<QString> visited;
 	QString currentKey = nodeKey(node->id());
 	visited.insert(currentKey);
@@ -63,10 +63,10 @@ bool formsCycle(const LazyTreeNodePtr& node, const QHash<QString, LazyTreeNodePt
 
 } // namespace
 
-LazyTreeNodeList LazyTreeBuilder::buildFromFlat(const LazyTreeNodeList& flatNodes) {
-	LazyTreeNodeList roots;
+TreeNodeList LazyTreeBuilder::buildFromFlat(const TreeNodeList& flatNodes) {
+	TreeNodeList roots;
 
-	QHash<QString, LazyTreeNodePtr> nodeMap;
+	QHash<QString, TreeNodePtr> nodeMap;
 	nodeMap.reserve(static_cast<qsizetype>(flatNodes.size()));
 
 	// Первый проход: индексируем узлы по идентификатору.

@@ -5,7 +5,7 @@
 #include "Libs/BaseWidgets/properties/properties_list_widget.h"
 #include "Libs/BaseWidgets/properties/property_mime.h"
 #include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_node_clipboard.h"
-#include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_node_glyph.h"
+#include "Libs/BaseWidgets/tree_view/tree_node_glyph.h"
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_controller.h"
 #include "Libs/Engine/scripting/documents/i_document_state_clipboard.h"
@@ -708,7 +708,7 @@ LazyTreeNodeClipboard::Item PropertiesPanel::Private::clipboardItem() const {
 		}
 	}
 
-	const auto glyphName = LazyTreeNodeGlyph::propertyName();
+	const auto glyphName = TreeNodeGlyph::propertyName();
 
 	const auto addProperty = [&](const QString& name, bool contextVariable) {
 		LazyTreeNodeClipboard::Property property;

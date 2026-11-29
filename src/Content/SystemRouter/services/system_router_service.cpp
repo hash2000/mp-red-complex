@@ -162,11 +162,11 @@ bool SystemRouterService::setDatabase(const QString& name) {
 	return true;
 }
 
-LazyTreeNodeList SystemRouterService::rootNodes() const {
-	return d->provider ? d->provider->get(QVariant()) : LazyTreeNodeList();
+TreeNodeList SystemRouterService::rootNodes() const {
+	return d->provider ? d->provider->get(QVariant()) : TreeNodeList();
 }
 
-LazyTreeNodeList SystemRouterService::allNodes() const {
+TreeNodeList SystemRouterService::allNodes() const {
 	d->clearError();
 
 	if (!d->provider) {
@@ -174,7 +174,7 @@ LazyTreeNodeList SystemRouterService::allNodes() const {
 		return {};
 	}
 
-	LazyTreeNodeList result;
+	TreeNodeList result;
 	QSet<QString> visited;
 
 	std::function<void(const QVariant&)> visit = [&](const QVariant& parentId) {
@@ -212,19 +212,19 @@ LazyTreeNodeList SystemRouterService::allNodes() const {
 	return result;
 }
 
-LazyTreeNodeList SystemRouterService::children(const QVariant& parentId) const {
-	return d->provider ? d->provider->get(parentId) : LazyTreeNodeList();
+TreeNodeList SystemRouterService::children(const QVariant& parentId) const {
+	return d->provider ? d->provider->get(parentId) : TreeNodeList();
 }
 
-LazyTreeNodeList SystemRouterService::search(const QString& text) const {
-	return d->provider ? d->provider->search(text) : LazyTreeNodeList();
+TreeNodeList SystemRouterService::search(const QString& text) const {
+	return d->provider ? d->provider->search(text) : TreeNodeList();
 }
 
-LazyTreeNodePtr SystemRouterService::item(const QVariant& id) const {
+TreeNodePtr SystemRouterService::item(const QVariant& id) const {
 	return d->provider ? d->provider->getNode(id) : nullptr;
 }
 
-LazyTreeNodePtr SystemRouterService::createItem(const QVariant& parentId, const QString& name,
+TreeNodePtr SystemRouterService::createItem(const QVariant& parentId, const QString& name,
 	const QVariantMap& properties) {
 	d->clearError();
 
@@ -265,7 +265,7 @@ LazyTreeNodePtr SystemRouterService::createItem(const QVariant& parentId, const 
 	return node;
 }
 
-bool SystemRouterService::updateItem(const LazyTreeNodePtr& node) {
+bool SystemRouterService::updateItem(const TreeNodePtr& node) {
 	d->clearError();
 
 	if (!d->provider || !node) {

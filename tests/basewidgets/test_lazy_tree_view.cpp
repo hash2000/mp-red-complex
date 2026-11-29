@@ -1,6 +1,6 @@
 #include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_builder.h"
-#include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_data_node.h"
-#include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_node_glyph.h"
+#include "Libs/BaseWidgets/tree_view/tree_data_node.h"
+#include "Libs/BaseWidgets/tree_view/tree_node_glyph.h"
 #include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_view.h"
 #include "basewidgets/mock_lazy_tree_provider.h"
 
@@ -67,7 +67,7 @@ private:
 
 namespace {
 
-LazyTreeNodePtr makeRootWithChildren(const QVariant& id, const LazyTreeNodeList& children,
+TreeNodePtr makeRootWithChildren(const QVariant& id, const TreeNodeList& children,
 	bool expanded = false) {
 	auto node = makeLazyTestNode(id, QVariant(), QStringLiteral("Root %1").arg(id.toString()));
 	node->setChildren(children);
@@ -218,12 +218,12 @@ void TestLazyTreeView::expandedFlagOpensNodes() {
 
 void TestLazyTreeView::nodesShowGlyphWithDefault() {
 	auto withGlyph = makeLazyTestNode(1, QVariant(), QStringLiteral("With glyph"));
-	withGlyph->setProperty(LazyTreeNodeGlyph::propertyName(), QStringLiteral("⚙"));
+	withGlyph->setProperty(TreeNodeGlyph::propertyName(), QStringLiteral("⚙"));
 	markLeafTestNode(withGlyph);
 
 	// Прежнее имя свойства тоже даёт глиф.
 	auto legacy = makeLazyTestNode(2, QVariant(), QStringLiteral("Legacy"));
-	legacy->setProperty(LazyTreeNodeGlyph::legacyPropertyName(), QStringLiteral("⚙"));
+	legacy->setProperty(TreeNodeGlyph::legacyPropertyName(), QStringLiteral("⚙"));
 	markLeafTestNode(legacy);
 
 	auto withoutGlyph = makeLazyTestNode(3, QVariant(), QStringLiteral("Without glyph"));
@@ -231,7 +231,7 @@ void TestLazyTreeView::nodesShowGlyphWithDefault() {
 
 	_view->setNodes({ withGlyph, legacy, withoutGlyph });
 
-	QCOMPARE(LazyTreeView::defaultGlyph(), LazyTreeNodeGlyph::defaultGlyph());
+	QCOMPARE(LazyTreeView::defaultGlyph(), TreeNodeGlyph::defaultGlyph());
 
 	const auto glyphIcon = rootItem(0)->icon();
 	const auto defaultIcon = rootItem(2)->icon();
@@ -263,7 +263,7 @@ void TestLazyTreeView::setNodeGlyphUpdatesNodeAndItem() {
 
 	QVERIFY(_view->setNodeGlyph(first->id(), QStringLiteral("⚙")));
 	QCOMPARE(_view->nodeGlyph(first->id()), QStringLiteral("⚙"));
-	QCOMPARE(first->properties().value(LazyTreeNodeGlyph::propertyName()).toString(),
+	QCOMPARE(first->properties().value(TreeNodeGlyph::propertyName()).toString(),
 		QStringLiteral("⚙"));
 
 	const auto glyphImage = iconImage(rootItem(0)->icon());
@@ -273,7 +273,7 @@ void TestLazyTreeView::setNodeGlyphUpdatesNodeAndItem() {
 	// Пустая строка возвращает глиф по умолчанию и убирает свойство.
 	QVERIFY(_view->setNodeGlyph(first->id(), QString()));
 	QCOMPARE(_view->nodeGlyph(first->id()), QString());
-	QVERIFY(!first->properties().contains(LazyTreeNodeGlyph::propertyName()));
+	QVERIFY(!first->properties().contains(TreeNodeGlyph::propertyName()));
 	QVERIFY(iconImage(rootItem(0)->icon()) == defaultImage);
 
 	QVERIFY(!_view->setNodeGlyph(QVariant::fromValue(9999), QStringLiteral("⚙")));
@@ -322,7 +322,7 @@ void TestLazyTreeView::addNodeSavesName() {
 	int added = 0;
 	connect(_view.get(), &LazyTreeView::nodeAdded, this, [&added] { added++; });
 
-	auto node = std::make_shared<LazyTreeDataNode>();
+	auto node = std::make_shared<TreeDataNode>();
 	QVERIFY(_view->addNodeAndStartEdit(nullptr, node));
 
 	QCOMPARE(model()->invisibleRootItem()->rowCount(), 1);
@@ -347,7 +347,7 @@ void TestLazyTreeView::addNodeWithoutNameIsDiscarded() {
 	int added = 0;
 	connect(_view.get(), &LazyTreeView::nodeAdded, this, [&added] { added++; });
 
-	QVERIFY(_view->addNodeAndStartEdit(nullptr, std::make_shared<LazyTreeDataNode>()));
+	QVERIFY(_view->addNodeAndStartEdit(nullptr, std::make_shared<TreeDataNode>()));
 	QCOMPARE(model()->invisibleRootItem()->rowCount(), 1);
 
 	typeAndCommit(QString());
@@ -361,7 +361,7 @@ void TestLazyTreeView::addNodeDiscardedOnFocusOut() {
 	_provider->setChildren(QVariant(), {});
 	_view->setNodes({});
 
-	QVERIFY(_view->addNodeAndStartEdit(nullptr, std::make_shared<LazyTreeDataNode>()));
+	QVERIFY(_view->addNodeAndStartEdit(nullptr, std::make_shared<TreeDataNode>()));
 	QCOMPARE(model()->invisibleRootItem()->rowCount(), 1);
 
 	commitFocusOut();
@@ -377,7 +377,7 @@ void TestLazyTreeView::renameNodePersists() {
 	_view->setNodes({ node });
 
 	int renamed = 0;
-	connect(_view.get(), &LazyTreeView::nodeRenamed, this, [&renamed](const LazyTreeNodePtr&, const QString&) {
+	connect(_view.get(), &LazyTreeView::nodeRenamed, this, [&renamed](const TreeNodePtr&, const QString&) {
 		renamed++;
 	});
 
@@ -505,7 +505,7 @@ void TestLazyTreeView::addedNodeSurvivesMove() {
 	_provider->setChildren(QVariant(), { first, second });
 	_view->setNodes({ first, second });
 
-	QVERIFY(_view->addNodeAndStartEdit(nullptr, std::make_shared<LazyTreeDataNode>()));
+	QVERIFY(_view->addNodeAndStartEdit(nullptr, std::make_shared<TreeDataNode>()));
 	typeAndCommit(QStringLiteral("C"));
 	QCOMPARE(model()->invisibleRootItem()->rowCount(), 3);
 
@@ -574,7 +574,7 @@ void TestLazyTreeView::builderKeepsOrphansAndBreaksCycles() {
 	const auto roots = LazyTreeBuilder::buildFromFlat({ root, orphan, selfParent, cycleA, cycleB });
 
 	QCOMPARE(roots.size(), size_t(5));
-	const auto contains = [&roots](const LazyTreeNodePtr& node) {
+	const auto contains = [&roots](const TreeNodePtr& node) {
 		return std::find(roots.begin(), roots.end(), node) != roots.end();
 	};
 	QVERIFY(contains(root));
@@ -582,8 +582,8 @@ void TestLazyTreeView::builderKeepsOrphansAndBreaksCycles() {
 	QVERIFY(contains(selfParent));
 	QVERIFY(contains(cycleA));
 	QVERIFY(contains(cycleB));
-	QVERIFY(cycleA->children().value_or(LazyTreeNodeList()).empty());
-	QVERIFY(cycleB->children().value_or(LazyTreeNodeList()).empty());
+	QVERIFY(cycleA->children().value_or(TreeNodeList()).empty());
+	QVERIFY(cycleB->children().value_or(TreeNodeList()).empty());
 }
 
 QTEST_MAIN(TestLazyTreeView)

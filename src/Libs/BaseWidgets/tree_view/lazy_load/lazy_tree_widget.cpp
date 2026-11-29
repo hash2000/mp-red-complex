@@ -1,8 +1,8 @@
 #include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_widget.h"
 #include "Libs/BaseWidgets/tree_view/lazy_load/i_lazy_tree_data_provider.h"
-#include "Libs/BaseWidgets/tree_view/lazy_load/i_lazy_tree_node.h"
+#include "Libs/BaseWidgets/tree_view/i_tree_node.h"
 #include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_highlight_delegate.h"
-#include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_node_role.h"
+#include "Libs/BaseWidgets/tree_view/tree_node_role.h"
 #include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_view.h"
 
 #include <QAction>
@@ -56,10 +56,10 @@ public:
 
 	/// Перенести параметры узла в копию. Идентификаторы блоков значений не
 	/// переносятся: при сохранении копия создаёт собственные блоки.
-	void copyProperties(const LazyTreeNodePtr& source, const LazyTreeNodePtr& target) const;
+	void copyProperties(const TreeNodePtr& source, const TreeNodePtr& target) const;
 
 	/// Добавить (или обновить) параметры узла из JSON буфера обмена.
-	void mergeProperties(const LazyTreeNodePtr& node,
+	void mergeProperties(const TreeNodePtr& node,
 		const QMap<QString, LazyTreeNodeClipboard::Property>& properties) const;
 
 	/// Имя, которого нет среди соседей: к исходному имени добавляется «копия».
@@ -67,7 +67,7 @@ public:
 
 	/// Глубокая копия узла (и, при withChildren, всего поддерева) в базе.
 	/// Возвращает корень копии с уже присоединёнными потомками.
-	LazyTreeNodePtr duplicateSubtree(const LazyTreeNodePtr& source, const QVariant& parentId,
+	TreeNodePtr duplicateSubtree(const TreeNodePtr& source, const QVariant& parentId,
 		const QString& name, bool withChildren);
 
 	/// Подготовить узел-родитель к вставке: он должен быть в дереве, а его
@@ -76,7 +76,7 @@ public:
 
 	/// Показать созданный узел в дереве под его родителем (закрытым).
 	/// Дети родителя к этому моменту уже загружены preparePasteParent().
-	bool insertCreatedNode(const LazyTreeNodePtr& node);
+	bool insertCreatedNode(const TreeNodePtr& node);
 
 	/// Параметры из буфера обмена: свойства узла-источника и JSON.
 	QMap<QString, LazyTreeNodeClipboard::Property> clipboardProperties(
@@ -110,7 +110,7 @@ void LazyTreeWidget::setProvider(ILazyNodesDataProvider* provider) {
 	}
 
 	if (d->isSearchMode) {
-		d->searchTreeView->setNodes(LazyTreeNodeList());
+		d->searchTreeView->setNodes(TreeNodeList());
 		onBackToNormalView();
 	}
 
@@ -404,11 +404,11 @@ void LazyTreeWidget::onRefreshNode() {
 
 void LazyTreeWidget::onContextMenu(const QPoint& pos) {
 	auto* item = d->normalTreeView->itemFromIndex(d->normalTreeView->indexAt(pos));
-	LazyTreeNodePtr node;
+	TreeNodePtr node;
 	if (item && !d->normalTreeView->isDummyItem(item)
 		&& !d->normalTreeView->isTemporaryItem(item)) {
 		d->normalTreeView->setCurrentIndex(item->index());
-		node = LazyTreeNodeRole::nodeByItem(item);
+		node = TreeNodeRole::nodeByItem(item);
 	}
 
 	QMenu menu(this);
@@ -454,12 +454,12 @@ void LazyTreeWidget::onContextMenu(const QPoint& pos) {
 	menu.exec(d->normalTreeView->viewport()->mapToGlobal(pos));
 }
 
-void LazyTreeWidget::extendContextMenu(QMenu& menu, const LazyTreeNodePtr& node) {
+void LazyTreeWidget::extendContextMenu(QMenu& menu, const TreeNodePtr& node) {
 	Q_UNUSED(menu);
 	Q_UNUSED(node);
 }
 
-void LazyTreeWidget::onCurrentNodeChanged(const LazyTreeNodePtr& node) {
+void LazyTreeWidget::onCurrentNodeChanged(const TreeNodePtr& node) {
 	Q_UNUSED(node);
 	d->updateActions();
 }
@@ -470,7 +470,7 @@ void LazyTreeWidget::refreshAll() {
 	}
 
 	if (d->isSearchMode) {
-		d->searchTreeView->setNodes(LazyTreeNodeList());
+		d->searchTreeView->setNodes(TreeNodeList());
 		onBackToNormalView();
 	}
 
@@ -499,7 +499,7 @@ void LazyTreeWidget::clearSearch() {
 	onBackToNormalView();
 }
 
-bool LazyTreeWidget::updateNode(const QVariant& nodeId, const LazyTreeNodePtr& nodeData) {
+bool LazyTreeWidget::updateNode(const QVariant& nodeId, const TreeNodePtr& nodeData) {
 	if (!d->provider || !nodeData) {
 		return false;
 	}
@@ -519,7 +519,7 @@ bool LazyTreeWidget::updateNode(const QVariant& nodeId, const LazyTreeNodePtr& n
 
 	if (item) {
 		item->setText(nodeData->name());
-		LazyTreeNodeRole::updateNodeRaw(item, nodeData);
+		TreeNodeRole::updateNodeRaw(item, nodeData);
 		// Вместе с именем обновляем глиф: узел мог получить новый значок.
 		d->normalTreeView->updateItemGlyph(item);
 	}
@@ -528,8 +528,8 @@ bool LazyTreeWidget::updateNode(const QVariant& nodeId, const LazyTreeNodePtr& n
 }
 
 // ---------------------------------------------- копирование и вставка узлов
-void LazyTreeWidget::Private::copyProperties(const LazyTreeNodePtr& source,
-	const LazyTreeNodePtr& target) const {
+void LazyTreeWidget::Private::copyProperties(const TreeNodePtr& source,
+	const TreeNodePtr& target) const {
 	if (!source || !target) {
 		return;
 	}
@@ -544,7 +544,7 @@ void LazyTreeWidget::Private::copyProperties(const LazyTreeNodePtr& source,
 	}
 }
 
-void LazyTreeWidget::Private::mergeProperties(const LazyTreeNodePtr& node,
+void LazyTreeWidget::Private::mergeProperties(const TreeNodePtr& node,
 	const QMap<QString, LazyTreeNodeClipboard::Property>& properties) const {
 	if (!node) {
 		return;
@@ -589,7 +589,7 @@ QString LazyTreeWidget::Private::uniqueName(const QVariant& parentId, const QStr
 	}
 }
 
-LazyTreeNodePtr LazyTreeWidget::Private::duplicateSubtree(const LazyTreeNodePtr& source,
+TreeNodePtr LazyTreeWidget::Private::duplicateSubtree(const TreeNodePtr& source,
 	const QVariant& parentId, const QString& name, bool withChildren) {
 	if (!provider || !source) {
 		return {};
@@ -661,12 +661,12 @@ bool LazyTreeWidget::Private::preparePasteParent(const QVariant& parentId) {
 	return true;
 }
 
-bool LazyTreeWidget::Private::insertCreatedNode(const LazyTreeNodePtr& node) {
+bool LazyTreeWidget::Private::insertCreatedNode(const TreeNodePtr& node) {
 	if (!node || !normalTreeView) {
 		return false;
 	}
 
-	normalTreeView->appendChildren(node->parentId(), LazyTreeNodeList{ node });
+	normalTreeView->appendChildren(node->parentId(), TreeNodeList{ node });
 	// Новый узел показывается закрытым: раскрываются только его родители.
 	normalTreeView->revealNode(node->id());
 	return true;
@@ -729,7 +729,7 @@ bool LazyTreeWidget::canPasteNode() const {
 }
 
 bool LazyTreeWidget::pasteNodeFromClipboard(const QVariant& parentId, bool withChildren,
-	LazyTreeNodePtr* created) {
+	TreeNodePtr* created) {
 	if (!d->provider) {
 		return false;
 	}

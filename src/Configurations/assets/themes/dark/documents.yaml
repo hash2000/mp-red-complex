@@ -39,6 +39,10 @@ tabs:
     Content.Database.DatabaseBackup: "#4ec9b0"
     database-backup: "#4ec9b0"
 
+    # DirectoryExplorerModule
+    Content.DirectoryExplorer.DualExplorer: "#e5c07b"
+    dual-explorer: "#e5c07b"
+
     # FetchApi
     Content.FetchApi.FetchApi: "#98c379"
     fetch-api: "#98c379"
@@ -90,6 +94,10 @@ tabs:
     # DatabaseModule
     Content.Database.DatabaseBackup: "💾"
     database-backup: "💾"
+
+    # DirectoryExplorerModule
+    Content.DirectoryExplorer.DualExplorer: "🗂"
+    dual-explorer: "🗂"
 
     # FetchApi
     Content.FetchApi.FetchApi: "🌐"

@@ -4,7 +4,7 @@
 #include "Libs/BaseWidgets/properties/properties_list_widget.h"
 #include "Libs/BaseWidgets/properties/property_descriptor_dialog.h"
 #include "Libs/BaseWidgets/properties/property_mime.h"
-#include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_node_glyph.h"
+#include "Libs/BaseWidgets/tree_view/tree_node_glyph.h"
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_controller.h"
 #include "Libs/Engine/scripting/command_processor.h"
@@ -41,7 +41,7 @@ QString primaryValueMimeType(const QStringList& mimeTypes) {
 
 /// Глиф узла редактируется отдельным полем, в общем списке свойств он не нужен.
 bool isGlyphProperty(const QString& name) {
-	return LazyTreeNodeGlyph::isProperty(name);
+	return TreeNodeGlyph::isProperty(name);
 }
 
 /// Служебные mime-типы маршрутизатора, которые диалог свойства показывает
@@ -66,7 +66,7 @@ public:
 	SystemRouterNodePropertiesDocument* q;
 	SystemRouterService* service = nullptr;
 	QVariant nodeId;
-	LazyTreeNodePtr node;
+	TreeNodePtr node;
 	QHash<CommandContext*, QString> editorProperties;
 
 	QLabel* header = nullptr;
@@ -124,7 +124,7 @@ void SystemRouterNodePropertiesDocument::Private::setupUi() {
 	glyphEdit->setObjectName(QStringLiteral("SystemRouterGlyphEdit"));
 	glyphEdit->setMaxLength(8);
 	glyphEdit->setPlaceholderText(SystemRouterNodePropertiesDocument::tr("по умолчанию: %1")
-		.arg(LazyTreeNodeGlyph::defaultGlyph()));
+		.arg(TreeNodeGlyph::defaultGlyph()));
 	glyphEdit->setToolTip(SystemRouterNodePropertiesDocument::tr(
 		"Символ перед именем узла в дереве; пусто — глиф по умолчанию"));
 
@@ -309,7 +309,7 @@ void SystemRouterNodePropertiesDocument::Private::updateGlyphEdit() {
 	}
 
 	const QSignalBlocker blocker(glyphEdit);
-	glyphEdit->setText(LazyTreeNodeGlyph::assigned(node));
+	glyphEdit->setText(TreeNodeGlyph::assigned(node));
 	glyphEdit->setEnabled(node != nullptr);
 }
 
@@ -566,7 +566,7 @@ QVariant SystemRouterNodePropertiesDocument::nodeId() const {
 	return d->nodeId;
 }
 
-LazyTreeNodePtr SystemRouterNodePropertiesDocument::node() const {
+TreeNodePtr SystemRouterNodePropertiesDocument::node() const {
 	return d->node;
 }
 
@@ -594,7 +594,7 @@ bool SystemRouterNodePropertiesDocument::setAlwaysExpanded(bool value) {
 }
 
 QString SystemRouterNodePropertiesDocument::glyph() const {
-	return LazyTreeNodeGlyph::assigned(d->node);
+	return TreeNodeGlyph::assigned(d->node);
 }
 
 bool SystemRouterNodePropertiesDocument::setGlyph(const QString& glyph) {
@@ -602,13 +602,13 @@ bool SystemRouterNodePropertiesDocument::setGlyph(const QString& glyph) {
 		return false;
 	}
 
-	const auto previous = LazyTreeNodeGlyph::assigned(d->node);
-	if (!LazyTreeNodeGlyph::assign(d->node, glyph)) {
+	const auto previous = TreeNodeGlyph::assigned(d->node);
+	if (!TreeNodeGlyph::assign(d->node, glyph)) {
 		return false;
 	}
 
 	if (!d->persist()) {
-		LazyTreeNodeGlyph::assign(d->node, previous);
+		TreeNodeGlyph::assign(d->node, previous);
 		d->updateGlyphEdit();
 		return false;
 	}

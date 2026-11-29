@@ -7,10 +7,14 @@
 #include <memory>
 #include <optional>
 
-using LazyTreeNodePtr = std::shared_ptr<class ILazyTreeNode>;
-using LazyTreeNodeList = std::vector<LazyTreeNodePtr>;
+using TreeNodePtr = std::shared_ptr<class ITreeNode>;
+using TreeNodeList = std::vector<TreeNodePtr>;
 
-/// Узел дерева с ленивой загрузкой.
+/// Узел дерева.
+///
+/// Классы узлов находятся в tree_view, а не в lazy_load: их используют и
+/// деревья с ленивой загрузкой, и пошаговые представления уровня
+/// (DrillDownTree).
 ///
 /// Контракт children():
 ///  - std::nullopt            — обычный лист, дочерних узлов нет;
@@ -18,9 +22,12 @@ using LazyTreeNodeList = std::vector<LazyTreeNodePtr>;
 ///                              отдельным запросом при раскрытии узла;
 ///  - непустой список         — дети уже переданы и используются как есть,
 ///                              дополнительный запрос при раскрытии не нужен.
-class ILazyTreeNode {
+///
+/// Пошаговые представления (DrillDownTree) используют те же узлы, но
+/// показывают один уровень дерева плоским списком.
+class ITreeNode {
 public:
-	virtual ~ILazyTreeNode() = default;
+	virtual ~ITreeNode() = default;
 
 	virtual void setId(QVariant id) = 0;
 	virtual QVariant id() const = 0;
@@ -31,10 +38,10 @@ public:
 	virtual void setExpanded(bool value) = 0;
 	virtual bool expanded() const = 0;
 
-	virtual void appendChild(const LazyTreeNodePtr& ch) = 0;
-	virtual void setChildren(const LazyTreeNodeList& ch) = 0;
+	virtual void appendChild(const TreeNodePtr& ch) = 0;
+	virtual void setChildren(const TreeNodeList& ch) = 0;
 	virtual void clearChildren() = 0;
-	virtual std::optional<LazyTreeNodeList> children() const = 0;
+	virtual std::optional<TreeNodeList> children() const = 0;
 
 	/// Произвольные свойства узла. В базе сохраняются как JSON-объект.
 	virtual QVariantMap properties() const = 0;

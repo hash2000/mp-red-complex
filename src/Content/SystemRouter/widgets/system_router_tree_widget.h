@@ -20,12 +20,12 @@ public:
 
 signals:
 	/// Открыть параметры узла (редактирование) из контекстного меню.
-	void propertiesRequested(const LazyTreeNodePtr& node);
+	void propertiesRequested(const TreeNodePtr& node);
 	/// Открыть просмотр параметров узла из контекстного меню.
-	void viewRequested(const LazyTreeNodePtr& node);
+	void viewRequested(const TreeNodePtr& node);
 
 protected:
-	void extendContextMenu(QMenu& menu, const LazyTreeNodePtr& node) override;
+	void extendContextMenu(QMenu& menu, const TreeNodePtr& node) override;
 
 private:
 	class Private;

@@ -4,6 +4,9 @@
 #include <memory>
 
 class QHBoxLayout;
+class QMenu;
+class QResizeEvent;
+class QShowEvent;
 class RibbonButton;
 
 /// Лента управления документом: группы функциональных кнопок с подписями.
@@ -11,6 +14,11 @@ class RibbonButton;
 /// Лента не хранит состояние документа и не знает о панели свойств. Кнопки
 /// с параметрами создаются с идентификатором группы свойств и сообщают о
 /// нажатии значка свойств сигналом `propertiesRequested(groupId)`.
+///
+/// Кнопки ленты делаются только с глифом, текст действия уходит в подсказку
+/// (tooltip). Лента не задаёт минимальную ширину документа: при сужении
+/// лишние кнопки скрываются, а в правом краю появляется кнопка `⋯`, которая
+/// открывает меню со скрытыми действиями.
 class DocumentRibbon : public QWidget {
 	Q_OBJECT
 public:
@@ -34,7 +42,14 @@ signals:
 	/// Лента свёрнута или развёрнута.
 	void collapsedChanged(bool collapsed);
 
+protected:
+	void resizeEvent(QResizeEvent* event) override;
+	void showEvent(QShowEvent* event) override;
+
 private:
+	void updateOverflow();
+	void showOverflowMenu();
+
 	struct Private;
 	std::unique_ptr<Private> d;
 };

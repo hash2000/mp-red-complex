@@ -140,7 +140,7 @@ QVariant SystemRouterNodeViewDocument::nodeId() const {
 	return d->nodeId;
 }
 
-LazyTreeNodePtr SystemRouterNodeViewDocument::node() const {
+TreeNodePtr SystemRouterNodeViewDocument::node() const {
 	return d->view ? d->view->node() : nullptr;
 }
 

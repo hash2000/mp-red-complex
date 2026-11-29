@@ -30,7 +30,7 @@ SystemRouterService* SystemRouterTreeWidget::service() const {
 	return d->service;
 }
 
-void SystemRouterTreeWidget::extendContextMenu(QMenu& menu, const LazyTreeNodePtr& node) {
+void SystemRouterTreeWidget::extendContextMenu(QMenu& menu, const TreeNodePtr& node) {
 	if (!node) {
 		return;
 	}

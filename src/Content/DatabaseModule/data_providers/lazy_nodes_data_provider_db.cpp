@@ -1,7 +1,7 @@
 #include "Content/DatabaseModule/data_providers/lazy_nodes_data_provider_db.h"
 #include "Libs/BaseWidgets/properties/property_mime.h"
 #include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_builder.h"
-#include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_data_node.h"
+#include "Libs/BaseWidgets/tree_view/tree_data_node.h"
 
 #include "Content/DatabaseModule/services/databases_service.h"
 #include "Libs/Resources/db/sqlite/sqlite_connection.h"
@@ -365,15 +365,15 @@ public:
 	mutable QString lastError;
 
 	SQLiteConnection* connection() const;
-	LazyTreeNodeList readNodes(const std::unique_ptr<SQLiteReader>& reader) const;
+	TreeNodeList readNodes(const std::unique_ptr<SQLiteReader>& reader) const;
 
 	/// Загрузить свойства узлов: значения и mime-типы из таблиц свойств.
-	void loadProperties(const LazyTreeNodeList& nodes) const;
+	void loadProperties(const TreeNodeList& nodes) const;
 	bool loadPropertiesChunk(SQLiteConnection* connection,
-		const LazyTreeNodeList& chunk) const;
+		const TreeNodeList& chunk) const;
 
 	/// Заменить свойства узла в таблицах свойств (вызывается в транзакции).
-	bool saveProperties(SQLiteConnection* connection, const LazyTreeNodePtr& node);
+	bool saveProperties(SQLiteConnection* connection, const TreeNodePtr& node);
 
 };
 
@@ -394,9 +394,9 @@ SQLiteConnection* LazyNodesDataProviderDb::Private::connection() const {
 	return result;
 }
 
-LazyTreeNodeList LazyNodesDataProviderDb::Private::readNodes(
+TreeNodeList LazyNodesDataProviderDb::Private::readNodes(
 	const std::unique_ptr<SQLiteReader>& reader) const {
-	LazyTreeNodeList result;
+	TreeNodeList result;
 
 	if (!reader) {
 		return result;
@@ -421,7 +421,7 @@ LazyTreeNodeList LazyNodesDataProviderDb::Private::readNodes(
 			// Дети есть, но по умолчанию их нужно загружать отдельным
 			// запросом. Узлы, пришедшие в составе раскрытой ветки, получат
 			// готовый список детей при сборке дерева в get().
-			node->setChildren(LazyTreeNodeList());
+			node->setChildren(TreeNodeList());
 		}
 
 		result.push_back(node);
@@ -430,7 +430,7 @@ LazyTreeNodeList LazyNodesDataProviderDb::Private::readNodes(
 	return result;
 }
 
-void LazyNodesDataProviderDb::Private::loadProperties(const LazyTreeNodeList& nodes) const {
+void LazyNodesDataProviderDb::Private::loadProperties(const TreeNodeList& nodes) const {
 	if (nodes.empty()) {
 		return;
 	}
@@ -443,7 +443,7 @@ void LazyNodesDataProviderDb::Private::loadProperties(const LazyTreeNodeList& no
 	// Число параметров одного запроса ограничено, поэтому узлы читаются
 	// пачками по kNodesPerPropertiesQuery.
 	for (size_t offset = 0; offset < nodes.size(); offset += kNodesPerPropertiesQuery) {
-		LazyTreeNodeList chunk;
+		TreeNodeList chunk;
 		for (size_t index = offset;
 			index < nodes.size() && index < offset + kNodesPerPropertiesQuery; index++) {
 			chunk.push_back(nodes[index]);
@@ -456,9 +456,9 @@ void LazyNodesDataProviderDb::Private::loadProperties(const LazyTreeNodeList& no
 }
 
 bool LazyNodesDataProviderDb::Private::loadPropertiesChunk(SQLiteConnection* connection,
-	const LazyTreeNodeList& chunk) const {
+	const TreeNodeList& chunk) const {
 	QStringList placeholders;
-	QHash<QString, LazyTreeNodePtr> byId;
+	QHash<QString, TreeNodePtr> byId;
 	QVariantList ids;
 
 	for (int index = 0; index < static_cast<int>(chunk.size()); index++) {
@@ -562,7 +562,7 @@ bool LazyNodesDataProviderDb::Private::loadPropertiesChunk(SQLiteConnection* con
 }
 
 bool LazyNodesDataProviderDb::Private::saveProperties(SQLiteConnection* connection,
-	const LazyTreeNodePtr& node) {
+	const TreeNodePtr& node) {
 	if (!connection || !node) {
 		return false;
 	}
@@ -659,15 +659,15 @@ LazyNodesDataProviderDb::LazyNodesDataProviderDb(DatabasesService* databasesServ
 
 LazyNodesDataProviderDb::~LazyNodesDataProviderDb() = default;
 
-LazyTreeNodePtr LazyNodesDataProviderDb::createTreeNode() {
-	return std::make_shared<LazyTreeDataNode>();
+TreeNodePtr LazyNodesDataProviderDb::createTreeNode() {
+	return std::make_shared<TreeDataNode>();
 }
 
-LazyTreeNodePtr LazyNodesDataProviderDb::createRootNode() {
-	return std::make_shared<LazyTreeDataNode>();
+TreeNodePtr LazyNodesDataProviderDb::createRootNode() {
+	return std::make_shared<TreeDataNode>();
 }
 
-LazyTreeNodeList LazyNodesDataProviderDb::get(const QVariant& parentId) const {
+TreeNodeList LazyNodesDataProviderDb::get(const QVariant& parentId) const {
 	auto* connection = d->connection();
 	if (!connection) {
 		return {};
@@ -699,7 +699,7 @@ LazyTreeNodeList LazyNodesDataProviderDb::get(const QVariant& parentId) const {
 	return LazyTreeBuilder::buildFromFlat(nodes);
 }
 
-LazyTreeNodePtr LazyNodesDataProviderDb::getNode(const QVariant& id) const {
+TreeNodePtr LazyNodesDataProviderDb::getNode(const QVariant& id) const {
 	if (!id.isValid() || id.isNull()) {
 		return nullptr;
 	}
@@ -725,7 +725,7 @@ LazyTreeNodePtr LazyNodesDataProviderDb::getNode(const QVariant& id) const {
 	return nodes.front();
 }
 
-LazyTreeNodeList LazyNodesDataProviderDb::search(const QString& text) const {
+TreeNodeList LazyNodesDataProviderDb::search(const QString& text) const {
 	const auto connection = d->connection();
 	if (!connection) {
 		return {};
@@ -767,7 +767,7 @@ bool LazyNodesDataProviderDb::remove(const QVariant& id) {
 	return true;
 }
 
-bool LazyNodesDataProviderDb::update(const LazyTreeNodePtr& node) {
+bool LazyNodesDataProviderDb::update(const TreeNodePtr& node) {
 	if (!node) {
 		return false;
 	}
@@ -822,7 +822,7 @@ bool LazyNodesDataProviderDb::update(const LazyTreeNodePtr& node) {
 	return true;
 }
 
-bool LazyNodesDataProviderDb::add(const LazyTreeNodePtr& node) {
+bool LazyNodesDataProviderDb::add(const TreeNodePtr& node) {
 	if (!node) {
 		return false;
 	}
@@ -913,7 +913,7 @@ QString LazyNodesDataProviderDb::lastError() const {
 	return d->lastError;
 }
 
-void LazyNodesDataProviderDb::onNodeInserted(const LazyTreeNodePtr& node, qint64 lastInsertId) {
+void LazyNodesDataProviderDb::onNodeInserted(const TreeNodePtr& node, qint64 lastInsertId) {
 	Q_UNUSED(node);
 	Q_UNUSED(lastInsertId);
 }

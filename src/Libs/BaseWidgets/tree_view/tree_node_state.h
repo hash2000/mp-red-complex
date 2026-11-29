@@ -1,9 +1,9 @@
 #pragma once
 #include <memory>
 
-using LazyTreeNodeStatePtr = std::shared_ptr<class LazyTreeNodeState>;
+using TreeNodeStatePtr = std::shared_ptr<class TreeNodeState>;
 
-class LazyTreeNodeState {
+class TreeNodeState {
 public:
 	bool dummy() const;
 	void setDummy(bool set);

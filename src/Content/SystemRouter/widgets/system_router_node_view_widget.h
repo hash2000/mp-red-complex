@@ -1,5 +1,5 @@
 #pragma once
-#include "Libs/BaseWidgets/tree_view/lazy_load/i_lazy_tree_node.h"
+#include "Libs/BaseWidgets/tree_view/i_tree_node.h"
 
 #include <QMargins>
 #include <QStringList>
@@ -12,7 +12,7 @@ class SystemRouterService;
 
 /// Виджет просмотра параметров узла (только чтение).
 ///
-/// Показывает `ILazyTreeNode::properties()` узла, отсортированные по имени.
+/// Показывает `ITreeNode::properties()` узла, отсортированные по имени.
 /// Вид виджета значения выбирается по mime-типу параметра: текст, число,
 /// флажок, цвет, изображение, JSON/XML, многострочный текст или ссылка на
 /// команду. У каждой строки есть две кнопки — копировать имя параметра и
@@ -36,7 +36,7 @@ public:
 	/// Узел для просмотра; пустой идентификатор очищает список параметров.
 	void setNodeId(const QVariant& nodeId);
 	QVariant nodeId() const;
-	LazyTreeNodePtr node() const;
+	TreeNodePtr node() const;
 
 	/// Перечитать узел из сервиса и перестроить список параметров.
 	void refresh();

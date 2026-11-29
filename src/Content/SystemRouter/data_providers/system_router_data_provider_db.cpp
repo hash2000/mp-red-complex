@@ -11,10 +11,10 @@ SystemRouterDataProviderDb::SystemRouterDataProviderDb(DatabasesService* databas
 
 SystemRouterDataProviderDb::~SystemRouterDataProviderDb() = default;
 
-LazyTreeNodePtr SystemRouterDataProviderDb::createTreeNode() {
+TreeNodePtr SystemRouterDataProviderDb::createTreeNode() {
 	return std::make_shared<SystemRouterDataNode>();
 }
 
-LazyTreeNodePtr SystemRouterDataProviderDb::createRootNode() {
+TreeNodePtr SystemRouterDataProviderDb::createRootNode() {
 	return std::make_shared<SystemRouterDataNode>();
 }

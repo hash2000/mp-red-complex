@@ -62,8 +62,9 @@ system-router-routes
 
 - `src/Libs/Engine/scripting/` — контексты, команды, парсер.
 - `src/Libs/Engine/ui/` — `MainWindow`, `DocumentWidget`, панели.
-- `src/Libs/BaseWidgets/tree_view/lazy_load/` — ленивое дерево.
+- `src/Libs/BaseWidgets/tree_view/` — общие классы узлов дерева, ленивое дерево (`lazy_load/`) и пошаговое дерево уровня (`drill_down/`).
 - `src/Content/DatabaseModule/` — доступ к SQLite/SQLCipher и резервное копирование.
+- `src/Content/DirectoryExplorerModule/` — двухпанельный проводник: адреса `file`/`lan`/`zip`/`http`, источники, `DrillDownTree`, `BreadCrumbsTree`, документ и команда.
 - `src/Content/FetchApiModule/` — REST-запросы: модель, сервис, документ и команда.
 - `src/Content/SystemRouter/` — маршрутизатор, узлы, команды и блоки.
 - `src/Content/ConsoleModule/` — консольные команды `help` и `echo`.

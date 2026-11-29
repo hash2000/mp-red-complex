@@ -1,0 +1,94 @@
+#pragma once
+#include "Content/DirectoryExplorerModule/models/directory_address.h"
+#include "Libs/BaseWidgets/tree_view/i_tree_node.h"
+#include "Libs/Engine/ui/doc_widget.h"
+
+#include <memory>
+#include <optional>
+
+class DirectoryExplorerService;
+class DualExplorerPanel;
+class QEvent;
+class QKeyEvent;
+class QPoint;
+
+/// Документ «Проводник»: две панели, разделённые сплиттером.
+///
+/// Каждая панель — DualExplorerPanel с адресной строкой BreadCrumbsTree и
+/// пошаговым списком DrillDownTree. Документ выполняет команды Total
+/// Commander: F5 — копировать, F6 — переместить, F7 — создать папку,
+/// F8 — удалить, F2 — переименовать, F3/F4 — просмотр и правка, Tab —
+/// переключение панелей. Все команды продублированы кнопками ленты.
+///
+/// Состояние хранится в переменных контекста документа: `leftAddress`,
+/// `rightAddress`, `activePanel` ("left"/"right") и `activeAddress`
+/// (адрес активной панели для подсказки вкладки).
+class DualExplorerDocument final : public DocumentWidget {
+	Q_OBJECT
+public:
+	explicit DualExplorerDocument(DirectoryExplorerService* service,
+		QWidget* parent = nullptr);
+	~DualExplorerDocument() override;
+
+	DualExplorerPanel* leftPanel() const;
+	DualExplorerPanel* rightPanel() const;
+	DualExplorerPanel* panel(int index) const;
+	DualExplorerPanel* activePanel() const;
+	int activePanelIndex() const;
+
+	/// Сделать панель активной; `focus` — передать ей клавиатурный фокус.
+	void setActivePanel(int index, bool focus = true);
+
+	/// Перейти в панели по адресу (относительный разрешается от её адреса).
+	bool navigate(int index, const QString& address);
+
+	void refresh() override;
+	bool save() override;
+	QWidget* createPropertiesEditor(QWidget* parent) override;
+	QList<DocumentPropertyGroup> createPropertyGroups(QWidget* parent) override;
+
+signals:
+	/// Активная панель изменилась: 0 — левая, 1 — правая.
+	void activePanelChanged(int index);
+
+protected:
+	void onContextAttached() override;
+	void applyDocumentVariable(const QString& name, const QVariant& value) override;
+	void keyPressEvent(QKeyEvent* event) override;
+	bool eventFilter(QObject* watched, QEvent* event) override;
+
+private:
+	void createRibbon();
+	void createShortcuts();
+
+	void switchPanel();
+	void goUp();
+	void goHome();
+	void focusAddress();
+	void toggleHidden();
+
+	void copySelection();
+	void moveSelection();
+	void removeSelection();
+	void renameCurrent();
+	void makeDirectory();
+	void viewCurrent();
+	void editCurrent();
+
+	void openNode(const TreeNodePtr& node);
+	void openFileInEditor(const TreeNodePtr& node);
+	void openContentInEditor(const TreeNodePtr& node);
+	void showNodeContextMenu(const TreeNodePtr& node, const QPoint& globalPos);
+	void showNodeProperties(const TreeNodePtr& node);
+
+	QList<TreeNodePtr> operationNodes(int index) const;
+	std::optional<DirectoryAddress> nodeAddress(const TreeNodePtr& node) const;
+
+	void updateContextVariables();
+	void logError(const QString& message);
+	void logSuccess(const QString& message);
+	void logInfo(const QString& message);
+
+	struct Private;
+	std::unique_ptr<Private> d;
+};

@@ -12,7 +12,7 @@
 namespace {
 
 /// Свойства узла в виде JSON: значение и mime-типы.
-QString nodeProperties(const LazyTreeNodePtr& node) {
+QString nodeProperties(const TreeNodePtr& node) {
 	if (!node) {
 		return {};
 	}

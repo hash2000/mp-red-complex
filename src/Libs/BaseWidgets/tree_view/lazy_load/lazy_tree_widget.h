@@ -8,8 +8,8 @@
 #include <memory>
 #include <vector>
 
-using LazyTreeNodePtr = std::shared_ptr<class ILazyTreeNode>;
-using LazyTreeNodeList = std::vector<LazyTreeNodePtr>;
+using TreeNodePtr = std::shared_ptr<class ITreeNode>;
+using TreeNodeList = std::vector<TreeNodePtr>;
 
 class ILazyNodesDataProvider;
 class LazyTreeView;
@@ -49,7 +49,7 @@ public:
 	bool confirmOverwrite() const;
 
 	/// Сохранить узел у поставщика и обновить его в дереве.
-	bool updateNode(const QVariant& nodeId, const LazyTreeNodePtr& nodeData);
+	bool updateNode(const QVariant& nodeId, const TreeNodePtr& nodeData);
 
 	/// Полное обновление дерева.
 	void refreshAll();
@@ -69,30 +69,30 @@ public:
 	/// withChildren — скопировать всё поддерево, сохранив иерархию.
 	/// created — созданный узел (если он уже сохранён в базе).
 	bool pasteNodeFromClipboard(const QVariant& parentId, bool withChildren,
-		LazyTreeNodePtr* created = nullptr);
+		TreeNodePtr* created = nullptr);
 
 	/// Перезаписать данные узла targetId данными из буфера обмена.
 	/// Идентификатор и родитель узла не меняются.
 	bool pasteIntoNode(const QVariant& targetId);
 
 signals:
-	void nodeMoved(const LazyTreeNodePtr& node, const LazyTreeNodePtr& newParent);
-	void nodeRenamed(const LazyTreeNodePtr& node, const QString& newName);
-	void nodeRemoved(const LazyTreeNodePtr& node);
-	void nodeAdded(const LazyTreeNodePtr& node);
+	void nodeMoved(const TreeNodePtr& node, const TreeNodePtr& newParent);
+	void nodeRenamed(const TreeNodePtr& node, const QString& newName);
+	void nodeRemoved(const TreeNodePtr& node);
+	void nodeAdded(const TreeNodePtr& node);
 	/// Узел скопирован в буфер обмена.
-	void nodeCopied(const LazyTreeNodePtr& node);
+	void nodeCopied(const TreeNodePtr& node);
 	/// Узел вставлен из буфера обмена (уже сохранён в базе).
-	void nodePasted(const LazyTreeNodePtr& node);
+	void nodePasted(const TreeNodePtr& node);
 	void emptyAreaClicked();
-	void nodeActivated(const LazyTreeNodePtr& node);
-	void selectionChanged(const LazyTreeNodePtr& node);
+	void nodeActivated(const TreeNodePtr& node);
+	void selectionChanged(const TreeNodePtr& node);
 	void errorOccurred(const QString& message);
 
 protected:
 	/// Добавить доменные пункты в контекстное меню узла. Вызывается перед
 	/// показом меню; node == nullptr для пустой области.
-	virtual void extendContextMenu(QMenu& menu, const LazyTreeNodePtr& node);
+	virtual void extendContextMenu(QMenu& menu, const TreeNodePtr& node);
 
 private slots:
 	void onSearchTextChanged(const QString& text);
@@ -103,7 +103,7 @@ private slots:
 	void onBackToNormalView();
 	void onRefreshNode();
 	void onContextMenu(const QPoint& pos);
-	void onCurrentNodeChanged(const LazyTreeNodePtr& node);
+	void onCurrentNodeChanged(const TreeNodePtr& node);
 
 private:
 	class Private;

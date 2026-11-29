@@ -1,10 +1,10 @@
 #include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_view.h"
 #include "Libs/BaseWidgets/tree_view/lazy_load/i_lazy_tree_data_provider.h"
-#include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_data_node.h"
+#include "Libs/BaseWidgets/tree_view/tree_data_node.h"
 #include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_model.h"
-#include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_node_glyph.h"
-#include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_node_role.h"
-#include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_node_state.h"
+#include "Libs/BaseWidgets/tree_view/tree_node_glyph.h"
+#include "Libs/BaseWidgets/tree_view/tree_node_role.h"
+#include "Libs/BaseWidgets/tree_view/tree_node_state.h"
 
 #include <QDataStream>
 #include <QDebug>
@@ -81,12 +81,12 @@ public:
 	LazyTreeView* q;
 	LazyTreeModel* model = nullptr;
 	ILazyNodesDataProvider* provider = nullptr;
-	LazyTreeNodePtr rootNode;
+	TreeNodePtr rootNode;
 	QPersistentModelIndex editedIndex;
 	bool finalizing = false;
 	QHash<QString, QIcon> glyphIcons;
 
-	void buildSubTree(QStandardItem* parentItem, const LazyTreeNodeList& nodes);
+	void buildSubTree(QStandardItem* parentItem, const TreeNodeList& nodes);
 	void addDummyNode(QStandardItem* parentItem);
 	void removeDummyNodes(QStandardItem* parentItem);
 	bool isDummyNode(QStandardItem* item) const;
@@ -102,7 +102,7 @@ public:
 	void requestChildren(QStandardItem* item);
 	void removeAllChildren(QStandardItem* parentItem);
 	QIcon glyphIcon(const QString& glyph);
-	void applyGlyph(QStandardItem* item, const LazyTreeNodePtr& node);
+	void applyGlyph(QStandardItem* item, const TreeNodePtr& node);
 };
 
 LazyTreeView::LazyTreeView(ILazyNodesDataProvider* provider, QWidget* parent)
@@ -121,9 +121,9 @@ LazyTreeView::LazyTreeView(ILazyNodesDataProvider* provider, QWidget* parent)
 	setDropIndicatorShown(true);
 	setDragDropMode(QAbstractItemView::InternalMove);
 
-	d->rootNode = provider ? provider->createRootNode() : LazyTreeNodePtr();
+	d->rootNode = provider ? provider->createRootNode() : TreeNodePtr();
 	if (!d->rootNode) {
-		d->rootNode = std::make_shared<LazyTreeDataNode>();
+		d->rootNode = std::make_shared<TreeDataNode>();
 	}
 
 	d->prepareRootItem();
@@ -156,19 +156,19 @@ void LazyTreeView::setProvider(ILazyNodesDataProvider* provider) {
 
 	auto* rootItem = d->model->invisibleRootItem();
 	rootItem->removeRows(0, rootItem->rowCount());
-	d->rootNode = provider ? provider->createRootNode() : LazyTreeNodePtr();
+	d->rootNode = provider ? provider->createRootNode() : TreeNodePtr();
 	if (!d->rootNode) {
-		d->rootNode = std::make_shared<LazyTreeDataNode>();
+		d->rootNode = std::make_shared<TreeDataNode>();
 	}
 	d->prepareRootItem();
 }
 
 QString LazyTreeView::defaultGlyph() {
-	return LazyTreeNodeGlyph::defaultGlyph();
+	return TreeNodeGlyph::defaultGlyph();
 }
 
 QString LazyTreeView::nodeGlyph(const QVariant& id) const {
-	return LazyTreeNodeGlyph::assigned(LazyTreeNodeRole::nodeByItem(findNode(id)));
+	return TreeNodeGlyph::assigned(TreeNodeRole::nodeByItem(findNode(id)));
 }
 
 bool LazyTreeView::setNodeGlyph(const QVariant& id, const QString& glyph) {
@@ -177,8 +177,8 @@ bool LazyTreeView::setNodeGlyph(const QVariant& id, const QString& glyph) {
 		return false;
 	}
 
-	const auto node = LazyTreeNodeRole::nodeByItem(item);
-	if (!node || !LazyTreeNodeGlyph::assign(node, glyph)) {
+	const auto node = TreeNodeRole::nodeByItem(item);
+	if (!node || !TreeNodeGlyph::assign(node, glyph)) {
 		return false;
 	}
 
@@ -191,7 +191,7 @@ void LazyTreeView::updateItemGlyph(QStandardItem* item) {
 		return;
 	}
 
-	const auto node = LazyTreeNodeRole::nodeByItem(item);
+	const auto node = TreeNodeRole::nodeByItem(item);
 	if (!node) {
 		return;
 	}
@@ -223,7 +223,7 @@ void LazyTreeView::mousePressEvent(QMouseEvent* event) {
 		setCurrentIndex(QModelIndex());
 		clearSelection();
 		emit emptyAreaClicked();
-		emit currentNodeChanged(LazyTreeNodePtr());
+		emit currentNodeChanged(TreeNodePtr());
 		return;
 	}
 
@@ -296,7 +296,7 @@ void LazyTreeView::dropEvent(QDropEvent* event) {
 		switch (dropIndicatorPosition()) {
 		case QAbstractItemView::OnItem: {
 			// В недогруженный узел класть нельзя: его дети ещё неизвестны.
-			const auto state = LazyTreeNodeRole::nodeStateByItem(targetItem);
+			const auto state = TreeNodeRole::nodeStateByItem(targetItem);
 			if (state && state->needFetchChildren()) {
 				event->ignore();
 				return;
@@ -324,7 +324,7 @@ void LazyTreeView::dropEvent(QDropEvent* event) {
 		return;
 	}
 
-	const auto newParentNode = LazyTreeNodeRole::nodeByItem(newParentItem);
+	const auto newParentNode = TreeNodeRole::nodeByItem(newParentItem);
 	if (!newParentNode) {
 		event->ignore();
 		return;
@@ -354,14 +354,14 @@ void LazyTreeView::closeEditor(QWidget* editor, QAbstractItemDelegate::EndEditHi
 	}
 }
 
-void LazyTreeView::setNodes(const LazyTreeNodeList& nodes) {
+void LazyTreeView::setNodes(const TreeNodeList& nodes) {
 	d->editedIndex = QPersistentModelIndex();
 	d->model->clear();
 	d->prepareRootItem();
 	d->buildSubTree(d->model->invisibleRootItem(), nodes);
 }
 
-void LazyTreeView::setChildren(const QVariant& parentId, const LazyTreeNodeList& newNodes) {
+void LazyTreeView::setChildren(const QVariant& parentId, const TreeNodeList& newNodes) {
 	QStandardItem* parentItem = d->parentItemForId(parentId);
 	if (!parentItem) {
 		return;
@@ -370,12 +370,12 @@ void LazyTreeView::setChildren(const QVariant& parentId, const LazyTreeNodeList&
 	d->removeAllChildren(parentItem);
 	d->buildSubTree(parentItem, newNodes);
 
-	if (const auto state = LazyTreeNodeRole::nodeStateByItem(parentItem)) {
+	if (const auto state = TreeNodeRole::nodeStateByItem(parentItem)) {
 		state->setNeedFetchChildren(false);
 	}
 }
 
-void LazyTreeView::appendChildren(const QVariant& parentId, const LazyTreeNodeList& newNodes) {
+void LazyTreeView::appendChildren(const QVariant& parentId, const TreeNodeList& newNodes) {
 	if (newNodes.empty()) {
 		return;
 	}
@@ -419,7 +419,7 @@ void LazyTreeView::removeSelectedNode() {
 		return;
 	}
 
-	const auto node = LazyTreeNodeRole::nodeByItem(item);
+	const auto node = TreeNodeRole::nodeByItem(item);
 	if (!node) {
 		return;
 	}
@@ -437,7 +437,7 @@ void LazyTreeView::removeSelectedNode() {
 	emit nodeRemoved(node);
 }
 
-LazyTreeNodePtr LazyTreeView::selectedNode() const {
+TreeNodePtr LazyTreeView::selectedNode() const {
 	const QModelIndex current = currentIndex();
 	if (!current.isValid()) {
 		return {};
@@ -448,7 +448,7 @@ LazyTreeNodePtr LazyTreeView::selectedNode() const {
 		return {};
 	}
 
-	return LazyTreeNodeRole::nodeByItem(item);
+	return TreeNodeRole::nodeByItem(item);
 }
 
 QVariant LazyTreeView::selectedNodeId() const {
@@ -493,7 +493,7 @@ void LazyTreeView::startEdit(const QModelIndex& index) {
 	}
 }
 
-bool LazyTreeView::addNodeAndStartEdit(QStandardItem* parentItem, LazyTreeNodePtr newNode) {
+bool LazyTreeView::addNodeAndStartEdit(QStandardItem* parentItem, TreeNodePtr newNode) {
 	if (!newNode) {
 		return false;
 	}
@@ -510,14 +510,14 @@ bool LazyTreeView::addNodeAndStartEdit(QStandardItem* parentItem, LazyTreeNodePt
 	d->finishCurrentEditing();
 
 	// Ленивый узел: сначала загружаем существующих детей, иначе они потеряются.
-	if (const auto state = LazyTreeNodeRole::nodeStateByItem(parentItem); state && state->needFetchChildren()) {
+	if (const auto state = TreeNodeRole::nodeStateByItem(parentItem); state && state->needFetchChildren()) {
 		d->requestChildren(parentItem);
 		if (state->needFetchChildren()) {
 			return false;
 		}
 	}
 
-	const auto parentNode = LazyTreeNodeRole::nodeByItem(parentItem);
+	const auto parentNode = TreeNodeRole::nodeByItem(parentItem);
 	if (!parentNode) {
 		return false;
 	}
@@ -525,12 +525,12 @@ bool LazyTreeView::addNodeAndStartEdit(QStandardItem* parentItem, LazyTreeNodePt
 	newNode->setParentId(parentNode->id());
 
 	auto* item = new QStandardItem(QString());
-	auto nodeState = std::make_shared<LazyTreeNodeState>();
+	auto nodeState = std::make_shared<TreeNodeState>();
 	nodeState->setTemporary(true);
-	LazyTreeNodeRole::updateNodeState(item, nodeState);
-	LazyTreeNodeRole::updateNodeRaw(item, newNode);
+	TreeNodeRole::updateNodeState(item, nodeState);
+	TreeNodeRole::updateNodeRaw(item, newNode);
 	// У нового узла глиф ещё не назначен: рисуем глиф по умолчанию.
-	item->setIcon(d->glyphIcon(LazyTreeNodeGlyph::defaultGlyph()));
+	item->setIcon(d->glyphIcon(TreeNodeGlyph::defaultGlyph()));
 	item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsEditable);
 
 	parentItem->appendRow(item);
@@ -620,7 +620,7 @@ bool LazyTreeView::ensureChildrenLoaded(const QVariant& id) {
 		return false;
 	}
 
-	const auto state = LazyTreeNodeRole::nodeStateByItem(item);
+	const auto state = TreeNodeRole::nodeStateByItem(item);
 	if (!state || !state->needFetchChildren()) {
 		return true;
 	}
@@ -639,7 +639,7 @@ bool LazyTreeView::moveNode(const QVariant& nodeId, const QVariant& newParentId,
 		return false;
 	}
 
-	const auto node = LazyTreeNodeRole::nodeByItem(item);
+	const auto node = TreeNodeRole::nodeByItem(item);
 	if (!node) {
 		return false;
 	}
@@ -649,7 +649,7 @@ bool LazyTreeView::moveNode(const QVariant& nodeId, const QVariant& newParentId,
 		return false;
 	}
 
-	if (const auto state = LazyTreeNodeRole::nodeStateByItem(newParentItem);
+	if (const auto state = TreeNodeRole::nodeStateByItem(newParentItem);
 		state && state->needFetchChildren()) {
 		// Новый родитель ещё не загружен — порядок детей не определён.
 		return false;
@@ -662,7 +662,7 @@ bool LazyTreeView::moveNode(const QVariant& nodeId, const QVariant& newParentId,
 		}
 	}
 
-	const auto newParentNode = LazyTreeNodeRole::nodeByItem(newParentItem);
+	const auto newParentNode = TreeNodeRole::nodeByItem(newParentItem);
 	if (!newParentNode) {
 		return false;
 	}
@@ -720,7 +720,7 @@ void LazyTreeView::onExpanded(const QModelIndex& index) {
 		return;
 	}
 
-	const auto state = LazyTreeNodeRole::nodeStateByItem(item);
+	const auto state = TreeNodeRole::nodeStateByItem(item);
 	if (!state || state->dummy() || !state->needFetchChildren()) {
 		// Дети уже переданы или узел является листом — запрос не нужен.
 		return;
@@ -733,17 +733,17 @@ void LazyTreeView::onSelectionChanged(const QModelIndex& current, const QModelIn
 	Q_UNUSED(previous);
 
 	if (!current.isValid()) {
-		emit currentNodeChanged(LazyTreeNodePtr());
+		emit currentNodeChanged(TreeNodePtr());
 		return;
 	}
 
 	QStandardItem* item = d->model->itemFromIndex(current);
 	if (!item || d->isDummyNode(item) || d->isTemporaryNode(item)) {
-		emit currentNodeChanged(LazyTreeNodePtr());
+		emit currentNodeChanged(TreeNodePtr());
 		return;
 	}
 
-	emit currentNodeChanged(LazyTreeNodeRole::nodeByItem(item));
+	emit currentNodeChanged(TreeNodeRole::nodeByItem(item));
 }
 
 void LazyTreeView::onNodeActivated(const QModelIndex& index) {
@@ -756,22 +756,22 @@ void LazyTreeView::onNodeActivated(const QModelIndex& index) {
 		return;
 	}
 
-	const auto node = LazyTreeNodeRole::nodeByItem(item);
+	const auto node = TreeNodeRole::nodeByItem(item);
 	if (node) {
 		emit nodeActivated(node);
 	}
 }
 
-void LazyTreeView::Private::buildSubTree(QStandardItem* parentItem, const LazyTreeNodeList& nodes) {
+void LazyTreeView::Private::buildSubTree(QStandardItem* parentItem, const TreeNodeList& nodes) {
 	for (const auto& nodeData : nodes) {
 		if (!nodeData) {
 			continue;
 		}
 
 		auto* item = new QStandardItem(nodeData->name());
-		auto nodeState = std::make_shared<LazyTreeNodeState>();
-		LazyTreeNodeRole::updateNodeState(item, nodeState);
-		LazyTreeNodeRole::updateNodeRaw(item, nodeData);
+		auto nodeState = std::make_shared<TreeNodeState>();
+		TreeNodeRole::updateNodeState(item, nodeState);
+		TreeNodeRole::updateNodeRaw(item, nodeData);
 		applyGlyph(item, nodeData);
 		item->setFlags(
 			Qt::ItemIsEnabled | Qt::ItemIsSelectable |
@@ -799,7 +799,7 @@ void LazyTreeView::Private::buildSubTree(QStandardItem* parentItem, const LazyTr
 }
 
 QIcon LazyTreeView::Private::glyphIcon(const QString& glyph) {
-	const auto text = glyph.trimmed().isEmpty() ? LazyTreeNodeGlyph::defaultGlyph()
+	const auto text = glyph.trimmed().isEmpty() ? TreeNodeGlyph::defaultGlyph()
 		: glyph.trimmed();
 
 	const auto cached = glyphIcons.constFind(text);
@@ -818,12 +818,12 @@ QIcon LazyTreeView::Private::glyphIcon(const QString& glyph) {
 	return icon;
 }
 
-void LazyTreeView::Private::applyGlyph(QStandardItem* item, const LazyTreeNodePtr& node) {
+void LazyTreeView::Private::applyGlyph(QStandardItem* item, const TreeNodePtr& node) {
 	if (!item || !node) {
 		return;
 	}
 
-	item->setIcon(glyphIcon(LazyTreeNodeGlyph::resolved(node)));
+	item->setIcon(glyphIcon(TreeNodeGlyph::resolved(node)));
 }
 
 void LazyTreeView::Private::addDummyNode(QStandardItem* parentItem) {
@@ -832,13 +832,13 @@ void LazyTreeView::Private::addDummyNode(QStandardItem* parentItem) {
 	}
 
 	auto dummy = new QStandardItem(LazyTreeView::tr("Загрузка…"));
-	auto nodeState = std::make_shared<LazyTreeNodeState>();
+	auto nodeState = std::make_shared<TreeNodeState>();
 	nodeState->setDummy(true);
-	LazyTreeNodeRole::updateNodeState(dummy, nodeState);
+	TreeNodeRole::updateNodeState(dummy, nodeState);
 	dummy->setFlags(Qt::NoItemFlags);
 	parentItem->appendRow(dummy);
 
-	if (const auto parentState = LazyTreeNodeRole::nodeStateByItem(parentItem)) {
+	if (const auto parentState = TreeNodeRole::nodeStateByItem(parentItem)) {
 		parentState->setNeedFetchChildren(true);
 	}
 }
@@ -848,7 +848,7 @@ bool LazyTreeView::Private::isDummyNode(QStandardItem* item) const {
 		return false;
 	}
 
-	const auto state = LazyTreeNodeRole::nodeStateByItem(item);
+	const auto state = TreeNodeRole::nodeStateByItem(item);
 	return state && state->dummy();
 }
 
@@ -857,15 +857,15 @@ bool LazyTreeView::Private::isTemporaryNode(QStandardItem* item) const {
 		return false;
 	}
 
-	const auto state = LazyTreeNodeRole::nodeStateByItem(item);
+	const auto state = TreeNodeRole::nodeStateByItem(item);
 	return state && state->temporary();
 }
 
 void LazyTreeView::Private::prepareRootItem() {
 	auto* rootItem = model->invisibleRootItem();
-	auto nodeState = std::make_shared<LazyTreeNodeState>();
-	LazyTreeNodeRole::updateNodeState(rootItem, nodeState);
-	LazyTreeNodeRole::updateNodeRaw(rootItem, rootNode);
+	auto nodeState = std::make_shared<TreeNodeState>();
+	TreeNodeRole::updateNodeState(rootItem, nodeState);
+	TreeNodeRole::updateNodeRaw(rootItem, rootNode);
 }
 
 void LazyTreeView::Private::removeDummyNodes(QStandardItem* parentItem) {
@@ -900,8 +900,8 @@ void LazyTreeView::Private::finalizeNodeEdit(QStandardItem* item) {
 
 	FinalizeGuard guard(finalizing);
 
-	const auto nodeState = LazyTreeNodeRole::nodeStateByItem(item);
-	const auto node = LazyTreeNodeRole::nodeByItem(item);
+	const auto nodeState = TreeNodeRole::nodeStateByItem(item);
+	const auto node = TreeNodeRole::nodeByItem(item);
 	if (!nodeState || !node) {
 		return;
 	}
@@ -1041,8 +1041,8 @@ void LazyTreeView::Private::requestChildren(QStandardItem* item) {
 		return;
 	}
 
-	const auto nodeState = LazyTreeNodeRole::nodeStateByItem(item);
-	const auto node = LazyTreeNodeRole::nodeByItem(item);
+	const auto nodeState = TreeNodeRole::nodeStateByItem(item);
+	const auto node = TreeNodeRole::nodeByItem(item);
 	if (!nodeState || !node) {
 		return;
 	}
@@ -1052,7 +1052,7 @@ void LazyTreeView::Private::requestChildren(QStandardItem* item) {
 	// Заглушка не должна остаться в списке детей.
 	removeDummyNodes(item);
 
-	const LazyTreeNodeList nodes = provider->get(parentId);
+	const TreeNodeList nodes = provider->get(parentId);
 	if (nodes.empty()) {
 		const QString error = provider->lastError();
 		if (!error.isEmpty()) {

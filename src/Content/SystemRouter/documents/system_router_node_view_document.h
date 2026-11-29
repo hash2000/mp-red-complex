@@ -1,5 +1,5 @@
 #pragma once
-#include "Libs/BaseWidgets/tree_view/lazy_load/i_lazy_tree_node.h"
+#include "Libs/BaseWidgets/tree_view/i_tree_node.h"
 #include "Libs/Engine/ui/doc_widget.h"
 
 #include <QVariant>
@@ -36,7 +36,7 @@ public:
 	~SystemRouterNodeViewDocument() override;
 
 	QVariant nodeId() const;
-	LazyTreeNodePtr node() const;
+	TreeNodePtr node() const;
 
 	/// Виджет просмотра параметров (для панели свойств и тестов).
 	SystemRouterNodeViewWidget* view() const;

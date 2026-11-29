@@ -6,4 +6,5 @@ items:
   - fetch-api # модуль FetchApi
   - users # вход, регистрация, карточка пользователя
   - database-backup # модуль DatabaseModule: резервное копирование
+  - directory-explorer # модуль DirectoryExplorer: панели проводника
   - system-router # модуль SystemRouter: просмотр узла

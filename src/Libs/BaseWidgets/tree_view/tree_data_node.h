@@ -1,17 +1,17 @@
 #pragma once
-#include "Libs/BaseWidgets/tree_view/lazy_load/i_lazy_tree_node.h"
+#include "Libs/BaseWidgets/tree_view/i_tree_node.h"
 
 #include <memory>
 
-/// Универсальная реализация ILazyTreeNode.
+/// Универсальная реализация ITreeNode.
 ///
 /// Используется поставщиками данных, которым не нужны собственные поля:
 /// идентификатор, имя, родитель, флаг раскрытия, дети и JSON-свойства.
-class LazyTreeDataNode : public ILazyTreeNode {
+class TreeDataNode : public ITreeNode {
 public:
-	LazyTreeDataNode();
-	explicit LazyTreeDataNode(QVariant id, QVariant parentId = {}, QString name = {});
-	~LazyTreeDataNode() override;
+	TreeDataNode();
+	explicit TreeDataNode(QVariant id, QVariant parentId = {}, QString name = {});
+	~TreeDataNode() override;
 
 	void setId(QVariant id) override;
 	QVariant id() const override;
@@ -22,10 +22,10 @@ public:
 	void setExpanded(bool value) override;
 	bool expanded() const override;
 
-	void appendChild(const LazyTreeNodePtr& ch) override;
-	void setChildren(const LazyTreeNodeList& ch) override;
+	void appendChild(const TreeNodePtr& ch) override;
+	void setChildren(const TreeNodeList& ch) override;
 	void clearChildren() override;
-	std::optional<LazyTreeNodeList> children() const override;
+	std::optional<TreeNodeList> children() const override;
 
 	QVariantMap properties() const override;
 	bool setProperty(const QString& name, const QVariant& value) override;

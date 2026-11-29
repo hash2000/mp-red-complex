@@ -1,5 +1,5 @@
 #pragma once
-#include "Libs/BaseWidgets/tree_view/lazy_load/i_lazy_tree_node.h"
+#include "Libs/BaseWidgets/tree_view/i_tree_node.h"
 
 /// Глиф узла дерева — короткий символ, который представление рисует перед
 /// именем узла.
@@ -8,7 +8,7 @@
 ///  - `glyph` — основное имя свойства;
 ///  - `icon` — прежнее имя, оно встречается в уже сохранённых данных.
 /// Если глиф не назначен, представление рисует defaultGlyph().
-namespace LazyTreeNodeGlyph {
+namespace TreeNodeGlyph {
 
 /// Имя свойства узла с глифом.
 inline QString propertyName() {
@@ -32,7 +32,7 @@ inline bool isProperty(const QString& name) {
 }
 
 /// Назначенный узлу глиф; пустая строка — глиф не назначен.
-inline QString assigned(const LazyTreeNodePtr& node) {
+inline QString assigned(const TreeNodePtr& node) {
 	if (!node) {
 		return {};
 	}
@@ -47,14 +47,14 @@ inline QString assigned(const LazyTreeNodePtr& node) {
 }
 
 /// Глиф для отображения: назначенный или defaultGlyph().
-inline QString resolved(const LazyTreeNodePtr& node) {
+inline QString resolved(const TreeNodePtr& node) {
 	const auto glyph = assigned(node);
 	return glyph.isEmpty() ? defaultGlyph() : glyph;
 }
 
 /// Назначить глиф. Пустая строка удаляет назначение — узел снова получает
 /// глиф по умолчанию. false — узел не задан.
-inline bool assign(const LazyTreeNodePtr& node, const QString& glyph) {
+inline bool assign(const TreeNodePtr& node, const QString& glyph) {
 	if (!node) {
 		return false;
 	}
@@ -71,4 +71,4 @@ inline bool assign(const LazyTreeNodePtr& node, const QString& glyph) {
 	return node->setProperty(propertyName(), trimmed);
 }
 
-} // namespace LazyTreeNodeGlyph
+} // namespace TreeNodeGlyph

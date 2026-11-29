@@ -1,5 +1,5 @@
 #pragma once
-#include "Libs/BaseWidgets/tree_view/lazy_load/i_lazy_tree_node.h"
+#include "Libs/BaseWidgets/tree_view/i_tree_node.h"
 
 #include <QList>
 #include <QString>
@@ -31,7 +31,7 @@ namespace SystemRouterScript {
 /// `application/x-mp-command`.
 /// @param context контекст выполнения: из него берутся значения переменных
 ///        для свойств с `application/x-mp-context-variable-source`.
-QList<SystemRouterScriptPreview> forNode(const LazyTreeNodePtr& node,
+QList<SystemRouterScriptPreview> forNode(const TreeNodePtr& node,
 	const std::shared_ptr<CommandContext>& context = {});
 
 /// Подставить значения параметров узла в блоки `{{имя}}`.
@@ -43,7 +43,7 @@ QList<SystemRouterScriptPreview> forNode(const LazyTreeNodePtr& node,
 /// Для отсутствующего параметра вставляется `<<undefined>>`; его имя
 /// добавляется в missingParameters. Для отсутствующей переменной-источника —
 /// в unresolvedContextVariables.
-QString render(const QString& script, const LazyTreeNodePtr& node,
+QString render(const QString& script, const TreeNodePtr& node,
 	const std::shared_ptr<CommandContext>& context,
 	QStringList* missingParameters = nullptr,
 	QStringList* unresolvedContextVariables = nullptr);

@@ -17,6 +17,9 @@
 #include "Content/DatabaseModule/services/database_backup_service.h"
 #include "Content/DatabaseModule/services/databases_service.h"
 
+// DirectoryExplorerModule
+#include "Content/DirectoryExplorerModule/services/directory_explorer_service.h"
+
 // UsersModule
 #include "Content/UsersModule/services/users_service.h"
 #include "Content/UsersModule/services/users_registry_service.h"
@@ -90,6 +93,10 @@ public:
 			return std::make_unique<FetchApiService>(resources);
 		});
 
+		registerFactory<DirectoryExplorerService>([]() {
+			return std::make_unique<DirectoryExplorerService>();
+		});
+
 		registerFactory<SystemRouterService>([this]() {
 			return std::make_unique<SystemRouterService>(databasesService.get());
 		});
@@ -136,4 +143,3 @@ std::unique_ptr<ServicesRegistry> Services::create() {
 	factory->registerServices();
 	return factory;
 }
-

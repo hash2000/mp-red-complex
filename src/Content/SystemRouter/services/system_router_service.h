@@ -39,17 +39,17 @@ public:
 	/// найдена, другого типа или реестр недоступен (см. lastError()).
 	bool setDatabase(const QString& name);
 
-	LazyTreeNodeList rootNodes() const;
-	LazyTreeNodeList allNodes() const;
-	LazyTreeNodeList children(const QVariant& parentId) const;
-	LazyTreeNodeList search(const QString& text) const;
-	LazyTreeNodePtr item(const QVariant& id) const;
+	TreeNodeList rootNodes() const;
+	TreeNodeList allNodes() const;
+	TreeNodeList children(const QVariant& parentId) const;
+	TreeNodeList search(const QString& text) const;
+	TreeNodePtr item(const QVariant& id) const;
 
 	/// Создать узел; nullptr — операция не выполнена (см. lastError()).
-	LazyTreeNodePtr createItem(const QVariant& parentId, const QString& name,
+	TreeNodePtr createItem(const QVariant& parentId, const QString& name,
 		const QVariantMap& properties = {});
 
-	bool updateItem(const LazyTreeNodePtr& node);
+	bool updateItem(const TreeNodePtr& node);
 	bool renameItem(const QVariant& id, const QString& name);
 	bool moveItem(const QVariant& id, const QVariant& parentId);
 	bool removeItem(const QVariant& id);

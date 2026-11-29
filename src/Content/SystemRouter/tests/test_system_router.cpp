@@ -8,7 +8,7 @@
 #include "Content/SystemRouter/widgets/system_router_script_dialog.h"
 #include "Content/SystemRouter/widgets/system_router_tree_widget.h"
 #include "Libs/BaseWidgets/properties/properties_list_widget.h"
-#include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_node_glyph.h"
+#include "Libs/BaseWidgets/tree_view/tree_node_glyph.h"
 #include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_view.h"
 #include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_widget.h"
 #include "Libs/Engine/scripting/command_context.h"
@@ -285,7 +285,7 @@ void TestSystemRouter::nodePropertiesGlyph() {
 	glyphEdit->setText(QStringLiteral("⚙"));
 	QVERIFY(QMetaObject::invokeMethod(glyphEdit, "editingFinished"));
 	QCOMPARE(document.glyph(), QStringLiteral("⚙"));
-	QCOMPARE(LazyTreeNodeGlyph::assigned(item), QStringLiteral("⚙"));
+	QCOMPARE(TreeNodeGlyph::assigned(item), QStringLiteral("⚙"));
 
 	// Глиф редактируется полем, а не как обычное свойство узла.
 	auto* list = document.findChild<PropertiesListWidget*>(
@@ -300,7 +300,7 @@ void TestSystemRouter::nodePropertiesGlyph() {
 	QVERIFY(document.setGlyph(QString()));
 	QCOMPARE(document.glyph(), QString());
 	QCOMPARE(glyphEdit->text(), QString());
-	QVERIFY(!item->properties().contains(LazyTreeNodeGlyph::propertyName()));
+	QVERIFY(!item->properties().contains(TreeNodeGlyph::propertyName()));
 }
 
 void TestSystemRouter::codeEditorPropertyUsesButton() {
@@ -346,7 +346,7 @@ void TestSystemRouter::glyphSaveKeepsPropertyEditors() {
 	glyphEdit->setText(QStringLiteral("⚙"));
 	QVERIFY(QMetaObject::invokeMethod(glyphEdit, "editingFinished"));
 
-	QCOMPARE(LazyTreeNodeGlyph::assigned(item), QStringLiteral("⚙"));
+	QCOMPARE(TreeNodeGlyph::assigned(item), QStringLiteral("⚙"));
 	QVERIFY(document.findChild<QLineEdit*>(QStringLiteral("SystemRouterGlyphEdit")) == glyphEdit);
 	QVERIFY(findEditorByProperty<QWidget>(&document, QStringLiteral("count")) == countEditor);
 	QCOMPARE(document.glyph(), QStringLiteral("⚙"));
@@ -359,9 +359,9 @@ void TestSystemRouter::doubleClickEmitsNodeActivated() {
 
 	SystemRouterTreeWidget widget(_service.get());
 	int activated = 0;
-	LazyTreeNodePtr activatedNode;
+	TreeNodePtr activatedNode;
 	connect(&widget, &LazyTreeWidget::nodeActivated, this,
-		[&activated, &activatedNode](const LazyTreeNodePtr& node) {
+		[&activated, &activatedNode](const TreeNodePtr& node) {
 			activated++;
 			activatedNode = node;
 		});
@@ -387,7 +387,7 @@ void TestSystemRouter::doubleClickWithoutCommandTogglesNode() {
 
 	// Узел должен быть ленивым, чтобы у него был дочерний элемент для
 	// разворачивания.
-	root->setChildren(LazyTreeNodeList());
+	root->setChildren(TreeNodeList());
 	_provider->setChildren(root->id(), { child });
 
 	SystemRouterTreeDocument document(_service.get());
@@ -455,7 +455,7 @@ void TestSystemRouter::doubleClickWithHiddenParametersTogglesNode() {
 	QVERIFY(child);
 
 	// Узел ленивый: у него есть дочерний элемент для разворачивания.
-	root->setChildren(LazyTreeNodeList());
+	root->setChildren(TreeNodeList());
 	_provider->setChildren(QVariant(), { root });
 	_provider->setChildren(root->id(), { child });
 
@@ -487,8 +487,8 @@ void TestSystemRouter::nodeViewDocumentShowsSortedParameters() {
 	QVERIFY(item->setProperty(QStringLiteral("internal"), QStringLiteral("служебное")));
 	QVERIFY(item->setPropertyMimeTypes(QStringLiteral("internal"),
 		{ QString::fromLatin1(SystemRouterMime::kHidden), QStringLiteral("text/plain") }));
-	QVERIFY(item->setProperty(LazyTreeNodeGlyph::propertyName(), QStringLiteral("⚙")));
-	QVERIFY(item->setPropertyMimeTypes(LazyTreeNodeGlyph::propertyName(),
+	QVERIFY(item->setProperty(TreeNodeGlyph::propertyName(), QStringLiteral("⚙")));
+	QVERIFY(item->setPropertyMimeTypes(TreeNodeGlyph::propertyName(),
 		{ QStringLiteral("text/plain") }));
 	QVERIFY(item->setProperty(QStringLiteral("script"), kScript));
 	QVERIFY(item->setPropertyMimeTypes(QStringLiteral("script"),
@@ -533,7 +533,7 @@ void TestSystemRouter::nodeViewDocumentShowsSortedParameters() {
 
 	// Скрытый параметр и глиф в просмотр не попадают.
 	QVERIFY(findEditorByProperty<QWidget>(view, QStringLiteral("internal")) == nullptr);
-	QVERIFY(findEditorByProperty<QWidget>(view, LazyTreeNodeGlyph::propertyName()) == nullptr);
+	QVERIFY(findEditorByProperty<QWidget>(view, TreeNodeGlyph::propertyName()) == nullptr);
 }
 
 void TestSystemRouter::nodeViewCopyButtonsCopyNameAndValue() {

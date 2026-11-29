@@ -1,7 +1,7 @@
 #include "Content/DatabaseModule/data_providers/lazy_nodes_data_provider_db.h"
 #include "Content/DatabaseModule/services/databases_service.h"
-#include "Libs/BaseWidgets/tree_view/lazy_load/i_lazy_tree_node.h"
-#include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_data_node.h"
+#include "Libs/BaseWidgets/tree_view/i_tree_node.h"
+#include "Libs/BaseWidgets/tree_view/tree_data_node.h"
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_controller.h"
 #include "Libs/Resources/db/sqlite/sqlite_connection.h"
@@ -62,8 +62,8 @@ private:
 	}
 };
 
-LazyTreeNodePtr makeNode(const QString& name, const QVariant& parentId = {}) {
-	auto node = std::make_shared<LazyTreeDataNode>();
+TreeNodePtr makeNode(const QString& name, const QVariant& parentId = {}) {
+	auto node = std::make_shared<TreeDataNode>();
 	node->setName(name);
 	node->setParentId(parentId);
 	return node;
@@ -102,7 +102,7 @@ private:
 	std::unique_ptr<DatabasesService> _databases;
 	std::unique_ptr<LazyNodesDataProviderDb> _provider;
 
-	LazyTreeNodePtr addNode(const QString& name, const QVariant& parentId = {});
+	TreeNodePtr addNode(const QString& name, const QVariant& parentId = {});
 };
 
 void TestLazyNodesDataProviderDb::init() {
@@ -144,7 +144,7 @@ void TestLazyNodesDataProviderDb::cleanup() {
 	_directory.reset();
 }
 
-LazyTreeNodePtr TestLazyNodesDataProviderDb::addNode(const QString& name, const QVariant& parentId) {
+TreeNodePtr TestLazyNodesDataProviderDb::addNode(const QString& name, const QVariant& parentId) {
 	auto node = _provider->createTreeNode();
 	node->setName(name);
 	node->setParentId(parentId);

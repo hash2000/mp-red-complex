@@ -1,5 +1,5 @@
 #include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_model.h"
-#include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_node_role.h"
+#include "Libs/BaseWidgets/tree_view/tree_node_role.h"
 
 #include <QDataStream>
 #include <QIODevice>
@@ -12,7 +12,7 @@ bool isServiceItem(QStandardItem* item) {
 		return false;
 	}
 
-	const auto state = LazyTreeNodeRole::nodeStateByItem(item);
+	const auto state = TreeNodeRole::nodeStateByItem(item);
 	return state && (state->dummy() || state->temporary());
 }
 
@@ -33,7 +33,7 @@ QMimeData* LazyTreeModel::mimeData(const QModelIndexList& indexes) const {
 			continue;
 		}
 
-		const auto node = LazyTreeNodeRole::nodeByItem(item);
+		const auto node = TreeNodeRole::nodeByItem(item);
 		if (!node) {
 			continue;
 		}
@@ -86,7 +86,7 @@ bool LazyTreeModel::canDropMimeData(const QMimeData* data, Qt::DropAction action
 		return false;
 	}
 
-	if (const auto state = LazyTreeNodeRole::nodeStateByItem(targetParent);
+	if (const auto state = TreeNodeRole::nodeStateByItem(targetParent);
 		state && state->needFetchChildren()) {
 		// Дети узла ещё не загружены: позиция вставки неизвестна.
 		return false;
@@ -124,12 +124,12 @@ QStandardItem* LazyTreeModel::findItemById(const QVariant& id) const {
 			continue;
 		}
 
-		const auto state = LazyTreeNodeRole::nodeStateByItem(current);
+		const auto state = TreeNodeRole::nodeStateByItem(current);
 		if (!state || state->dummy()) {
 			continue;
 		}
 
-		const auto node = LazyTreeNodeRole::nodeByItem(current);
+		const auto node = TreeNodeRole::nodeByItem(current);
 		if (node && node->id() == id) {
 			return current;
 		}

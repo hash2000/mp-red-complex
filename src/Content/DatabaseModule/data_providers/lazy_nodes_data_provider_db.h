@@ -51,15 +51,15 @@ public:
 		const QString& tableName);
 	~LazyNodesDataProviderDb() override;
 
-	LazyTreeNodePtr createTreeNode() override;
-	LazyTreeNodePtr createRootNode() override;
+	TreeNodePtr createTreeNode() override;
+	TreeNodePtr createRootNode() override;
 
-	LazyTreeNodeList get(const QVariant& parentId) const override;
-	LazyTreeNodePtr getNode(const QVariant& id) const override;
-	LazyTreeNodeList search(const QString& text) const override;
-	bool add(const LazyTreeNodePtr& node) override;
+	TreeNodeList get(const QVariant& parentId) const override;
+	TreeNodePtr getNode(const QVariant& id) const override;
+	TreeNodeList search(const QString& text) const override;
+	bool add(const TreeNodePtr& node) override;
 	bool remove(const QVariant& id) override;
-	bool update(const LazyTreeNodePtr& node) override;
+	bool update(const TreeNodePtr& node) override;
 
 	/// Сохранить признак «узел всегда открыт» в поле expanded.
 	bool setExpanded(const QVariant& id, bool expanded) override;
@@ -68,7 +68,7 @@ public:
 
 protected:
 	/// Вызывается после успешной вставки; идентификатор узла уже присвоен.
-	virtual void onNodeInserted(const LazyTreeNodePtr& node, qint64 lastInsertId);
+	virtual void onNodeInserted(const TreeNodePtr& node, qint64 lastInsertId);
 
 	void setLastError(const QString& error) const;
 

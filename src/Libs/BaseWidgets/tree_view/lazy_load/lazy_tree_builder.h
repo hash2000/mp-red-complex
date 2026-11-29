@@ -12,5 +12,5 @@ public:
 	/// Узлы с пустым/неизвестным parent_id, а также узлы, образующие цикл,
 	/// становятся корневыми — так данные не теряются. Порядок корневых узлов
 	/// и соседей соответствует порядку во входном списке.
-	static LazyTreeNodeList buildFromFlat(const LazyTreeNodeList& flatNodes);
+	static TreeNodeList buildFromFlat(const TreeNodeList& flatNodes);
 };

@@ -10,7 +10,7 @@
 #include "Content/SystemRouter/widgets/system_router_script_dialog.h"
 #include "Content/SystemRouter/widgets/system_router_tree_widget.h"
 #include "Libs/BaseWidgets/properties/property_mime.h"
-#include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_node_glyph.h"
+#include "Libs/BaseWidgets/tree_view/tree_node_glyph.h"
 #include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_view.h"
 #include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_widget.h"
 #include "Libs/Engine/scripting/command_context.h"
@@ -149,7 +149,7 @@ SystemRouterTreeDocument::SystemRouterTreeDocument(SystemRouterService* service,
 	connect(d->tree, &SystemRouterTreeWidget::viewRequested, this,
 		&SystemRouterTreeDocument::openNodeView);
 	connect(d->tree, &LazyTreeWidget::selectionChanged, this,
-		[this](const LazyTreeNodePtr& node) {
+		[this](const TreeNodePtr& node) {
 			d->updatingVariable = true;
 			setVariable(kSelectedNodeVariable, node ? node->id() : QVariant());
 			d->updatingVariable = false;
@@ -220,7 +220,7 @@ LazyTreeWidget* SystemRouterTreeDocument::tree() const {
 	return d->tree;
 }
 
-void SystemRouterTreeDocument::openNodeProperties(const LazyTreeNodePtr& node) {
+void SystemRouterTreeDocument::openNodeProperties(const TreeNodePtr& node) {
 	if (!d->service || !node) {
 		return;
 	}
@@ -242,7 +242,7 @@ void SystemRouterTreeDocument::openNodeProperties(const LazyTreeNodePtr& node) {
 		});
 }
 
-void SystemRouterTreeDocument::openNodeView(const LazyTreeNodePtr& node) {
+void SystemRouterTreeDocument::openNodeView(const TreeNodePtr& node) {
 	if (!d->service || !node) {
 		return;
 	}
@@ -302,7 +302,7 @@ void SystemRouterTreeDocument::openDatabasesManager() {
 	}
 }
 
-void SystemRouterTreeDocument::openNodeDocument(const LazyTreeNodePtr& node,
+void SystemRouterTreeDocument::openNodeDocument(const TreeNodePtr& node,
 	const QString& documentId, const QString& title, const QString& glyph,
 	const QString& type, const std::function<QWidget*()>& factory) {
 	auto context = this->context();
@@ -336,7 +336,7 @@ void SystemRouterTreeDocument::openNodeDocument(const LazyTreeNodePtr& node,
 	}
 }
 
-bool SystemRouterTreeDocument::hasDisplayedParameters(const LazyTreeNodePtr& node) const {
+bool SystemRouterTreeDocument::hasDisplayedParameters(const TreeNodePtr& node) const {
 	if (!node) {
 		return false;
 	}
@@ -344,7 +344,7 @@ bool SystemRouterTreeDocument::hasDisplayedParameters(const LazyTreeNodePtr& nod
 	const auto names = node->properties().keys();
 	for (const auto& name : names) {
 		// Глиф — оформление узла, а не его параметр.
-		if (LazyTreeNodeGlyph::isProperty(name)) {
+		if (TreeNodeGlyph::isProperty(name)) {
 			continue;
 		}
 
@@ -358,7 +358,7 @@ bool SystemRouterTreeDocument::hasDisplayedParameters(const LazyTreeNodePtr& nod
 	return false;
 }
 
-void SystemRouterTreeDocument::onNodeActivated(const LazyTreeNodePtr& node) {
+void SystemRouterTreeDocument::onNodeActivated(const TreeNodePtr& node) {
 	if (!node) {
 		return;
 	}
@@ -392,7 +392,7 @@ void SystemRouterTreeDocument::onNodeActivated(const LazyTreeNodePtr& node) {
 	toggleNodeExpansion(node);
 }
 
-void SystemRouterTreeDocument::toggleNodeExpansion(const LazyTreeNodePtr& node) {
+void SystemRouterTreeDocument::toggleNodeExpansion(const TreeNodePtr& node) {
 	if (!d->tree || !node) {
 		return;
 	}
@@ -411,7 +411,7 @@ void SystemRouterTreeDocument::toggleNodeExpansion(const LazyTreeNodePtr& node) 
 	view->setExpanded(index, !view->isExpanded(index));
 }
 
-void SystemRouterTreeDocument::executePreview(const LazyTreeNodePtr& node,
+void SystemRouterTreeDocument::executePreview(const TreeNodePtr& node,
 	const SystemRouterScriptPreview& preview) {
 	auto context = this->context();
 	auto* controller = context ? context->commandController() : nullptr;

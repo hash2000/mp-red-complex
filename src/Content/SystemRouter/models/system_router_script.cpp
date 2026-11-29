@@ -123,7 +123,7 @@ std::optional<QVariant> resolveContextVariable(const std::shared_ptr<CommandCont
 
 namespace SystemRouterScript {
 
-QList<SystemRouterScriptPreview> forNode(const LazyTreeNodePtr& node,
+QList<SystemRouterScriptPreview> forNode(const TreeNodePtr& node,
 	const std::shared_ptr<CommandContext>& context) {
 	QList<SystemRouterScriptPreview> result;
 	if (!node) {
@@ -160,7 +160,7 @@ QList<SystemRouterScriptPreview> forNode(const LazyTreeNodePtr& node,
 	return result;
 }
 
-QString render(const QString& script, const LazyTreeNodePtr& node,
+QString render(const QString& script, const TreeNodePtr& node,
 	const std::shared_ptr<CommandContext>& context,
 	QStringList* missingParameters, QStringList* unresolvedContextVariables) {
 	static const QRegularExpression expression(QStringLiteral(R"(\{\{\s*([^{}]+?)\s*\}\})"));
