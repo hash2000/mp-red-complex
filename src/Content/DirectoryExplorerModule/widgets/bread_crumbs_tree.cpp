@@ -4,20 +4,43 @@
 #include <QAction>
 #include <QApplication>
 #include <QFileInfo>
+#include <QFontMetrics>
 #include <QHBoxLayout>
+#include <QHash>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
 #include <QMouseEvent>
+#include <QResizeEvent>
+#include <QShowEvent>
 #include <QToolButton>
 
 namespace {
+
+/// Ключ диска для запоминания последнего пути (`C:`).
+std::optional<QString> driveKey(const DirectoryAddress& address) {
+	if (!address.isValid()
+		|| address.scheme() != DirectoryAddress::Scheme::File
+		|| !address.authority().isEmpty()) {
+		return std::nullopt;
+	}
+
+	const QString path = address.nativePath();
+	if (path.size() < 2 || !path.at(0).isLetter()
+		|| path.at(1) != QLatin1Char(':')) {
+		return std::nullopt;
+	}
+
+	return path.left(2).toUpper();
+}
 
 struct Crumb {
 	QString label;
 	DirectoryAddress address;
 	bool navigable = true;
+	/// Корень «Компьютер»: по нажатию открывается список дисков.
+	bool drivesMenu = false;
 };
 
 QList<DirectoryAddress> parentChain(const DirectoryAddress& address) {
@@ -33,7 +56,7 @@ QList<DirectoryAddress> parentChain(const DirectoryAddress& address) {
 QString labelFor(const DirectoryAddress& address) {
 	if (address.isDriveRoot()) {
 #ifdef Q_OS_WIN
-		return QStringLiteral("Компьютер");
+		return QStringLiteral("💻");
 #else
 		return QStringLiteral("/");
 #endif
@@ -80,25 +103,74 @@ QList<Crumb> makeCrumbs(const DirectoryAddress& address) {
 
 	if (address.scheme() == DirectoryAddress::Scheme::Lan
 		|| (address.scheme() == DirectoryAddress::Scheme::File && !address.authority().isEmpty())) {
+#ifdef Q_OS_WIN
+		// Для сетевых путей тоже начинаем с «Компьютера»: из его меню можно
+		// перейти на локальный диск, а ниже остаётся сам сетевой путь.
+		const auto root = DirectoryAddress::root();
+		crumbs.append({ labelFor(root), root, true, true });
+#endif
 		crumbs.append({ QStringLiteral("\\\\") + address.authority(), DirectoryAddress(), false });
 		for (const auto& level : parentChain(address)) {
-			crumbs.append({ labelFor(level), level, true });
+			crumbs.append({ labelFor(level), level, true, false });
 		}
 		return crumbs;
 	}
 
 	for (const auto& level : parentChain(address)) {
-		crumbs.append({ labelFor(level), level, true });
+#ifdef Q_OS_WIN
+		const bool drivesMenu = level.isDriveRoot();
+#else
+		const bool drivesMenu = false;
+#endif
+		crumbs.append({ labelFor(level), level, true, drivesMenu });
 	}
 
 	return crumbs;
 }
 
+/// Текущий элемент пути: текст сокращается по правому краю, если места
+/// не хватает, но минимальная ширина виджета остаётся нулевой — иначе
+/// длинный путь снова задаёт минимальную ширину панели.
+class ElidedCrumbLabel : public QLabel {
+public:
+	ElidedCrumbLabel(const QString& text, QWidget* parent)
+		: QLabel(parent)
+		, _fullText(text) {
+		setToolTip(text);
+		updateText();
+	}
+
+	QSize minimumSizeHint() const override {
+		return QSize(0, QLabel::minimumSizeHint().height());
+	}
+
+	QSize sizeHint() const override {
+		const QFontMetrics metrics(font());
+		return QSize(metrics.horizontalAdvance(_fullText) + 2,
+			QLabel::minimumSizeHint().height());
+	}
+
+protected:
+	void resizeEvent(QResizeEvent* event) override {
+		QLabel::resizeEvent(event);
+		updateText();
+	}
+
+private:
+	void updateText() {
+		const int available = qMax(0, width() - 2);
+		QLabel::setText(fontMetrics().elidedText(_fullText, Qt::ElideRight,
+			available));
+	}
+
+	QString _fullText;
+};
+
 /// Элемент текущего уровня (последний в крошках) — не кнопка, а метка:
 /// по нему некуда переходить, но он должен быть заметен.
 QLabel* makeCurrentLabel(const QString& text, const DirectoryAddress& address,
 	QWidget* parent) {
-	auto* label = new QLabel(text, parent);
+	auto* label = new ElidedCrumbLabel(text, parent);
 	label->setObjectName(QStringLiteral("BreadCrumbCurrent"));
 	label->setProperty("current", true);
 	label->setToolTip(address.toString());
@@ -110,6 +182,11 @@ QLabel* makeCurrentLabel(const QString& text, const DirectoryAddress& address,
 
 class BreadCrumbsTree::Private {
 public:
+	struct CrumbItem {
+		QWidget* separator = nullptr;
+		QWidget* widget = nullptr;
+	};
+
 	explicit Private(BreadCrumbsTree* parent, DirectoryExplorerService* explorer)
 		: q(parent)
 		, service(explorer) {
@@ -123,11 +200,20 @@ public:
 	QToolButton* editButton = nullptr;
 	QWidget* crumbsHost = nullptr;
 	QLineEdit* editor = nullptr;
+	QToolButton* ellipsis = nullptr;
+	QList<Crumb> crumbs;
+	QList<CrumbItem> crumbItems;
+	int hiddenStart = 1;
 	bool editing = false;
 	bool showHidden = false;
+	/// Последний посещённый каталог на каждом диске, отдельно для панели.
+	QHash<QString, DirectoryAddress> drivePaths;
 
 	void createUi();
 	void rebuildCrumbs();
+	void updateCrumbVisibility();
+	void showHiddenCrumbsMenu();
+	void fillDrivesMenu(QMenu* menu, const DirectoryAddress& rootAddress);
 	void showSiblingsMenu(QToolButton* button, const DirectoryAddress& parentAddress);
 	void switchToEditing(bool enabled);
 	void submitEditor();
@@ -225,6 +311,76 @@ void BreadCrumbsTree::Private::submitEditor() {
 	emit q->addressActivated(*resolved);
 }
 
+void BreadCrumbsTree::Private::fillDrivesMenu(QMenu* menu,
+	const DirectoryAddress& rootAddress) {
+	if (!menu) {
+		return;
+	}
+
+	menu->clear();
+
+	if (!service || !rootAddress.isValid()) {
+		auto* disabled = menu->addAction(
+			BreadCrumbsTree::tr("Список дисков недоступен"));
+		disabled->setEnabled(false);
+		return;
+	}
+
+	auto* computer = menu->addAction(
+		BreadCrumbsTree::tr("Компьютер — все диски"));
+	computer->setToolTip(rootAddress.toString());
+	QObject::connect(computer, &QAction::triggered, q, [this, rootAddress] {
+		emit q->addressActivated(rootAddress);
+	});
+	menu->addSeparator();
+
+	QString error;
+	const auto entries = service->list(rootAddress, error);
+	if (!error.isEmpty()) {
+		auto* disabled = menu->addAction(error);
+		disabled->setEnabled(false);
+		return;
+	}
+
+	int drives = 0;
+	for (const auto& entry : entries) {
+		if (!entry.isDirectory) {
+			continue;
+		}
+
+		drives++;
+		QString label = QStringLiteral("💽 %1").arg(entry.name);
+		if (!entry.type.isEmpty()) {
+			label += QStringLiteral(" — %1").arg(entry.type);
+		}
+
+		// При смене диска возвращаемся на последний каталог, который
+		// открывали на этом диске. Если каталог исчез — открываем корень.
+		DirectoryAddress target = entry.address;
+		if (const auto key = driveKey(entry.address)) {
+			const auto remembered = drivePaths.constFind(*key);
+			if (remembered != drivePaths.constEnd() && remembered->isValid()) {
+				QString statError;
+				const auto stat = service->stat(*remembered, statError);
+				if (stat && stat->isDirectory) {
+					target = *remembered;
+				}
+			}
+		}
+
+		auto* action = menu->addAction(label);
+		action->setToolTip(target.toString());
+		QObject::connect(action, &QAction::triggered, q, [this, target] {
+			emit q->addressActivated(target);
+		});
+	}
+
+	if (drives == 0) {
+		auto* disabled = menu->addAction(BreadCrumbsTree::tr("Диски не найдены"));
+		disabled->setEnabled(false);
+	}
+}
+
 void BreadCrumbsTree::Private::showSiblingsMenu(QToolButton* button,
 	const DirectoryAddress& parentAddress) {
 	QMenu menu(q);
@@ -279,72 +435,246 @@ void BreadCrumbsTree::Private::rebuildCrumbs() {
 		crumbsHost->deleteLater();
 	}
 
+	crumbs = makeCrumbs(address);
+	crumbItems.clear();
+	hiddenStart = 1;
+
 	crumbsHost = new QWidget(q);
 	crumbsHost->setObjectName(QStringLiteral("BreadCrumbsList"));
+	crumbsHost->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+	crumbsHost->setMinimumWidth(0);
 	auto* layout = new QHBoxLayout(crumbsHost);
 	layout->setContentsMargins(0, 0, 0, 0);
 	layout->setSpacing(0);
+	layout->setSizeConstraint(QLayout::SetNoConstraint);
 
-	const auto crumbs = makeCrumbs(address);
+	ellipsis = new QToolButton(crumbsHost);
+	ellipsis->setObjectName(QStringLiteral("BreadCrumbEllipsis"));
+	ellipsis->setText(QStringLiteral("..."));
+	ellipsis->setAccessibleName(BreadCrumbsTree::tr("Скрытые элементы пути"));
+	ellipsis->setAutoRaise(true);
+	ellipsis->setFocusPolicy(Qt::NoFocus);
+	ellipsis->setToolTip(BreadCrumbsTree::tr("Скрытые элементы пути"));
+	ellipsis->hide();
+	QObject::connect(ellipsis, &QToolButton::clicked, q, [this] {
+		showHiddenCrumbsMenu();
+	});
+
 	for (int i = 0; i < crumbs.size(); i++) {
 		const auto& crumb = crumbs.at(i);
 		const bool current = i == crumbs.size() - 1;
 
-		if (i > 0) {
-			auto* separator = new QToolButton(crumbsHost);
-			separator->setObjectName(QStringLiteral("BreadCrumbSeparator"));
-			separator->setText(QStringLiteral("▶"));
-			separator->setAutoRaise(true);
-			separator->setFocusPolicy(Qt::NoFocus);
-			separator->setToolTip(BreadCrumbsTree::tr("Выбрать каталог на этом уровне"));
+		if (i == 1) {
+			layout->addWidget(ellipsis, 0);
+		}
+
+		QWidget* separator = nullptr;
+		if (i > 0 && !crumbs.at(i - 1).drivesMenu) {
+			auto* button = new QToolButton(crumbsHost);
+			button->setObjectName(QStringLiteral("BreadCrumbSeparator"));
+			button->setText(QStringLiteral("▶"));
+			button->setAutoRaise(true);
+			button->setFocusPolicy(Qt::NoFocus);
+			button->setToolTip(BreadCrumbsTree::tr("Выбрать каталог на этом уровне"));
 			const auto parentAddress = crumbs.at(i - 1).address;
-			QObject::connect(separator, &QToolButton::clicked, q,
-				[this, separator, parentAddress] {
-					showSiblingsMenu(separator, parentAddress);
+			QObject::connect(button, &QToolButton::clicked, q,
+				[this, button, parentAddress] {
+					showSiblingsMenu(button, parentAddress);
 				});
-			layout->addWidget(separator, 0);
+			layout->addWidget(button, 0);
+			separator = button;
 		}
 
+		QWidget* widget = nullptr;
 		if (current) {
-			layout->addWidget(makeCurrentLabel(crumb.label, crumb.address, crumbsHost), 0);
-			continue;
+			auto* label = makeCurrentLabel(crumb.label, crumb.address, crumbsHost);
+			label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+			label->setMinimumWidth(16);
+			layout->addWidget(label, 1);
+			widget = label;
 		}
-
-		if (!crumb.navigable) {
+		else if (!crumb.navigable) {
 			auto* host = new QLabel(crumb.label, crumbsHost);
 			host->setObjectName(QStringLiteral("BreadCrumbHost"));
+			host->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+			host->setMinimumWidth(0);
 			layout->addWidget(host, 0);
-			continue;
+			widget = host;
+		}
+		else if (crumb.drivesMenu) {
+			auto* segment = new QToolButton(crumbsHost);
+			segment->setObjectName(QStringLiteral("BreadCrumbSegment"));
+			segment->setText(crumb.label);
+			segment->setAccessibleName(BreadCrumbsTree::tr("Компьютер"));
+			segment->setAutoRaise(true);
+			segment->setFocusPolicy(Qt::NoFocus);
+			segment->setPopupMode(QToolButton::InstantPopup);
+			segment->setToolTip(BreadCrumbsTree::tr("Компьютер — выбрать диск"));
+
+			auto* drives = new QMenu(segment);
+			const auto rootAddress = crumb.address;
+			QObject::connect(drives, &QMenu::aboutToShow, q,
+				[this, drives, rootAddress] {
+					fillDrivesMenu(drives, rootAddress);
+				});
+			segment->setMenu(drives);
+			layout->addWidget(segment, 0);
+			widget = segment;
+		}
+		else {
+			auto* segment = new QToolButton(crumbsHost);
+			segment->setObjectName(QStringLiteral("BreadCrumbSegment"));
+			segment->setText(crumb.label);
+			segment->setAutoRaise(true);
+			segment->setFocusPolicy(Qt::NoFocus);
+			segment->setToolTip(crumb.address.toString());
+			const auto target = crumb.address;
+			QObject::connect(segment, &QToolButton::clicked, q, [this, target] {
+				emit q->addressActivated(target);
+			});
+			layout->addWidget(segment, 0);
+			widget = segment;
 		}
 
-		auto* segment = new QToolButton(crumbsHost);
-		segment->setObjectName(QStringLiteral("BreadCrumbSegment"));
-		segment->setText(crumb.label);
-		segment->setAutoRaise(true);
-		segment->setFocusPolicy(Qt::NoFocus);
-		segment->setToolTip(crumb.address.toString());
-		const auto target = crumb.address;
-		QObject::connect(segment, &QToolButton::clicked, q, [this, target] {
-			emit q->addressActivated(target);
-		});
-		layout->addWidget(segment, 0);
+		crumbItems.append(CrumbItem{ separator, widget });
 	}
 
-	layout->addStretch(1);
 	row->insertWidget(1, crumbsHost, 1);
 	crumbsHost->show();
+	updateCrumbVisibility();
+}
+
+void BreadCrumbsTree::Private::updateCrumbVisibility() {
+	if (!q || !ellipsis) {
+		return;
+	}
+
+	for (const auto& item : crumbItems) {
+		if (item.separator) {
+			item.separator->show();
+		}
+		if (item.widget) {
+			item.widget->show();
+		}
+	}
+	ellipsis->hide();
+	hiddenStart = 1;
+
+	if (crumbItems.isEmpty()) {
+		return;
+	}
+
+	const int editWidth = editButton ? editButton->sizeHint().width() : 0;
+	const int available = qMax(0, q->width() - editWidth);
+	int totalWidth = 0;
+	for (const auto& item : crumbItems) {
+		if (item.separator) {
+			totalWidth += item.separator->sizeHint().width();
+		}
+		if (item.widget) {
+			totalWidth += item.widget->sizeHint().width();
+		}
+	}
+
+	if (totalWidth <= available) {
+		return;
+	}
+
+	// Скрываем сегменты с начала пути, оставляя глиф компьютера и хвост
+	// пути. «...» занимает место скрытых сегментов.
+	const int count = crumbItems.size();
+	if (count < 2) {
+		return;
+	}
+
+	const int ellipsisWidth = ellipsis->sizeHint().width();
+	int start = count - 1;
+	bool fits = false;
+	for (int candidate = 2; candidate < count; candidate++) {
+		int width = crumbItems.at(0).widget->sizeHint().width() + ellipsisWidth;
+		for (int i = candidate; i < count; i++) {
+			if (i > candidate && crumbItems.at(i).separator) {
+				width += crumbItems.at(i).separator->sizeHint().width();
+			}
+			width += crumbItems.at(i).widget->sizeHint().width();
+		}
+
+		if (width <= available) {
+			start = candidate;
+			fits = true;
+			break;
+		}
+	}
+
+	if (!fits && count == 2) {
+		// Всего два элемента: скрывать нечего, пусть текущий обрезается.
+		return;
+	}
+
+	hiddenStart = start;
+	for (int i = 1; i < count; i++) {
+		const bool visible = i >= start;
+		if (crumbItems.at(i).separator) {
+			crumbItems.at(i).separator->setVisible(visible && i > start);
+		}
+		if (crumbItems.at(i).widget) {
+			crumbItems.at(i).widget->setVisible(visible);
+		}
+	}
+
+	ellipsis->setVisible(start > 1);
+	if (auto* layout = crumbsHost ? crumbsHost->layout() : nullptr) {
+		layout->invalidate();
+	}
+}
+
+void BreadCrumbsTree::Private::showHiddenCrumbsMenu() {
+	if (!ellipsis || hiddenStart <= 1) {
+		return;
+	}
+
+	QMenu menu(q);
+	for (int i = 1; i < hiddenStart && i < crumbs.size(); i++) {
+		const auto& crumb = crumbs.at(i);
+		auto* action = menu.addAction(crumb.label);
+		action->setEnabled(crumb.navigable);
+		const auto target = crumb.address;
+		QObject::connect(action, &QAction::triggered, q, [this, target] {
+			emit q->addressActivated(target);
+		});
+	}
+
+	if (!menu.isEmpty()) {
+		menu.exec(ellipsis->mapToGlobal(QPoint(0, ellipsis->height())));
+	}
 }
 
 BreadCrumbsTree::BreadCrumbsTree(DirectoryExplorerService* service, QWidget* parent)
 	: QWidget(parent)
 	, d(std::make_unique<Private>(this, service)) {
 	setObjectName(QStringLiteral("BreadCrumbsTree"));
+	setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+	setMinimumWidth(0);
 	d->createUi();
 }
 
 BreadCrumbsTree::~BreadCrumbsTree() = default;
 
+void BreadCrumbsTree::resizeEvent(QResizeEvent* event) {
+	QWidget::resizeEvent(event);
+	d->updateCrumbVisibility();
+}
+
+void BreadCrumbsTree::showEvent(QShowEvent* event) {
+	QWidget::showEvent(event);
+	d->updateCrumbVisibility();
+}
+
 void BreadCrumbsTree::setAddress(const DirectoryAddress& address) {
+	if (const auto key = driveKey(address)) {
+		d->drivePaths.insert(*key, address);
+	}
+
 	d->address = address;
 	d->rebuildCrumbs();
 }

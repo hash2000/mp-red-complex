@@ -15,16 +15,19 @@
 #include "Libs/Engine/commands/widget_zone_command.h"
 
 #include <QApplication>
+#include <QAction>
 #include <QCheckBox>
 #include <QColor>
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDialog>
 #include <QEvent>
+#include <QFile>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QSpinBox>
+#include <QTemporaryDir>
 #include <QTimer>
 #include <QToolButton>
 #include <QtTest/QtTest>
@@ -140,7 +143,10 @@ private slots:
 	void createWidgetAppliesVariableMimeTypes();
 	void sharedVariablesCopiedToCreator();
 	void newDocumentDialogFiltersTypes();
+	void newDocumentDialogFiltersByMetadataVariable();
 	void newDocumentDialogUsesDocumentMetadata();
+	void openFileUsesDocumentPathVariable();
+	void openFileCreatesDocumentWithPathVariable();
 	void newDocumentDialogSortsByClass();
 	void propertiesListWidgetAddsAndRemoves();
 	void registryBuildWrapsWidgetIntoDocument();
@@ -764,6 +770,109 @@ void TestUiZones::sharedVariablesCopiedToCreator() {
 		QStringLiteral("blob data"));
 }
 
+void TestUiZones::openFileUsesDocumentPathVariable() {
+	TestCommandController controller;
+	WidgetFixture fixture(controller);
+
+	QTemporaryDir temporary;
+	QVERIFY(temporary.isValid());
+	const auto firstPath = temporary.filePath(QStringLiteral("first.txt"));
+	const auto secondPath = temporary.filePath(QStringLiteral("second.txt"));
+	for (const auto& path : { firstPath, secondPath }) {
+		QFile file(path);
+		QVERIFY(file.open(QIODevice::WriteOnly));
+		file.write("data");
+	}
+
+	MainWindow window(controller.globalContext(), nullptr, false);
+	QVariantMap firstVariables;
+	firstVariables.insert(QStringLiteral("path"), firstPath);
+	QVariantMap secondVariables;
+	secondVariables.insert(QStringLiteral("path"), secondPath);
+
+	auto* first = qobject_cast<DocumentWidget*>(window.createWidget(
+		QStringLiteral("first"), MainWindow::WidgetKind::Document,
+		QStringLiteral("Первый"), QString(),
+		[] { return new QLabel; }, QString(), QStringLiteral("test-widget"),
+		controller.globalContext(), firstVariables));
+	auto* second = qobject_cast<DocumentWidget*>(window.createWidget(
+		QStringLiteral("second"), MainWindow::WidgetKind::Document,
+		QStringLiteral("Второй"), QString(),
+		[] { return new QLabel; }, QString(), QStringLiteral("test-widget"),
+		controller.globalContext(), secondVariables));
+	QVERIFY(first);
+	QVERIFY(second);
+
+	window.documentArea()->setCurrentDocument(second);
+	QCOMPARE(window.documentArea()->currentDocument(), second);
+
+	// Файл уже открыт: документ находится по переменной контекста `path`.
+	window.openFile(firstPath);
+	QCOMPARE(window.documentArea()->currentDocument(), first);
+	QCOMPARE(window.documentArea()->documents().size(), 2);
+}
+
+void TestUiZones::openFileCreatesDocumentWithPathVariable() {
+	TestCommandController controller;
+	WidgetFixture fixture(controller);
+	controller.widgets()->registerDocumentMetadata(QStringLiteral("Test.Widget"),
+		std::make_unique<TestDocumentMetadata>());
+	controller.widgets()->registerFactory({ "No.Metadata", "no-metadata", false,
+		QStringLiteral("Без метаданных") },
+		[](const QString&, const WidgetBuildHandler& handler) -> QWidget* {
+			return new QLabel(handler.title, handler.parent);
+		});
+
+	QTemporaryDir temporary;
+	QVERIFY(temporary.isValid());
+	const auto path = temporary.filePath(QStringLiteral("document.txt"));
+	QFile file(path);
+	QVERIFY(file.open(QIODevice::WriteOnly));
+	file.write("file data");
+	file.close();
+
+	MainWindow window(controller.globalContext(), nullptr, false);
+	bool dialogSeen = false;
+	bool filterApplied = false;
+	QTimer::singleShot(0, [&] {
+		auto* dialog = qobject_cast<NewDocumentDialog*>(
+			QApplication::activeModalWidget());
+		if (!dialog) {
+			return;
+		}
+
+		dialogSeen = true;
+		auto* list = dialog->findChild<QListWidget*>(
+			QStringLiteral("NewDocumentDialogTypes"));
+		if (list) {
+			int visible = 0;
+			for (int row = 0; row < list->count(); row++) {
+				if (!list->item(row)->isHidden()) {
+					visible++;
+				}
+			}
+			filterApplied = visible == 1;
+		}
+		dialog->accept();
+	});
+
+	window.openFile(path);
+	QVERIFY(dialogSeen);
+	QVERIFY(filterApplied);
+	QCOMPARE(window.documentArea()->documents().size(), 1);
+
+	auto* document = window.documentArea()->currentDocument();
+	QVERIFY(document);
+	auto context = document->context();
+	QVERIFY(context);
+	QCOMPARE(context->variable(QStringLiteral("path")).toString(), path);
+
+	// Повторное открытие того же файла активирует созданный документ.
+	window.openFile(path);
+	QCOMPARE(window.documentArea()->documents().size(), 1);
+	QCOMPARE(window.documentArea()->currentDocument(), document);
+}
+
 void TestUiZones::newDocumentDialogSortsByClass() {
 	TestCommandController controller;
 	controller.widgets()->registerFactory({ "Bbb.Class", "zzz-xtype", false,
@@ -796,6 +905,76 @@ void TestUiZones::newDocumentDialogSortsByClass() {
 			return QString::localeAwareCompare(left, right) < 0;
 		});
 	QCOMPARE(classes, sorted);
+}
+
+void TestUiZones::newDocumentDialogFiltersByMetadataVariable() {
+	TestCommandController controller;
+	WidgetFixture fixture(controller);
+	controller.widgets()->registerDocumentMetadata(QStringLiteral("Test.Widget"),
+		std::make_unique<TestDocumentMetadata>());
+	controller.widgets()->registerFactory({ "No.Metadata", "no-metadata", false,
+		QStringLiteral("Без метаданных") },
+		[](const QString&, const WidgetBuildHandler& handler) -> QWidget* {
+			return new QLabel(handler.title, handler.parent);
+		});
+
+	NewDocumentDialog dialog(controller.widgets(), controller.globalContext());
+	auto* list = dialog.findChild<QListWidget*>(QStringLiteral("NewDocumentDialogTypes"));
+	auto* filter = dialog.findChild<QToolButton*>(
+		QStringLiteral("NewDocumentDialogFilterButton"));
+	QVERIFY(list);
+	QVERIFY(filter);
+	QVERIFY(filter->menu());
+
+	const auto visibleCount = [list] {
+		int visible = 0;
+		for (int row = 0; row < list->count(); row++) {
+			if (!list->item(row)->isHidden()) {
+				visible++;
+			}
+		}
+		return visible;
+	};
+
+	// По умолчанию — поиск по классу/xtype и по вхождению.
+	QCOMPARE(dialog.searchField(), NewDocumentDialog::SearchField::ClassOrXtype);
+	QCOMPARE(dialog.searchMatch(), NewDocumentDialog::SearchMatch::Contains);
+	QCOMPARE(visibleCount(), 2);
+
+	// Поиск по имени переменной метаданных: только типы, объявившие `path`.
+	dialog.setSearchFilter(NewDocumentDialog::SearchField::DocumentVariable,
+		NewDocumentDialog::SearchMatch::Exact, QStringLiteral("path"));
+	QCOMPARE(visibleCount(), 1);
+	QCOMPARE(list->currentItem()->text(), QStringLiteral("(test-widget) Test.Widget"));
+	QCOMPARE(dialog.searchText(), QStringLiteral("path"));
+
+	auto* classAction = dialog.findChild<QAction*>(
+		QStringLiteral("NewDocumentDialogFilterClass"));
+	auto* variableAction = dialog.findChild<QAction*>(
+		QStringLiteral("NewDocumentDialogFilterVariable"));
+	auto* exactAction = dialog.findChild<QAction*>(
+		QStringLiteral("NewDocumentDialogMatchExact"));
+	QVERIFY(classAction);
+	QVERIFY(variableAction);
+	QVERIFY(exactAction);
+	QVERIFY(!classAction->isChecked());
+	QVERIFY(variableAction->isChecked());
+	QVERIFY(exactAction->isChecked());
+
+	// По вхождению `pat` тоже находит переменную `path`, а точное — нет.
+	dialog.setSearchFilter(NewDocumentDialog::SearchField::DocumentVariable,
+		NewDocumentDialog::SearchMatch::Contains, QStringLiteral("pat"));
+	QCOMPARE(visibleCount(), 1);
+	dialog.setSearchFilter(NewDocumentDialog::SearchField::DocumentVariable,
+		NewDocumentDialog::SearchMatch::Exact, QStringLiteral("pat"));
+	QCOMPARE(visibleCount(), 0);
+	QVERIFY(!list->currentItem());
+
+	// Поиск по классу остаётся доступным и понимает точное совпадение.
+	dialog.setSearchFilter(NewDocumentDialog::SearchField::ClassOrXtype,
+		NewDocumentDialog::SearchMatch::Exact, QStringLiteral("Test.Widget"));
+	QCOMPARE(visibleCount(), 1);
+	QCOMPARE(list->currentItem()->text(), QStringLiteral("(test-widget) Test.Widget"));
 }
 
 void TestUiZones::newDocumentDialogUsesDocumentMetadata() {

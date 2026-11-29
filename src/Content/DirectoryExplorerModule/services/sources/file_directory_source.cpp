@@ -22,6 +22,12 @@ bool FileDirectorySource::canHandle(const DirectoryAddress& address) const {
 }
 
 bool FileDirectorySource::hasLocalPath(const DirectoryAddress& address, QString& error) {
+	// file:/// — это не путь к каталогу, а корень списка дисков; его
+	// nativePath() пуст, но list()/stat() умеют с ним работать.
+	if (address.isDriveRoot()) {
+		return true;
+	}
+
 	if (!address.isValid() || !address.nativePath().isEmpty()) {
 		return true;
 	}

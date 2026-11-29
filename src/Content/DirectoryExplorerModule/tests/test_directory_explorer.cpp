@@ -14,16 +14,21 @@
 #include "Libs/BaseWidgets/tree_view/drill_down/drill_down_tree_model.h"
 
 #include <QApplication>
+#include <QClipboard>
 #include <QContextMenuEvent>
 #include <QCoreApplication>
 #include <QDataStream>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QHeaderView>
+#include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QSignalSpy>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QToolButton>
 
 #include <zlib.h>
@@ -144,8 +149,12 @@ private slots:
 	void testDrillDownSorting();
 	void testDrillDownContextMenu();
 	void testBreadCrumbsAndPanel();
+	void testBreadCrumbsDrives();
+	void testBreadCrumbsRemembersDrivePath();
+	void testBreadCrumbsCollapseOnResize();
 	void testDualExplorerDocument();
 	void testDocumentTabSwitching();
+	void testNodeContextMenuClipboard();
 	void testRibbonOverflow();
 };
 
@@ -578,6 +587,172 @@ void TestDirectoryExplorer::testBreadCrumbsAndPanel() {
 		DirectoryAddress::fromLocalPath(temporary.path()).toString());
 }
 
+void TestDirectoryExplorer::testBreadCrumbsDrives() {
+#ifdef Q_OS_WIN
+	QTemporaryDir temporary;
+	QVERIFY(temporary.isValid());
+
+	DirectoryExplorerService service;
+	BreadCrumbsTree crumbs(&service);
+	const auto address = DirectoryAddress::fromLocalPath(temporary.path());
+	crumbs.setAddress(address);
+	QCoreApplication::processEvents();
+
+	QToolButton* computer = nullptr;
+	for (auto* button : crumbs.findChildren<QToolButton*>()) {
+		if (button->accessibleName() == QStringLiteral("Компьютер")) {
+			computer = button;
+			break;
+		}
+	}
+
+	QVERIFY(computer);
+	QCOMPARE(computer->popupMode(), QToolButton::InstantPopup);
+	QVERIFY(computer->menu());
+
+	const bool invoked = QMetaObject::invokeMethod(computer->menu(), "aboutToShow",
+		Qt::DirectConnection);
+	QVERIFY(invoked);
+	QVERIFY(computer->menu()->actions().size() >= 2);
+
+	bool hasDrive = false;
+	for (auto* action : computer->menu()->actions()) {
+		if (action->text().contains(QStringLiteral("💽"))) {
+			hasDrive = true;
+			break;
+		}
+	}
+	QVERIFY(hasDrive);
+
+	std::optional<DirectoryAddress> chosen;
+	QObject::connect(&crumbs, &BreadCrumbsTree::addressActivated, &crumbs,
+		[&chosen](const DirectoryAddress& activated) {
+			chosen = activated;
+		});
+
+	for (auto* action : computer->menu()->actions()) {
+		if (action->text().contains(QStringLiteral("💽"))) {
+			action->trigger();
+			break;
+		}
+	}
+	QVERIFY(chosen.has_value());
+	QCOMPARE(chosen->scheme(), DirectoryAddress::Scheme::File);
+	QVERIFY(chosen->nativePath().contains(QLatin1Char(':')));
+#else
+	QSKIP("Список дисков — особенность Windows");
+#endif
+}
+
+void TestDirectoryExplorer::testBreadCrumbsRemembersDrivePath() {
+#ifdef Q_OS_WIN
+	QTemporaryDir temporary;
+	QVERIFY(temporary.isValid());
+
+	const auto saved = DirectoryAddress::fromLocalPath(temporary.path());
+	QVERIFY(saved.isValid());
+
+	const QString savedDrive = saved.nativePath().left(2).toUpper();
+	QString otherDrive;
+	for (const auto& drive : QDir::drives()) {
+		const QString letter = drive.absolutePath().left(2).toUpper();
+		if (letter != savedDrive) {
+			otherDrive = drive.absolutePath();
+			break;
+		}
+	}
+
+	if (otherDrive.isEmpty()) {
+		QSKIP("Нужен второй диск для проверки памяти путей");
+	}
+
+	DirectoryExplorerService service;
+	DualExplorerPanel panel(&service);
+	QVERIFY(panel.navigateTo(saved.toString()));
+
+	// Уходим на другой диск; путь на первом диске должен запомниться.
+	const auto otherAddress = DirectoryAddress::fromLocalPath(otherDrive);
+	QVERIFY(panel.navigateTo(otherAddress.toString()));
+	QCoreApplication::processEvents();
+
+	BreadCrumbsTree* crumbs = panel.breadCrumbs();
+	QVERIFY(crumbs);
+	QToolButton* computer = nullptr;
+	for (auto* button : crumbs->findChildren<QToolButton*>()) {
+		if (button->accessibleName() == QStringLiteral("Компьютер")) {
+			computer = button;
+			break;
+		}
+	}
+
+	QVERIFY(computer);
+	QVERIFY(computer->menu());
+	QMetaObject::invokeMethod(computer->menu(), "aboutToShow",
+		Qt::DirectConnection);
+
+	QAction* savedDriveAction = nullptr;
+	for (auto* action : computer->menu()->actions()) {
+		if (action->text().startsWith(
+			QStringLiteral("💽 %1").arg(savedDrive))) {
+			savedDriveAction = action;
+			break;
+		}
+	}
+
+	QVERIFY(savedDriveAction);
+	savedDriveAction->trigger();
+	QCOMPARE(panel.currentAddress().nativePath(), saved.nativePath());
+#else
+	QSKIP("Память путей по дискам — особенность Windows");
+#endif
+}
+
+void TestDirectoryExplorer::testBreadCrumbsCollapseOnResize() {
+	QTemporaryDir temporary;
+	QVERIFY(temporary.isValid());
+
+	QString deep = temporary.path();
+	for (int level = 0; level < 5; level++) {
+		deep += QStringLiteral("/level-%1").arg(level);
+	}
+	QVERIFY(QDir().mkpath(deep));
+
+	DirectoryExplorerService service;
+	BreadCrumbsTree crumbs(&service);
+	crumbs.resize(1200, 30);
+	crumbs.show();
+	QTest::qWait(30);
+	crumbs.setAddress(DirectoryAddress::fromLocalPath(deep));
+	QCoreApplication::processEvents();
+
+	auto* computer = crumbs.findChild<QToolButton*>(
+		QStringLiteral("BreadCrumbSegment"));
+	QVERIFY(computer);
+	QCOMPARE(computer->text(), QStringLiteral("💻"));
+	QCOMPARE(computer->accessibleName(), QStringLiteral("Компьютер"));
+
+	auto* ellipsis = crumbs.findChild<QToolButton*>(
+		QStringLiteral("BreadCrumbEllipsis"));
+	QVERIFY(ellipsis);
+
+	// В широкой панели путь виден целиком.
+	QVERIFY(ellipsis->isHidden());
+
+	crumbs.resize(240, 30);
+	QCoreApplication::processEvents();
+	QVERIFY(!ellipsis->isHidden());
+	QVERIFY(!computer->isHidden());
+	QVERIFY(crumbs.minimumSizeHint().width() <= crumbs.width());
+
+	// Текущий каталог остаётся видимым при схлопывании начала пути.
+	auto* current = crumbs.findChild<QLabel*>(QStringLiteral("BreadCrumbCurrent"));
+	QVERIFY(current);
+	QVERIFY(!current->isHidden());
+	QVERIFY(current->width() > 0);
+	QVERIFY(current->text().contains(QStringLiteral("level")));
+	QCOMPARE(current->toolTip(), DirectoryAddress::fromLocalPath(deep).toString());
+}
+
 void TestDirectoryExplorer::testDualExplorerDocument() {
 	QTemporaryDir temporary;
 	QVERIFY(temporary.isValid());
@@ -660,6 +835,102 @@ void TestDirectoryExplorer::testDocumentTabSwitching() {
 	auto* properties = qobject_cast<PropertiesListWidget*>(groups.first().editor);
 	QVERIFY(properties);
 	QVERIFY(properties->propertyIds().contains(QStringLiteral("showHidden")));
+}
+
+void TestDirectoryExplorer::testNodeContextMenuClipboard() {
+	QTemporaryDir temporary;
+	QVERIFY(temporary.isValid());
+
+	QDir root(temporary.path());
+	QVERIFY(root.mkdir(QStringLiteral("source")));
+	QVERIFY(root.mkdir(QStringLiteral("target")));
+
+	const QString sourcePath = root.filePath(QStringLiteral("source/file.txt"));
+	QFile sourceFile(sourcePath);
+	QVERIFY(sourceFile.open(QIODevice::WriteOnly));
+	sourceFile.write("payload");
+	sourceFile.close();
+
+	const QString markerPath = root.filePath(QStringLiteral("target/marker.txt"));
+	QFile markerFile(markerPath);
+	QVERIFY(markerFile.open(QIODevice::WriteOnly));
+	markerFile.write("marker");
+	markerFile.close();
+
+	DirectoryExplorerService service;
+	DualExplorerDocument document(&service);
+	document.resize(900, 600);
+	document.show();
+	QTest::qWait(100);
+
+	auto* tree = document.leftPanel()->tree();
+	const auto sourceAddress = DirectoryAddress::fromLocalPath(
+		root.filePath(QStringLiteral("source")));
+	const auto targetAddress = DirectoryAddress::fromLocalPath(
+		root.filePath(QStringLiteral("target")));
+	QVERIFY(document.navigate(0, sourceAddress.toString()));
+	tree->selectNode(sourceAddress.child(QStringLiteral("file.txt")).toString());
+
+	QStringList menuActions;
+	const auto triggerAction = [&](const QString& text) {
+		bool found = false;
+		QTimer::singleShot(0, [&, text] {
+			auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+			if (!menu) {
+				return;
+			}
+
+			for (auto* action : menu->actions()) {
+				if (!action->isSeparator()) {
+					menuActions.append(action->text());
+				}
+			}
+			for (auto* action : menu->actions()) {
+				if (action->text() == text) {
+					found = true;
+					action->trigger();
+					break;
+				}
+			}
+			menu->close();
+		});
+		// Страховка от зависания, если меню не появилось.
+		QTimer::singleShot(2000, [] {
+			if (auto* popup = QApplication::activePopupWidget()) {
+				popup->close();
+			}
+		});
+
+		const auto index = tree->currentIndex();
+		if (!index.isValid()) {
+			return false;
+		}
+		QTest::mouseDClick(tree->viewport(), Qt::RightButton, Qt::NoModifier,
+			tree->visualRect(index).center());
+		return found;
+	};
+
+	QVERIFY(triggerAction(QStringLiteral("Копировать путь")));
+	QVERIFY(menuActions.contains(QStringLiteral("Просмотр (F3)")));
+	QVERIFY(menuActions.contains(QStringLiteral("Копировать в другую панель (F5)")));
+	QVERIFY(menuActions.contains(QStringLiteral("Переименовать (F2)")));
+	QVERIFY(menuActions.contains(QStringLiteral("Удалить (F8)")));
+	QVERIFY2(menuActions.contains(QStringLiteral("Копировать имя файла")),
+		qPrintable(menuActions.join(QStringLiteral(" | "))));
+	QVERIFY(menuActions.contains(QStringLiteral("Свойства")));
+
+	auto* clipboard = QGuiApplication::clipboard();
+	QVERIFY(clipboard);
+	QVERIFY(clipboard->text().contains(QStringLiteral("file.txt")));
+
+	QVERIFY(triggerAction(QStringLiteral("Копировать")));
+	QVERIFY(clipboard->mimeData());
+	QVERIFY(clipboard->mimeData()->hasUrls());
+
+	QVERIFY(document.navigate(0, targetAddress.toString()));
+	tree->selectNode(targetAddress.child(QStringLiteral("marker.txt")).toString());
+	QVERIFY(triggerAction(QStringLiteral("Вставить")));
+	QVERIFY(QFileInfo(root.filePath(QStringLiteral("target/file.txt"))).exists());
 }
 
 void TestDirectoryExplorer::testRibbonOverflow() {

@@ -10,6 +10,8 @@
 #include "Libs/Resources/resources.h"
 
 #include <QAbstractItemView>
+#include <QAction>
+#include <QActionGroup>
 #include <QColor>
 #include <QComboBox>
 #include <QDialogButtonBox>
@@ -19,6 +21,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMenu>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSplitter>
@@ -115,6 +118,13 @@ public:
 	DocumentTabTheme theme;
 
 	QLineEdit* searchEdit = nullptr;
+	QToolButton* filterButton = nullptr;
+	QAction* classFilterAction = nullptr;
+	QAction* variableFilterAction = nullptr;
+	QAction* containsMatchAction = nullptr;
+	QAction* exactMatchAction = nullptr;
+	SearchField searchField = SearchField::ClassOrXtype;
+	SearchMatch searchMatch = SearchMatch::Contains;
 	QListWidget* typeList = nullptr;
 
 	QLabel* classNameValue = nullptr;
@@ -154,6 +164,7 @@ public:
 	PropertyData propertyDataFor(const DocumentVariable& variable, const QVariant& value) const;
 	std::optional<DocumentVariable> requestDocumentVariable();
 	void applyFilter(const QString& text);
+	void updateFilterHint();
 	void updateDetails();
 	void updateAcceptState();
 	void randomizeName();
@@ -185,8 +196,52 @@ void NewDocumentDialog::Private::setupUi(NewDocumentDialog* q) {
 	searchEdit = new QLineEdit(left);
 	searchEdit->setObjectName(QStringLiteral("NewDocumentDialogSearch"));
 	searchEdit->setPlaceholderText(
-		NewDocumentDialog::tr("Поиск по xtype или имени класса..."));
+		NewDocumentDialog::tr("Поиск по классу, xtype или переменной документа..."));
 	searchEdit->setClearButtonEnabled(true);
+
+	filterButton = new QToolButton(left);
+	filterButton->setObjectName(QStringLiteral("NewDocumentDialogFilterButton"));
+	filterButton->setText(QStringLiteral("⚙"));
+	filterButton->setToolTip(NewDocumentDialog::tr("Фильтр поиска"));
+	filterButton->setAccessibleName(NewDocumentDialog::tr("Фильтр поиска"));
+	filterButton->setPopupMode(QToolButton::InstantPopup);
+	filterButton->setAutoRaise(true);
+
+	auto* filterMenu = new QMenu(filterButton);
+	auto* fieldGroup = new QActionGroup(filterMenu);
+	fieldGroup->setExclusive(true);
+	classFilterAction = filterMenu->addAction(NewDocumentDialog::tr("Класс / xtype"));
+	classFilterAction->setObjectName(QStringLiteral("NewDocumentDialogFilterClass"));
+	classFilterAction->setCheckable(true);
+	classFilterAction->setChecked(true);
+	fieldGroup->addAction(classFilterAction);
+	variableFilterAction = filterMenu->addAction(
+		NewDocumentDialog::tr("Переменные документа"));
+	variableFilterAction->setObjectName(QStringLiteral("NewDocumentDialogFilterVariable"));
+	variableFilterAction->setCheckable(true);
+	fieldGroup->addAction(variableFilterAction);
+	filterMenu->addSeparator();
+
+	auto* matchGroup = new QActionGroup(filterMenu);
+	matchGroup->setExclusive(true);
+	containsMatchAction = filterMenu->addAction(
+		NewDocumentDialog::tr("По вхождению"));
+	containsMatchAction->setObjectName(QStringLiteral("NewDocumentDialogMatchContains"));
+	containsMatchAction->setCheckable(true);
+	containsMatchAction->setChecked(true);
+	matchGroup->addAction(containsMatchAction);
+	exactMatchAction = filterMenu->addAction(
+		NewDocumentDialog::tr("По точному совпадению"));
+	exactMatchAction->setObjectName(QStringLiteral("NewDocumentDialogMatchExact"));
+	exactMatchAction->setCheckable(true);
+	matchGroup->addAction(exactMatchAction);
+	filterButton->setMenu(filterMenu);
+
+	auto* searchRow = new QHBoxLayout;
+	searchRow->setContentsMargins(0, 0, 0, 0);
+	searchRow->setSpacing(4);
+	searchRow->addWidget(searchEdit, 1);
+	searchRow->addWidget(filterButton, 0);
 
 	typeList = new QListWidget(left);
 	typeList->setObjectName(QStringLiteral("NewDocumentDialogTypes"));
@@ -194,7 +249,7 @@ void NewDocumentDialog::Private::setupUi(NewDocumentDialog* q) {
 	typeList->setAlternatingRowColors(true);
 	typeList->setUniformItemSizes(true);
 
-	leftLayout->addWidget(searchEdit);
+	leftLayout->addLayout(searchRow);
 	leftLayout->addWidget(typeList, 1);
 
 	// -------------------------------------------------------- правая часть
@@ -311,6 +366,26 @@ void NewDocumentDialog::Private::setupUi(NewDocumentDialog* q) {
 	QObject::connect(searchEdit, &QLineEdit::textChanged, q, [this](const QString& text) {
 		applyFilter(text);
 	});
+	QObject::connect(classFilterAction, &QAction::triggered, q, [this] {
+		searchField = SearchField::ClassOrXtype;
+		updateFilterHint();
+		applyFilter(searchEdit->text());
+	});
+	QObject::connect(variableFilterAction, &QAction::triggered, q, [this] {
+		searchField = SearchField::DocumentVariable;
+		updateFilterHint();
+		applyFilter(searchEdit->text());
+	});
+	QObject::connect(containsMatchAction, &QAction::triggered, q, [this] {
+		searchMatch = SearchMatch::Contains;
+		updateFilterHint();
+		applyFilter(searchEdit->text());
+	});
+	QObject::connect(exactMatchAction, &QAction::triggered, q, [this] {
+		searchMatch = SearchMatch::Exact;
+		updateFilterHint();
+		applyFilter(searchEdit->text());
+	});
 	QObject::connect(typeList, &QListWidget::currentItemChanged, q,
 		[this](QListWidgetItem* current, QListWidgetItem*) {
 			selectType(current);
@@ -343,6 +418,7 @@ void NewDocumentDialog::Private::setupUi(NewDocumentDialog* q) {
 	QObject::connect(buttons, &QDialogButtonBox::rejected, q, &QDialog::reject);
 
 	fillTypes();
+	updateFilterHint();
 	updateDetails();
 }
 
@@ -575,8 +651,25 @@ std::optional<DocumentVariable> NewDocumentDialog::Private::requestDocumentVaria
 	return DocumentVariable{ descriptor->name, descriptor->mimeTypes };
 }
 
+void NewDocumentDialog::Private::updateFilterHint() {
+	if (!filterButton) {
+		return;
+	}
+
+	const auto field = searchField == SearchField::DocumentVariable
+		? NewDocumentDialog::tr("переменные документа")
+		: NewDocumentDialog::tr("класс / xtype");
+	const auto match = searchMatch == SearchMatch::Exact
+		? NewDocumentDialog::tr("точное совпадение")
+		: NewDocumentDialog::tr("по вхождению");
+	filterButton->setToolTip(NewDocumentDialog::tr("Фильтр поиска: %1, %2")
+		.arg(field, match));
+}
+
 void NewDocumentDialog::Private::applyFilter(const QString& text) {
 	const auto query = text.trimmed();
+	const bool exact = searchMatch == SearchMatch::Exact;
+	const bool byVariable = searchField == SearchField::DocumentVariable;
 	auto* current = typeList->currentItem();
 	bool currentVisible = false;
 	QListWidgetItem* firstVisible = nullptr;
@@ -587,10 +680,36 @@ void NewDocumentDialog::Private::applyFilter(const QString& text) {
 		const auto info = registry ? registry->typeInfo(xtype) : std::nullopt;
 		const auto className = info ? info->className : QString();
 
-		// Поиск по вхождению в xtype или полное имя класса.
-		const bool match = query.isEmpty()
-			|| xtype.contains(query, Qt::CaseInsensitive)
-			|| className.contains(query, Qt::CaseInsensitive);
+		bool match = true;
+		if (!query.isEmpty()) {
+			if (byVariable) {
+				match = false;
+				const auto* metadata = registry
+					? registry->documentMetadata(xtype) : nullptr;
+				if (metadata) {
+					for (const auto& variable : metadata->variables()) {
+						const int comparison = QString::compare(variable.name, query,
+							Qt::CaseInsensitive);
+						const bool variableMatches = exact
+							? comparison == 0
+							: variable.name.contains(query, Qt::CaseInsensitive);
+						if (variableMatches) {
+							match = true;
+							break;
+						}
+					}
+				}
+			}
+			else if (exact) {
+				match = xtype.compare(query, Qt::CaseInsensitive) == 0
+					|| className.compare(query, Qt::CaseInsensitive) == 0;
+			}
+			else {
+				match = xtype.contains(query, Qt::CaseInsensitive)
+					|| className.contains(query, Qt::CaseInsensitive);
+			}
+		}
+
 		item->setHidden(!match);
 
 		if (!match) {
@@ -742,6 +861,48 @@ NewDocumentDialog::NewDocumentDialog(WidgetRegistry* registry,
 }
 
 NewDocumentDialog::~NewDocumentDialog() = default;
+
+void NewDocumentDialog::setSearchFilter(SearchField field, SearchMatch match,
+	const QString& text) {
+	d->searchField = field;
+	d->searchMatch = match;
+
+	{
+		const QSignalBlocker blocker(d->searchEdit);
+		d->searchEdit->setText(text);
+	}
+	{
+		const QSignalBlocker blocker(d->classFilterAction);
+		d->classFilterAction->setChecked(field == SearchField::ClassOrXtype);
+	}
+	{
+		const QSignalBlocker blocker(d->variableFilterAction);
+		d->variableFilterAction->setChecked(field == SearchField::DocumentVariable);
+	}
+	{
+		const QSignalBlocker blocker(d->containsMatchAction);
+		d->containsMatchAction->setChecked(match == SearchMatch::Contains);
+	}
+	{
+		const QSignalBlocker blocker(d->exactMatchAction);
+		d->exactMatchAction->setChecked(match == SearchMatch::Exact);
+	}
+
+	d->updateFilterHint();
+	d->applyFilter(text);
+}
+
+NewDocumentDialog::SearchField NewDocumentDialog::searchField() const {
+	return d->searchField;
+}
+
+NewDocumentDialog::SearchMatch NewDocumentDialog::searchMatch() const {
+	return d->searchMatch;
+}
+
+QString NewDocumentDialog::searchText() const {
+	return d->searchEdit->text();
+}
 
 QString NewDocumentDialog::documentType() const {
 	const auto type = d->currentType();

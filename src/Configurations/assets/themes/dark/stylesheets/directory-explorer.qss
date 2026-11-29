@@ -49,6 +49,19 @@ QToolButton#BreadCrumbSegment:pressed {
   background: #0e639c;
 }
 
+QToolButton#BreadCrumbEllipsis {
+  color: #8f8f8f;
+  background: transparent;
+  border: none;
+  padding: 0px 3px;
+  margin: 0px;
+}
+
+QToolButton#BreadCrumbEllipsis:hover {
+  color: #ffffff;
+  background: #3c3c3c;
+}
+
 QToolButton#BreadCrumbSeparator {
   color: #8f8f8f;
   background: transparent;

@@ -24,6 +24,18 @@ class CommandContext;
 class NewDocumentDialog : public QDialog {
 	Q_OBJECT
 public:
+	/// Что искать в списке типов документов.
+	enum class SearchField {
+		ClassOrXtype,      ///< имя класса или xtype (поведение по умолчанию)
+		DocumentVariable,  ///< имя переменной из метаданных документа
+	};
+
+	/// Как сравнивать строку поиска.
+	enum class SearchMatch {
+		Contains,          ///< по вхождению (по умолчанию)
+		Exact,             ///< по точному совпадению
+	};
+
 	/// @param registry реестр типов виджетов: список типов, значения по умолчанию
 	///        и метаданные документов
 	/// @param context контекст, в котором создаётся документ; из него читаются
@@ -31,6 +43,14 @@ public:
 	NewDocumentDialog(WidgetRegistry* registry, const std::shared_ptr<CommandContext>& context,
 		QWidget* parent = nullptr);
 	~NewDocumentDialog() override;
+
+	/// Задать фильтр списка типов. Можно вызывать до exec(): например,
+	/// открытие файла ищет `path` по точному совпадению среди переменных
+	/// метаданных, чтобы показать только документы, умеющие работать с файлами.
+	void setSearchFilter(SearchField field, SearchMatch match, const QString& text);
+	SearchField searchField() const;
+	SearchMatch searchMatch() const;
+	QString searchText() const;
 
 	QString documentType() const;    ///< xtype выбранного типа
 	QString documentName() const;    ///< имя (id) документа

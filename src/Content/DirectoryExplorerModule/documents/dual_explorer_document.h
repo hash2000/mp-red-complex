@@ -80,6 +80,11 @@ private:
 	void openContentInEditor(const TreeNodePtr& node);
 	void showNodeContextMenu(const TreeNodePtr& node, const QPoint& globalPos);
 	void showNodeProperties(const TreeNodePtr& node);
+	void copyPathToClipboard();
+	void copyNameToClipboard();
+	void copyToSystemClipboard();
+	void pasteFromSystemClipboard();
+	QList<TreeNodePtr> localOperationNodes() const;
 
 	QList<TreeNodePtr> operationNodes(int index) const;
 	std::optional<DirectoryAddress> nodeAddress(const TreeNodePtr& node) const;

@@ -9,7 +9,6 @@
 #include "Libs/Engine/ui/properties_panel.h"
 #include "Libs/Engine/ui/main_window/new_document_dialog.h"
 #include "Libs/Engine/ui/main_window/system_options_document.h"
-#include "Libs/Engine/ui/text_document.h"
 #include "Libs/Engine/ui/doc_widget_stub.h"
 #include "Libs/Engine/ui/command_console.h"
 #include "Libs/Engine/scripting/command_context.h"
@@ -22,6 +21,7 @@
 #include <QCloseEvent>
 #include <QDir>
 #include <QFileSystemModel>
+#include <QFileInfo>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
@@ -104,7 +104,6 @@ struct MainWindow::Private {
 		const QString& type, DocumentWidget* document = nullptr);
 	void forgetDocument(DocumentWidget* doc);
 
-	int untitledCounter = 0;
 	int lastSideWidth = 280;
 	int lastBottomHeight = 220;
 	int lastTabsWidth = 220;
@@ -398,11 +397,7 @@ void MainWindow::applyZoneOptions() {
 void MainWindow::Private::newDocument() {
 	auto* registry = controller ? controller->widgets() : nullptr;
 	if (!registry || registry->types().isEmpty()) {
-		// Реестр недоступен (окно создано без контроллера): сохраняем
-		// прежнее поведение — пустой текстовый документ.
-		auto* doc = new TextDocument;
-		doc->setTitle(MainWindow::tr("Документ %1").arg(untitledCounter++));
-		q->addDocument(doc);
+		q->log(MainWindow::tr("Реестр виджетов недоступен: нельзя создать документ"));
 		return;
 	}
 
@@ -468,20 +463,59 @@ void MainWindow::Private::openSystemOptions() {
 }
 
 void MainWindow::Private::openFile(const QString& path) {
+	if (path.isEmpty()) {
+		return;
+	}
+
+	// Открытый файл ищем по переменной контекста `path`, а не по типу
+	// документа: файл может быть открыт любым документом, который её
+	// поддерживает.
+	const auto normalizedPath = QFileInfo(path).absoluteFilePath();
 	for (auto* doc : area->documents()) {
-		auto* td = qobject_cast<TextDocument*>(doc);
-		if (td && td->filePath() == path) {
-			area->setCurrentDocument(td);
+		auto documentContext = doc ? doc->context() : nullptr;
+		if (!documentContext || !documentContext->hasVariable(QStringLiteral("path"))) {
+			continue;
+		}
+
+		const auto documentPath = documentContext->variable(QStringLiteral("path")).toString();
+		if (documentPath.isEmpty()) {
+			continue;
+		}
+
+		if (QFileInfo(documentPath).absoluteFilePath() == normalizedPath) {
+			area->setCurrentDocument(doc);
 			return;
 		}
 	}
-	auto* doc = new TextDocument;
-	if (!doc->loadFile(path)) {
-		q->log(MainWindow::tr("Не удалось открыть: %1").arg(path));
-		delete doc;
+
+	auto* registry = controller ? controller->widgets() : nullptr;
+	if (!registry) {
+		q->log(MainWindow::tr("Реестр виджетов недоступен: нельзя открыть файл"));
 		return;
 	}
-	q->addDocument(doc);
+
+	// Показываем только документы, в метаданных которых есть переменная
+	// `path`: именно они умеют открывать файлы. Конкретный тип выбирает
+	// пользователь.
+	NewDocumentDialog dialog(registry, context, q);
+	dialog.setSearchFilter(NewDocumentDialog::SearchField::DocumentVariable,
+		NewDocumentDialog::SearchMatch::Exact, QStringLiteral("path"));
+	if (dialog.exec() != QDialog::Accepted) {
+		return;
+	}
+
+	auto variables = dialog.variables();
+	variables.insert(QStringLiteral("path"), path);
+	auto variableMimeTypes = dialog.variableMimeTypes();
+	if (!variableMimeTypes.contains(QStringLiteral("path"))) {
+		variableMimeTypes.insert(QStringLiteral("path"),
+			{ QString::fromLatin1(DocumentVariableMime::kFilePath) });
+	}
+
+	if (!createDocumentOfType(dialog.documentType(), dialog.documentName(),
+		dialog.documentTitle(), dialog.documentGlyph(), variables, variableMimeTypes)) {
+		q->log(MainWindow::tr("Не удалось создать документ для файла: %1").arg(path));
+	}
 }
 
 void MainWindow::Private::toggleBottom() {

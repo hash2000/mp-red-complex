@@ -44,6 +44,8 @@ signals:
 
 protected:
 	void mouseDoubleClickEvent(QMouseEvent* event) override;
+	void resizeEvent(QResizeEvent* event) override;
+	void showEvent(QShowEvent* event) override;
 	bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:

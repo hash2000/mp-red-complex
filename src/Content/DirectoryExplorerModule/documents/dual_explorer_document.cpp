@@ -12,10 +12,12 @@
 #include "Libs/Engine/ui/main_window.h"
 
 #include <QAction>
+#include <QClipboard>
 #include <QCoreApplication>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QFormLayout>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QKeyEvent>
@@ -25,9 +27,11 @@
 #include <QMap>
 #include <QMenu>
 #include <QMessageBox>
+#include <QMimeData>
 #include <QShortcut>
 #include <QSplitter>
 #include <QUuid>
+#include <QUrl>
 #include <QVBoxLayout>
 
 #include <functional>
@@ -72,6 +76,23 @@ QString describeNodes(const QList<TreeNodePtr>& nodes) {
 	}
 
 	return names.join(QStringLiteral(", "));
+}
+
+QList<QUrl> localClipboardUrls() {
+	QList<QUrl> result;
+	auto* clipboard = QGuiApplication::clipboard();
+	const auto* mime = clipboard ? clipboard->mimeData() : nullptr;
+	if (!mime || !mime->hasUrls()) {
+		return result;
+	}
+
+	for (const auto& url : mime->urls()) {
+		if (url.isLocalFile()) {
+			result.append(url);
+		}
+	}
+
+	return result;
 }
 
 } // namespace
@@ -134,7 +155,8 @@ DualExplorerDocument::DualExplorerDocument(DirectoryExplorerService* service, QW
 		connect(panel, &DualExplorerPanel::nodeActivated, this,
 			[this](const TreeNodePtr& node) { openNode(node); });
 		connect(panel, &DualExplorerPanel::nodeContextMenuRequested, this,
-			[this](const TreeNodePtr& node, const QPoint& globalPos) {
+			[this, index](const TreeNodePtr& node, const QPoint& globalPos) {
+				setActivePanel(index, false);
 				showNodeContextMenu(node, globalPos);
 			});
 		connect(panel, &DualExplorerPanel::errorOccurred, this,
@@ -823,11 +845,218 @@ void DualExplorerDocument::showNodeContextMenu(const TreeNodePtr& node,
 		return;
 	}
 
+	if (auto* panel = activePanel()) {
+		panel->tree()->selectNode(node->id().toString());
+	}
+
+	const auto nodes = operationNodes(d->active);
+	const bool hasNodes = !nodes.isEmpty();
+	const bool single = nodes.size() == 1;
+	const bool singleFile = single && !isDirectoryNode(nodes.first());
+	const bool hasLocalNodes = !localOperationNodes().isEmpty();
+	const bool hasClipboardFiles = !localClipboardUrls().isEmpty();
+
 	QMenu menu(this);
-	auto* propertiesAction = menu.addAction(tr("Свойства"));
-	auto* chosen = menu.exec(globalPos);
-	if (chosen == propertiesAction) {
-		showNodeProperties(node);
+	const auto addAction = [&menu](const QString& text, bool enabled) {
+		auto* action = menu.addAction(text);
+		action->setEnabled(enabled);
+		return action;
+	};
+
+	auto* viewAction = addAction(tr("Просмотр (F3)"), singleFile);
+	auto* editAction = addAction(tr("Правка (F4)"), singleFile);
+	auto* copyAction = addAction(tr("Копировать в другую панель (F5)"), hasNodes);
+	auto* moveAction = addAction(tr("Переместить в другую панель (F6)"), hasNodes);
+	auto* newFolderAction = addAction(tr("Новая папка (F7)"), true);
+	auto* renameAction = addAction(tr("Переименовать (F2)"), single);
+	auto* removeAction = addAction(tr("Удалить (F8)"), hasNodes);
+
+	menu.addSeparator();
+	auto* copyPathAction = addAction(tr("Копировать путь"), hasNodes);
+	auto* copyNameAction = addAction(tr("Копировать имя файла"), singleFile);
+	auto* clipboardCopyAction = addAction(tr("Копировать"), hasLocalNodes);
+	auto* pasteAction = addAction(tr("Вставить"), hasClipboardFiles);
+
+	menu.addSeparator();
+	auto* propertiesAction = addAction(tr("Свойства"), true);
+
+	connect(viewAction, &QAction::triggered, this, &DualExplorerDocument::viewCurrent);
+	connect(editAction, &QAction::triggered, this, &DualExplorerDocument::editCurrent);
+	connect(copyAction, &QAction::triggered, this, &DualExplorerDocument::copySelection);
+	connect(moveAction, &QAction::triggered, this, &DualExplorerDocument::moveSelection);
+	connect(newFolderAction, &QAction::triggered, this,
+		&DualExplorerDocument::makeDirectory);
+	connect(renameAction, &QAction::triggered, this,
+		&DualExplorerDocument::renameCurrent);
+	connect(removeAction, &QAction::triggered, this,
+		&DualExplorerDocument::removeSelection);
+	connect(copyPathAction, &QAction::triggered, this,
+		&DualExplorerDocument::copyPathToClipboard);
+	connect(copyNameAction, &QAction::triggered, this,
+		&DualExplorerDocument::copyNameToClipboard);
+	connect(clipboardCopyAction, &QAction::triggered, this,
+		&DualExplorerDocument::copyToSystemClipboard);
+	connect(pasteAction, &QAction::triggered, this,
+		&DualExplorerDocument::pasteFromSystemClipboard);
+	connect(propertiesAction, &QAction::triggered, this,
+		[this, node] { showNodeProperties(node); });
+
+	menu.exec(globalPos);
+}
+
+QList<TreeNodePtr> DualExplorerDocument::localOperationNodes() const {
+	QList<TreeNodePtr> result;
+	for (const auto& node : operationNodes(d->active)) {
+		const auto address = nodeAddress(node);
+		if (!address || address->nativePath().isEmpty()) {
+			continue;
+		}
+
+		if (address->scheme() == DirectoryAddress::Scheme::File
+			|| address->scheme() == DirectoryAddress::Scheme::Lan) {
+			result.append(node);
+		}
+	}
+
+	return result;
+}
+
+void DualExplorerDocument::copyPathToClipboard() {
+	QStringList paths;
+	for (const auto& node : operationNodes(d->active)) {
+		const auto address = nodeAddress(node);
+		if (!address) {
+			continue;
+		}
+
+		const auto path = address->displayPath();
+		paths.append(path.isEmpty() ? address->toString() : path);
+	}
+
+	if (paths.isEmpty()) {
+		logError(tr("Не выбран элемент для копирования пути"));
+		return;
+	}
+
+	if (auto* clipboard = QGuiApplication::clipboard()) {
+		clipboard->setText(paths.join(QLatin1Char('\n')));
+		logSuccess(tr("Путь скопирован в буфер обмена"));
+	}
+}
+
+void DualExplorerDocument::copyNameToClipboard() {
+	const auto nodes = operationNodes(d->active);
+	if (nodes.size() != 1 || isDirectoryNode(nodes.first())) {
+		return;
+	}
+
+	const auto name = nodes.first()->name();
+	if (auto* clipboard = QGuiApplication::clipboard()) {
+		clipboard->setText(name);
+		logSuccess(tr("Имя файла скопировано: %1").arg(name));
+	}
+}
+
+void DualExplorerDocument::copyToSystemClipboard() {
+	const auto nodes = localOperationNodes();
+	if (nodes.isEmpty()) {
+		logError(tr("Нет локальных файлов для копирования"));
+		return;
+	}
+
+	QList<QUrl> urls;
+	QStringList paths;
+	for (const auto& node : nodes) {
+		const auto address = nodeAddress(node);
+		if (!address || address->nativePath().isEmpty()) {
+			continue;
+		}
+
+		const auto path = address->nativePath();
+		paths.append(path);
+		urls.append(QUrl::fromLocalFile(path));
+	}
+
+	if (urls.isEmpty()) {
+		logError(tr("Нет локальных файлов для копирования"));
+		return;
+	}
+
+	auto* clipboard = QGuiApplication::clipboard();
+	if (!clipboard) {
+		logError(tr("Буфер обмена недоступен"));
+		return;
+	}
+
+	auto* mime = new QMimeData;
+	mime->setUrls(urls);
+	mime->setText(paths.join(QLatin1Char('\n')));
+	clipboard->setMimeData(mime);
+	logSuccess(tr("Скопировано в буфер обмена: %1").arg(nodes.size()));
+}
+
+void DualExplorerDocument::pasteFromSystemClipboard() {
+	auto* panel = activePanel();
+	if (!panel || !d->service) {
+		return;
+	}
+
+	const auto targetDirectory = panel->currentAddress();
+	if (!targetDirectory.isValid()) {
+		logError(tr("Не задан каталог текущей панели"));
+		return;
+	}
+
+	const auto urls = localClipboardUrls();
+	if (urls.isEmpty()) {
+		logError(tr("В буфере обмена нет локальных файлов"));
+		return;
+	}
+
+	bool overwrite = false;
+	bool asked = false;
+	int copied = 0;
+	for (const auto& url : urls) {
+		const auto source = DirectoryAddress::fromLocalPath(url.toLocalFile());
+		if (!source.isValid()) {
+			continue;
+		}
+
+		if (const auto parent = source.parent(); parent && *parent == targetDirectory) {
+			logInfo(tr("Пропущен %1: элемент уже находится в этой папке")
+				.arg(source.fileName()));
+			continue;
+		}
+
+		QString error;
+		while (true) {
+			if (d->service->copy(source, targetDirectory, overwrite, error)) {
+				copied++;
+				break;
+			}
+
+			if (!asked && error.contains(tr("уже существует"), Qt::CaseInsensitive)) {
+				const auto answer = QMessageBox::question(this, tr("Вставка"),
+					tr("Элемент «%1» уже существует в «%2».\nПерезаписать?")
+						.arg(source.fileName(), targetDirectory.displayPath()),
+					QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+				if (answer != QMessageBox::Yes) {
+					return;
+				}
+
+				asked = true;
+				overwrite = true;
+				continue;
+			}
+
+			logError(error);
+			break;
+		}
+	}
+
+	if (copied > 0) {
+		panel->refresh();
+		logSuccess(tr("Вставлено элементов: %1").arg(copied));
 	}
 }
 
