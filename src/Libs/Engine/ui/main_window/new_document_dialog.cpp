@@ -1,5 +1,6 @@
 #include "Libs/Engine/ui/main_window/new_document_dialog.h"
 #include "Libs/BaseWidgets/properties/properties_list_widget.h"
+#include "Libs/BaseWidgets/properties/property_descriptor_dialog.h"
 #include "Libs/BaseWidgets/properties/tab_color_editor.h"
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_controller.h"
@@ -9,6 +10,8 @@
 #include "Libs/Resources/resources.h"
 
 #include <QAbstractItemView>
+#include <QAction>
+#include <QActionGroup>
 #include <QColor>
 #include <QComboBox>
 #include <QDialogButtonBox>
@@ -18,7 +21,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
-#include <QPair>
+#include <QMenu>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSplitter>
@@ -58,6 +61,31 @@ void applyNumberLimits(PropertyData& property, const QString& mimeType) {
 	PropertyMime::applyNumberLimits(property, mimeType);
 }
 
+/// Приводит набор mime-типов к непустому списку без пустых значений
+/// и дубликатов; пустой набор означает обычный текст.
+QStringList normalizedMimeTypes(const QStringList& mimeTypes) {
+	QStringList result;
+	for (const auto& raw : mimeTypes) {
+		const auto mime = raw.trimmed();
+		if (mime.isEmpty() || result.contains(mime, Qt::CaseInsensitive)) {
+			continue;
+		}
+
+		result.append(mime);
+	}
+
+	if (result.isEmpty()) {
+		result.append(QString::fromLatin1(DocumentVariableMime::kText));
+	}
+
+	return result;
+}
+
+/// Основной mime-тип переменной: служебные пометки не определяют редактор.
+QString primaryMimeType(const QStringList& mimeTypes) {
+	return PropertyMime::primaryValueMimeType(mimeTypes);
+}
+
 /// Тема приложения: из неё берутся стандартные глифы вкладок по типу.
 DocumentTabTheme loadTheme(const std::shared_ptr<CommandContext>& context) {
 	auto* controller = context ? context->commandController() : nullptr;
@@ -90,6 +118,13 @@ public:
 	DocumentTabTheme theme;
 
 	QLineEdit* searchEdit = nullptr;
+	QToolButton* filterButton = nullptr;
+	QAction* classFilterAction = nullptr;
+	QAction* variableFilterAction = nullptr;
+	QAction* containsMatchAction = nullptr;
+	QAction* exactMatchAction = nullptr;
+	SearchField searchField = SearchField::ClassOrXtype;
+	SearchMatch searchMatch = SearchMatch::Contains;
 	QListWidget* typeList = nullptr;
 
 	QLabel* classNameValue = nullptr;
@@ -106,6 +141,7 @@ public:
 
 	QToolButton* addVariableButton = nullptr;
 	QToolButton* removeVariableButton = nullptr;
+	QToolButton* mimeButton = nullptr;
 	QComboBox* variableSelector = nullptr;
 	PropertiesListWidget* variablesList = nullptr;
 	QDialogButtonBox* buttons = nullptr;
@@ -120,12 +156,15 @@ public:
 	void fillDocumentVariables();
 	void addDocumentVariable();
 	void removeSelectedDocumentVariable();
+	void editSelectedDocumentVariableMime();
+	void rebuildVariablesList();
 	void refreshVariableSelector(const QString& preferred = QString());
-	void updateRemoveVariableState();
+	void updateVariableActions();
 	bool hasDocumentVariable(const QString& name) const;
 	PropertyData propertyDataFor(const DocumentVariable& variable, const QVariant& value) const;
 	std::optional<DocumentVariable> requestDocumentVariable();
 	void applyFilter(const QString& text);
+	void updateFilterHint();
 	void updateDetails();
 	void updateAcceptState();
 	void randomizeName();
@@ -157,8 +196,52 @@ void NewDocumentDialog::Private::setupUi(NewDocumentDialog* q) {
 	searchEdit = new QLineEdit(left);
 	searchEdit->setObjectName(QStringLiteral("NewDocumentDialogSearch"));
 	searchEdit->setPlaceholderText(
-		NewDocumentDialog::tr("Поиск по xtype или имени класса..."));
+		NewDocumentDialog::tr("Поиск по классу, xtype или переменной документа..."));
 	searchEdit->setClearButtonEnabled(true);
+
+	filterButton = new QToolButton(left);
+	filterButton->setObjectName(QStringLiteral("NewDocumentDialogFilterButton"));
+	filterButton->setText(QStringLiteral("⚙"));
+	filterButton->setToolTip(NewDocumentDialog::tr("Фильтр поиска"));
+	filterButton->setAccessibleName(NewDocumentDialog::tr("Фильтр поиска"));
+	filterButton->setPopupMode(QToolButton::InstantPopup);
+	filterButton->setAutoRaise(true);
+
+	auto* filterMenu = new QMenu(filterButton);
+	auto* fieldGroup = new QActionGroup(filterMenu);
+	fieldGroup->setExclusive(true);
+	classFilterAction = filterMenu->addAction(NewDocumentDialog::tr("Класс / xtype"));
+	classFilterAction->setObjectName(QStringLiteral("NewDocumentDialogFilterClass"));
+	classFilterAction->setCheckable(true);
+	classFilterAction->setChecked(true);
+	fieldGroup->addAction(classFilterAction);
+	variableFilterAction = filterMenu->addAction(
+		NewDocumentDialog::tr("Переменные документа"));
+	variableFilterAction->setObjectName(QStringLiteral("NewDocumentDialogFilterVariable"));
+	variableFilterAction->setCheckable(true);
+	fieldGroup->addAction(variableFilterAction);
+	filterMenu->addSeparator();
+
+	auto* matchGroup = new QActionGroup(filterMenu);
+	matchGroup->setExclusive(true);
+	containsMatchAction = filterMenu->addAction(
+		NewDocumentDialog::tr("По вхождению"));
+	containsMatchAction->setObjectName(QStringLiteral("NewDocumentDialogMatchContains"));
+	containsMatchAction->setCheckable(true);
+	containsMatchAction->setChecked(true);
+	matchGroup->addAction(containsMatchAction);
+	exactMatchAction = filterMenu->addAction(
+		NewDocumentDialog::tr("По точному совпадению"));
+	exactMatchAction->setObjectName(QStringLiteral("NewDocumentDialogMatchExact"));
+	exactMatchAction->setCheckable(true);
+	matchGroup->addAction(exactMatchAction);
+	filterButton->setMenu(filterMenu);
+
+	auto* searchRow = new QHBoxLayout;
+	searchRow->setContentsMargins(0, 0, 0, 0);
+	searchRow->setSpacing(4);
+	searchRow->addWidget(searchEdit, 1);
+	searchRow->addWidget(filterButton, 0);
 
 	typeList = new QListWidget(left);
 	typeList->setObjectName(QStringLiteral("NewDocumentDialogTypes"));
@@ -166,7 +249,7 @@ void NewDocumentDialog::Private::setupUi(NewDocumentDialog* q) {
 	typeList->setAlternatingRowColors(true);
 	typeList->setUniformItemSizes(true);
 
-	leftLayout->addWidget(searchEdit);
+	leftLayout->addLayout(searchRow);
 	leftLayout->addWidget(typeList, 1);
 
 	// -------------------------------------------------------- правая часть
@@ -231,7 +314,7 @@ void NewDocumentDialog::Private::setupUi(NewDocumentDialog* q) {
 	paramsForm->addRow(NewDocumentDialog::tr("Цвет вкладки:"), colorEditor);
 
 	// Параметры документа: обязательные переменные типа и добавленные вручную.
-	// Редактор значения выбирается по mime-типу переменной.
+	// Редактор значения выбирается по основному mime-типу переменной.
 	auto* variablesTools = new QHBoxLayout;
 	variablesTools->setContentsMargins(0, 0, 0, 0);
 	variablesTools->setSpacing(4);
@@ -245,6 +328,11 @@ void NewDocumentDialog::Private::setupUi(NewDocumentDialog* q) {
 	removeVariableButton->setText(QStringLiteral("−"));
 	removeVariableButton->setToolTip(NewDocumentDialog::tr("Удалить выбранный параметр"));
 	removeVariableButton->setEnabled(false);
+	mimeButton = new QToolButton(right);
+	mimeButton->setObjectName(QStringLiteral("NewDocumentDialogEditVariableMime"));
+	mimeButton->setText(NewDocumentDialog::tr("Mime-типы…"));
+	mimeButton->setToolTip(NewDocumentDialog::tr("Изменить набор mime-типов параметра"));
+	mimeButton->setEnabled(false);
 
 	variableSelector = new QComboBox(right);
 	variableSelector->setObjectName(QStringLiteral("NewDocumentDialogVariableSelector"));
@@ -253,6 +341,7 @@ void NewDocumentDialog::Private::setupUi(NewDocumentDialog* q) {
 	variablesTools->addWidget(addVariableButton);
 	variablesTools->addWidget(removeVariableButton);
 	variablesTools->addWidget(variableSelector, 1);
+	variablesTools->addWidget(mimeButton);
 
 	variablesList = new PropertiesListWidget(right);
 	variablesList->setObjectName(QStringLiteral("NewDocumentDialogVariables"));
@@ -277,6 +366,26 @@ void NewDocumentDialog::Private::setupUi(NewDocumentDialog* q) {
 	QObject::connect(searchEdit, &QLineEdit::textChanged, q, [this](const QString& text) {
 		applyFilter(text);
 	});
+	QObject::connect(classFilterAction, &QAction::triggered, q, [this] {
+		searchField = SearchField::ClassOrXtype;
+		updateFilterHint();
+		applyFilter(searchEdit->text());
+	});
+	QObject::connect(variableFilterAction, &QAction::triggered, q, [this] {
+		searchField = SearchField::DocumentVariable;
+		updateFilterHint();
+		applyFilter(searchEdit->text());
+	});
+	QObject::connect(containsMatchAction, &QAction::triggered, q, [this] {
+		searchMatch = SearchMatch::Contains;
+		updateFilterHint();
+		applyFilter(searchEdit->text());
+	});
+	QObject::connect(exactMatchAction, &QAction::triggered, q, [this] {
+		searchMatch = SearchMatch::Exact;
+		updateFilterHint();
+		applyFilter(searchEdit->text());
+	});
 	QObject::connect(typeList, &QListWidget::currentItemChanged, q,
 		[this](QListWidgetItem* current, QListWidgetItem*) {
 			selectType(current);
@@ -293,8 +402,11 @@ void NewDocumentDialog::Private::setupUi(NewDocumentDialog* q) {
 	QObject::connect(removeVariableButton, &QToolButton::clicked, q, [this] {
 		removeSelectedDocumentVariable();
 	});
+	QObject::connect(mimeButton, &QToolButton::clicked, q, [this] {
+		editSelectedDocumentVariableMime();
+	});
 	QObject::connect(variableSelector, &QComboBox::currentIndexChanged, q, [this](int) {
-		updateRemoveVariableState();
+		updateVariableActions();
 	});
 	QObject::connect(variablesList, &PropertiesListWidget::propertyChanged, q,
 		[this](const QString& id, const QVariant& value) {
@@ -306,6 +418,7 @@ void NewDocumentDialog::Private::setupUi(NewDocumentDialog* q) {
 	QObject::connect(buttons, &QDialogButtonBox::rejected, q, &QDialog::reject);
 
 	fillTypes();
+	updateFilterHint();
 	updateDetails();
 }
 
@@ -315,7 +428,15 @@ void NewDocumentDialog::Private::fillTypes() {
 		return;
 	}
 
-	for (const auto& type : registry->types()) {
+	// Список документов сортируется по классу, а не по xtype: класс —
+	// постоянное имя типа, xtype остаётся псевдонимом.
+	auto types = registry->types();
+	std::sort(types.begin(), types.end(), [](const auto& left, const auto& right) {
+		const int byClass = QString::localeAwareCompare(left.className, right.className);
+		return byClass != 0 ? byClass < 0 : left.xtype < right.xtype;
+	});
+
+	for (const auto& type : types) {
 		auto* item = new QListWidgetItem(
 			QStringLiteral("(%1) %2").arg(type.xtype, type.className), typeList);
 		item->setData(kTypeXtypeRole, type.xtype);
@@ -323,6 +444,10 @@ void NewDocumentDialog::Private::fillTypes() {
 	}
 
 	if (typeList->count() > 0) {
+		// Первую строку выбираем без сигнала: иначе updateDetails() отработает
+		// дважды (из currentItemChanged и из setupUi), и список переменных
+		// будет построен и тут же перестроен.
+		const QSignalBlocker blocker(typeList);
 		typeList->setCurrentRow(0);
 	}
 }
@@ -341,13 +466,12 @@ void NewDocumentDialog::Private::fillDocumentVariables() {
 			if (variable.name.isEmpty() || hasDocumentVariable(variable.name)) {
 				continue;
 			}
-			if (variable.mimeType.trimmed().isEmpty()) {
-				variable.mimeType = QString::fromLatin1(DocumentVariableMime::kText);
-			}
 
+			variable.mimeTypes = normalizedMimeTypes(variable.mimeTypes);
 			variableEntries.append(VariableEntry{ variable, /*required*/ true });
 			const auto contextValue = context ? context->variable(variable.name) : QVariant();
-			const auto value = normalizeValue(contextValue, variable.mimeType);
+			const auto value = normalizeValue(contextValue,
+				primaryMimeType(variable.mimeTypes));
 			documentVariables.insert(variable.name, value);
 			properties.append(propertyDataFor(variable, value));
 		}
@@ -366,9 +490,8 @@ bool NewDocumentDialog::Private::hasDocumentVariable(const QString& name) const 
 
 PropertyData NewDocumentDialog::Private::propertyDataFor(const DocumentVariable& variable,
 	const QVariant& value) const {
-	const auto mimeType = variable.mimeType.trimmed().isEmpty()
-		? QString::fromLatin1(DocumentVariableMime::kText)
-		: variable.mimeType.trimmed();
+	const auto mimeTypes = normalizedMimeTypes(variable.mimeTypes);
+	const auto mimeType = primaryMimeType(mimeTypes);
 	const auto propertyType = propertyTypeForMime(mimeType);
 
 	PropertyData property;
@@ -377,7 +500,8 @@ PropertyData NewDocumentDialog::Private::propertyDataFor(const DocumentVariable&
 	property.type = propertyType;
 	property.value = value;
 	property.defaultValue = defaultValueForMime(mimeType);
-	property.tooltip = NewDocumentDialog::tr("Mime-тип: %1").arg(mimeType);
+	property.tooltip = NewDocumentDialog::tr("Mime-типы: %1")
+		.arg(mimeTypes.join(QStringLiteral(", ")));
 
 	if (propertyType == PropertyType::PathFile) {
 		property.fileFilter = NewDocumentDialog::tr("Все файлы (*.*)");
@@ -387,6 +511,19 @@ PropertyData NewDocumentDialog::Private::propertyDataFor(const DocumentVariable&
 	}
 
 	return property;
+}
+
+void NewDocumentDialog::Private::rebuildVariablesList() {
+	QList<PropertyData> properties;
+	for (const auto& entry : variableEntries) {
+		const auto name = entry.variable.name;
+		auto value = documentVariables.value(name);
+		value = normalizeValue(value, primaryMimeType(entry.variable.mimeTypes));
+		documentVariables.insert(name, value);
+		properties.append(propertyDataFor(entry.variable, value));
+	}
+
+	variablesList->setProperties(properties);
 }
 
 void NewDocumentDialog::Private::refreshVariableSelector(const QString& preferred) {
@@ -408,38 +545,70 @@ void NewDocumentDialog::Private::refreshVariableSelector(const QString& preferre
 		index = 0;
 	}
 	variableSelector->setCurrentIndex(index);
-	updateRemoveVariableState();
+	updateVariableActions();
 }
 
-void NewDocumentDialog::Private::updateRemoveVariableState() {
-	if (!removeVariableButton || !variableSelector) {
+void NewDocumentDialog::Private::updateVariableActions() {
+	if (!removeVariableButton || !mimeButton || !variableSelector) {
 		return;
 	}
 
 	const auto name = variableSelector->currentData().toString();
 	bool removable = false;
+	bool hasVariable = false;
 	for (const auto& entry : variableEntries) {
 		if (entry.variable.name == name) {
+			hasVariable = true;
 			removable = !entry.required;
 			break;
 		}
 	}
 
 	removeVariableButton->setEnabled(removable);
+	mimeButton->setEnabled(hasVariable);
 }
 
 void NewDocumentDialog::Private::addDocumentVariable() {
-	const auto variable = requestDocumentVariable();
+	auto variable = requestDocumentVariable();
 	if (!variable) {
 		return;
 	}
 
+	variable->mimeTypes = normalizedMimeTypes(variable->mimeTypes);
 	variableEntries.append(VariableEntry{ *variable, /*required*/ false });
 	const auto contextValue = context ? context->variable(variable->name) : QVariant();
-	const auto value = normalizeValue(contextValue, variable->mimeType);
+	const auto value = normalizeValue(contextValue, primaryMimeType(variable->mimeTypes));
 	documentVariables.insert(variable->name, value);
 	variablesList->addProperty(propertyDataFor(*variable, value));
 	refreshVariableSelector(variable->name);
+}
+
+void NewDocumentDialog::Private::editSelectedDocumentVariableMime() {
+	if (!variableSelector) {
+		return;
+	}
+
+	const auto name = variableSelector->currentData().toString();
+	if (name.isEmpty()) {
+		return;
+	}
+
+	for (auto& entry : variableEntries) {
+		if (entry.variable.name != name) {
+			continue;
+		}
+
+		const auto descriptor = PropertyDescriptorDialog::request(q,
+			NewDocumentDialog::tr("Mime-типы параметра"), name, entry.variable.mimeTypes,
+			/*nameEditable*/ false);
+		if (!descriptor) {
+			return;
+		}
+
+		entry.variable.mimeTypes = normalizedMimeTypes(descriptor->mimeTypes);
+		rebuildVariablesList();
+		return;
+	}
 }
 
 void NewDocumentDialog::Private::removeSelectedDocumentVariable() {
@@ -469,82 +638,38 @@ void NewDocumentDialog::Private::removeSelectedDocumentVariable() {
 }
 
 std::optional<DocumentVariable> NewDocumentDialog::Private::requestDocumentVariable() {
-	QDialog dialog(q);
-	dialog.setObjectName(QStringLiteral("NewDocumentVariableDialog"));
-	dialog.setWindowTitle(NewDocumentDialog::tr("Добавить параметр"));
-
-	auto* layout = new QVBoxLayout(&dialog);
-	auto* form = new QFormLayout;
-
-	auto* nameEdit = new QLineEdit(&dialog);
-	nameEdit->setObjectName(QStringLiteral("NewDocumentVariableName"));
-	auto* mimeCombo = new QComboBox(&dialog);
-	mimeCombo->setObjectName(QStringLiteral("NewDocumentVariableMime"));
-
-	// Пустой mime-тип трактуется как обычный текст; первый пункт — по умолчанию.
-	const QList<QPair<QString, QString>> mimeChoices = {
-		{ QString::fromLatin1(DocumentVariableMime::kText),
-			NewDocumentDialog::tr("Обычный текст") },
-		{ QString::fromLatin1(DocumentVariableMime::kMultiline),
-			NewDocumentDialog::tr("Многострочный текст") },
-		{ QString::fromLatin1(DocumentVariableMime::kFilePath),
-			NewDocumentDialog::tr("Путь к файлу") },
-		{ QString::fromLatin1(DocumentVariableMime::kDirectoryPath),
-			NewDocumentDialog::tr("Путь к каталогу") },
-		{ QString::fromLatin1(DocumentVariableMime::kBoolean),
-			NewDocumentDialog::tr("Логическое значение") },
-		{ QString::fromLatin1(DocumentVariableMime::kInteger),
-			NewDocumentDialog::tr("Целое число") },
-		{ QString::fromLatin1(DocumentVariableMime::kNumber),
-			NewDocumentDialog::tr("Число") },
-		{ QString::fromLatin1(DocumentVariableMime::kColor),
-			NewDocumentDialog::tr("Цвет") }
-	};
-	for (const auto& choice : mimeChoices) {
-		mimeCombo->addItem(choice.second, choice.first);
-	}
-
-	form->addRow(NewDocumentDialog::tr("Имя:"), nameEdit);
-	form->addRow(NewDocumentDialog::tr("Mime-тип:"), mimeCombo);
-	layout->addLayout(form);
-
-	auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-	layout->addWidget(buttons);
-	QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-	QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-
-	auto* ok = buttons->button(QDialogButtonBox::Ok);
-	const auto updateOk = [this, nameEdit, ok]() {
-		const auto name = nameEdit->text().trimmed();
-		ok->setEnabled(!name.isEmpty() && !hasDocumentVariable(name));
-	};
-	QObject::connect(nameEdit, &QLineEdit::textChanged, &dialog,
-		[updateOk](const QString&) {
-			updateOk();
+	const auto descriptor = PropertyDescriptorDialog::request(q,
+		NewDocumentDialog::tr("Добавить параметр"), QString(), QStringList(),
+		/*nameEditable*/ true, QStringList(),
+		[this](const QString& name) {
+			return !hasDocumentVariable(name);
 		});
-	updateOk();
-	nameEdit->setFocus(Qt::OtherFocusReason);
-	dialog.adjustSize();
-
-	if (dialog.exec() != QDialog::Accepted) {
+	if (!descriptor) {
 		return std::nullopt;
 	}
 
-	const auto name = nameEdit->text().trimmed();
-	if (name.isEmpty() || hasDocumentVariable(name)) {
-		return std::nullopt;
+	return DocumentVariable{ descriptor->name, descriptor->mimeTypes };
+}
+
+void NewDocumentDialog::Private::updateFilterHint() {
+	if (!filterButton) {
+		return;
 	}
 
-	auto mimeType = mimeCombo->currentData().toString();
-	if (mimeType.isEmpty()) {
-		mimeType = QString::fromLatin1(DocumentVariableMime::kText);
-	}
-
-	return DocumentVariable{ name, mimeType };
+	const auto field = searchField == SearchField::DocumentVariable
+		? NewDocumentDialog::tr("переменные документа")
+		: NewDocumentDialog::tr("класс / xtype");
+	const auto match = searchMatch == SearchMatch::Exact
+		? NewDocumentDialog::tr("точное совпадение")
+		: NewDocumentDialog::tr("по вхождению");
+	filterButton->setToolTip(NewDocumentDialog::tr("Фильтр поиска: %1, %2")
+		.arg(field, match));
 }
 
 void NewDocumentDialog::Private::applyFilter(const QString& text) {
 	const auto query = text.trimmed();
+	const bool exact = searchMatch == SearchMatch::Exact;
+	const bool byVariable = searchField == SearchField::DocumentVariable;
 	auto* current = typeList->currentItem();
 	bool currentVisible = false;
 	QListWidgetItem* firstVisible = nullptr;
@@ -555,10 +680,36 @@ void NewDocumentDialog::Private::applyFilter(const QString& text) {
 		const auto info = registry ? registry->typeInfo(xtype) : std::nullopt;
 		const auto className = info ? info->className : QString();
 
-		// Поиск по вхождению в xtype или полное имя класса.
-		const bool match = query.isEmpty()
-			|| xtype.contains(query, Qt::CaseInsensitive)
-			|| className.contains(query, Qt::CaseInsensitive);
+		bool match = true;
+		if (!query.isEmpty()) {
+			if (byVariable) {
+				match = false;
+				const auto* metadata = registry
+					? registry->documentMetadata(xtype) : nullptr;
+				if (metadata) {
+					for (const auto& variable : metadata->variables()) {
+						const int comparison = QString::compare(variable.name, query,
+							Qt::CaseInsensitive);
+						const bool variableMatches = exact
+							? comparison == 0
+							: variable.name.contains(query, Qt::CaseInsensitive);
+						if (variableMatches) {
+							match = true;
+							break;
+						}
+					}
+				}
+			}
+			else if (exact) {
+				match = xtype.compare(query, Qt::CaseInsensitive) == 0
+					|| className.compare(query, Qt::CaseInsensitive) == 0;
+			}
+			else {
+				match = xtype.contains(query, Qt::CaseInsensitive)
+					|| className.contains(query, Qt::CaseInsensitive);
+			}
+		}
+
 		item->setHidden(!match);
 
 		if (!match) {
@@ -711,6 +862,48 @@ NewDocumentDialog::NewDocumentDialog(WidgetRegistry* registry,
 
 NewDocumentDialog::~NewDocumentDialog() = default;
 
+void NewDocumentDialog::setSearchFilter(SearchField field, SearchMatch match,
+	const QString& text) {
+	d->searchField = field;
+	d->searchMatch = match;
+
+	{
+		const QSignalBlocker blocker(d->searchEdit);
+		d->searchEdit->setText(text);
+	}
+	{
+		const QSignalBlocker blocker(d->classFilterAction);
+		d->classFilterAction->setChecked(field == SearchField::ClassOrXtype);
+	}
+	{
+		const QSignalBlocker blocker(d->variableFilterAction);
+		d->variableFilterAction->setChecked(field == SearchField::DocumentVariable);
+	}
+	{
+		const QSignalBlocker blocker(d->containsMatchAction);
+		d->containsMatchAction->setChecked(match == SearchMatch::Contains);
+	}
+	{
+		const QSignalBlocker blocker(d->exactMatchAction);
+		d->exactMatchAction->setChecked(match == SearchMatch::Exact);
+	}
+
+	d->updateFilterHint();
+	d->applyFilter(text);
+}
+
+NewDocumentDialog::SearchField NewDocumentDialog::searchField() const {
+	return d->searchField;
+}
+
+NewDocumentDialog::SearchMatch NewDocumentDialog::searchMatch() const {
+	return d->searchMatch;
+}
+
+QString NewDocumentDialog::searchText() const {
+	return d->searchEdit->text();
+}
+
 QString NewDocumentDialog::documentType() const {
 	const auto type = d->currentType();
 	return type ? type->xtype : QString();
@@ -750,4 +943,13 @@ bool NewDocumentDialog::isSingletone() const {
 
 QVariantMap NewDocumentDialog::variables() const {
 	return d->variables();
+}
+
+QMap<QString, QStringList> NewDocumentDialog::variableMimeTypes() const {
+	QMap<QString, QStringList> result;
+	for (const auto& entry : d->variableEntries) {
+		result.insert(entry.variable.name, entry.variable.mimeTypes);
+	}
+
+	return result;
 }

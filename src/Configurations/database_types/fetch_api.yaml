@@ -1,0 +1,15 @@
+# Описание типа базы fetch_api (модуль FetchApi).
+# Тип загружается, пока его имя есть в database-types.items в bootstrap.yaml.
+name: fetch_api
+
+wal:
+  checkInterval: 60000
+  maxSizeMb: 40
+
+# Одна миграция описывает актуальную схему целиком: выпусков программы ещё не
+# было, поэтому истории изменений и старых схем нет.
+migrations:
+  - version: 20261128090000
+    description: Initialize database
+    up: database_types/migrations/fetch_api/20261128090000-up-Initialize-database.sql
+    down: database_types/migrations/fetch_api/20261128090000-down.sql

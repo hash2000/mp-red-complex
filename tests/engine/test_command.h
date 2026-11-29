@@ -45,12 +45,33 @@ private slots:
 	void testContext_CleanupRunsInBackground();
 	void testContext_BootstrapMigrations();
 	void testContext_BootstrapMigrationErrors();
+	void testContext_BootstrapStoreFiles();
+	void testContext_ReferenceBootstrap();
 	void testContext_RemoveVariable();
 	void testContext_DocumentRuleDocument();
 	void testContext_DocumentsContextIsReadOnly();
 	void testContext_SystemOptionsDocument();
 	void testContext_InterceptorPriorityOverVariablesMode();
 	void testContext_SystemOptionsDescription();
+
+	// test_context_buffer
+	void testContextBuffer_TextMetrics();
+	void testContextBuffer_MimeTypes();
+	void testContextBuffer_CursorMovesAndSelection();
+	void testContextBuffer_MultiCursorSelection();
+	void testContextBuffer_MultiCursorEdit();
+	void testContextBuffer_ReplaceRangeAndDelete();
+	void testContextBuffer_CloneIsIndependent();
+	void testContextBuffer_LoadAndSaveFile();
+	void testContext_BuffersLazyMode();
+	void testContext_BuffersMutableMode();
+	void testContext_BuffersReadOnlyMode();
+	void testContext_BuffersAtomicMode();
+	void testContext_BuffersCopy();
+	void testContext_BuffersMimeTypesAndRemove();
+	void testContext_BuffersEventFired();
+	void testContextBuffer_WriteAccessSingleWriter();
+	void testContextBuffer_ObserversSeeChanges();
 
 	// test_command_parser_command
 	void testParser_ParseCommand_ShouldReturnNameAndParameters();
@@ -63,4 +84,14 @@ private slots:
 
 	// palette
 	void testPalette_ParsePalette_ShouldReturnPaletteOptions();
+
+	// test_profile
+	void testProfile_EmptyProfileInitializedFromDefaults();
+	void testProfile_SettingsOverrideDefaults();
+	void testProfile_PartialSettingsFallback();
+	void testProfile_InvalidSettings();
+	void testProfile_UserProfileAllowsEncryptedStores();
+	void testProfile_SelectsProfileDirectory();
+	void testProfile_HidesEncryptedStoresWithoutAccess();
+	void testProfile_BootstrapManagerAppliesProfile();
 };

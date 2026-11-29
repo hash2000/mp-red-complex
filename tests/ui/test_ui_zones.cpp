@@ -3,6 +3,7 @@
 #include "Libs/Engine/scripting/command_controller.h"
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_processor.h"
+#include "Libs/Engine/scripting/documents_active_context.h"
 #include "Libs/Engine/services/services_registry.h"
 #include "Libs/Engine/ui/doc_area.h"
 #include "Libs/Engine/ui/doc_widget.h"
@@ -14,20 +15,24 @@
 #include "Libs/Engine/commands/widget_zone_command.h"
 
 #include <QApplication>
+#include <QAction>
 #include <QCheckBox>
 #include <QColor>
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDialog>
 #include <QEvent>
+#include <QFile>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QSpinBox>
+#include <QTemporaryDir>
 #include <QTimer>
 #include <QToolButton>
 #include <QtTest/QtTest>
 
+#include <algorithm>
 #include <memory>
 
 namespace {
@@ -70,10 +75,10 @@ class TestDocumentMetadata final : public IDocumentMetadata {
 public:
 	QList<DocumentVariable> variables() const override {
 		return {
-			{ QStringLiteral("path"), QString::fromLatin1(DocumentVariableMime::kFilePath) },
-			{ QStringLiteral("count"), QString::fromLatin1(DocumentVariableMime::kInteger) },
-			{ QStringLiteral("enabled"), QString::fromLatin1(DocumentVariableMime::kBoolean) },
-			{ QStringLiteral("note"), QString::fromLatin1(DocumentVariableMime::kText) }
+			{ QStringLiteral("path"), { QString::fromLatin1(DocumentVariableMime::kFilePath) } },
+			{ QStringLiteral("count"), { QString::fromLatin1(DocumentVariableMime::kInteger) } },
+			{ QStringLiteral("enabled"), { QString::fromLatin1(DocumentVariableMime::kBoolean) } },
+			{ QStringLiteral("note"), { QString::fromLatin1(DocumentVariableMime::kText) } }
 		};
 	}
 };
@@ -127,6 +132,7 @@ private slots:
 	void variableChangeIsNotified();
 	void documentAttachmentIsNotified();
 	void documentActivationIsNotified();
+	void activeDocumentContextIsPublished();
 	void existingDocumentInvocationIsNotified();
 	void registryDescribesTypes();
 	void singletoneDocumentKeepsXtypeName();
@@ -134,9 +140,14 @@ private slots:
 	void commandUsesRegistryDefaults();
 	void documentStateIsStoredInContext();
 	void commandParametersBecomeDocumentVariables();
+	void createWidgetAppliesVariableMimeTypes();
 	void sharedVariablesCopiedToCreator();
 	void newDocumentDialogFiltersTypes();
+	void newDocumentDialogFiltersByMetadataVariable();
 	void newDocumentDialogUsesDocumentMetadata();
+	void openFileUsesDocumentPathVariable();
+	void openFileCreatesDocumentWithPathVariable();
+	void newDocumentDialogSortsByClass();
 	void propertiesListWidgetAddsAndRemoves();
 	void registryBuildWrapsWidgetIntoDocument();
 };
@@ -442,6 +453,37 @@ void TestUiZones::documentActivationIsNotified() {
 	QCOMPARE(secondActivated.count(), 1);
 }
 
+void TestUiZones::activeDocumentContextIsPublished() {
+	TestCommandController controller;
+	WidgetFixture fixture(controller);
+	MainWindow window(controller.globalContext(), nullptr, false);
+
+	QVERIFY(window.createWidget(QStringLiteral("one"),
+		MainWindow::WidgetKind::Document, QStringLiteral("Первый"), QString(),
+		[&fixture] { return fixture.built++, new QLabel; }));
+	QCOMPARE(DocumentsActiveContext::nameSpace(controller.globalContext()),
+		QStringLiteral(".documents.one"));
+
+	QVERIFY(window.createWidget(QStringLiteral("two"),
+		MainWindow::WidgetKind::Document, QStringLiteral("Второй"), QString(),
+		[&fixture] { return fixture.built++, new QLabel; }));
+	QCOMPARE(DocumentsActiveContext::nameSpace(controller.globalContext()),
+		QStringLiteral(".documents.two"));
+
+	// Переключение вкладки в центральной области публикует её контекст.
+	window.showWidget(QStringLiteral("one"));
+	QCOMPARE(DocumentsActiveContext::nameSpace(controller.globalContext()),
+		QStringLiteral(".documents.one"));
+
+	// Активным документом считается документ центральной области:
+	// боковая панель его не подменяет.
+	QVERIFY(window.createWidget(QStringLiteral("panel"),
+		MainWindow::WidgetKind::SidePanel, QStringLiteral("Панель"), QString(),
+		[&fixture] { return fixture.built++, new QLabel; }));
+	QCOMPARE(DocumentsActiveContext::nameSpace(controller.globalContext()),
+		QStringLiteral(".documents.one"));
+}
+
 void TestUiZones::existingDocumentInvocationIsNotified() {
 	TestCommandController controller;
 	WidgetFixture fixture(controller);
@@ -655,6 +697,41 @@ void TestUiZones::commandParametersBecomeDocumentVariables() {
 	QVERIFY(!context->ownVariables().contains(QStringLiteral("target")));
 }
 
+void TestUiZones::createWidgetAppliesVariableMimeTypes() {
+	TestCommandController controller;
+	WidgetFixture fixture(controller);
+	MainWindow window(controller.globalContext(), nullptr, false);
+
+	QVariantMap variables;
+	variables.insert(QStringLiteral("path"), QStringLiteral("hello.txt"));
+	variables.insert(QStringLiteral("count"), 3);
+
+	// У переменной может быть несколько mime-типов: тип значения и пометка
+	// shared, по которой значение передаётся в контекст создателя документа.
+	QMap<QString, QStringList> variableMimeTypes;
+	variableMimeTypes.insert(QStringLiteral("path"),
+		{ QString::fromLatin1(DocumentVariableMime::kFilePath),
+			QString::fromLatin1(DocumentVariableMime::kShared) });
+	variableMimeTypes.insert(QStringLiteral("count"),
+		{ QString::fromLatin1(DocumentVariableMime::kInteger) });
+
+	QVERIFY(window.createWidget(QStringLiteral("mime"), MainWindow::WidgetKind::Document,
+		QStringLiteral("Mime"), QString(),
+		[&fixture] { return fixture.built++, new QLabel(QStringLiteral("mime")); },
+		QString(), QStringLiteral("test-widget"), controller.globalContext(),
+		variables, variableMimeTypes));
+
+	auto context = window.documentContext(QStringLiteral("mime"));
+	QVERIFY(context);
+	QCOMPARE(context->variableMimeTypes(QStringLiteral("path")),
+		QStringList({ QString::fromLatin1(DocumentVariableMime::kFilePath),
+			QString::fromLatin1(DocumentVariableMime::kShared) }));
+	QCOMPARE(context->variableMimeType(QStringLiteral("path")),
+		QStringLiteral("text/x-file-path, application/x-mp-shared"));
+	QCOMPARE(context->variableMimeTypes(QStringLiteral("count")),
+		QStringList({ QString::fromLatin1(DocumentVariableMime::kInteger) }));
+}
+
 void TestUiZones::sharedVariablesCopiedToCreator() {
 	TestCommandController controller;
 	WidgetFixture fixture(controller);
@@ -691,6 +768,213 @@ void TestUiZones::sharedVariablesCopiedToCreator() {
 	QVERIFY(editorContext);
 	QCOMPARE(editorContext->variable(QStringLiteral("data")).toString(),
 		QStringLiteral("blob data"));
+}
+
+void TestUiZones::openFileUsesDocumentPathVariable() {
+	TestCommandController controller;
+	WidgetFixture fixture(controller);
+
+	QTemporaryDir temporary;
+	QVERIFY(temporary.isValid());
+	const auto firstPath = temporary.filePath(QStringLiteral("first.txt"));
+	const auto secondPath = temporary.filePath(QStringLiteral("second.txt"));
+	for (const auto& path : { firstPath, secondPath }) {
+		QFile file(path);
+		QVERIFY(file.open(QIODevice::WriteOnly));
+		file.write("data");
+	}
+
+	MainWindow window(controller.globalContext(), nullptr, false);
+	QVariantMap firstVariables;
+	firstVariables.insert(QStringLiteral("path"), firstPath);
+	QVariantMap secondVariables;
+	secondVariables.insert(QStringLiteral("path"), secondPath);
+
+	auto* first = qobject_cast<DocumentWidget*>(window.createWidget(
+		QStringLiteral("first"), MainWindow::WidgetKind::Document,
+		QStringLiteral("Первый"), QString(),
+		[] { return new QLabel; }, QString(), QStringLiteral("test-widget"),
+		controller.globalContext(), firstVariables));
+	auto* second = qobject_cast<DocumentWidget*>(window.createWidget(
+		QStringLiteral("second"), MainWindow::WidgetKind::Document,
+		QStringLiteral("Второй"), QString(),
+		[] { return new QLabel; }, QString(), QStringLiteral("test-widget"),
+		controller.globalContext(), secondVariables));
+	QVERIFY(first);
+	QVERIFY(second);
+
+	window.documentArea()->setCurrentDocument(second);
+	QCOMPARE(window.documentArea()->currentDocument(), second);
+
+	// Файл уже открыт: документ находится по переменной контекста `path`.
+	window.openFile(firstPath);
+	QCOMPARE(window.documentArea()->currentDocument(), first);
+	QCOMPARE(window.documentArea()->documents().size(), 2);
+}
+
+void TestUiZones::openFileCreatesDocumentWithPathVariable() {
+	TestCommandController controller;
+	WidgetFixture fixture(controller);
+	controller.widgets()->registerDocumentMetadata(QStringLiteral("Test.Widget"),
+		std::make_unique<TestDocumentMetadata>());
+	controller.widgets()->registerFactory({ "No.Metadata", "no-metadata", false,
+		QStringLiteral("Без метаданных") },
+		[](const QString&, const WidgetBuildHandler& handler) -> QWidget* {
+			return new QLabel(handler.title, handler.parent);
+		});
+
+	QTemporaryDir temporary;
+	QVERIFY(temporary.isValid());
+	const auto path = temporary.filePath(QStringLiteral("document.txt"));
+	QFile file(path);
+	QVERIFY(file.open(QIODevice::WriteOnly));
+	file.write("file data");
+	file.close();
+
+	MainWindow window(controller.globalContext(), nullptr, false);
+	bool dialogSeen = false;
+	bool filterApplied = false;
+	QTimer::singleShot(0, [&] {
+		auto* dialog = qobject_cast<NewDocumentDialog*>(
+			QApplication::activeModalWidget());
+		if (!dialog) {
+			return;
+		}
+
+		dialogSeen = true;
+		auto* list = dialog->findChild<QListWidget*>(
+			QStringLiteral("NewDocumentDialogTypes"));
+		if (list) {
+			int visible = 0;
+			for (int row = 0; row < list->count(); row++) {
+				if (!list->item(row)->isHidden()) {
+					visible++;
+				}
+			}
+			filterApplied = visible == 1;
+		}
+		dialog->accept();
+	});
+
+	window.openFile(path);
+	QVERIFY(dialogSeen);
+	QVERIFY(filterApplied);
+	QCOMPARE(window.documentArea()->documents().size(), 1);
+
+	auto* document = window.documentArea()->currentDocument();
+	QVERIFY(document);
+	auto context = document->context();
+	QVERIFY(context);
+	QCOMPARE(context->variable(QStringLiteral("path")).toString(), path);
+
+	// Повторное открытие того же файла активирует созданный документ.
+	window.openFile(path);
+	QCOMPARE(window.documentArea()->documents().size(), 1);
+	QCOMPARE(window.documentArea()->currentDocument(), document);
+}
+
+void TestUiZones::newDocumentDialogSortsByClass() {
+	TestCommandController controller;
+	controller.widgets()->registerFactory({ "Bbb.Class", "zzz-xtype", false,
+		QStringLiteral("Bbb") },
+		[](const QString&, const WidgetBuildHandler&) -> QWidget* {
+			return new QLabel(QStringLiteral("b"));
+		});
+	controller.widgets()->registerFactory({ "Aaa.Class", "yyy-xtype", false,
+		QStringLiteral("Aaa") },
+		[](const QString&, const WidgetBuildHandler&) -> QWidget* {
+			return new QLabel(QStringLiteral("a"));
+		});
+
+	NewDocumentDialog dialog(controller.widgets(), controller.globalContext());
+	auto* list = dialog.findChild<QListWidget*>(QStringLiteral("NewDocumentDialogTypes"));
+	QVERIFY(list);
+	QVERIFY(list->count() >= 2);
+
+	QStringList classes;
+	for (int i = 0; i < list->count(); i++) {
+		const auto text = list->item(i)->text();
+		const int close = text.indexOf(QStringLiteral(") "));
+		QVERIFY(close >= 0);
+		classes << text.mid(close + 2);
+	}
+
+	QStringList sorted = classes;
+	std::sort(sorted.begin(), sorted.end(),
+		[](const QString& left, const QString& right) {
+			return QString::localeAwareCompare(left, right) < 0;
+		});
+	QCOMPARE(classes, sorted);
+}
+
+void TestUiZones::newDocumentDialogFiltersByMetadataVariable() {
+	TestCommandController controller;
+	WidgetFixture fixture(controller);
+	controller.widgets()->registerDocumentMetadata(QStringLiteral("Test.Widget"),
+		std::make_unique<TestDocumentMetadata>());
+	controller.widgets()->registerFactory({ "No.Metadata", "no-metadata", false,
+		QStringLiteral("Без метаданных") },
+		[](const QString&, const WidgetBuildHandler& handler) -> QWidget* {
+			return new QLabel(handler.title, handler.parent);
+		});
+
+	NewDocumentDialog dialog(controller.widgets(), controller.globalContext());
+	auto* list = dialog.findChild<QListWidget*>(QStringLiteral("NewDocumentDialogTypes"));
+	auto* filter = dialog.findChild<QToolButton*>(
+		QStringLiteral("NewDocumentDialogFilterButton"));
+	QVERIFY(list);
+	QVERIFY(filter);
+	QVERIFY(filter->menu());
+
+	const auto visibleCount = [list] {
+		int visible = 0;
+		for (int row = 0; row < list->count(); row++) {
+			if (!list->item(row)->isHidden()) {
+				visible++;
+			}
+		}
+		return visible;
+	};
+
+	// По умолчанию — поиск по классу/xtype и по вхождению.
+	QCOMPARE(dialog.searchField(), NewDocumentDialog::SearchField::ClassOrXtype);
+	QCOMPARE(dialog.searchMatch(), NewDocumentDialog::SearchMatch::Contains);
+	QCOMPARE(visibleCount(), 2);
+
+	// Поиск по имени переменной метаданных: только типы, объявившие `path`.
+	dialog.setSearchFilter(NewDocumentDialog::SearchField::DocumentVariable,
+		NewDocumentDialog::SearchMatch::Exact, QStringLiteral("path"));
+	QCOMPARE(visibleCount(), 1);
+	QCOMPARE(list->currentItem()->text(), QStringLiteral("(test-widget) Test.Widget"));
+	QCOMPARE(dialog.searchText(), QStringLiteral("path"));
+
+	auto* classAction = dialog.findChild<QAction*>(
+		QStringLiteral("NewDocumentDialogFilterClass"));
+	auto* variableAction = dialog.findChild<QAction*>(
+		QStringLiteral("NewDocumentDialogFilterVariable"));
+	auto* exactAction = dialog.findChild<QAction*>(
+		QStringLiteral("NewDocumentDialogMatchExact"));
+	QVERIFY(classAction);
+	QVERIFY(variableAction);
+	QVERIFY(exactAction);
+	QVERIFY(!classAction->isChecked());
+	QVERIFY(variableAction->isChecked());
+	QVERIFY(exactAction->isChecked());
+
+	// По вхождению `pat` тоже находит переменную `path`, а точное — нет.
+	dialog.setSearchFilter(NewDocumentDialog::SearchField::DocumentVariable,
+		NewDocumentDialog::SearchMatch::Contains, QStringLiteral("pat"));
+	QCOMPARE(visibleCount(), 1);
+	dialog.setSearchFilter(NewDocumentDialog::SearchField::DocumentVariable,
+		NewDocumentDialog::SearchMatch::Exact, QStringLiteral("pat"));
+	QCOMPARE(visibleCount(), 0);
+	QVERIFY(!list->currentItem());
+
+	// Поиск по классу остаётся доступным и понимает точное совпадение.
+	dialog.setSearchFilter(NewDocumentDialog::SearchField::ClassOrXtype,
+		NewDocumentDialog::SearchMatch::Exact, QStringLiteral("Test.Widget"));
+	QCOMPARE(visibleCount(), 1);
+	QCOMPARE(list->currentItem()->text(), QStringLiteral("(test-widget) Test.Widget"));
 }
 
 void TestUiZones::newDocumentDialogUsesDocumentMetadata() {
@@ -742,10 +1026,13 @@ void TestUiZones::newDocumentDialogUsesDocumentMetadata() {
 	auto* addButton = dialog.findChild<QToolButton*>(QStringLiteral("NewDocumentDialogAddVariable"));
 	auto* removeButton = dialog.findChild<QToolButton*>(
 		QStringLiteral("NewDocumentDialogRemoveVariable"));
+	auto* mimeButton = dialog.findChild<QToolButton*>(
+		QStringLiteral("NewDocumentDialogEditVariableMime"));
 	auto* selector = dialog.findChild<QComboBox*>(
 		QStringLiteral("NewDocumentDialogVariableSelector"));
 	QVERIFY(addButton);
 	QVERIFY(removeButton);
+	QVERIFY(mimeButton);
 	QVERIFY(selector);
 	QCOMPARE(selector->count(), 4);
 
@@ -753,22 +1040,23 @@ void TestUiZones::newDocumentDialogUsesDocumentMetadata() {
 	selector->setCurrentIndex(selector->findData(QStringLiteral("path")));
 	QVERIFY(!removeButton->isEnabled());
 
-	// Добавление параметра через диалог: имя и mime-тип.
-	const auto addVariable = [&](const QString& name, const QString& mimeType) {
-		QTimer::singleShot(0, [name, mimeType] {
+	// Добавление параметра через общий диалог: имя и набор mime-типов.
+	const auto addVariable = [&](const QString& name, const QStringList& mimeTypes) {
+		QTimer::singleShot(0, [name, mimeTypes] {
 			auto* addDialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
 			if (!addDialog) {
 				return;
 			}
 			if (auto* nameEdit = addDialog->findChild<QLineEdit*>(
-				QStringLiteral("NewDocumentVariableName"))) {
+				QStringLiteral("PropertyDescriptorName"))) {
 				nameEdit->setText(name);
 			}
-			if (auto* mimeCombo = addDialog->findChild<QComboBox*>(
-				QStringLiteral("NewDocumentVariableMime"))) {
-				const int index = mimeCombo->findData(mimeType);
-				if (index >= 0) {
-					mimeCombo->setCurrentIndex(index);
+			if (auto* mimeList = addDialog->findChild<QListWidget*>(
+				QStringLiteral("PropertyDescriptorMimeList"))) {
+				for (int row = 0; row < mimeList->count(); row++) {
+					auto* item = mimeList->item(row);
+					const bool checked = mimeTypes.contains(item->text(), Qt::CaseInsensitive);
+					item->setCheckState(checked ? Qt::Checked : Qt::Unchecked);
 				}
 			}
 			addDialog->accept();
@@ -776,9 +1064,12 @@ void TestUiZones::newDocumentDialogUsesDocumentMetadata() {
 		addButton->click();
 	};
 
-	addVariable(QStringLiteral("extra"), QString::fromLatin1(DocumentVariableMime::kInteger));
+	addVariable(QStringLiteral("extra"),
+		{ QString::fromLatin1(DocumentVariableMime::kInteger) });
 	QVERIFY(dialog.variables().contains(QStringLiteral("extra")));
 	QCOMPARE(dialog.variables().value(QStringLiteral("extra")).toInt(), 0);
+	QCOMPARE(dialog.variableMimeTypes().value(QStringLiteral("extra")),
+		QStringList({ QString::fromLatin1(DocumentVariableMime::kInteger) }));
 	QVERIFY(selector->findData(QStringLiteral("extra")) >= 0);
 
 	auto* extraSpin = findPropertyEditor<QSpinBox>(properties, QStringLiteral("extra"));
@@ -786,13 +1077,83 @@ void TestUiZones::newDocumentDialogUsesDocumentMetadata() {
 	extraSpin->setValue(5);
 	QCOMPARE(dialog.variables().value(QStringLiteral("extra")).toInt(), 5);
 
+	// У параметра может быть несколько mime-типов: служебная пометка shared
+	// сохраняется в наборе, но редактор выбирается по типу значения.
+	addVariable(QStringLiteral("shared-count"),
+		{ QString::fromLatin1(DocumentVariableMime::kShared),
+			QString::fromLatin1(DocumentVariableMime::kInteger) });
+	QCOMPARE(dialog.variableMimeTypes().value(QStringLiteral("shared-count")),
+		QStringList({ QString::fromLatin1(DocumentVariableMime::kShared),
+			QString::fromLatin1(DocumentVariableMime::kInteger) }));
+	auto* sharedCountSpin = findPropertyEditor<QSpinBox>(properties,
+		QStringLiteral("shared-count"));
+	QVERIFY(sharedCountSpin);
+	sharedCountSpin->setValue(3);
+	QCOMPARE(dialog.variables().value(QStringLiteral("shared-count")).toInt(), 3);
+
 	// Без выбора mime-типа параметр считается обычным текстом.
-	addVariable(QStringLiteral("plain"), QString());
+	addVariable(QStringLiteral("plain"), QStringList());
 	auto* plainEdit = findPropertyEditor<QLineEdit>(properties, QStringLiteral("plain"));
 	QVERIFY(plainEdit);
 	QTest::keyClicks(plainEdit, QStringLiteral("text"));
 	QCOMPARE(dialog.variables().value(QStringLiteral("plain")).toString(),
 		QStringLiteral("text"));
+	QCOMPARE(dialog.variableMimeTypes().value(QStringLiteral("plain")),
+		QStringList({ QString::fromLatin1(DocumentVariableMime::kText) }));
+
+	// Произвольный mime-тип добавляется в диалоге вручную.
+	QTimer::singleShot(0, [] {
+		auto* addDialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+		if (!addDialog) {
+			return;
+		}
+		if (auto* nameEdit = addDialog->findChild<QLineEdit*>(
+			QStringLiteral("PropertyDescriptorName"))) {
+			nameEdit->setText(QStringLiteral("custom"));
+		}
+		if (auto* customEdit = addDialog->findChild<QLineEdit*>(
+			QStringLiteral("PropertyDescriptorCustomMime"))) {
+			customEdit->setText(QStringLiteral("application/x-custom"));
+		}
+		if (auto* addMime = addDialog->findChild<QToolButton*>(
+			QStringLiteral("PropertyDescriptorAddMime"))) {
+			addMime->click();
+		}
+		addDialog->accept();
+	});
+	addButton->click();
+	QCOMPARE(dialog.variableMimeTypes().value(QStringLiteral("custom")),
+		QStringList({ QStringLiteral("application/x-custom") }));
+
+	// Набор mime-типов существующего параметра правится тем же диалогом.
+	selector->setCurrentIndex(selector->findData(QStringLiteral("plain")));
+	QVERIFY(mimeButton->isEnabled());
+	QTimer::singleShot(0, [] {
+		auto* mimeDialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+		if (!mimeDialog) {
+			return;
+		}
+		if (auto* mimeList = mimeDialog->findChild<QListWidget*>(
+			QStringLiteral("PropertyDescriptorMimeList"))) {
+			const QStringList checked = {
+				QString::fromLatin1(DocumentVariableMime::kText),
+				QString::fromLatin1(DocumentVariableMime::kShared)
+			};
+			for (int row = 0; row < mimeList->count(); row++) {
+				auto* item = mimeList->item(row);
+				item->setCheckState(checked.contains(item->text(), Qt::CaseInsensitive)
+					? Qt::Checked : Qt::Unchecked);
+			}
+		}
+		mimeDialog->accept();
+	});
+	mimeButton->click();
+	// Перестройка списка откладывает удаление старых редакторов:
+	// обрабатываем отложенные удаления до дальнейших проверок.
+	QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+	QCOMPARE(dialog.variableMimeTypes().value(QStringLiteral("plain")),
+		QStringList({ QString::fromLatin1(DocumentVariableMime::kText),
+			QString::fromLatin1(DocumentVariableMime::kShared) }));
 
 	// Удаление добавленного параметра.
 	selector->setCurrentIndex(selector->findData(QStringLiteral("extra")));

@@ -1,4 +1,5 @@
 #include "Libs/Engine/ui/main_window.h"
+#include "Libs/BaseWidgets/widgets/background_tasks_indicator.h"
 #include "Libs/Engine/ui/activity_bar.h"
 #include "Libs/Engine/ui/bottom_panel.h"
 #include "Libs/Engine/ui/doc_area.h"
@@ -8,11 +9,11 @@
 #include "Libs/Engine/ui/properties_panel.h"
 #include "Libs/Engine/ui/main_window/new_document_dialog.h"
 #include "Libs/Engine/ui/main_window/system_options_document.h"
-#include "Libs/Engine/ui/text_document.h"
 #include "Libs/Engine/ui/doc_widget_stub.h"
 #include "Libs/Engine/ui/command_console.h"
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/Engine/scripting/documents_active_context.h"
 #include "Libs/Engine/scripting/widgets/widget_registry.h"
 #include "Libs/Engine/scripting/widgets/i_document_metadata.h"
 
@@ -20,6 +21,7 @@
 #include <QCloseEvent>
 #include <QDir>
 #include <QFileSystemModel>
+#include <QFileInfo>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
@@ -29,8 +31,10 @@
 #include <QPointer>
 #include <QScopeGuard>
 #include <QSet>
+#include <QShowEvent>
 #include <QSplitter>
 #include <QThread>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QStatusBar>
 #include <QTableWidget>
@@ -91,17 +95,21 @@ struct MainWindow::Private {
 	void activateDocument(const QString& id);
 	void deactivateDocument();
 	QString idOfDocument(DocumentWidget* doc) const;
+	/// Опубликовать контекст документа центральной области в глобальной
+	/// переменной `documents.active.context` (nullptr — активного нет).
+	void publishActiveDocumentContext(DocumentWidget* doc);
 
 	std::shared_ptr<CommandContext> context;
 	void track(const QString& id, WidgetKind kind, QWidget* widget, const QString& title,
 		const QString& type, DocumentWidget* document = nullptr);
 	void forgetDocument(DocumentWidget* doc);
 
-	int untitledCounter = 0;
 	int lastSideWidth = 280;
 	int lastBottomHeight = 220;
 	int lastTabsWidth = 220;
 	bool documentTabsVisible = true;
+	/// Боковая панель была видна до сворачивания ActivityBar (autohide).
+	bool sideVisibleBeforeAutoHide = false;
 
 	void buildUi();
 	void buildMenus();
@@ -118,11 +126,13 @@ struct MainWindow::Private {
 	/// существующий). Возвращает документ либо nullptr.
 	QWidget* createDocumentOfType(const QString& type, const QString& requestedId,
 		const QString& title, const QString& glyph,
-		const QVariantMap& variables = QVariantMap());
+		const QVariantMap& variables = QVariantMap(),
+		const QMap<QString, QStringList>& variableMimeTypes = QMap<QString, QStringList>());
 	/// Открывает документ системных настроек (роль DocumentRule::SystemOptions).
 	void openSystemOptions();
 	void openFile(const QString& path);
 	void toggleBottom();
+	void resizeBottomPanel(int desiredHeight);
 	void updateWindowTitle(DocumentWidget* doc);
 };
 
@@ -190,6 +200,11 @@ void MainWindow::Private::buildUi() {
 
 	// Статус-бар
 	q->statusBar()->addWidget(new QLabel(MainWindow::tr("Готово")));
+	// Реестр фоновых задач создаёт CommandController; окно берёт его из
+	// контекста (глобального синглтона больше нет).
+	auto* taskController = context ? context->commandController() : nullptr;
+	q->statusBar()->addPermanentWidget(new BackgroundTasksIndicator(
+		taskController ? taskController->backgroundTasks() : nullptr, q));
 	statusDoc = new QLabel;
 	q->statusBar()->addPermanentWidget(statusDoc);
 
@@ -213,11 +228,11 @@ void MainWindow::Private::buildMenus() {
 
 	viewMenu = q->menuBar()->addMenu(MainWindow::tr("&Вид"));
 	sidePanelsSeparator = viewMenu->addSeparator();   // сюда будут вставляться панели
-	if (bottom) {
+	if (bottom && options.bottomClosable) {
 		viewMenu->addAction(MainWindow::tr("Нижняя панель"), QKeySequence(Qt::CTRL | Qt::Key_J),
 			q, [this] { toggleBottom(); });
 	}
-	if (activity) {
+	if (activity && options.sideCollapsable) {
 		viewMenu->addSeparator();
 		pinAction = viewMenu->addAction(MainWindow::tr("📌 Закрепить панель кнопок"));
 		pinAction->setCheckable(true);
@@ -264,6 +279,7 @@ void MainWindow::Private::wireSignals() {
 			properties->setDocument(doc);   // «Свойства» следуют за активным документом
 		updateWindowTitle(doc);
 		activateDocument(idOfDocument(doc));
+		publishActiveDocumentContext(doc);
 	});
 
 	// Правая сторона
@@ -278,6 +294,30 @@ void MainWindow::Private::wireSignals() {
 			}
 			q->toggleSidePanel(id);
 		});
+
+		// При autohide панель кнопок сворачивается в полоску — вместе с ней
+		// скрываем боковые панели. При разворачивании возвращаем панель,
+		// если она была видна до сворачивания.
+		QObject::connect(activity, &ActivityBar::expandedChanged, q, [this](bool expanded) {
+			if (!side) {
+				return;
+			}
+
+			if (!expanded) {
+				if (!side->isHidden()) {
+					sideVisibleBeforeAutoHide = true;
+					q->hideSidePanel();
+				}
+				return;
+			}
+
+			if (sideVisibleBeforeAutoHide) {
+				sideVisibleBeforeAutoHide = false;
+				if (!side->currentPanel().isEmpty()) {
+					q->showSidePanel(side->currentPanel());
+				}
+			}
+		});
 	}
 	if (side) {
 		QObject::connect(side, &SideHostPanel::closeRequested, q, [this] { q->hideSidePanel(); });
@@ -285,16 +325,12 @@ void MainWindow::Private::wireSignals() {
 
 	if (bottom) {
 		// Нижняя панель
-		QObject::connect(bottom, &BottomPanel::closeRequested, bottom, &QWidget::hide);
+		QObject::connect(bottom, &BottomPanel::closeRequested, bottom, [this] {
+			if (options.bottomClosable)
+				bottom->hide();
+		});
 		QObject::connect(bottom, &BottomPanel::collapsedChanged, q, [this](bool collapsed) {
-			const auto s = centerSplitter->sizes();
-			const auto total = s.value(0) + s.value(1);
-			const auto height = collapsed ? QWIDGETSIZE_MAX : lastBottomHeight;
-			const int panelHeight = collapsed
-				? bottom->height() // уже равна высоте заголовка
-				: lastBottomHeight; // вернуть прежнюю высоту
-
-			centerSplitter->setSizes({ total - panelHeight, panelHeight });
+			resizeBottomPanel(collapsed ? bottom->collapsedHeight() : lastBottomHeight);
 		});
 	}
 
@@ -304,8 +340,9 @@ void MainWindow::Private::wireSignals() {
 			lastSideWidth = side->width();
 	});
 	QObject::connect(centerSplitter, &QSplitter::splitterMoved, q, [this] {
-		if (bottom && bottom->isVisible() && !bottom->isCollapsed())
+		if (bottom && bottom->isVisible() && !bottom->isCollapsed()) {
 			lastBottomHeight = bottom->height();
+		}
 	});
 }
 
@@ -318,15 +355,49 @@ void MainWindow::buildDefaultPanels() {
 		ActivityBar::Position::Bottom, /*checkable*/ true);
 }
 
+void MainWindow::applyZoneOptions() {
+	if (d->bottom) {
+		d->bottom->setClosable(d->options.bottomClosable);
+		d->bottom->setCollapsable(d->options.bottomCollapsable);
+		// collapsable: false — панели свёрнуты, кнопки сворачивания нет;
+		// развернуть можно кликом по вкладке, обратно свернуть уже нельзя.
+		// autohide сворачивает содержимое до полоски вкладок и раскрывает
+		// панель при наведении.
+		const bool autoHide = d->options.bottomAutoHide && d->options.bottomCollapsable;
+		const bool collapsed = d->options.bottomCollapsed || !d->options.bottomCollapsable;
+		d->bottom->setCollapsed(collapsed);
+		d->bottom->setAutoHide(autoHide);
+	}
+
+	if (!d->side) {
+		return;
+	}
+
+	// Кнопка сворачивания панели кнопок: false — её нет и панель развёрнута.
+	const bool autoHide = d->options.sideAutoHide && d->options.sideCollapsable;
+	if (d->activity) {
+		d->activity->setAutoHide(autoHide);
+		d->activity->setPinVisible(d->options.sideCollapsable);
+	}
+
+	const bool showSidePanels = !d->options.sideCollapsable
+		|| (!d->options.sideCollapsed && !autoHide);
+	if (!showSidePanels) {
+		d->side->hide();
+		if (d->activity) {
+			d->activity->setActive(QString());
+		}
+	}
+	else if (!d->side->currentPanel().isEmpty() && !d->side->isVisible()) {
+		showSidePanel(d->side->currentPanel());
+	}
+}
+
 // ------------------------------------------------------------------ actions
 void MainWindow::Private::newDocument() {
 	auto* registry = controller ? controller->widgets() : nullptr;
 	if (!registry || registry->types().isEmpty()) {
-		// Реестр недоступен (окно создано без контроллера): сохраняем
-		// прежнее поведение — пустой текстовый документ.
-		auto* doc = new TextDocument;
-		doc->setTitle(MainWindow::tr("Документ %1").arg(untitledCounter++));
-		q->addDocument(doc);
+		q->log(MainWindow::tr("Реестр виджетов недоступен: нельзя создать документ"));
 		return;
 	}
 
@@ -338,11 +409,13 @@ void MainWindow::Private::newDocument() {
 	// Для singletone имя документа совпадает с xtype: повторный выбор
 	// того же типа активирует уже открытый документ.
 	createDocumentOfType(dialog.documentType(), dialog.documentName(),
-		dialog.documentTitle(), dialog.documentGlyph(), dialog.variables());
+		dialog.documentTitle(), dialog.documentGlyph(), dialog.variables(),
+		dialog.variableMimeTypes());
 }
 
 QWidget* MainWindow::Private::createDocumentOfType(const QString& type, const QString& requestedId,
-	const QString& title, const QString& glyph, const QVariantMap& variables) {
+	const QString& title, const QString& glyph, const QVariantMap& variables,
+	const QMap<QString, QStringList>& variableMimeTypes) {
 	auto* registry = controller ? controller->widgets() : nullptr;
 	if (!registry) {
 		q->log(MainWindow::tr("Реестр виджетов недоступен"));
@@ -371,7 +444,7 @@ QWidget* MainWindow::Private::createDocumentOfType(const QString& type, const QS
 	const auto id = registry->documentId(info->xtype, handler.name);
 	auto* document = q->createWidget(id, WidgetKind::Document, handler.title, glyph,
 		[registry, type = info->xtype, handler]() { return registry->build(type, handler); },
-		QString(), info->xtype, context, variables);
+		QString(), info->xtype, context, variables, variableMimeTypes);
 	if (!document) {
 		q->log(MainWindow::tr("Не удалось создать документ: %1").arg(info->xtype));
 	}
@@ -390,20 +463,59 @@ void MainWindow::Private::openSystemOptions() {
 }
 
 void MainWindow::Private::openFile(const QString& path) {
+	if (path.isEmpty()) {
+		return;
+	}
+
+	// Открытый файл ищем по переменной контекста `path`, а не по типу
+	// документа: файл может быть открыт любым документом, который её
+	// поддерживает.
+	const auto normalizedPath = QFileInfo(path).absoluteFilePath();
 	for (auto* doc : area->documents()) {
-		auto* td = qobject_cast<TextDocument*>(doc);
-		if (td && td->filePath() == path) {
-			area->setCurrentDocument(td);
+		auto documentContext = doc ? doc->context() : nullptr;
+		if (!documentContext || !documentContext->hasVariable(QStringLiteral("path"))) {
+			continue;
+		}
+
+		const auto documentPath = documentContext->variable(QStringLiteral("path")).toString();
+		if (documentPath.isEmpty()) {
+			continue;
+		}
+
+		if (QFileInfo(documentPath).absoluteFilePath() == normalizedPath) {
+			area->setCurrentDocument(doc);
 			return;
 		}
 	}
-	auto* doc = new TextDocument;
-	if (!doc->loadFile(path)) {
-		q->log(MainWindow::tr("Не удалось открыть: %1").arg(path));
-		delete doc;
+
+	auto* registry = controller ? controller->widgets() : nullptr;
+	if (!registry) {
+		q->log(MainWindow::tr("Реестр виджетов недоступен: нельзя открыть файл"));
 		return;
 	}
-	q->addDocument(doc);
+
+	// Показываем только документы, в метаданных которых есть переменная
+	// `path`: именно они умеют открывать файлы. Конкретный тип выбирает
+	// пользователь.
+	NewDocumentDialog dialog(registry, context, q);
+	dialog.setSearchFilter(NewDocumentDialog::SearchField::DocumentVariable,
+		NewDocumentDialog::SearchMatch::Exact, QStringLiteral("path"));
+	if (dialog.exec() != QDialog::Accepted) {
+		return;
+	}
+
+	auto variables = dialog.variables();
+	variables.insert(QStringLiteral("path"), path);
+	auto variableMimeTypes = dialog.variableMimeTypes();
+	if (!variableMimeTypes.contains(QStringLiteral("path"))) {
+		variableMimeTypes.insert(QStringLiteral("path"),
+			{ QString::fromLatin1(DocumentVariableMime::kFilePath) });
+	}
+
+	if (!createDocumentOfType(dialog.documentType(), dialog.documentName(),
+		dialog.documentTitle(), dialog.documentGlyph(), variables, variableMimeTypes)) {
+		q->log(MainWindow::tr("Не удалось создать документ для файла: %1").arg(path));
+	}
 }
 
 void MainWindow::Private::toggleBottom() {
@@ -418,6 +530,28 @@ void MainWindow::Private::toggleBottom() {
 		bottom->show();
 		bottom->setCollapsed(false);
 	}
+}
+
+void MainWindow::Private::resizeBottomPanel(int desiredHeight) {
+	// До первого показа окна QSplitter ещё не разложен: sizes() возвращает
+	// условные значения (например, 14 и 14), и пересчёт дал бы бессмысленные
+	// размеры. После показа высоту ограничивает maximumHeight панели.
+	if (!q->isVisible() || !centerSplitter->isVisible()) {
+		return;
+	}
+
+	const auto s = centerSplitter->sizes();
+	if (s.size() < 2) {
+		return;
+	}
+
+	const int total = s.value(0) + s.value(1);
+	if (total <= 0) {
+		return;
+	}
+
+	const int panelHeight = qBound(0, desiredHeight, total);
+	centerSplitter->setSizes({ total - panelHeight, panelHeight });
 }
 
 void MainWindow::Private::updateWindowTitle(DocumentWidget* doc) {
@@ -465,6 +599,13 @@ MainWindow::Options MainWindow::Options::fromBuildOptions(const QMap<QString, QV
 	Options options;
 	options.bottomPanel = !values.value(QStringLiteral("bottombar.delete"), false).toBool();
 	options.sidePanel = !values.value(QStringLiteral("sidebar.delete"), false).toBool();
+	options.bottomCollapsed = values.value(QStringLiteral("bottombar.collapsed"), false).toBool();
+	options.bottomCollapsable = values.value(QStringLiteral("bottombar.collapsable"), true).toBool();
+	options.bottomClosable = values.value(QStringLiteral("bottombar.closable"), true).toBool();
+	options.bottomAutoHide = values.value(QStringLiteral("bottombar.autohide"), false).toBool();
+	options.sideCollapsed = values.value(QStringLiteral("sidebar.collapsed"), false).toBool();
+	options.sideCollapsable = values.value(QStringLiteral("sidebar.collapsable"), true).toBool();
+	options.sideAutoHide = values.value(QStringLiteral("sidebar.autohide"), false).toBool();
 	return options;
 }
 
@@ -508,7 +649,7 @@ MainWindow::~MainWindow() {
 QWidget* MainWindow::createWidget(const QString& id, WidgetKind kind, const QString& title,
 	const QString& glyph, const WidgetFactory& factory, const QString& tooltip,
 	const QString& type, const std::shared_ptr<CommandContext>& creatorContext,
-	const QVariantMap& variables) {
+	const QVariantMap& variables, const QMap<QString, QStringList>& variableMimeTypes) {
 	if (QThread::currentThread() != thread() || id.isEmpty() ||
 		(kind != WidgetKind::Document && kind != WidgetKind::BottomPanel && kind != WidgetKind::SidePanel))
 		return nullptr;
@@ -553,6 +694,10 @@ QWidget* MainWindow::createWidget(const QString& id, WidgetKind kind, const QStr
 			// повторный вызов с path=... обновляет его состояние.
 			for (auto variable = variables.cbegin(); variable != variables.cend(); variable++) {
 				it->document->context()->setVariable(variable.key(), variable.value());
+			}
+			for (auto mime = variableMimeTypes.cbegin(); mime != variableMimeTypes.cend();
+				mime++) {
+				it->document->context()->setVariableMimeTypes(mime.key(), mime.value());
 			}
 		}
 		if (it != d->entries.cend() && creatorContext) {
@@ -600,6 +745,9 @@ QWidget* MainWindow::createWidget(const QString& id, WidgetKind kind, const QStr
 		// их в onContextAttached() и создаёт недостающие значения.
 		for (auto it = variables.cbegin(); it != variables.cend(); it++) {
 			documentContext->setVariable(it.key(), it.value());
+		}
+		for (auto it = variableMimeTypes.cbegin(); it != variableMimeTypes.cend(); it++) {
+			documentContext->setVariableMimeTypes(it.key(), it.value());
 		}
 		if (document->context() != documentContext) {
 			document->setContext(documentContext);
@@ -714,6 +862,20 @@ void MainWindow::Private::deactivateDocument() {
 			context->notifyDocumentDeactivated();
 		}
 	}
+}
+
+void MainWindow::Private::publishActiveDocumentContext(DocumentWidget* doc) {
+	// Активным документом считается документ, выбранный в центральной
+	// области: панели справа и снизу его не подменяют.
+	auto globalContext = doc && doc->context()
+		? doc->context()->globalContext()
+		: (controller ? controller->globalContext() : std::shared_ptr<CommandContext>());
+	if (!globalContext) {
+		return;
+	}
+
+	DocumentsActiveContext::set(globalContext,
+		doc && doc->context() ? doc->context()->nameSpace() : QString());
 }
 
 std::optional<MainWindow::WidgetKind> MainWindow::widgetKind(const QString& id) const {
@@ -1083,6 +1245,23 @@ void MainWindow::showBottomPanel(const QString& id) {
 void MainWindow::log(const QString& message) {
 	if (d->output)
 		d->output->appendPlainText(QTime::currentTime().toString(QStringLiteral("HH:mm:ss  ")) + message);
+}
+
+void MainWindow::showEvent(QShowEvent* e) {
+	QMainWindow::showEvent(e);
+	// QSplitter хранит размеры, заданные до show(), и не пересчитывает их
+	// после изменения maximumHeight. Раскладываем нижнюю панель уже после
+	// первого показа окна.
+	QTimer::singleShot(0, this, [this] {
+		if (!d->bottom || !d->bottom->isVisible()) {
+			return;
+		}
+
+		const int desiredHeight = d->bottom->isCollapsed()
+			? d->bottom->collapsedHeight()
+			: d->lastBottomHeight;
+		d->resizeBottomPanel(desiredHeight);
+	});
 }
 
 void MainWindow::closeEvent(QCloseEvent* e) {

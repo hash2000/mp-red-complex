@@ -1,18 +1,22 @@
 #include "Launcher/widgets_builder.h"
-#include "Content/CodeEditorWidget/documents/code_editor_document.h"
-#include "Content/CodeEditorWidget/documents/code_editor_document_metadata.h"
-#include "Content/CodeEditorWidget/formatters/formatter_plugin_manager.h"
-#include "Content/CodeEditorWidget/highlights/highlighter_plugin_manager.h"
+#include "Content/TextEditorModule/documents/code_editor_document.h"
+#include "Content/TextEditorModule/documents/code_editor_document_metadata.h"
+#include "Content/TextEditorModule/documents/paged_text_document.h"
+#include "Libs/BaseWidgets/editor/formatters/formatter_plugin_manager.h"
+#include "Libs/BaseWidgets/editor/highlights/highlighter_plugin_manager.h"
 #include "Content/DatabaseModule/documents/database_backup_document.h"
 #include "Content/DatabaseModule/documents/database_backup_document_metadata.h"
 #include "Content/DatabaseModule/services/database_backup_service.h"
+#include "Content/DirectoryExplorerModule/documents/dual_explorer_document.h"
+#include "Content/DirectoryExplorerModule/documents/dual_explorer_document_metadata.h"
+#include "Content/DirectoryExplorerModule/services/directory_explorer_service.h"
 #include "Content/FetchApiModule/documents/fetch_api_document.h"
 #include "Content/FetchApiModule/documents/fetch_api_document_metadata.h"
 #include "Content/FetchApiModule/services/fetch_service.h"
+#include "Content/SystemRouter/documents/system_router_databases_document.h"
 #include "Content/SystemRouter/documents/system_router_node_properties_document.h"
+#include "Content/SystemRouter/documents/system_router_node_view_document.h"
 #include "Content/SystemRouter/documents/system_router_tree_document.h"
-#include "Content/SystemRouter/services/system_router_blob_service.h"
-#include "Content/SystemRouter/services/system_router_command_service.h"
 #include "Content/SystemRouter/services/system_router_service.h"
 #include "Content/UsersModule/documents/login_document.h"
 #include "Content/UsersModule/documents/register_document.h"
@@ -114,7 +118,8 @@ void WidgetsBuilder::Private::registerAll() {
 
 	// Главное окно приложения. Панели создаются декларативно из yaml-описания,
 	// поэтому встроенные панели по умолчанию не собираются.
-	// Зоны, удалённые описанием (bottombar/sidebar delete: true), не создаются.
+	// Зоны, удалённые описанием (bottombar/sidebar delete: true), не создаются;
+	// начальное состояние зон (collapsed/collapsable/closable) применяет MainWindow.
 	registry->registerFactory({ kMainViewportClass, kMainViewportXtype, /*singletone*/ true,
 		QStringLiteral("Оболочка") },
 		[](const QString&, const WidgetBuildHandler& handler) -> QWidget* {
@@ -190,28 +195,28 @@ void WidgetsBuilder::Private::registerAll() {
 			return tree;
 		});
 
-	registry->registerFactory({ "Content.Users.LoginDocument", "user-login", /*singletone*/ true,
+	registry->registerFactory({ "Content.Users.Login", "user-login", /*singletone*/ true,
 		QStringLiteral("Вход") },
 		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
 			auto* service = requiredService<UsersService>(servicesFor(type, handler), type, "UsersService");
 			return service ? new LoginDocument(service, handler.parent) : nullptr;
 		});
 
-	registry->registerFactory({ "Content.Users.RegisterDocument", "user-register", /*singletone*/ true,
+	registry->registerFactory({ "Content.Users.Register", "user-register", /*singletone*/ true,
 		QStringLiteral("Регистрация") },
 		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
 			auto* service = requiredService<UsersRegistryService>(servicesFor(type, handler), type, "UsersRegistryService");
 			return service ? new RegisterDocument(service, handler.parent) : nullptr;
 		});
 
-	registry->registerFactory({ "Content.Users.UserDocument", "user-profile", /*singletone*/ true,
+	registry->registerFactory({ "Content.Users.User", "user-profile", /*singletone*/ true,
 		QStringLiteral("Профиль") },
 		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
 			auto* service = requiredService<UsersService>(servicesFor(type, handler), type, "UsersService");
 			return service ? new UserDocument(service, handler.parent) : nullptr;
 		});
 
-	registry->registerFactory({ "Content.FetchApi.FetchApiDocument", "fetch-api", /*singletone*/ false,
+	registry->registerFactory({ "Content.FetchApi.FetchApi", "fetch-api", /*singletone*/ false,
 		QStringLiteral("Fetch API") },
 		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
 			auto* services = servicesFor(type, handler);
@@ -224,39 +229,71 @@ void WidgetsBuilder::Private::registerAll() {
 		});
 
 	// Переменные, из которых документ восстанавливает запрос после открытия.
-	registry->registerDocumentMetadata(QStringLiteral("Content.FetchApi.FetchApiDocument"),
+	registry->registerDocumentMetadata(QStringLiteral("Content.FetchApi.FetchApi"),
 		std::make_unique<FetchApiDocumentMetadata>());
 
-	registry->registerFactory({ "Content.SystemRouter.SystemRouterTreeDocument", "system-router",
+	// Проводник: две панели с адресными строками и пошаговыми списками.
+	// Обычный документ — одновременно можно открыть несколько проводников,
+	// например для разных источников (диск, архив, сеть).
+	registry->registerFactory({ "Content.DirectoryExplorer.DualExplorer", "dual-explorer",
+		/*singletone*/ false, QStringLiteral("Проводник") },
+		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
+			auto* service = requiredService<DirectoryExplorerService>(
+				servicesFor(type, handler), type, "DirectoryExplorerService");
+			return service ? new DualExplorerDocument(service, handler.parent) : nullptr;
+		});
+
+	registry->registerDocumentMetadata(QStringLiteral("Content.DirectoryExplorer.DualExplorer"),
+		std::make_unique<DualExplorerDocumentMetadata>());
+
+	registry->registerFactory({ "Content.SystemRouter.SystemRouterTree", "system-router",
 		/*singletone*/ true, QStringLiteral("Системный маршрутизатор") },
 		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
 			auto* services = servicesFor(type, handler);
 			auto* service = requiredService<SystemRouterService>(services, type, "SystemRouterService");
-			auto* commandService = requiredService<SystemRouterCommandService>(services, type,
-				"SystemRouterCommandService");
-			auto* blobService = requiredService<SystemRouterBlobService>(services, type,
-				"SystemRouterBlobService");
-			return service ? new SystemRouterTreeDocument(service, commandService, blobService,
-				handler.parent) : nullptr;
+			return service ? new SystemRouterTreeDocument(service, handler.parent) : nullptr;
 		});
 
 	// Параметры узла: обычный документ, один на узел (id задаёт вызывающая сторона).
-	registry->registerFactory({ "Content.SystemRouter.SystemRouterNodePropertiesDocument",
+	registry->registerFactory({ "Content.SystemRouter.SystemRouterNodeProperties",
 		"system-router-node-properties", /*singletone*/ false,
 		QStringLiteral("Параметры узла") },
 		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
 			auto* services = servicesFor(type, handler);
 			auto* service = requiredService<SystemRouterService>(services, type, "SystemRouterService");
-			auto* blobService = requiredService<SystemRouterBlobService>(services, type,
-				"SystemRouterBlobService");
-			return service ? new SystemRouterNodePropertiesDocument(service, blobService, {},
+			return service ? new SystemRouterNodePropertiesDocument(service, {},
 				handler.parent) : nullptr;
 		});
 
-	// Резервное копирование баз данных, зарегистрированных в контекстах
-	// `.store.<alias>`. Документ-синглтон: одновременно открыт один менеджер
+	// Просмотр узла: только чтение параметров, один документ на узел.
+	registry->registerFactory({ "Content.SystemRouter.SystemRouterNodeView",
+		"system-router-node-view", /*singletone*/ false,
+		QStringLiteral("Просмотр узла") },
+		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
+			auto* services = servicesFor(type, handler);
+			auto* service = requiredService<SystemRouterService>(services, type, "SystemRouterService");
+			return service ? new SystemRouterNodeViewDocument(service, {},
+				handler.parent) : nullptr;
+		});
+
+	// Управление базами маршрутизации: список баз типа system_router,
+	// создание, копирование и удаление. Документ-синглтон.
+	registry->registerFactory({ "Content.SystemRouter.SystemRouterDatabases",
+		"system-router-databases", /*singletone*/ true,
+		QStringLiteral("Управление базами маршрутизации") },
+		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
+			auto* services = servicesFor(type, handler);
+			auto* service = requiredService<SystemRouterService>(services, type,
+				"SystemRouterService");
+			return service && service->databasesService()
+				? new SystemRouterDatabasesDocument(service->databasesService(), handler.parent)
+				: nullptr;
+		});
+
+	// Резервное копирование баз данных, зарегистрированных в
+	// `DatabasesService`. Документ-синглтон: одновременно открыт один менеджер
 	// копий, повторное создание активирует его.
-	registry->registerFactory({ "Content.Database.DatabaseBackupDocument", "database-backup",
+	registry->registerFactory({ "Content.Database.DatabaseBackup", "database-backup",
 		/*singletone*/ true, QStringLiteral("Резервное копирование баз данных") },
 		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
 			auto* service = requiredService<DatabaseBackupService>(servicesFor(type, handler), type,
@@ -265,12 +302,12 @@ void WidgetsBuilder::Private::registerAll() {
 		});
 
 	// Диалог создания документа показывает обязательную переменную `store`:
-	// по ней документ восстанавливает выбранное хранилище.
-	registry->registerDocumentMetadata(QStringLiteral("Content.Database.DatabaseBackupDocument"),
+	// по ней документ восстанавливает выбранную базу.
+	registry->registerDocumentMetadata(QStringLiteral("Content.Database.DatabaseBackup"),
 		std::make_unique<DatabaseBackupDocumentMetadata>());
 
 	// Редактор кода — обычный документ: экземпляров может быть несколько.
-	registry->registerFactory({ "Content.CodeEditor.CodeEditorDocument", "code-editor",
+	registry->registerFactory({ "Content.TextEditor.CodeEditor", "code-editor",
 		/*singletone*/ false, QStringLiteral("Редактор кода") },
 		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
 			auto* services = servicesFor(type, handler);
@@ -280,8 +317,24 @@ void WidgetsBuilder::Private::registerAll() {
 		});
 
 	// Обязательные переменные документа-редактора: путь к файлу.
-	registry->registerDocumentMetadata(QStringLiteral("Content.CodeEditor.CodeEditorDocument"),
+	registry->registerDocumentMetadata(QStringLiteral("Content.TextEditor.CodeEditor"),
 		std::make_unique<CodeEditorDocumentMetadata>());
+
+	// Текстовый редактор (text-edit): виртуальный редактор для больших
+	// файлов, страницы читаются с диска, в памяти только индекс строк и кэш.
+	registry->registerFactory({ "Content.TextEditor.PagedText", "text-editor",
+		/*singletone*/ false, QStringLiteral("Текстовый редактор") },
+		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
+			auto* services = servicesFor(type, handler);
+			auto* highlighter = requiredService<HighlightingPluginManager>(
+				services, type, "HighlightingPluginManager");
+			auto* formatter = requiredService<FormatterPluginManager>(
+				services, type, "FormatterPluginManager");
+			return highlighter && formatter
+				? new PagedTextDocument(highlighter, formatter, handler.parent) : nullptr;
+		});
+	registry->registerDocumentMetadata(QStringLiteral("Content.TextEditor.PagedText"),
+		std::make_unique<PagedTextDocumentMetadata>());
 
 	//registry->registerFactory({ "Launcher.WarmupWidget", "warmup" },
 	//	[](const QString&, const WidgetBuildHandler& handler) -> QWidget* {

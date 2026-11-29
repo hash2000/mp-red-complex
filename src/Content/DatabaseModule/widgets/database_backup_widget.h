@@ -8,9 +8,9 @@ class DatabaseBackupService;
 /// Панель резервного копирования баз данных.
 ///
 /// Самостоятельный виджет: не знает о документе и его контексте. Слева —
-/// список хранилищ из `.store`, справа — файл базы и её копии. Все операции
+/// список баз, справа — файл базы и её копии. Все операции
 /// выполняет `DatabaseBackupService`; виджет только показывает результат и
-/// сообщает о выбранном хранилище сигналом `storeSelected`.
+/// сообщает о выбранной базе сигналом `storeSelected`.
 class DatabaseBackupWidget final : public QWidget {
 	Q_OBJECT
 public:
@@ -19,12 +19,12 @@ public:
 
 	DatabaseBackupService* service() const;
 
-	/// Выбранное хранилище (алиас `.store.<alias>`); пустая строка — не выбрано.
+	/// Выбранная база; пустая строка — не выбрано.
 	QString selectedStore() const;
-	/// Выбрать хранилище в списке. false — хранилище не зарегистрировано.
+	/// Выбрать базу в списке. false — база не зарегистрирована.
 	bool selectStore(const QString& alias);
 
-	/// Перечитать список хранилищ и копий, сохранив текущий выбор.
+	/// Перечитать список баз и копий, сохранив текущий выбор.
 	void refresh();
 
 public slots:
@@ -34,7 +34,7 @@ public slots:
 	void openBackupFolder();
 
 signals:
-	/// Пользователь выбрал хранилище (в том числе после обновления списка).
+	/// Пользователь выбрал базу (в том числе после обновления списка).
 	void storeSelected(const QString& alias);
 	/// Создана копия.
 	void backupCreated(const QString& alias, const QString& path);

@@ -6,8 +6,8 @@
 #include <memory>
 #include <vector>
 
-using LazyTreeNodePtr = std::shared_ptr<class ILazyTreeNode>;
-using LazyTreeNodeList = std::vector<LazyTreeNodePtr>;
+using TreeNodePtr = std::shared_ptr<class ITreeNode>;
+using TreeNodeList = std::vector<TreeNodePtr>;
 
 class ILazyNodesDataProvider;
 class QEvent;
@@ -34,6 +34,9 @@ public:
 	~LazyTreeView() override;
 
 	ILazyNodesDataProvider* provider() const;
+	/// Переключить представление на другого поставщика: модель очищается,
+	/// корневой узел создаётся заново. Дерево заполняет вызывающая сторона.
+	void setProvider(ILazyNodesDataProvider* provider);
 
 	/// Глиф по умолчанию для узлов без назначенного глифа.
 	static QString defaultGlyph();
@@ -49,13 +52,13 @@ public:
 	void updateItemGlyph(QStandardItem* item);
 
 	/// Полная перезагрузка дерева.
-	void setNodes(const LazyTreeNodeList& nodes);
+	void setNodes(const TreeNodeList& nodes);
 
 	/// Добавить детей в существующий узел (пустой parentId — корень).
-	void appendChildren(const QVariant& parentId, const LazyTreeNodeList& newNodes);
+	void appendChildren(const QVariant& parentId, const TreeNodeList& newNodes);
 
 	/// Заменить детей существующего узла (пустой список очищает узел).
-	void setChildren(const QVariant& parentId, const LazyTreeNodeList& newNodes);
+	void setChildren(const QVariant& parentId, const TreeNodeList& newNodes);
 
 	/// Поиск элемента по идентификатору узла (nullptr, если не найден).
 	QStandardItem* findNode(const QVariant& id) const;
@@ -68,8 +71,16 @@ public:
 	/// Развернуть узел и всех его родителей, прокрутить к нему.
 	void expandAndSelectNode(const QVariant& id);
 
+	/// Прокрутить к узлу и выбрать его, раскрыв только родителей: сам узел
+	/// остаётся закрытым (так показывается только что вставленная ветка).
+	void revealNode(const QVariant& id);
+
+	/// Загрузить детей узла, если они ещё не загружены (ленивый узел).
+	/// true — дети загружены (или их нет); false — загрузка не удалась.
+	bool ensureChildrenLoaded(const QVariant& id);
+
 	/// Добавить узел и запустить редактирование имени.
-	bool addNodeAndStartEdit(QStandardItem* parentItem, LazyTreeNodePtr newNode);
+	bool addNodeAndStartEdit(QStandardItem* parentItem, TreeNodePtr newNode);
 
 	void startEdit(const QModelIndex& index);
 	void startEditSelectedNode();
@@ -80,20 +91,20 @@ public:
 	/// Переместить узел к новому родителю. row < 0 — в конец списка детей.
 	bool moveNode(const QVariant& nodeId, const QVariant& newParentId, int row = -1);
 
-	LazyTreeNodePtr selectedNode() const;
+	TreeNodePtr selectedNode() const;
 	QVariant selectedNodeId() const;
 
 	/// Завершить редактирование элемента: сохранить/откатить изменения.
 	void finalizeEditItem(QStandardItem* item);
 
 signals:
-	void nodeActivated(const LazyTreeNodePtr& node);
-	void currentNodeChanged(const LazyTreeNodePtr& node);
+	void nodeActivated(const TreeNodePtr& node);
+	void currentNodeChanged(const TreeNodePtr& node);
 	void emptyAreaClicked();
-	void nodeAdded(const LazyTreeNodePtr& node);
-	void nodeRemoved(const LazyTreeNodePtr& node);
-	void nodeRenamed(const LazyTreeNodePtr& node, const QString& newName);
-	void nodeMoved(const LazyTreeNodePtr& node, const LazyTreeNodePtr& newParent);
+	void nodeAdded(const TreeNodePtr& node);
+	void nodeRemoved(const TreeNodePtr& node);
+	void nodeRenamed(const TreeNodePtr& node, const QString& newName);
+	void nodeMoved(const TreeNodePtr& node, const TreeNodePtr& newParent);
 	void errorOccurred(const QString& message);
 
 protected:

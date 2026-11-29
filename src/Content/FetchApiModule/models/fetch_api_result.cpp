@@ -79,7 +79,7 @@ void FetchApiResult::applyToContext(CommandContext& context) const {
 	context.setVariableMimeType(FetchApiVariables::kData, type);
 
 	context.setVariable(FetchApiVariables::kContentType, type);
-	context.setVariable(FetchApiVariables::kHeaders, headersFormatted());
+	context.setVariable(FetchApiVariables::kResponseHeaders, headersFormatted());
 	context.setVariable(FetchApiVariables::kStatusCode, statusCode);
 	context.setVariable(FetchApiVariables::kStatusText, statusText);
 	context.setVariable(FetchApiVariables::kError, failed ? errorMessage() : QString());

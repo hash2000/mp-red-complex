@@ -5,7 +5,7 @@
 #include <QDesktopServices>
 #include <QDir>
 #include <QFileInfo>
-#include <QGridLayout>
+#include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
 #include <QLocale>
@@ -87,7 +87,7 @@ void DatabaseBackupWidget::Private::buildUi() {
 	root->setSpacing(8);
 
 	// Панель живёт и в боковой зоне (узкой), и в документе (широком),
-	// поэтому хранилища располагаются над копиями, а не слева от них.
+	// поэтому базы располагаются над копиями, а не слева от них.
 	auto* splitter = new QSplitter(Qt::Vertical, q);
 	splitter->setObjectName(QStringLiteral("DatabaseBackupSplitter"));
 	splitter->setChildrenCollapsible(false);
@@ -95,7 +95,7 @@ void DatabaseBackupWidget::Private::buildUi() {
 	stores = new QTreeWidget();
 	stores->setObjectName(QStringLiteral("DatabaseBackupStores"));
 	stores->setColumnCount(2);
-	stores->setHeaderLabels({ tr("Хранилище"), tr("Копий") });
+	stores->setHeaderLabels({ tr("База"), tr("Копий") });
 	stores->setRootIsDecorated(false);
 	stores->setUniformRowHeights(true);
 	stores->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -110,7 +110,7 @@ void DatabaseBackupWidget::Private::buildUi() {
 	detailsLayout->setContentsMargins(0, 0, 0, 0);
 	detailsLayout->setSpacing(6);
 
-	titleLabel = new QLabel(tr("Хранилище не выбрано"), details);
+	titleLabel = new QLabel(tr("База не выбрана"), details);
 	titleLabel->setObjectName(QStringLiteral("DatabaseBackupStoreTitle"));
 	titleLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
 	detailsLayout->addWidget(titleLabel);
@@ -141,37 +141,46 @@ void DatabaseBackupWidget::Private::buildUi() {
 	detailsLayout->addWidget(backups, 1);
 
 	// Две строки кнопок: панель может быть уже, чем суммарная ширина действий.
-	auto* buttons = new QGridLayout();
-	buttons->setHorizontalSpacing(6);
-	buttons->setVerticalSpacing(6);
+	// «Удалить» — разрушающее действие, поэтому оно отделено и прижато вправо.
+	auto* primaryButtons = new QHBoxLayout();
+	primaryButtons->setContentsMargins(0, 0, 0, 0);
+	primaryButtons->setSpacing(6);
 
 	createButton = new QPushButton(tr("Создать копию"), details);
 	createButton->setObjectName(QStringLiteral("DatabaseBackupCreate"));
 	createButton->setToolTip(tr("Сохранить копию файла базы в каталог резервных копий"));
-	buttons->addWidget(createButton, 0, 0);
+	primaryButtons->addWidget(createButton);
 
 	restoreButton = new QPushButton(tr("Восстановить"), details);
 	restoreButton->setObjectName(QStringLiteral("DatabaseBackupRestore"));
 	restoreButton->setToolTip(tr("Заменить базу выбранной копией"));
-	buttons->addWidget(restoreButton, 0, 1);
+	primaryButtons->addWidget(restoreButton);
+
+	primaryButtons->addStretch(1);
 
 	deleteButton = new QPushButton(tr("Удалить"), details);
 	deleteButton->setObjectName(QStringLiteral("DatabaseBackupDelete"));
 	deleteButton->setToolTip(tr("Удалить выбранный файл копии"));
-	buttons->addWidget(deleteButton, 0, 2);
+	primaryButtons->addWidget(deleteButton, 0, Qt::AlignRight);
+
+	detailsLayout->addLayout(primaryButtons);
+
+	auto* secondaryButtons = new QHBoxLayout();
+	secondaryButtons->setContentsMargins(0, 0, 0, 0);
+	secondaryButtons->setSpacing(6);
 
 	openFolderButton = new QPushButton(tr("Каталог"), details);
 	openFolderButton->setObjectName(QStringLiteral("DatabaseBackupOpenFolder"));
-	openFolderButton->setToolTip(tr("Открыть каталог резервных копий хранилища"));
-	buttons->addWidget(openFolderButton, 1, 0);
+	openFolderButton->setToolTip(tr("Открыть каталог резервных копий базы"));
+	secondaryButtons->addWidget(openFolderButton);
 
 	refreshButton = new QPushButton(tr("Обновить"), details);
 	refreshButton->setObjectName(QStringLiteral("DatabaseBackupRefresh"));
-	refreshButton->setToolTip(tr("Перечитать список хранилищ и копий"));
-	buttons->addWidget(refreshButton, 1, 1);
-	buttons->setColumnStretch(2, 1);
+	refreshButton->setToolTip(tr("Перечитать список баз и копий"));
+	secondaryButtons->addWidget(refreshButton);
 
-	detailsLayout->addLayout(buttons);
+	secondaryButtons->addStretch(1);
+	detailsLayout->addLayout(secondaryButtons);
 
 	statusLabel = new QLabel(details);
 	statusLabel->setObjectName(QStringLiteral("DatabaseBackupStatus"));
@@ -207,7 +216,7 @@ void DatabaseBackupWidget::Private::buildUi() {
 void DatabaseBackupWidget::Private::updateDetails() {
 	const auto alias = selectedAlias();
 	if (alias.isEmpty() || !service) {
-		titleLabel->setText(tr("Хранилище не выбрано"));
+		titleLabel->setText(tr("База не выбрана"));
 		pathLabel->clear();
 		metaLabel->clear();
 		updateButtons();
@@ -356,8 +365,8 @@ void DatabaseBackupWidget::Private::reloadStores() {
 	notifySelection();
 
 	if (items.isEmpty()) {
-		setStatus(tr("Хранилища не найдены: добавьте их в bootstrap.yaml "
-			"(stores.items) или в контекст .store"), QString());
+		setStatus(tr("Базы не найдены: проверьте реестр баз и описание типов "
+			"(database_types)"), QString());
 	}
 }
 
@@ -373,7 +382,7 @@ DatabaseBackupWidget::DatabaseBackupWidget(DatabaseBackupService* service, QWidg
 			[this](const QString&) { refresh(); });
 	}
 
-	d->setStatus(tr("Выберите хранилище и создайте резервную копию"), QString());
+	d->setStatus(tr("Выберите базу и создайте резервную копию"), QString());
 	d->reloadStores();
 }
 
@@ -410,7 +419,7 @@ void DatabaseBackupWidget::refresh() {
 void DatabaseBackupWidget::createBackup() {
 	const auto alias = d->selectedAlias();
 	if (alias.isEmpty() || !d->service) {
-		d->setStatus(tr("Сначала выберите хранилище"), QStringLiteral("error"));
+		d->setStatus(tr("Сначала выберите базу"), QStringLiteral("error"));
 		return;
 	}
 
@@ -489,13 +498,13 @@ void DatabaseBackupWidget::deleteSelectedBackup() {
 void DatabaseBackupWidget::openBackupFolder() {
 	const auto alias = d->selectedAlias();
 	if (alias.isEmpty() || !d->service) {
-		d->setStatus(tr("Сначала выберите хранилище"), QStringLiteral("error"));
+		d->setStatus(tr("Сначала выберите базу"), QStringLiteral("error"));
 		return;
 	}
 
 	const auto directory = d->service->backupDirectory(alias);
 	if (directory.isEmpty() || !QDir().mkpath(directory)) {
-		const auto error = tr("Не удалось открыть каталог копий хранилища «%1»").arg(alias);
+		const auto error = tr("Не удалось открыть каталог копий базы «%1»").arg(alias);
 		d->setStatus(error, QStringLiteral("error"));
 		emit errorOccurred(error);
 		return;

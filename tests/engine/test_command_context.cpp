@@ -403,11 +403,11 @@ void TestEngine::testContext_BootstrapContextBuilder() {
 	auto ctl = std::make_unique<TestCommandController>();
 
 	BootstrapConfig::Config config;
-	BootstrapConfig::Store store;
+	BootstrapConfig::DatabaseType store;
 	store.name = "fetch_api";
 	store.wal.checkInterval = 1234;
 	store.wal.maxSizeMb = 7;
-	config.stores.push_back(store);
+	config.databaseTypes.push_back(store);
 
 	BootstrapContextBuilder builder(ctl.get());
 
@@ -415,7 +415,7 @@ void TestEngine::testContext_BootstrapContextBuilder() {
 	builder.reload(config);
 
 	// Then
-	auto context = ctl->globalContext()->context(".store.fetch_api");
+	auto context = ctl->globalContext()->context(".database.types.fetch_api");
 	QVERIFY(context != nullptr);
 	QCOMPARE(context->variable("wal.checkInterval").toInt(), 1234);
 	QCOMPARE(context->variable("wal.maxSizeMb").toInt(), 7);
@@ -427,7 +427,7 @@ void TestEngine::testContext_BootstrapContextBuilder() {
 	// When: повторная загрузка не пересоздаёт контекст
 	auto contextBefore = context.get();
 	builder.reload(config);
-	auto contextAfter = ctl->globalContext()->context(".store.fetch_api");
+	auto contextAfter = ctl->globalContext()->context(".database.types.fetch_api");
 	QVERIFY(contextAfter != nullptr);
 	QCOMPARE(contextAfter.get(), contextBefore);
 
@@ -460,38 +460,46 @@ void TestEngine::testContext_BootstrapMigrations() {
 	QTemporaryDir dir;
 	QVERIFY(dir.isValid());
 	QVERIFY(QDir(dir.path()).mkdir("sql"));
+	QVERIFY(QDir(dir.path()).mkdir("database_types"));
 	QVERIFY(writeTestFile(dir.filePath("sql/20251113181900-up-Initialize-database.sql"), "CREATE TABLE first(id INTEGER);"));
 	QVERIFY(writeTestFile(dir.filePath("sql/20251113181900-down.sql"), "DROP TABLE first;"));
 	QVERIFY(writeTestFile(dir.filePath("sql/20261113181900-up.sql"), "CREATE TABLE second(id INTEGER);"));
 	QVERIFY(writeTestFile(dir.filePath("sql/20261113181900-down.sql"), "DROP TABLE second;"));
 	// Неуказанный файл не должен загружаться.
 	QVERIFY(writeTestFile(dir.filePath("sql/20271113181900-up.sql"), "unexpected"));
+	// В bootstrap.yaml — только перечисление имён, настройки — в database_types/<имя>.yaml.
 	const QByteArray yaml = R"(appearance:
   application:
     name: base
     viewport: {xtype: Test}
-stores:
+database-types:
   items:
-    accounts:
-      path: data/accounts.db
-      encrypted: true
-      wal: {checkInterval: 1234, maxSizeMb: 7}
-      migrations:
-        - {version: 20261113181900, up: sql/20261113181900-up.sql, down: sql/20261113181900-down.sql}
-        - {version: 20251113181900, description: Initialize, up: sql/20251113181900-up-Initialize-database.sql, down: sql/20251113181900-down.sql}
-    empty: {}
-    MixedCase: {path: data/mixed.db}
+    - accounts
+    - empty
+    - MixedCase
 )";
 	QVERIFY(writeTestFile(dir.filePath("bootstrap.yaml"), yaml));
+	QVERIFY(writeTestFile(dir.filePath("database_types/accounts.yaml"), R"(name: accounts
+encrypted: true
+wal: {checkInterval: 1234, maxSizeMb: 7}
+migrations:
+  - {version: 20261113181900, up: sql/20261113181900-up.sql, down: sql/20261113181900-down.sql}
+  - {version: 20251113181900, description: Initialize, up: sql/20251113181900-up-Initialize-database.sql, down: sql/20251113181900-down.sql}
+)"));
+	QVERIFY(writeTestFile(dir.filePath("database_types/empty.yaml"), "{}"));
+	// Имя из списка нормализуется к нижнему регистру — так же называется файл.
+	QVERIFY(writeTestFile(dir.filePath("database_types/mixedcase.yaml"), "{}"));
 	const auto config = BootstrapConfig::loadBootstrap(dir.filePath("bootstrap.yaml"));
-	QCOMPARE(config.themeName, QString("dark"));
-	QCOMPARE(config.stores.size(), size_t(3));
+	QCOMPARE(config.appearance.themeName, QString("dark"));
+	QCOMPARE(config.appearance.application.name, QString("base"));
+	QCOMPARE(config.appearance.application.viewport, QString("Test"));
+	QCOMPARE(config.databaseTypes.size(), size_t(3));
 	auto ctl = std::make_unique<TestCommandController>();
 	BootstrapContextBuilder builder(ctl.get());
 	builder.reload(config);
-	auto account = ctl->globalContext()->context(".store.accounts");
+	auto account = ctl->globalContext()->context(".database.types.accounts");
 	QVERIFY(account);
-	QCOMPARE(account->variable("path").toString(), QString("data/accounts.db"));
+	QVERIFY(!account->hasVariable("path"));
 	QVERIFY(account->variable("encrypted").toBool());
 	QCOMPARE(account->variable("wal.checkInterval").toInt(), 1234);
 	QCOMPARE(account->variable("wal.maxSizeMb").toInt(), 7);
@@ -507,32 +515,30 @@ stores:
 	QCOMPARE(second.value("version").toLongLong(), qint64(20261113181900));
 	QCOMPARE(second.value("up").toString(), QString("CREATE TABLE second(id INTEGER);"));
 	QCOMPARE(second.value("down").toString(), QString("DROP TABLE second;"));
-	auto empty = ctl->globalContext()->context(".store.empty");
+	auto empty = ctl->globalContext()->context(".database.types.empty");
 	QVERIFY(empty);
-	QVERIFY(empty->variable("path").toString().isEmpty());
+	QVERIFY(!empty->hasVariable("path"));
 	QVERIFY(empty->variable("migrations").toList().isEmpty());
 	QVERIFY(!empty->variable("encrypted").toBool());
 	QCOMPARE(empty->variable("wal.checkInterval").toInt(), 60000);
 	QCOMPARE(empty->variable("wal.maxSizeMb").toInt(), 20);
 	// Псевдонимы хранилищ должны совпадать с нормализованными именами сервиса БД.
-	auto mixed = ctl->globalContext()->context(".store.mixedcase");
+	auto mixed = ctl->globalContext()->context(".database.types.mixedcase");
 	QVERIFY(mixed);
-	QCOMPARE(mixed->variable("path").toString(), QString("data/mixed.db"));
+	QVERIFY(!mixed->hasVariable("path"));
 
 	// Повторная загрузка обновляет прежний контекст, удаляя отсутствующее хранилище.
 	BootstrapConfig::Config reloaded;
-	BootstrapConfig::Store updated = config.stores.front();
+	BootstrapConfig::DatabaseType updated = config.databaseTypes.front();
 	updated.migrations.clear();
-	updated.path = "data/new.db";
 	updated.encrypted = false;
 	updated.wal.checkInterval = 4321;
-	reloaded.stores.push_back(updated);
+	reloaded.databaseTypes.push_back(updated);
 	empty.reset();
 	builder.reload(reloaded);
-	QCOMPARE(ctl->globalContext()->context(".store.accounts").get(), account.get());
-	QVERIFY(!ctl->globalContext()->context(".store.empty"));
+	QCOMPARE(ctl->globalContext()->context(".database.types.accounts").get(), account.get());
+	QVERIFY(!ctl->globalContext()->context(".database.types.empty"));
 	QVERIFY(account->variable("migrations").toList().isEmpty());
-	QCOMPARE(account->variable("path").toString(), QString("data/new.db"));
 	QVERIFY(!account->variable("encrypted").toBool());
 	QCOMPARE(account->variable("wal.checkInterval").toInt(), 4321);
 	QCOMPARE(account->variablesMode(), CommandContext::VariablesMode::ReadOnly);
@@ -541,28 +547,150 @@ stores:
 void TestEngine::testContext_BootstrapMigrationErrors() {
 	QTemporaryDir dir;
 	QVERIFY(dir.isValid());
-	const QByteArray prefix = "appearance:\n  application:\n    name: base\n    viewport: {xtype: Test}\nstores:\n  items:\n    test:\n      migrations:\n";
+	QVERIFY(QDir(dir.path()).mkdir("database_types"));
 	const auto path = dir.filePath("bootstrap.yaml");
-	QVERIFY(writeTestFile(path, prefix + "        - {version: 20251113181900, up: 20251113181900-up.sql, down: 20251113181900-down.sql}\n"));
+	const auto storePath = dir.filePath("database_types/test.yaml");
+	const QByteArray bootstrap = "appearance:\n  application:\n    name: base\n    viewport: {xtype: Test}\ndatabase-types:\n  items:\n    - test\n";
+	QVERIFY(writeTestFile(path, bootstrap));
+
+	const auto writeMigrations = [&storePath](const QByteArray& migrations) {
+		return writeTestFile(storePath, "migrations:\n" + migrations);
+	};
+
+	QVERIFY(writeMigrations("  - {version: 20251113181900, up: 20251113181900-up.sql, down: 20251113181900-down.sql}\n"));
 	QVERIFY_EXCEPTION_THROWN(BootstrapConfig::loadBootstrap(path), std::runtime_error);
 	QVERIFY(writeTestFile(dir.filePath("20251113181900-up.sql"), "up"));
 	// Отсутствие отдельного down-файла также приводит к ошибке.
 	QVERIFY_EXCEPTION_THROWN(BootstrapConfig::loadBootstrap(path), std::runtime_error);
 	QVERIFY(writeTestFile(dir.filePath("20251113181900-down.sql"), "down"));
-	QVERIFY(writeTestFile(path, prefix + "        - {version: 20251113181900, up: 20251113181900-up.sql, down: 20251113181900-down.sql}\n        - {version: 20251113181900, up: 20251113181900-up.sql, down: 20251113181900-down.sql}\n"));
+	QVERIFY(writeMigrations("  - {version: 20251113181900, up: 20251113181900-up.sql, down: 20251113181900-down.sql}\n"
+		"  - {version: 20251113181900, up: 20251113181900-up.sql, down: 20251113181900-down.sql}\n"));
 	QVERIFY_EXCEPTION_THROWN(BootstrapConfig::loadBootstrap(path), std::runtime_error);
-	QVERIFY(writeTestFile(path, prefix + "        - {version: 20251113181900, up: 20251113181900-up.sql, down: 20261113181900-down.sql}\n"));
+	QVERIFY(writeMigrations("  - {version: 20251113181900, up: 20251113181900-up.sql, down: 20261113181900-down.sql}\n"));
 	QVERIFY_EXCEPTION_THROWN(BootstrapConfig::loadBootstrap(path), std::runtime_error);
-	QVERIFY(writeTestFile(path, prefix + "        - {version: 20251313181900, up: 20251313181900-up.sql, down: 20251313181900-down.sql}\n"));
+	QVERIFY(writeMigrations("  - {version: 20251313181900, up: 20251313181900-up.sql, down: 20251313181900-down.sql}\n"));
 	QVERIFY_EXCEPTION_THROWN(BootstrapConfig::loadBootstrap(path), std::runtime_error);
-	QVERIFY(writeTestFile(path, prefix + "        - {version: 20251113181900, up: 20261113181900-up.sql, down: 20251113181900-down.sql}\n"));
+	QVERIFY(writeMigrations("  - {version: 20251113181900, up: 20261113181900-up.sql, down: 20251113181900-down.sql}\n"));
 	QVERIFY_EXCEPTION_THROWN(BootstrapConfig::loadBootstrap(path), std::runtime_error);
-	QVERIFY(writeTestFile(path, prefix + "        - {version: 20251113181900, up: 20251113181900-up.sql, down: 20251113181900-down-extra.sql}\n"));
+	QVERIFY(writeMigrations("  - {version: 20251113181900, up: 20251113181900-up.sql, down: 20251113181900-down-extra.sql}\n"));
 	QVERIFY_EXCEPTION_THROWN(BootstrapConfig::loadBootstrap(path), std::runtime_error);
-	QVERIFY(writeTestFile(path, prefix + "        - {version: 20251113181900, up: 20251113181900-up.sql}\n"));
+	QVERIFY(writeMigrations("  - {version: 20251113181900, up: 20251113181900-up.sql}\n"));
 	QVERIFY_EXCEPTION_THROWN(BootstrapConfig::loadBootstrap(path), std::runtime_error);
-	QVERIFY(writeTestFile(path, prefix + "        - {version: 20251113181900, down: 20251113181900-down.sql}\n"));
+	QVERIFY(writeMigrations("  - {version: 20251113181900, down: 20251113181900-down.sql}\n"));
 	QVERIFY_EXCEPTION_THROWN(BootstrapConfig::loadBootstrap(path), std::runtime_error);
+}
+
+void TestEngine::testContext_BootstrapStoreFiles() {
+	QTemporaryDir dir;
+	QVERIFY(dir.isValid());
+	QVERIFY(QDir(dir.path()).mkdir("database_types"));
+	const auto path = dir.filePath("bootstrap.yaml");
+	const QByteArray header = "appearance:\n  application:\n    name: base\n    viewport: {xtype: Test}\ndatabase-types:\n";
+
+	const auto writeBootstrap = [&path, &header](const QByteArray& stores) {
+		return writeTestFile(path, header + stores);
+	};
+
+	// 1. Хранилище перечислено, но файла настроек нет — ошибка.
+	QVERIFY(writeBootstrap("  items:\n    - missing\n"));
+	QVERIFY_EXCEPTION_THROWN(BootstrapConfig::loadBootstrap(path), std::runtime_error);
+
+	// 2. Файл существует, но имя не перечислено: хранилище отключено,
+	//    файл настроек не читается и не мешает запуску.
+	QVERIFY(writeTestFile(dir.filePath("database_types/disabled.yaml"), "path: data/disabled.db\n"));
+	QVERIFY(writeBootstrap("  items: []\n"));
+	const auto disabled = BootstrapConfig::loadBootstrap(path);
+	QVERIFY(disabled.databaseTypes.empty());
+
+	// 3. Старый формат (map с настройками в bootstrap) отклоняется.
+	QVERIFY(writeBootstrap("  items:\n    disabled:\n      path: data/disabled.db\n"));
+	QVERIFY_EXCEPTION_THROWN(BootstrapConfig::loadBootstrap(path), std::runtime_error);
+
+	// 4. Дубликаты имён без учёта регистра.
+	QVERIFY(writeTestFile(dir.filePath("database_types/dup.yaml"), "{}"));
+	QVERIFY(writeBootstrap("  items:\n    - dup\n    - DUP\n"));
+	QVERIFY_EXCEPTION_THROWN(BootstrapConfig::loadBootstrap(path), std::runtime_error);
+
+	// 5. Недопустимое имя хранилища.
+	QVERIFY(writeBootstrap("  items:\n    - ../escape\n"));
+	QVERIFY_EXCEPTION_THROWN(BootstrapConfig::loadBootstrap(path), std::runtime_error);
+
+	// 6. Имя в файле не совпадает с именем файла.
+	QVERIFY(writeTestFile(dir.filePath("database_types/named.yaml"), "name: other\n"));
+	QVERIFY(writeBootstrap("  items:\n    - named\n"));
+	QVERIFY_EXCEPTION_THROWN(BootstrapConfig::loadBootstrap(path), std::runtime_error);
+
+	// 7. Пустой файл настроек — значения по умолчанию.
+	QVERIFY(writeTestFile(dir.filePath("database_types/plain.yaml"), "# только комментарий\n"));
+	QVERIFY(writeBootstrap("  items:\n    - plain\n"));
+	const auto plain = BootstrapConfig::loadBootstrap(path);
+	QCOMPARE(plain.databaseTypes.size(), size_t(1));
+	QCOMPARE(plain.databaseTypes.front().name, QString("plain"));
+	QVERIFY(!plain.databaseTypes.front().encrypted);
+	QCOMPARE(plain.databaseTypes.front().wal.checkInterval, 60000);
+	QCOMPARE(plain.databaseTypes.front().wal.maxSizeMb, 20);
+	QVERIFY(plain.databaseTypes.front().migrations.empty());
+
+	// 8. Старый формат профиля: блок stores и каталог stores читаются как
+	//    запасной вариант, чтобы обновление приложения не требовало переноса.
+	QVERIFY(QDir(dir.path()).mkdir("stores"));
+	QVERIFY(writeTestFile(dir.filePath("stores/legacy.yaml"), "{}"));
+	const QByteArray legacyBootstrap =
+		"appearance:\n  application:\n    name: base\n    viewport: {xtype: Test}\n"
+		"stores:\n  items:\n    - legacy\n";
+	QVERIFY(writeTestFile(path, legacyBootstrap));
+	const auto legacy = BootstrapConfig::loadBootstrap(path);
+	QCOMPARE(legacy.databaseTypes.size(), size_t(1));
+	QCOMPARE(legacy.databaseTypes.front().name, QString("legacy"));
+}
+
+void TestEngine::testContext_ReferenceBootstrap() {
+	const auto path = QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR)
+		+ QStringLiteral("/bootstrap.yaml");
+	QVERIFY(QFile::exists(path));
+
+	const auto config = BootstrapConfig::loadBootstrap(path);
+	QCOMPARE(config.appearance.themeName, QStringLiteral("dark"));
+	QCOMPARE(config.appearance.application.name, QStringLiteral("base"));
+	QCOMPARE(config.appearance.application.viewport, QStringLiteral("BaseViewport"));
+	QCOMPARE(config.databaseTypes.size(), size_t(5));
+	QVERIFY(config.databases.empty());
+
+	const auto findStore = [&config](const QString& name) -> const BootstrapConfig::DatabaseType* {
+		for (const auto& store : config.databaseTypes) {
+			if (store.name == name) {
+				return &store;
+			}
+		}
+		return nullptr;
+	};
+
+	// Настройки вынесены в database_types/<имя>.yaml и читаются по списку database-types.items.
+	// У каждого хранилища одна миграция: она описывает актуальную схему.
+	const auto* fetch = findStore(QStringLiteral("fetch_api"));
+	QVERIFY(fetch);
+	QCOMPARE(fetch->wal.checkInterval, 60000);
+	QCOMPARE(fetch->wal.maxSizeMb, 40);
+	QCOMPARE(fetch->migrations.size(), size_t(1));
+	QVERIFY(!fetch->encrypted);
+
+	const auto* messages = findStore(QStringLiteral("messages"));
+	QVERIFY(messages);
+	QVERIFY(messages->migrations.empty());
+
+	const auto* router = findStore(QStringLiteral("system_router"));
+	QVERIFY(router);
+	QCOMPARE(router->migrations.size(), size_t(1));
+
+	const auto* accounts = findStore(QStringLiteral("accounts"));
+	QVERIFY(accounts);
+	QCOMPARE(accounts->wal.checkInterval, 120000);
+	QCOMPARE(accounts->migrations.size(), size_t(1));
+
+	const auto* game = findStore(QStringLiteral("game"));
+	QVERIFY(game);
+	QVERIFY(game->encrypted);
+	QCOMPARE(game->migrations.size(), size_t(1));
 }
 
 void TestEngine::testContext_RemoveVariable() {

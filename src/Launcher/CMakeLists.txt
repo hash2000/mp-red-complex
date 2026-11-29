@@ -26,13 +26,14 @@ target_link_libraries(Launcher
 
 		RedComplexBase
 		RedComplexBaseWidgets
-		RedComplexGraphics		
+		RedComplexGraphics
 		RedComplexEngine
 
-		RedComplexCodeEditorWidget
+		RedComplexTextEditorModule
 
 		RedComplexConsoleModule
 		RedComplexDatabaseModule
+		RedComplexDirectoryExplorerModule
 		RedComplexFetchApiModule
 		RedComplexMessagerModule
 		RedComplexSystemRouterModule

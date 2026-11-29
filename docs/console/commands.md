@@ -36,6 +36,48 @@ echo text=<<text>>первая строка
 `echo` — удобный способ проверить, как парсер разобрал значения и какие
 mime-типы он назначил.
 
+## `variables`, `variable`, `buffers`
+
+Команды ConsoleModule работают с текущим контекстом — вызывающей стороной
+(параметр `context=<namespace>` позволяет выбрать другой контекст).
+
+```text
+variables
+variables context=.documents.editor
+
+variable action=get, name=documents.text.encoding
+variable action=get, name=documents.text.encoding, raw=true
+variable action=set, name=count, value=3, mime=application/x-integer
+variable action=set, name=enabled, value=true, mime=application/x-boolean
+variable action=set-many, context=.documents.editor
+variable action=set-many, context=.documents.editor, names=<<json>>["title","path"]<</json>>
+variable action=remove, name=count
+
+buffers
+buffers context=.documents.editor
+```
+
+- `variables` — таблица видимых переменных: имя, значение, mime-типы,
+  происхождение (`собственная`/`унаследованная`).
+- `variable` — `get` (по умолчанию), `set`, `set-many`, `remove`; `mime` задаёт
+  тип значения (`application/x-integer`, `application/x-number`,
+  `application/x-boolean`, `application/json`, `application/xml`,
+  `text/x-ini`). Без `mime` сохраняются текущие типы переменной, а для новой
+  переменной тип выводится из значения DSL (число, bool, JSON/XML/INI-блок);
+  обычный текст получает `text/plain`.
+- `set-many` перезаписывает сразу несколько переменных: значения и mime-типы
+  берутся из контекста-источника (`source=<namespace>`, по умолчанию —
+  вызывающая сторона), приёмник — `context`. Без `names` переносятся все
+  собственные переменные источника. Служебные пометки узла маршрутизатора
+  (`application/x-mp-command`, `application/x-mp-command-parameter`,
+  `application/x-mp-context-variable`, `application/x-mp-context-variable-source`)
+  в контекст не возвращаются. Так
+  восстанавливает состояние документа узел, сохранённый кнопкой «Копировать
+  узел» панели свойств (см. [Документы](../documents/README.md)).
+- `buffers` — таблица видимых буферов: имя, строки, mime-типы, курсоры,
+  занятость доступа писателя и происхождение. Содержимое буферов не
+  читается, поэтому команда не сканирует большие файлы.
+
 ## `documents`, `info-panels`, `side-panels`
 
 Это три экземпляра `WidgetZoneCommand`: для документов, нижних и боковых
@@ -114,40 +156,11 @@ fetch-api action=send, location="https://self-signed.local",
 | `content-type` | `Content-Type` запроса, если его нет в `headers` |
 | `show-editor` | `true` — открыть тело ответа в code-editor |
 
-Результат запроса пишется в контекст: `data`, `content-type`, `headers`,
+Результат запроса пишется в контекст: `data`, `content-type`, `response-headers`,
 `status-code`, `status-text`, `error`, `error-code`, `elapsed-ms`, `size`,
 `url`, `method`. После завершения отправляется событие
 `fetch-api.complete`. Из консоли результат попадает в глобальный контекст,
 из документа — в контекст документа.
-
-## `system-router-save-blob`
-
-```text
-system-router-save-blob
-```
-
-Служебная команда, обычно вызываемая из документа свойств SystemRouter по
-событию `document.save.complete`. Не принимает параметров: читает переменные
-`blobId` и `data` из контекста, в котором вызвана, и сохраняет `data` в
-`data_blobs`.
-
-В обычной консольной сессии этих переменных нет, поэтому команда вернёт
-ошибку. Используйте её через контекст code-editor или свойства узла.
-
-## `system-router-blobs`
-
-```text
-system-router-blobs
-```
-
-Выводит таблицу всех записей `data_blobs`:
-
-- `id` — GUID блока;
-- `version` — версия;
-- `description` — описание;
-- `data` — содержимое.
-
-Команда ничего не меняет.
 
 ## `system-router-routes`
 
@@ -160,9 +173,68 @@ system-router-routes
 - `id`;
 - `parent_id`;
 - `name`;
-- `data` — JSON свойств узла (mime + `value`/`value_blob`).
+- `properties` — свойства узла (mime-типы и значение).
 
 Команда обходит дерево рекурсивно, включая лениво загруженные узлы.
+
+## `buffer`, `buffer-cursor`, `buffer-edit`, `buffer-read`
+
+Команды TextEditorModule для именованных буферов `CommandContext`
+(`ContextBuffer`). Буфер передаётся между контекстами по ссылке и хранит
+строки, mime-типы и курсоры; чтение и правка выполняются сразу по всем
+курсорам. Подробно — [Буферы контекста](../contexts/README.md#8-буферы-контекста).
+
+```text
+buffer action=create, name=doc, text="первая\nвторая", mime=text/plain
+buffer action=load, name=doc, path=big.txt, encoding=UTF-8
+buffer action=save, name=doc, path=copy.txt
+buffer action=copy, name=doc, target=backup
+buffer action=share, name=doc, target-context=.documents.editor, target=doc
+buffer action=list
+buffer action=info, name=doc
+buffer action=remove, name=doc
+
+buffer-cursor action=set, name=doc, line=0, column=0
+buffer-cursor action=add, name=doc, line=2, column=4
+buffer-cursor action=line-end, name=doc, select=true
+buffer-cursor action=by, name=doc, columns=3, select=true
+buffer-cursor action=select-all, name=doc
+buffer-cursor action=list, name=doc
+
+buffer-edit action=insert, name=doc, text="вставка"
+buffer-edit action=backspace, name=doc
+buffer-edit action=replace-range, name=doc, start-line=0, start-column=0,
+            end-line=0, end-column=3, text="замена"
+
+buffer-read action=size, name=doc
+buffer-read action=text, name=doc, to=data
+buffer-read action=lines, name=doc, to=rows
+buffer-read action=into, name=doc, target=backup
+```
+
+Общие параметры:
+
+| Параметр | Назначение |
+|---|---|
+| `action` | действие команды (см. справку `help name=buffer`) |
+| `name` | имя буфера; обязательно для всех действий, кроме `buffer action=list` |
+| `context` | namespace рабочего контекста; по умолчанию вызывающая сторона |
+| `target` / `target-context` | имя и контекст получателя для `share`/`copy`/`into` |
+| `text` / `from` | текст или имя переменной контекста, откуда взять текст |
+| `mime` | mime-типы через `|` (например, `text/plain|application/json`) |
+| `select` | `true` — перемещать курсоры с сохранением якоря (выделение) |
+| `all` | `true` — читать весь буфер, а не выделение |
+
+`buffer action=share` кладёт в получатель тот же `shared_ptr`, поэтому правки
+видны всем владельцам. `buffer action=copy` создаёт независимую копию:
+изменения копии не влияют на источник, а существующий буфер с тем же именем
+заменяется копией.
+
+Доступ к содержимому — один писатель, много читателей. Если с буфером работает
+редактор-писатель, команды `set-text`, `clear`, `buffer-edit` и
+`buffer-read action=into` не меняют буфер и сообщают, что он занят. После того
+как писатель отдал доступ (кнопка 🔒 в документе или
+`releaseBufferWriteAccess()`), команды снова могут писать.
 
 ## См. также
 

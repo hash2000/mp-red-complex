@@ -1,8 +1,8 @@
 # Контексты
 
 `CommandContext` — узел дерева контекстов приложения. Через него команды,
-документы и панели обмениваются переменными и событиями, не зная друг о друге
-напрямую. Реализация: `src/Libs/Engine/scripting/command_context.*`.
+документы и панели обмениваются переменными, буферами и событиями, не зная
+друг о друге напрямую. Реализация: `src/Libs/Engine/scripting/command_context.*`.
 
 ## 1. Дерево контекстов
 
@@ -11,17 +11,18 @@
   namespace глобального контекста. Повторные вызовы дают разные узлы, если
   namespace ещё не занят; для поиска используйте `context(ns)`.
 - Namespace вложенного контекста имеет вид `.родитель.ребёнок`, например
-  `.store.system_router`.
+  `.database.types.system_router`.
 - Владелец контекста хранит `std::shared_ptr`. Ссылки на детей в реестре —
   слабые: если родитель не держит `shared_ptr`, узел может исчезнуть.
 - Контексты команд, создаваемые `CommandProcessor`, **не регистрируются** в
   глобальном дереве и живут только на время вызова команды.
 
 ```cpp
-auto store = controller->globalContext()->createScopedContext("store");
-auto systemRouter = store->createScopedContext("system_router");
+auto database = controller->globalContext()->createScopedContext("database");
+auto types = database->createScopedContext("types");
+auto systemRouter = types->createScopedContext("system_router");
 
-auto found = controller->globalContext()->context(".store.system_router");
+auto found = controller->globalContext()->context(".database.types.system_router");
 ```
 
 Для одноразовой работы создавайте дочерний контекст и сохраняйте его в
@@ -109,9 +110,11 @@ const bool removed = context->removeVariable("count");
 - `variables()` возвращает видимые переменные, `ownVariables()` — только
   собственные;
 - `setVariable()` возвращает `false` в режиме `ReadOnly`;
-- mime-тип переменной — отдельное строковое значение:
-  `setVariableMimeType()` / `variableMimeType()`. Оно не влияет на хранение
-  `QVariant`, но используется командами и диалогами для выбора редактора.
+- mime-тип переменной — отдельное значение: `setVariableMimeType()` /
+  `variableMimeType()`. У переменной может быть несколько mime-типов:
+  `setVariableMimeTypes()` / `variableMimeTypes()` (в контексте они хранятся
+  строкой через запятую). Mime-типы не влияют на хранение `QVariant`, но
+  используются командами и диалогами для выбора редактора.
 
 ### Mime-типы переменных
 
@@ -137,9 +140,9 @@ const bool removed = context->removeVariable("count");
 команды и затем до созданного документа, ему нужны одновременно
 `application/x-mp-context-variable` и `application/x-mp-shared`.
 
-Mime-тип может быть списком; в контексте он хранится строкой, поэтому для
-списка используется строка с разделителями (как правило, `", "`). Не
-рассчитывайте на точное равенство строки, если проверяете отдельный токен:
+Mime-тип может быть списком; в контексте он хранится строкой через запятую,
+поэтому для списка используйте `setVariableMimeTypes()` / `variableMimeTypes()`.
+Не рассчитывайте на точное равенство строки, если проверяете отдельный токен:
 разбирайте список.
 
 ## 4. События
@@ -220,6 +223,98 @@ auto existing = context->documentContext("notes");
 5. Не храните `CommandContext*` без `shared_ptr`.
 6. При добавлении нового mime-типа обновите и таблицу редакторов, и места, где
    проверяются токены mime-типов.
+7. Буферы передаются по ссылке: не изменяйте общий буфер, если это не входит в
+   задачу. Для независимой работы используйте `copyBuffer()` или
+   `ContextBuffer::clone()`.
+
+## 8. Буферы контекста
+
+`CommandContext` хранит и именованные буферы — `ContextBuffer`
+(`src/Libs/Engine/scripting/command_context/context_buffer.h/.cpp`). Переменная
+несёт небольшое значение `QVariant`, а буфер — самостоятельное содержимое
+(текст) с mime-типами и набором курсоров, рассчитанное на большие объёмы.
+
+- `setBuffer(name, shared_ptr<ContextBuffer>)`, `buffer(name)`,
+  `hasBuffer()`, `removeBuffer()` — как у переменных; `bufferNames()` и
+  `ownBufferNames()` показывают видимые и собственные имена.
+- Буферы передаются **по ссылке**: `buffer()` возвращает тот же `shared_ptr`,
+  поэтому правка видна всем контекстам-владельцам. Независимую копию создаёт
+  `copyBuffer(from, to)` (или `ContextBuffer::clone()`); если собственный
+  буфер `to` уже есть, он обновляется на месте (`assignFrom`) — ссылки
+  владельцев и подключённые редакторы сохраняются, а данные копии независимы
+  от источника.
+- Отношение к базовому контексту задаёт тот же `VariablesMode`: `Lazy`,
+  `Mutable`, `ReadOnly`, `Atomic`. В `Atomic` при переключении буферы
+  копируются, как и переменные.
+- Mime-типы хранятся в самом буфере (`ContextBuffer::mimeTypes()`), поэтому
+  дочерний контекст может изменить их для всех владельцев:
+  `setBufferMimeTypes()`, `bufferMimeTypes()`, `bufferMimeType()`.
+- Курсоры и правки выполняются сразу для всех курсоров набора:
+  `setCursors()`, `addCursor()`, `removeCursorAtLine()`, `clearCursors()`,
+  `moveCursorsToLineStart()/ToLineEnd()/To()/By()`, `selectAll()`,
+  `insertText()`, `deleteSelection()`, `deleteAtCursors()`, `replaceRange()`.
+  На одной строке — не больше одного курсора; курсор есть всегда.
+- Чтение идёт относительно курсоров: `selectionSize()`, `selectionText()`,
+  `selectionLines()` (нативно `QStringList`), `selectionTexts()`,
+  `copySelectionTo()`. `text()` и `lines()` читают буфер целиком.
+- Данные хранит `PagedDocumentBuffer`, поэтому файл не читается целиком:
+  `loadFile()/saveFile()` работают через индекс строк, а изменённые страницы
+  при необходимости выгружаются в файл подкачки.
+- Доступ к содержимому — **один писатель, много читателей**:
+  `requestWriteAccess(owner)`, `releaseWriteAccess(owner)`,
+  `hasWriteAccess(owner)`, `isWriteAccessFree()`, `writeAccessOwner()`.
+  Писатель меняет общий `PagedDocumentBuffer` и вызывает `notifyChanged()`;
+  `revision()` и наблюдатели (`IPagedTextBufferObserver`) сообщают читателям
+  об изменениях. Как только писатель освободил доступ, его может запросить
+  любой другой редактор или команда.
+- `ContextBuffer` реализует `IPagedTextBuffer`
+  (`src/Libs/DataStream/paged_text/i_paged_text_buffer.h`), поэтому
+  `PagedTextEditor` работает с буфером через абстрактный интерфейс и ничего не
+  знает о `CommandContext`. `PagedTextDocument` при привязке контекста ищет
+  буфер `data` и передаёт его редактору: первый документ становится писателем,
+  остальные подключаются только для чтения. Подробнее —
+  [Виртуальный редактор](../editor/README.md#редактор-на-общем-буфере).
+
+```cpp
+auto buffer = std::make_shared<ContextBuffer>(QStringLiteral("first\nsecond"));
+context->setBuffer("doc", buffer);
+buffer->setCursors({ ContextBufferCursor::selection(0, 0, 1, 6) });
+const int size = buffer->selectionSize();
+
+// Копия независима, а buffer() отдаёт тот же shared_ptr.
+context->copyBuffer("doc", "backup");
+auto shared = context->buffer("doc");
+
+// Эксклюзивный доступ писателя; читатели получают уведомления.
+buffer->requestWriteAccess(editor);
+buffer->releaseWriteAccess(editor);
+```
+
+Буферы меняются вместе с контекстом: `bufferChanged(contextName, bufferName)`
+приходит при создании, замене, удалении буфера и смене mime-типов. Правка
+содержимого — это изменение общей сущности, а не запись в контекст, поэтому
+отдельного сигнала у неё нет; о ней сообщают `revision()` и наблюдатели буфера.
+
+### Команды TextEditorModule
+
+Работу с буферами из консоли и скриптов дают команды
+`src/Content/TextEditorModule/commands/`:
+
+| Команда | Назначение |
+|---|---|
+| `buffer` | создать/удалить/перечислить буферы, `copy`, `share`, `load`, `save`, `clear`, `set-text`, `set-mime` |
+| `buffer-cursor` | `set`, `add`, `remove`, `clear`, `list`, `line-start`, `line-end`, `to`, `by`, `select-all` |
+| `buffer-edit` | `insert`, `replace`, `delete`, `backspace`, `replace-range`, `append` |
+| `buffer-read` | `text`, `lines`, `size`, `into` (в другой буфер) |
+
+Рабочий контекст задаёт параметр `context` (namespace), по умолчанию —
+вызывающая сторона. `buffer action=share` передаёт буфер по ссылке в
+`target-context`, `buffer action=copy` создаёт независимую копию.
+
+Команды, меняющие содержимое (`set-text`, `clear`, `buffer-edit`,
+`buffer-read action=into`), получают доступ писателя на время вызова. Если
+буфер занят редактором-писателем, команда сообщает об этом и ничего не меняет;
+после `releaseWriteAccess` правка снова доступна.
 
 ## См. также
 

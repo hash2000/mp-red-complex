@@ -1,10 +1,10 @@
-#include "Content/CodeEditorWidget/documents/code_editor_document.h"
-#include "Content/CodeEditorWidget/documents/code_editor_document_metadata.h"
-#include "Content/CodeEditorWidget/formatters/formatter_plugin.h"
-#include "Content/CodeEditorWidget/formatters/formatter_plugin_manager.h"
-#include "Content/CodeEditorWidget/highlights/highlighter_plugin_manager.h"
-#include "Content/CodeEditorWidget/widgets/code_editor_search_panel.h"
-#include "Content/CodeEditorWidget/widgets/code_editor_widget.h"
+#include "Content/TextEditorModule/documents/code_editor_document.h"
+#include "Content/TextEditorModule/documents/code_editor_document_metadata.h"
+#include "Libs/BaseWidgets/editor/formatters/formatter_plugin.h"
+#include "Libs/BaseWidgets/editor/formatters/formatter_plugin_manager.h"
+#include "Libs/BaseWidgets/editor/highlights/highlighter_plugin_manager.h"
+#include "Libs/BaseWidgets/editor/widgets/code_editor_search_panel.h"
+#include "Libs/BaseWidgets/editor/widgets/code_editor_widget.h"
 #include "Libs/BaseWidgets/properties/properties_list_widget.h"
 #include "Libs/BaseWidgets/ribbon/document_ribbon.h"
 #include "Libs/BaseWidgets/ribbon/ribbon_button.h"
@@ -161,6 +161,7 @@ private slots:
 	void simplifiedExpressionMatchesNewline();
 	void invalidRegexKeepsNoMatches();
 	void nextAndPreviousWrapAround();
+	void largeDocumentSearchRunsAsync();
 	void clearRemovesHighlights();
 	void longLineScrollsToMatchStart();
 	void documentPathComesFromContext();
@@ -280,6 +281,28 @@ void TestCodeEditorSearch::nextAndPreviousWrapAround() {
 	_panel->activatePrevious();
 	_panel->activatePrevious();
 	QCOMPARE(_panel->matchCount(), 3);
+}
+
+void TestCodeEditorSearch::largeDocumentSearchRunsAsync() {
+	// Больше порога фонового поиска (2 МиБ): regex не должен считаться
+	// на GUI-потоке, а подсвечиваются только видимые вхождения.
+	const int lineCount = 120000;
+	const QString line = QStringLiteral("foo bar baz qux quux corge grault");
+	QString text;
+	text.reserve(lineCount * (line.size() + 1));
+	for (int i = 0; i < lineCount; i++) {
+		text += line;
+		text += QLatin1Char('\n');
+	}
+	_editor->setPlainText(text);
+	QVERIFY(_editor->document()->characterCount() > 2 * 1024 * 1024);
+
+	_panel->setQuery(QStringLiteral("foo"));
+	QTRY_COMPARE_WITH_TIMEOUT(_panel->matchCount(), lineCount, 30000);
+
+	// Подсветка ограничена видимой областью, а не всем документом.
+	QVERIFY(_panel->highlightedCount() > 0);
+	QVERIFY(_panel->highlightedCount() < lineCount);
 }
 
 void TestCodeEditorSearch::clearRemovesHighlights() {
@@ -505,21 +528,21 @@ void TestCodeEditorSearch::documentMetadataDeclaresPath() {
 	const auto variables = metadata.variables();
 	QCOMPARE(variables.size(), 1);
 	QCOMPARE(variables.first().name, QStringLiteral("path"));
-	QCOMPARE(variables.first().mimeType,
-		QString::fromLatin1(DocumentVariableMime::kFilePath));
+	QCOMPARE(variables.first().mimeTypes,
+		QStringList({ QString::fromLatin1(DocumentVariableMime::kFilePath) }));
 }
 
 void TestCodeEditorSearch::newDocumentDialogShowsCodeEditorPath() {
 	TestCommandController controller;
 	auto* registry = controller.widgets();
-	registry->registerFactory({ QStringLiteral("Content.CodeEditor.CodeEditorDocument"),
+	registry->registerFactory({ QStringLiteral("Content.TextEditor.CodeEditor"),
 		QStringLiteral("code-editor"), /*singletone*/ false,
 		QStringLiteral("Редактор кода") },
 		[](const QString&, const WidgetBuildHandler&) -> QWidget* {
 			return nullptr;
 		});
 	registry->registerDocumentMetadata(
-		QStringLiteral("Content.CodeEditor.CodeEditorDocument"),
+		QStringLiteral("Content.TextEditor.CodeEditor"),
 		std::make_unique<CodeEditorDocumentMetadata>());
 
 	NewDocumentDialog dialog(registry, controller.globalContext());
@@ -701,12 +724,12 @@ void TestCodeEditorSearch::encodingDialogIsSearchableAndApplied() {
 		}
 
 		dialogFound = true;
-		auto* combo = dialog->findChild<QComboBox*>(QStringLiteral("CodeEditorEncodingCombo"));
+		auto* combo = dialog->findChild<QComboBox*>(QStringLiteral("TextEditorEncodingCombo"));
 		comboOk = combo && combo->isEditable() && combo->completer()
 			&& combo->completer()->filterMode() == Qt::MatchContains
-			&& dialog->findChild<QPushButton*>(QStringLiteral("CodeEditorEncodingReopen"))
-			&& dialog->findChild<QPushButton*>(QStringLiteral("CodeEditorEncodingResave"))
-			&& dialog->findChild<QPushButton*>(QStringLiteral("CodeEditorEncodingCancel"));
+			&& dialog->findChild<QPushButton*>(QStringLiteral("TextEditorEncodingReopen"))
+			&& dialog->findChild<QPushButton*>(QStringLiteral("TextEditorEncodingResave"))
+			&& dialog->findChild<QPushButton*>(QStringLiteral("TextEditorEncodingCancel"));
 		dialog->reject();
 	});
 	button->click();
@@ -1256,7 +1279,7 @@ void TestCodeEditorSearch::lineWrapComboControlsWrap() {
 	QWidget* properties = document.createPropertiesEditor(&host);
 	QVERIFY(properties);
 
-	auto* combo = properties->findChild<QComboBox*>(QStringLiteral("CodeEditorLineWrapCombo"));
+	auto* combo = properties->findChild<QComboBox*>(QStringLiteral("EditorLineWrapCombo"));
 	QVERIFY(combo);
 	QCOMPARE(combo->count(), 3);
 

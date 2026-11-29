@@ -26,6 +26,9 @@ public:
 	QToolButton* btnRemoveRow;
 	QToolButton* btnAddRow;
 
+	/// Идёт программное изменение: сигнал changed() не отправляется.
+	bool updating = false;
+
 	void setupUi();
 	void addRow(const QString& param = "", const QString& value = "",
 		const QString& desc = "", bool isEnabled = true);
@@ -55,12 +58,22 @@ void KeyValueEditorWidget::onToggleAll() {
 
 	// Если все включены - выключаем все, иначе включаем все
 	Qt::CheckState newState = allChecked ? Qt::Unchecked : Qt::Checked;
+
+	d->updating = true;
 	for (int i = 0; i < d->table->rowCount(); i++) {
 		d->table->item(i, 3)->setCheckState(newState);
 	}
+	d->updating = false;
+
+	emit changed();
 }
 
 void KeyValueEditorWidget::onConvert() {
+	// Перевод между табличным и текстовым видом меняет представление, а не
+	// содержимое: сигнал changed() отправляется один раз в конце.
+	const bool previousUpdating = d->updating;
+	d->updating = true;
+
 	if (d->stackedWidget->currentIndex() == 0) {
 		QString text;
 		for (int i = 0; i < d->table->rowCount(); i++) {
@@ -135,14 +148,18 @@ void KeyValueEditorWidget::onConvert() {
 		d->stackedWidget->setCurrentIndex(0);
 		d->btnConvert->setText("🖹");
 	}
+
+	d->updating = previousUpdating;
 }
 
 void KeyValueEditorWidget::onAddRow() {
 	d->addRow();
+	emit changed();
 }
 
 void KeyValueEditorWidget::onRemoveSelectedRow() {
 	d->removeSelectedRow();
+	emit changed();
 }
 
 QToolButton* KeyValueEditorWidget::Private::addToolButton(const QString& title, const QString& tooltip) {
@@ -202,10 +219,28 @@ void KeyValueEditorWidget::Private::setupUi() {
 	connect(btnConvert, &QPushButton::clicked, q, &KeyValueEditorWidget::onConvert);
 	connect(btnAddRow, &QPushButton::clicked, q, &KeyValueEditorWidget::onAddRow);
 	connect(btnRemoveRow, &QPushButton::clicked, q, &KeyValueEditorWidget::onRemoveSelectedRow);
+
+	// Правка содержимого пользователем — сигнал changed(); программные
+	// изменения (setParameters) его не отправляют (updating).
+	connect(table, &QTableWidget::itemChanged, q,
+		[this](QTableWidgetItem*) {
+			if (!updating) {
+				emit q->changed();
+			}
+		});
+	connect(textEdit, &QPlainTextEdit::textChanged, q,
+		[this]() {
+			if (!updating) {
+				emit q->changed();
+			}
+		});
 }
 
 void KeyValueEditorWidget::Private::addRow(const QString& param, const QString& value,
 	const QString& desc, bool isEnabled) {
+	const bool previousUpdating = updating;
+	updating = true;
+
 	int row = table->rowCount();
 	table->insertRow(row);
 
@@ -218,6 +253,8 @@ void KeyValueEditorWidget::Private::addRow(const QString& param, const QString& 
 	checkItem->setCheckState(isEnabled ? Qt::Checked : Qt::Unchecked);
 	checkItem->setFlags(Qt::ItemIsUserCheckable | Qt::ItemIsEnabled);
 	table->setItem(row, 3, checkItem);
+
+	updating = previousUpdating;
 }
 
 void KeyValueEditorWidget::Private::removeSelectedRow() {
@@ -227,8 +264,11 @@ void KeyValueEditorWidget::Private::removeSelectedRow() {
 		return;
 	}
 
+	const bool previousUpdating = updating;
+	updating = true;
 	table->removeRow(selection.row());
 	selectionModel->clear();
+	updating = previousUpdating;
 }
 
 std::map<QString, QString> KeyValueEditorWidget::parametersMap(bool enabledOnly) const {
@@ -265,14 +305,20 @@ std::vector<KeyValueEditorWidget::Parameter> KeyValueEditorWidget::parameters() 
 }
 
 void KeyValueEditorWidget::setParameters(const std::vector<KeyValueEditorWidget::Parameter>& params) {
+	const bool previousUpdating = d->updating;
+	d->updating = true;
 	d->table->setRowCount(0);
 	applyParameters(params);
+	d->updating = previousUpdating;
 }
 
 void KeyValueEditorWidget::applyParameters(const std::vector<KeyValueEditorWidget::Parameter>& params) {
+	const bool previousUpdating = d->updating;
+	d->updating = true;
 	for (const auto& it : params) {
 		d->addRow(it.name, it.value, it.description, it.isEnabled);
 	}
+	d->updating = previousUpdating;
 }
 
 void KeyValueEditorWidget::setReadonly(bool set) {

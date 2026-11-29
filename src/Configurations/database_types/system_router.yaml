@@ -1,0 +1,16 @@
+# Описание типа базы system_router (модуль SystemRouter).
+# Тип загружается, пока его имя есть в database-types.items в bootstrap.yaml.
+name: system_router
+description: Маршруты и параметры системного маршрутизатора
+
+wal:
+  checkInterval: 60000
+  maxSizeMb: 20
+
+# Одна миграция описывает актуальную схему целиком: выпусков программы ещё не
+# было, поэтому истории изменений и старых схем нет.
+migrations:
+  - version: 20261128090000
+    description: Initialize database
+    up: database_types/migrations/system_router/20261128090000-up-Initialize-database.sql
+    down: database_types/migrations/system_router/20261128090000-down.sql

@@ -1,0 +1,166 @@
+/* ------------------------------------------------------------------
+   Модуль DirectoryExplorer: двухпанельный проводник.
+
+   Каждая панель — DualExplorerPanel:
+     - DualExplorerAddressRow — строка адреса (BreadCrumbsTree);
+     - DualExplorerTree      — список текущего уровня (DrillDownTree);
+     - DualExplorerStatus    — количество элементов и выбранных.
+   Активная панель помечается свойством active="true".
+   ------------------------------------------------------------------ */
+
+QWidget#DualExplorerPanel {
+  background: #1f1f1f;
+  border: 1px solid transparent;
+}
+
+QWidget#DualExplorerPanel[active="true"] {
+  border: 1px solid #7160e8;
+}
+
+/* ---------- Адресная строка ----------
+   padding и margin задают плотность адреса. В коде отступы не
+   фиксируются: тема может сделать крошки совсем слитными или разрежёнными. */
+
+QWidget#DualExplorerAddressRow,
+QWidget#BreadCrumbsTree,
+QWidget#BreadCrumbsList {
+  background: #252526;
+}
+
+QWidget#DualExplorerAddressRow {
+  border-bottom: 1px solid #3c3c3c;
+}
+
+QToolButton#BreadCrumbSegment {
+  color: #d4d4d4;
+  background: transparent;
+  border: none;
+  border-radius: 3px;
+  padding: 0px;
+  margin: 0px;
+}
+
+QToolButton#BreadCrumbSegment:hover {
+  background: #3c3c3c;
+  color: #ffffff;
+}
+
+QToolButton#BreadCrumbSegment:pressed {
+  background: #0e639c;
+}
+
+QToolButton#BreadCrumbEllipsis {
+  color: #8f8f8f;
+  background: transparent;
+  border: none;
+  padding: 0px 3px;
+  margin: 0px;
+}
+
+QToolButton#BreadCrumbEllipsis:hover {
+  color: #ffffff;
+  background: #3c3c3c;
+}
+
+QToolButton#BreadCrumbSeparator {
+  color: #8f8f8f;
+  background: transparent;
+  border: none;
+  padding: 0px;
+  margin: 0px;
+  min-width: 10px;
+  font-size: 9px;
+}
+
+QToolButton#BreadCrumbSeparator:hover {
+  color: #ffffff;
+  background: #3c3c3c;
+}
+
+QLabel#BreadCrumbCurrent {
+  color: #ffffff;
+  font-weight: 600;
+  padding: 0px;
+  margin: 0px;
+}
+
+QLabel#BreadCrumbHost {
+  color: #8f8f8f;
+  padding: 0px;
+  margin: 0px;
+}
+
+QToolButton#BreadCrumbsEditButton {
+  color: #8f8f8f;
+  background: transparent;
+  border: none;
+  padding: 0px;
+  margin: 0px;
+  min-width: 18px;
+}
+
+QToolButton#BreadCrumbsEditButton:hover {
+  color: #ffffff;
+  background: #3c3c3c;
+}
+
+QLineEdit#BreadCrumbsEditor {
+  background: #313131;
+  color: #ffffff;
+  border: 1px solid #7160e8;
+  border-radius: 3px;
+  padding: 1px 2px;
+  margin: 0px;
+}
+
+/* ---------- Список уровня ---------- */
+
+QTreeView#DrillDownTree {
+  background: #1f1f1f;
+  color: #d4d4d4;
+  border: none;
+  outline: none;
+}
+
+QTreeView#DrillDownTree::item {
+  padding: 1px 3px;
+  border: none;
+}
+
+QTreeView#DrillDownTree::item:hover {
+  background: #2a2d2e;
+}
+
+QTreeView#DrillDownTree::item:selected {
+  background: #094771;
+  color: #ffffff;
+}
+
+QTreeView#DrillDownTree QHeaderView::section {
+  background: #252526;
+  color: #bbbbbb;
+  border: none;
+  border-right: 1px solid #2b2b2b;
+  border-bottom: 1px solid #3c3c3c;
+  padding: 3px 6px;
+}
+
+/* ---------- Строка состояния панели ---------- */
+
+QLabel#DualExplorerStatus {
+  color: #8f8f8f;
+  background: #1a1a1a;
+  border-top: 1px solid #2b2b2b;
+  font-size: 11px;
+}
+
+/* ---------- Сплиттер ---------- */
+
+QSplitter#DualExplorerSplitter::handle {
+  background: #2b2b2b;
+  width: 5px;
+}
+
+QSplitter#DualExplorerSplitter::handle:hover {
+  background: #7160e8;
+}

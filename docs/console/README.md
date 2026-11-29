@@ -177,8 +177,7 @@ help name=system-router-routes
 - `documents`, `info-panels`, `side-panels` — управление зонами;
 - `users` — вход, выход, регистрация, восстановление;
 - `fetch-api` — HTTP-запросы;
-- `system-router-save-blob` — сохранение содержимого блока из code-editor;
-- `system-router-blobs`, `system-router-routes` — таблицы блоков и узлов.
+- `system-router-routes` — таблица узлов и их свойств.
 
 ## См. также
 

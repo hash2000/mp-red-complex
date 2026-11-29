@@ -13,7 +13,7 @@ class DatabasesService;
 class Resources;
 
 /// Резервное копирование и восстановление баз данных, зарегистрированных
-/// в контекстах `.store.<alias>`.
+/// в реестре `DatabasesService`.
 ///
 /// Копия — файл базы в каталоге профиля (`backups/<alias>`). Файл копируется
 /// как есть, поэтому шифрование SQLCipher сохраняется: копия не содержит
@@ -36,21 +36,21 @@ public:
 		DatabasesService* databases, QObject* parent = nullptr);
 	~DatabaseBackupService() override;
 
-	/// Зарегистрированные хранилища (`.store.*`), отсортированы по имени.
+	/// Зарегистрированные базы, отсортированы по имени.
 	QList<DatabaseStoreInfo> stores() const;
-	/// Описание одного хранилища; nullopt — имя не зарегистрировано.
+	/// Описание одной базы; nullopt — имя не зарегистрировано.
 	std::optional<DatabaseStoreInfo> store(const QString& alias) const;
 
-	/// Копии хранилища, новые сверху.
+	/// Копии базы, новые сверху.
 	QList<DatabaseBackupInfo> backups(const QString& alias) const;
-	/// Каталог копий хранилища (`<профиль>/backups/<alias>`).
+	/// Каталог копий базы (`<профиль>/backups/<alias>`).
 	QString backupDirectory(const QString& alias) const;
 
 	/// Создать копию базы. nullopt — операция не выполнена (см. error).
 	std::optional<DatabaseBackupInfo> createBackup(const QString& alias, QString* error = nullptr);
 	/// Заменить базу копией. false — операция не выполнена (см. error).
 	bool restoreBackup(const QString& alias, const QString& backupPath, QString* error = nullptr);
-	/// Удалить файл копии (только из каталога копий этого хранилища).
+	/// Удалить файл копии (только из каталога копий этой базы).
 	bool removeBackup(const QString& alias, const QString& backupPath, QString* error = nullptr);
 
 signals:

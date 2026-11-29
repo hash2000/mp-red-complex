@@ -1,0 +1,7 @@
+# Описание типа базы messages (модуль MessagerModule).
+# Тип загружается, пока его имя есть в database-types.items в bootstrap.yaml.
+name: messages
+
+wal:
+  checkInterval: 60000
+  maxSizeMb: 40

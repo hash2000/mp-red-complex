@@ -1,0 +1,96 @@
+# Типы баз данных и реестр баз
+
+`DatabasesService` разделяет два понятия:
+
+- **тип базы** — строгое описание того, что и как хранится: SQL-миграции
+  (схема), шифрование SQLCipher и настройки WAL;
+- **база (алиас)** — имя, тип и путь к файлу. Баз одного типа может быть
+  несколько, каждая открывается отдельным соединением.
+
+## Конфигурация
+
+`bootstrap.yaml` перечисляет только типы:
+
+```yaml
+database-types:
+  items:
+    - accounts
+    - fetch_api
+    - system_router
+```
+
+Описание типа — `Configurations/database_types/<тип>.yaml`:
+
+```yaml
+name: system_router
+description: Маршруты и параметры системного маршрутизатора
+encrypted: false
+wal: {checkInterval: 60000, maxSizeMb: 20}
+migrations:
+  - version: 20261128090000
+    description: Initialize database
+    up: database_types/migrations/system_router/20261128090000-up-Initialize-database.sql
+    down: database_types/migrations/system_router/20261128090000-down.sql
+```
+
+Путь к файлу в тип не входит. Старые профили с каталогом `stores/` и блоком
+`stores.items` читаются как запасной вариант.
+
+## Базы
+
+Для каждого объявленного типа автоматически существует **база по умолчанию**:
+имя совпадает с типом, файл — `data/<имя>.db` профиля. Для `system_router` это
+база `system_router` и файл `data/system_router.db`.
+
+Дополнительные базы хранятся в `<path.profile>/databases.yaml`:
+
+```yaml
+databases:
+  - name: router_2
+    type: system_router
+    path: router_2.db
+```
+
+Правила пути:
+
+- пустой `path` — `data/<имя>.db`;
+- относительный — от каталога `data` профиля (выход за его пределы запрещён);
+- абсолютный — как указан.
+
+Системные алиасы (базы, описанные системной конфигурацией, а не созданные
+пользователем) пока не используются: в `BootstrapConfig` для них есть
+структура `Config::databases`, но эталонная конфигурация их не объявляет.
+
+## API
+
+```cpp
+auto* service = ...; // DatabasesService
+
+// Соединение по имени (алиасу) и по типу + пути.
+SQLiteConnection* byName = service->connection("system_router");
+SQLiteConnection* byPath = service->connection("system_router", "router_2.db");
+
+// Список баз, типов и операции реестра.
+const auto all = service->databases();
+const auto routers = service->databases("system_router");
+service->createDatabase("router_3", "system_router", {});
+service->copyDatabase("system_router", "router_4", {});
+service->removeDatabase("router_3", /*removeFile*/ true);
+```
+
+`createDatabase()` и `copyDatabase()` сразу открывают базу, применяют миграции
+типа и только после успеха сохраняют запись в реестре. `removeDatabase()` не
+разрешает удалять базу по умолчанию.
+
+## SystemRouter
+
+Дерево системного маршрутизатора показывает комбо баз типа `system_router`.
+Кнопка «Управление базами маршрутизации» открывает документ-синглтон
+`system-router-databases` со списком баз и действиями «Создать», «Копировать»,
+«Удалить». Подробнее — [SystemRouter](../system-router/README.md).
+
+## См. также
+
+- [Описание типов в конфигурации](../../src/Configurations/database_types/README.md)
+- [Резервное копирование](../database-backup/README.md)
+- [Контексты](../contexts/README.md)

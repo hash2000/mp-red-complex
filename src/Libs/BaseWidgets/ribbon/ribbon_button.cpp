@@ -44,10 +44,13 @@ RibbonButton::RibbonButton(const QString& label, const QString& tooltip, QWidget
 	d->main->setObjectName(QStringLiteral("RibbonButtonMain"));
 	d->main->setText(label);
 	d->main->setToolTip(tooltip);
+	d->main->setAccessibleName(tooltip);
 	d->main->setToolButtonStyle(Qt::ToolButtonTextOnly);
 	d->main->setFocusPolicy(Qt::NoFocus);
 	d->main->setCursor(Qt::PointingHandCursor);
 	d->main->setMinimumSize(kMainButtonSize, kMainButtonSize);
+	setAccessibleName(tooltip);
+	setToolTip(tooltip);
 
 	auto* layout = new QHBoxLayout(this);
 	layout->setContentsMargins(0, 0, 0, 0);
@@ -93,7 +96,9 @@ void RibbonButton::setToolTip(const QString& tooltip) {
 	QWidget::setToolTip(tooltip);
 	if (d->main) {
 		d->main->setToolTip(tooltip);
+		d->main->setAccessibleName(tooltip);
 	}
+	setAccessibleName(tooltip);
 }
 
 void RibbonButton::setCheckable(bool checkable) {

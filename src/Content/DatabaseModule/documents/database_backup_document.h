@@ -9,9 +9,9 @@ class DatabaseBackupWidget;
 /// Документ «Резервное копирование баз данных».
 ///
 /// Оборачивает `DatabaseBackupWidget`: виджет выполняет операции с файлами,
-/// документ хранит выбранное хранилище в переменной контекста `store` и
-/// показывает сведения о нём в панели «Свойства». Список хранилищ берётся из
-/// зарегистрированных контекстов `.store.<alias>`.
+/// документ хранит выбранную базу в переменной контекста `store` и
+/// показывает сведения о нём в панели «Свойства». Список баз берётся из
+/// реестра `DatabasesService`.
 class DatabaseBackupDocument final : public DocumentWidget {
 	Q_OBJECT
 public:
@@ -26,7 +26,7 @@ public:
 
 protected:
 	void onContextAttached() override;
-	void onContextVariableChanged(const QString& name, const QVariant& value) override;
+	void applyDocumentVariable(const QString& name, const QVariant& value) override;
 
 private:
 	void printMessage(const QString& message, bool error);

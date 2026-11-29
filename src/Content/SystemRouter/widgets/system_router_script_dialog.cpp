@@ -1,7 +1,5 @@
 #include "Content/SystemRouter/widgets/system_router_script_dialog.h"
 
-#include <QDialogButtonBox>
-#include <QFontDatabase>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QListWidget>
@@ -19,21 +17,17 @@ public:
 	QList<SystemRouterScriptPreview> previews;
 	QListWidget* list = nullptr;
 	QLabel* title = nullptr;
-	QLabel* version = nullptr;
-	QLabel* description = nullptr;
 	QPlainTextEdit* code = nullptr;
 	QLabel* warning = nullptr;
-	QDialogButtonBox* buttons = nullptr;
+	QPushButton* startButton = nullptr;
+	QPushButton* viewButton = nullptr;
+	QPushButton* cancelButton = nullptr;
 	int currentIndex = 0;
 
 	QString displayName(const SystemRouterScriptPreview& preview) const {
-		if (!preview.propertyName.trimmed().isEmpty()) {
-			return preview.propertyName;
-		}
-		if (!preview.command.description.trimmed().isEmpty()) {
-			return preview.command.description;
-		}
-		return preview.commandId;
+		return preview.propertyName.trimmed().isEmpty()
+			? SystemRouterScriptDialog::tr("скрипт")
+			: preview.propertyName;
 	}
 
 	void select(int index) {
@@ -46,12 +40,6 @@ public:
 		const auto& preview = previews.at(currentIndex);
 
 		title->setText(displayName(preview));
-		version->setText(SystemRouterScriptDialog::tr("Версия обработчика: %1")
-			.arg(preview.commandFound ? QString::number(preview.command.version)
-				: QStringLiteral("—")));
-		description->setText(preview.command.description.trimmed().isEmpty()
-			? SystemRouterScriptDialog::tr("Описание не задано")
-			: preview.command.description);
 		code->setPlainText(preview.renderedScript);
 
 		QStringList messages;
@@ -65,8 +53,11 @@ public:
 		warning->setText(messages.join(QStringLiteral("\n")));
 		warning->setVisible(!messages.isEmpty());
 
-		if (auto* button = buttons->button(QDialogButtonBox::Ok)) {
-			button->setEnabled(preview.commandFound);
+		if (startButton) {
+			startButton->setEnabled(preview.error.isEmpty());
+		}
+		if (viewButton) {
+			viewButton->setEnabled(true);
 		}
 	}
 };
@@ -81,36 +72,26 @@ SystemRouterScriptDialog::SystemRouterScriptDialog(
 	setObjectName(QStringLiteral("SystemRouterScriptDialog"));
 	resize(820, 520);
 
-	auto* root = new QHBoxLayout(this);
+	auto* root = new QVBoxLayout(this);
+	auto* content = new QHBoxLayout();
+	root->addLayout(content, 1);
 
 	d->list = new QListWidget(this);
 	d->list->setObjectName(QStringLiteral("SystemRouterScriptList"));
 	d->list->setMinimumWidth(220);
-	root->addWidget(d->list, 1);
+	content->addWidget(d->list, 1);
 
 	auto* right = new QVBoxLayout();
-	root->addLayout(right, 3);
+	content->addLayout(right, 3);
 
 	d->title = new QLabel(this);
 	d->title->setObjectName(QStringLiteral("SystemRouterScriptTitle"));
-	auto titleFont = d->title->font();
-	titleFont.setBold(true);
-	d->title->setFont(titleFont);
 	right->addWidget(d->title);
 
-	d->version = new QLabel(this);
-	d->version->setObjectName(QStringLiteral("SystemRouterScriptVersion"));
-	right->addWidget(d->version);
-
-	d->description = new QLabel(this);
-	d->description->setObjectName(QStringLiteral("SystemRouterScriptDescription"));
-	d->description->setWordWrap(true);
-	right->addWidget(d->description);
 
 	d->code = new QPlainTextEdit(this);
 	d->code->setObjectName(QStringLiteral("SystemRouterScriptCode"));
 	d->code->setReadOnly(true);
-	d->code->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
 	right->addWidget(d->code, 1);
 
 	d->warning = new QLabel(this);
@@ -118,14 +99,36 @@ SystemRouterScriptDialog::SystemRouterScriptDialog(
 	d->warning->setWordWrap(true);
 	right->addWidget(d->warning);
 
-	d->buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
-	d->buttons->setObjectName(QStringLiteral("SystemRouterScriptButtons"));
-	d->buttons->button(QDialogButtonBox::Ok)->setText(tr("Запуск"));
-	d->buttons->button(QDialogButtonBox::Cancel)->setText(tr("Отмена"));
-	right->addWidget(d->buttons);
+	// Нижняя строка диалога: «Запуск» и «Просмотр» слева, «Отмена» справа.
+	// Цвета кнопок задаёт тема (system-router.qss).
+	auto* buttonsRow = new QHBoxLayout();
+	buttonsRow->setContentsMargins(0, 0, 0, 0);
+	buttonsRow->setSpacing(6);
 
-	connect(d->buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
-	connect(d->buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+	d->startButton = new QPushButton(tr("Запуск"), this);
+	d->startButton->setObjectName(QStringLiteral("SystemRouterScriptStartButton"));
+	d->startButton->setDefault(true);
+
+	d->viewButton = new QPushButton(tr("Просмотр"), this);
+	d->viewButton->setObjectName(QStringLiteral("SystemRouterScriptViewButton"));
+	d->viewButton->setToolTip(tr("Открыть параметры узла без запуска скрипта"));
+	d->viewButton->setAutoDefault(false);
+
+	d->cancelButton = new QPushButton(tr("Отмена"), this);
+	d->cancelButton->setObjectName(QStringLiteral("SystemRouterScriptCancelButton"));
+	d->cancelButton->setAutoDefault(false);
+
+	buttonsRow->addWidget(d->startButton);
+	buttonsRow->addWidget(d->viewButton);
+	buttonsRow->addStretch(1);
+	buttonsRow->addWidget(d->cancelButton);
+	root->addLayout(buttonsRow);
+
+	connect(d->startButton, &QPushButton::clicked, this, &QDialog::accept);
+	connect(d->viewButton, &QPushButton::clicked, this, [this]() {
+		done(SystemRouterScriptDialog::ViewResult);
+	});
+	connect(d->cancelButton, &QPushButton::clicked, this, &QDialog::reject);
 	connect(d->list, &QListWidget::currentRowChanged, this, [this](int row) {
 		d->select(row);
 	});
@@ -133,16 +136,15 @@ SystemRouterScriptDialog::SystemRouterScriptDialog(
 	for (int i = 0; i < d->previews.size(); i++) {
 		const auto& preview = d->previews.at(i);
 		auto* item = new QListWidgetItem(d->displayName(preview), d->list);
-		item->setToolTip(preview.command.description);
+		item->setToolTip(preview.propertyName);
 	}
 
 	if (d->previews.isEmpty()) {
 		d->list->addItem(tr("Скрипты не найдены"));
 		d->title->setText(tr("Скрипты не найдены"));
-		d->version->setText(tr("Версия обработчика: —"));
-		d->description->setText(tr("У узла нет привязанных команд"));
 		d->warning->setVisible(false);
-		d->buttons->button(QDialogButtonBox::Ok)->setEnabled(false);
+		d->startButton->setEnabled(false);
+		d->viewButton->setEnabled(false);
 	}
 	else {
 		d->list->setCurrentRow(0);

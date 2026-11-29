@@ -9,6 +9,7 @@ class CommandContext;
 class ServicesRegistry;
 class SystemOptionsRegistry;
 class WidgetRegistry;
+class BackgroundTaskRegistry;
 class MainWindow;
 class Resources;
 class ConsoleTable;
@@ -37,6 +38,10 @@ public:
 	WidgetRegistry* widgets() const;
 	/// Реестр описаний системных параметров (переменных глобального контекста).
 	SystemOptionsRegistry* systemOptions() const;
+	/// Реестр фоновых задач приложения: индексация файлов, поиск,
+	/// форматирование. Живёт в контроллере; виджеты получают его через
+	/// контекст документа, а не из глобального синглтона.
+	BackgroundTaskRegistry* backgroundTasks() const;
 	Resources* resources() const;
 
 	/// Активная оболочка; указатель не владеет окном и может быть nullptr.

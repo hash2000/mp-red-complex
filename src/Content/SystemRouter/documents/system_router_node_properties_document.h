@@ -1,5 +1,5 @@
 #pragma once
-#include "Libs/BaseWidgets/tree_view/lazy_load/i_lazy_tree_node.h"
+#include "Libs/BaseWidgets/tree_view/i_tree_node.h"
 #include "Libs/Engine/ui/doc_widget.h"
 
 #include <QStringList>
@@ -12,12 +12,11 @@ class QComboBox;
 class QLabel;
 class QLineEdit;
 class QToolButton;
-class SystemRouterBlobService;
 class SystemRouterService;
 
 /// Документ параметров узла системного маршрутизатора.
 ///
-/// Показывает `ILazyTreeNode::properties()` в PropertiesListWidget и позволяет
+/// Показывает `ITreeNode::properties()` в PropertiesListWidget и позволяет
 /// добавлять, удалять и изменять свойства вместе с их mime-типами.
 /// Изменения сразу сохраняются через SystemRouterService.
 ///
@@ -30,12 +29,11 @@ public:
 	/// @param nodeId идентификатор узла; пустой — узел будет прочитан из
 	///        переменной контекста документа `nodeId` при привязке контекста.
 	explicit SystemRouterNodePropertiesDocument(SystemRouterService* service,
-		SystemRouterBlobService* blobService = nullptr, const QVariant& nodeId = {},
-		QWidget* parent = nullptr);
+		const QVariant& nodeId = {}, QWidget* parent = nullptr);
 	~SystemRouterNodePropertiesDocument() override;
 
 	QVariant nodeId() const;
-	LazyTreeNodePtr node() const;
+	TreeNodePtr node() const;
 
 	/// Признак «узел всегда открыт».
 	bool alwaysExpanded() const;

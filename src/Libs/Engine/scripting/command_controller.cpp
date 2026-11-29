@@ -1,11 +1,15 @@
 #include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/Base/background_task_registry.h"
 #include "Libs/Engine/scripting/i_command.h"
 #include "Libs/Engine/scripting/command_processor.h"
 #include "Libs/Engine/scripting/command_context.h"
+#include "Libs/Engine/scripting/documents_active_context.h"
 #include "Libs/Engine/scripting/system_options/system_options_registry.h"
 #include "Libs/Engine/console/console_table.h"
 #include "Libs/Engine/console/console_json.h"
 #include "Libs/Engine/scripting/widgets/widget_registry.h"
+#include "Libs/BaseWidgets/editor/navigation/text_navigation.h"
+#include "Libs/BaseWidgets/extensions/text_edit_extensions.h"
 #include "Libs/Engine/ui/doc_tab_panel/document_tabs_order.h"
 #include "Libs/Engine/ui/main_window.h"
 #include "Libs/Resources/resources.h"
@@ -31,6 +35,8 @@ public:
 	std::shared_ptr<CommandContext> optionsContext;
 	std::unique_ptr<SystemOptionsRegistry> systemOptions;
 	std::unique_ptr<WidgetRegistry> widgetRegistry;
+	/// Фоновые задачи приложения: один реестр на контроллер.
+	std::unique_ptr<BackgroundTaskRegistry> backgroundTasks;
 	QPointer<MainWindow> mainWindow;
 	Resources* resources;
 
@@ -52,6 +58,7 @@ CommandController::CommandController(Resources* resources, QObject* parent)
 	d->globalContext = std::make_shared<CommandContext>(this, std::shared_ptr<CommandContext>() /*is global context*/, "");
 	d->widgetRegistry = std::make_unique<WidgetRegistry>();
 	d->systemOptions = std::make_unique<SystemOptionsRegistry>();
+	d->backgroundTasks = std::make_unique<BackgroundTaskRegistry>();
 	d->registerSystemOptions();
 }
 
@@ -128,6 +135,96 @@ void CommandController::Private::registerSystemOptions() {
 	// берутся из реестра правил, поэтому новое правило достаточно добавить
 	// в DocumentTabsOrderRegistry — настройка и UI настроек обновятся сами.
 	registerDocumentTabsOrderOption(*systemOptions);
+
+	// Глобальные параметры текстовых документов: из них документы берут
+	// значения по умолчанию при создании (редактор кода и виртуальный
+	// редактор больших файлов).
+	auto registerTextOption = [this](const char* name, const QString& title,
+		const QString& description, SystemOptionType type, const QVariant& value) {
+		SystemOption option;
+		option.name = QString::fromLatin1(name);
+		option.title = title;
+		option.description = description;
+		option.type = type;
+		option.defaultValue = value;
+		systemOptions->registerOption(option);
+	};
+
+	auto registerTextEnumOption = [this](const char* name, const QString& title,
+		const QString& description, const QStringList& values,
+		const QStringList& valueTitles, const QString& value) {
+		SystemOption option;
+		option.name = QString::fromLatin1(name);
+		option.title = title;
+		option.description = description;
+		option.type = SystemOptionType::Enum;
+		option.values = values;
+		option.valueTitles = valueTitles;
+		option.defaultValue = value;
+		systemOptions->registerOption(option);
+	};
+
+	registerTextOption(SystemOptions::kDocumentsTextBufferLimit,
+		QStringLiteral("Предел буфера текста, МБ"),
+		QStringLiteral("Сколько памяти отводится под изменённые страницы "
+			"виртуального редактора больших файлов. При превышении страницы "
+			"выгружаются во временный файл. 0 — без предела."),
+		SystemOptionType::Integer, SystemOptions::kDocumentsTextBufferLimitDefaultMb);
+	registerTextOption(SystemOptions::kDocumentsTextWordWrap,
+		QStringLiteral("Перенос строк текста"),
+		QStringLiteral("Переносить длинные строки в редакторе кода и в "
+			"виртуальном редакторе больших файлов."),
+		SystemOptionType::Boolean, false);
+	registerTextOption(SystemOptions::kDocumentsTextFontSize,
+		QStringLiteral("Размер шрифта текста"),
+		QStringLiteral("Размер шрифта текстовых документов в пунктах. "
+			"0 — системный размер."),
+		SystemOptionType::Integer, 0);
+	registerTextOption(SystemOptions::kDocumentsTextFontFamily,
+		QStringLiteral("Шрифт текста"),
+		QStringLiteral("Семейство шрифта текстовых документов. "
+			"Пустая строка — системный моноширинный шрифт."),
+		SystemOptionType::Text, QString());
+	registerTextOption(SystemOptions::kDocumentsTextEncoding,
+		QStringLiteral("Кодировка текста"),
+		QStringLiteral("Кодировка чтения и записи текстовых документов "
+			"(имя кодека QTextCodec, например UTF-8 или Windows-1251)."),
+		SystemOptionType::Text,
+		QString::fromLatin1(SystemOptions::kDocumentsTextEncodingDefault));
+
+	// Отступы: ширина табуляции и стратегии при наборе Tab и при сохранении.
+	registerTextOption(SystemOptions::kDocumentsTextTabSpaces,
+		QStringLiteral("Ширина отступа, символов"),
+		QStringLiteral("Сколько пробелов ставится нажатием Tab и какому числу "
+			"символов равна табуляция."),
+		SystemOptionType::Integer, SystemOptions::kDocumentsTextTabSpacesDefault);
+	registerTextEnumOption(SystemOptions::kDocumentsTextTabEdit,
+		QStringLiteral("Tab при наборе"),
+		QStringLiteral("Вставлять пробелы или символ табуляции при нажатии Tab."),
+		Extensions::TextEdit::tabModeIds(), Extensions::TextEdit::tabModeTitles(),
+		QString::fromLatin1(SystemOptions::kDocumentsTextTabModeSpaces));
+	registerTextEnumOption(SystemOptions::kDocumentsTextTabSave,
+		QStringLiteral("Табы при сохранении"),
+		QStringLiteral("Как сохранять ведущие табуляции: пробелами "
+			"(по ширине отступа) или как есть."),
+		Extensions::TextEdit::tabModeIds(), Extensions::TextEdit::tabModeTitles(),
+		QString::fromLatin1(SystemOptions::kDocumentsTextTabModeSpaces));
+
+	// Стратегия перемещения по токенам (Ctrl+Left/Right): значения берутся
+	// из реестра стратегий, поэтому новая стратегия сама появится в настройках.
+	TextNavigationStrategyRegistry navigationStrategies;
+	QStringList navigationIds;
+	QStringList navigationTitles;
+	for (auto* strategy : navigationStrategies.strategies()) {
+		navigationIds << strategy->id();
+		navigationTitles << strategy->title();
+	}
+	registerTextEnumOption(SystemOptions::kDocumentsTextNavigation,
+		QStringLiteral("Перемещение по токенам"),
+		QStringLiteral("Стратегия Ctrl+Left/Right: по словам или по другому "
+			"правилу из реестра стратегий."),
+		navigationIds, navigationTitles,
+		QString::fromLatin1(SystemOptions::kDocumentsTextNavigationDefault));
 }
 
 void CommandController::init() {
@@ -160,6 +257,13 @@ void CommandController::initSystemContexts() {
 	// DocumentRule::SystemOptions работает в нём в режиме Mutable.
 	d->optionsContext = d->globalContext->optionsContext();
 
+	// Контекст активного документа публикуется в глобальной переменной
+	// `documents.active.context` (поле `namespace`): её обновляет MainWindow,
+	// когда пользователь выбирает документ в центральной области.
+	if (!d->globalContext->hasVariable(DocumentsActiveContext::variableName())) {
+		DocumentsActiveContext::set(d->globalContext, QString());
+	}
+
 	// Значения по умолчанию записываются в глобальный контекст, поэтому
 	// настройки существуют независимо от того, открыт ли их документ.
 	if (d->systemOptions) {
@@ -176,6 +280,10 @@ WidgetRegistry* CommandController::widgets() const {
 
 SystemOptionsRegistry* CommandController::systemOptions() const {
 	return d->systemOptions.get();
+}
+
+BackgroundTaskRegistry* CommandController::backgroundTasks() const {
+	return d->backgroundTasks.get();
 }
 
 MainWindow* CommandController::mainWindow() const {

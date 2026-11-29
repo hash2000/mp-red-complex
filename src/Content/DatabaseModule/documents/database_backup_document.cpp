@@ -16,7 +16,7 @@ const QString kStoreVariable = QStringLiteral("store");
 
 struct DatabaseBackupDocument::Private {
 	DatabaseBackupWidget* widget = nullptr;
-	/// true — документ сам пишет переменную контекста или выбирает хранилище:
+	/// true — документ сам пишет переменную контекста или выбирает базу:
 	/// обратная реакция на изменение в это время не нужна.
 	bool applying = false;
 };
@@ -38,9 +38,7 @@ DatabaseBackupDocument::DatabaseBackupDocument(DatabaseBackupService* service, Q
 				return;
 			}
 
-			d->applying = true;
-			setVariable(kStoreVariable, alias);
-			d->applying = false;
+			setDocumentVariable(kStoreVariable, alias);
 			emit propertiesChanged();
 		});
 	connect(d->widget, &DatabaseBackupWidget::statusChanged, this,
@@ -95,7 +93,7 @@ void DatabaseBackupDocument::onContextAttached() {
 
 	d->applying = true;
 	if (!d->widget->selectStore(alias)) {
-		// Хранилище могло появиться после создания документа: перечитываем
+		// База могла появиться после создания документа: перечитываем
 		// список и пробуем выбрать его ещё раз.
 		d->widget->refresh();
 		d->widget->selectStore(alias);
@@ -104,7 +102,7 @@ void DatabaseBackupDocument::onContextAttached() {
 	emit propertiesChanged();
 }
 
-void DatabaseBackupDocument::onContextVariableChanged(const QString& name, const QVariant& value) {
+void DatabaseBackupDocument::applyDocumentVariable(const QString& name, const QVariant& value) {
 	if (name != kStoreVariable || d->applying) {
 		return;
 	}
@@ -147,7 +145,7 @@ QWidget* DatabaseBackupDocument::createPropertiesEditor(QWidget* parent) {
 	directoryLabel->setWordWrap(true);
 	directoryLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
 
-	form->addRow(tr("Хранилище:"), storeLabel);
+	form->addRow(tr("База:"), storeLabel);
 	form->addRow(tr("Файл базы:"), pathLabel);
 	form->addRow(tr("Шифрование:"), encryptedLabel);
 	form->addRow(tr("Копий:"), backupsLabel);

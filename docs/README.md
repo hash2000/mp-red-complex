@@ -10,16 +10,20 @@
 
 | Раздел | Что описывает |
 |---|---|
-| [Контексты](contexts/README.md) | дерево `CommandContext`, режимы переменных, mime-типы, события, время жизни |
+| [Контексты](contexts/README.md) | дерево `CommandContext`, режимы переменных, буферы, mime-типы, события, время жизни |
 | [Документы](documents/README.md) | создание документов и панелей, контексты документов, `DocumentWidget`, зоны, метаданные |
+| [Виртуальный редактор](editor/README.md) | большие файлы: страницы в памяти, карта изменённых страниц, undo/redo, сохранение, буферы контекста |
 | [Консоль](console/README.md) | синтаксис команд, контекст команды, `ICommand`, регистрация и вывод |
 | [Команды консоли](console/commands.md) | встроенные команды, параметры и примеры |
-| [Резервное копирование БД](database-backup/README.md) | копии файлов хранилищ `.store`, восстановление, страховочные копии |
+| [Резервное копирование БД](database-backup/README.md) | копии файлов баз из реестра `DatabasesService`, восстановление, страховочные копии |
+| [Типы баз данных](database-types/README.md) | типы (схема, шифрование, WAL) и реестр баз: путь, создание, копирование, удаление |
+| [Профили](profiles/README.md) | каталог настроек пользователя, профиль `default`, инициализация из `bootstrap.yaml`, доступ к базам |
 | [FetchApi](fetch-api/README.md) | REST-запросы: модель, сервис, контекст, документ, TLS и ошибки |
 | [SystemRouter](system-router/README.md) | устройство модуля, таблицы, сервисы и точки интеграции |
-| [Узлы SystemRouter](system-router/nodes.md) | `nodes`, свойства, mime-типы, блоки, настройка через UI |
-| [Скрипты SystemRouter](system-router/scripts.md) | привязка команд, подстановка параметров, контекстные переменные |
+| [Узлы SystemRouter](system-router/nodes.md) | `nodes`, свойства, mime-типы, настройка через UI |
+| [Скрипты SystemRouter](system-router/scripts.md) | скрипты в свойствах, подстановка параметров, контекстные переменные |
 | [Релизы](releases/README.md) | тег версии, GitHub Actions, сборка архива и публикация релиза |
+| [Внешний вид](appearance/README.md) | стиль Fusion, палитра и шрифт; почему тема отличалась на разных машинах |
 
 ## Быстрый старт
 
@@ -35,11 +39,10 @@ documents action=create, target=system-router, id=router
 help
 ```
 
-Посмотреть узлы и блоки SystemRouter:
+Посмотреть узлы SystemRouter:
 
 ```text
 system-router-routes
-system-router-blobs
 ```
 
 ## Соглашения
@@ -52,15 +55,16 @@ system-router-blobs
   диалоги допустимы только для вопросов пользователю (выбор файла, подтверждение
   удаления и т. п.).
 - Любое изменение схемы БД оформляется миграцией в
-  `src/Configurations/stores/migrations/<store>/` и добавляется в
-  `src/Configurations/bootstrap.yaml`.
+  `src/Configurations/database_types/migrations/<тип>/` и добавляется в
+  `src/Configurations/bootstrap.yaml` (`database-types.items`).
 
 ## Исходники
 
 - `src/Libs/Engine/scripting/` — контексты, команды, парсер.
 - `src/Libs/Engine/ui/` — `MainWindow`, `DocumentWidget`, панели.
-- `src/Libs/BaseWidgets/tree_view/lazy_load/` — ленивое дерево.
+- `src/Libs/BaseWidgets/tree_view/` — общие классы узлов дерева, ленивое дерево (`lazy_load/`) и пошаговое дерево уровня (`drill_down/`).
 - `src/Content/DatabaseModule/` — доступ к SQLite/SQLCipher и резервное копирование.
+- `src/Content/DirectoryExplorerModule/` — двухпанельный проводник: адреса `file`/`lan`/`zip`/`http`, источники, `DrillDownTree`, `BreadCrumbsTree`, документ и команда.
 - `src/Content/FetchApiModule/` — REST-запросы: модель, сервис, документ и команда.
 - `src/Content/SystemRouter/` — маршрутизатор, узлы, команды и блоки.
 - `src/Content/ConsoleModule/` — консольные команды `help` и `echo`.

@@ -1,4 +1,4 @@
-﻿RedComplex — переносимая сборка для Windows x64
+RedComplex — переносимая сборка для Windows x64
 ================================================
 
 Запуск
@@ -17,8 +17,9 @@
 
     RedComplex.cmd /update-config
 
-Базы данных и пользовательские файлы в
-%LOCALAPPDATA%\Hash2000\red-complex\data при этом не затрагиваются.
+Базы данных, пользовательские профили и файлы в
+%LOCALAPPDATA%\Hash2000\red-complex\data, users и profiles при этом не
+затрагиваются.
 
 Состав архива
 -------------
@@ -27,7 +28,7 @@ Launcher.exe        приложение
 platforms\, tls\,   плагины Qt (платформа Windows, стили, HTTPS, форматы изображений)
 styles\ и другие
 Configurations\     эталонная конфигурация: bootstrap.yaml, applications, assets,
-                    stores, dataflow
+                    database_types, dataflow
 version.txt         версия сборки
 LICENSE             лицензия проекта
 

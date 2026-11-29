@@ -10,6 +10,14 @@ struct Application {
 	QString viewport;
 };
 
+/// Блок appearance: оформление и описываемое приложение. В bootstrap.yaml
+/// это значения по умолчанию, из которых создаётся пустой профиль
+/// пользователя (profiles/<имя>/appearance.yaml).
+struct Appearance {
+	QString themeName;
+	Application application;
+};
+
 struct Migration {
 	qint64 version = 0;
 	QString description;
@@ -17,9 +25,12 @@ struct Migration {
 	QString down;
 };
 
-struct Store {
+/// Тип базы данных: строгое описание того, что и как хранится.
+/// Файл типа лежит в database_types/<имя>.yaml; путь к файлу базы сюда не
+/// входит — он задаётся у каждой базы отдельно.
+struct DatabaseType {
 	QString name;
-	QString path;
+	QString description;
 	bool encrypted = false;
 	std::list<Migration> migrations;
 
@@ -29,10 +40,18 @@ struct Store {
 	} wal;
 };
 
+/// Системный алиас базы: имя, путь и тип. Пока системных алиасов нет,
+/// структура и разбор готовы для будущего блока `databases` в bootstrap.yaml.
+struct DatabaseAlias {
+	QString name;
+	QString type;
+	QString path;
+};
+
 struct Config {
-	QString themeName;
-	Application application;
-	std::list<Store> stores;
+	Appearance appearance;
+	std::list<DatabaseType> databaseTypes;
+	std::list<DatabaseAlias> databases;
 };
 
 Config loadBootstrap(const QString& path);

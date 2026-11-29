@@ -13,6 +13,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QPushButton>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QtTest/QtTest>
@@ -42,17 +43,19 @@ private:
 	}
 };
 
-/// Временный профиль и собранные на нём сервисы модуля.
+	/// Временный профиль и собранные на нём сервисы модуля.
 struct TestEnvironment {
 	QTemporaryDir dir;
 	Resources resources;
 	std::unique_ptr<TestController> controller;
 	std::unique_ptr<DatabasesService> databases;
 	std::unique_ptr<DatabaseBackupService> backup;
-	/// Контексты `.store` и `.store.<alias>`: дерево хранит только слабые
-	/// ссылки, поэтому тест обязан держать владение (как BootstrapContextBuilder).
-	std::shared_ptr<CommandContext> storesContext;
-	std::vector<std::shared_ptr<CommandContext>> storeContexts;
+	/// Контексты `.database` и `.database.types.<тип>`: дерево хранит только
+	/// слабые ссылки, поэтому тест обязан держать владение (как
+	/// BootstrapContextBuilder).
+	std::shared_ptr<CommandContext> databaseContext;
+	std::shared_ptr<CommandContext> typesContext;
+	std::vector<std::shared_ptr<CommandContext>> typeContexts;
 
 	TestEnvironment() {
 		resources.Directories.set("path.profile", dir.path());
@@ -64,17 +67,29 @@ struct TestEnvironment {
 			controller->globalContext(), databases.get());
 	}
 
-	std::shared_ptr<CommandContext> addStore(const QString& alias, bool encrypted = false) {
-		if (!storesContext) {
-			storesContext = controller->globalContext()->context(QStringLiteral(".store"));
+	std::shared_ptr<CommandContext> addType(const QString& name, bool encrypted = false) {
+		if (!databaseContext) {
+			databaseContext = controller->globalContext()->context(QStringLiteral(".database"));
 		}
-		if (!storesContext) {
-			storesContext = controller->globalContext()->createScopedContext(QStringLiteral("store"));
+		if (!databaseContext) {
+			databaseContext = controller->globalContext()->createScopedContext(
+				QStringLiteral("database"));
+		}
+		if (!typesContext) {
+			typesContext = controller->globalContext()->context(
+				QStringLiteral(".database.types"));
+		}
+		if (!typesContext) {
+			typesContext = databaseContext->createScopedContext(QStringLiteral("types"));
 		}
 
-		auto context = storesContext->createScopedContext(alias);
+		auto context = typesContext->createScopedContext(name);
 		context->setVariable(QStringLiteral("encrypted"), encrypted);
-		storeContexts.push_back(context);
+		context->setVariable(QStringLiteral("migrations"), QVariantList{});
+		typeContexts.push_back(context);
+		// Реестр баз читает типы при первом обращении: сбрасываем кэш,
+		// чтобы новый тип стал доступен.
+		databases->reloadDatabases();
 		return context;
 	}
 };
@@ -106,19 +121,21 @@ QString singleValue(SQLiteConnection* connection, const QString& table) {
 class TestDatabaseBackup : public QObject {
 	Q_OBJECT
 private slots:
-	void storesComeFromStoreContexts();
+	void storesComeFromRegistry();
+	void defaultProfileHidesEncryptedStores();
 	void createsBackupAndListsIt();
 	void restoreReplacesDatabaseAndKeepsSafetyCopy();
 	void encryptedBackupStaysEncrypted();
 	void restoreRejectsBrokenBackup();
 	void removeBackupOnlyInsideBackupDirectory();
 	void widgetAndDocumentShareSelectedStore();
+	void deleteButtonIsRightAlignedAndRed();
 };
 
-void TestDatabaseBackup::storesComeFromStoreContexts() {
+void TestDatabaseBackup::storesComeFromRegistry() {
 	TestEnvironment environment;
-	environment.addStore(QStringLiteral("beta"));
-	environment.addStore(QStringLiteral("alpha"));
+	environment.addType(QStringLiteral("beta"));
+	environment.addType(QStringLiteral("alpha"));
 
 	const auto stores = environment.backup->stores();
 	QCOMPARE(stores.size(), 2);
@@ -134,9 +151,29 @@ void TestDatabaseBackup::storesComeFromStoreContexts() {
 		|| directory.endsWith(QStringLiteral("backups\\alpha")));
 }
 
+void TestDatabaseBackup::defaultProfileHidesEncryptedStores() {
+	TestEnvironment environment;
+	environment.resources.Directories.set(QStringLiteral("path.profiles"),
+		QDir(environment.dir.path()).filePath(QStringLiteral("profiles")));
+	environment.addType(QStringLiteral("alpha"));
+	environment.addType(QStringLiteral("secret"), true);
+
+	// Профиль неавторизованного пользователя: только открытые хранилища.
+	QVERIFY(environment.resources.selectProfile(QStringLiteral("default")));
+	const auto restricted = environment.backup->stores();
+	QCOMPARE(restricted.size(), 1);
+	QCOMPARE(restricted.first().alias, QStringLiteral("alpha"));
+	QVERIFY(!environment.backup->store(QStringLiteral("secret")).has_value());
+
+	// После входа зашифрованное хранилище снова доступно.
+	QVERIFY(environment.resources.selectProfile(QStringLiteral("abc123")));
+	QCOMPARE(environment.backup->stores().size(), 2);
+	QVERIFY(environment.backup->store(QStringLiteral("secret")).has_value());
+}
+
 void TestDatabaseBackup::createsBackupAndListsIt() {
 	TestEnvironment environment;
-	environment.addStore(QStringLiteral("alpha"));
+	environment.addType(QStringLiteral("alpha"));
 
 	auto* database = environment.databases->connection(QStringLiteral("alpha"));
 	QVERIFY(database);
@@ -167,7 +204,7 @@ void TestDatabaseBackup::createsBackupAndListsIt() {
 
 void TestDatabaseBackup::restoreReplacesDatabaseAndKeepsSafetyCopy() {
 	TestEnvironment environment;
-	environment.addStore(QStringLiteral("alpha"));
+	environment.addType(QStringLiteral("alpha"));
 
 	auto* database = environment.databases->connection(QStringLiteral("alpha"));
 	QVERIFY(database);
@@ -197,7 +234,7 @@ void TestDatabaseBackup::restoreReplacesDatabaseAndKeepsSafetyCopy() {
 
 void TestDatabaseBackup::encryptedBackupStaysEncrypted() {
 	TestEnvironment environment;
-	environment.addStore(QStringLiteral("secret"), true);
+	environment.addType(QStringLiteral("secret"), true);
 	environment.databases->setEncryptionKey(QByteArray(32, 'k'));
 
 	auto* database = environment.databases->connection(QStringLiteral("secret"));
@@ -225,7 +262,7 @@ void TestDatabaseBackup::encryptedBackupStaysEncrypted() {
 
 void TestDatabaseBackup::restoreRejectsBrokenBackup() {
 	TestEnvironment environment;
-	environment.addStore(QStringLiteral("alpha"));
+	environment.addType(QStringLiteral("alpha"));
 
 	auto* database = environment.databases->connection(QStringLiteral("alpha"));
 	QVERIFY(database);
@@ -248,7 +285,7 @@ void TestDatabaseBackup::restoreRejectsBrokenBackup() {
 
 void TestDatabaseBackup::removeBackupOnlyInsideBackupDirectory() {
 	TestEnvironment environment;
-	environment.addStore(QStringLiteral("alpha"));
+	environment.addType(QStringLiteral("alpha"));
 	QVERIFY(environment.databases->connection(QStringLiteral("alpha")));
 
 	QString error;
@@ -271,8 +308,8 @@ void TestDatabaseBackup::removeBackupOnlyInsideBackupDirectory() {
 
 void TestDatabaseBackup::widgetAndDocumentShareSelectedStore() {
 	TestEnvironment environment;
-	environment.addStore(QStringLiteral("beta"));
-	environment.addStore(QStringLiteral("alpha"));
+	environment.addType(QStringLiteral("beta"));
+	environment.addType(QStringLiteral("alpha"));
 
 	DatabaseBackupWidget widget(environment.backup.get());
 	QCOMPARE(widget.selectedStore(), QStringLiteral("alpha"));
@@ -289,6 +326,49 @@ void TestDatabaseBackup::widgetAndDocumentShareSelectedStore() {
 
 	document.widget()->selectStore(QStringLiteral("alpha"));
 	QCOMPARE(context->variable(QStringLiteral("store")).toString(), QStringLiteral("alpha"));
+}
+
+void TestDatabaseBackup::deleteButtonIsRightAlignedAndRed() {
+	TestEnvironment environment;
+	environment.addType(QStringLiteral("alpha"));
+	QVERIFY(environment.databases->connection(QStringLiteral("alpha")));
+	QString error;
+	QVERIFY2(environment.backup->createBackup(QStringLiteral("alpha"), &error).has_value(),
+		qPrintable(error));
+
+	// Проверяем именно оформление из темы: кнопка удаления красная и не растянута.
+	QFile stylesheet(QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR)
+		+ QStringLiteral("/assets/themes/dark/stylesheets/database-backup.qss"));
+	QVERIFY(stylesheet.open(QIODevice::ReadOnly));
+	qApp->setStyleSheet(QString::fromUtf8(stylesheet.readAll()));
+
+	DatabaseBackupWidget widget(environment.backup.get());
+	widget.resize(640, 520);
+	widget.show();
+	QVERIFY(QTest::qWaitForWindowExposed(&widget));
+
+	auto* create = widget.findChild<QPushButton*>(QStringLiteral("DatabaseBackupCreate"));
+	auto* remove = widget.findChild<QPushButton*>(QStringLiteral("DatabaseBackupDelete"));
+	QVERIFY(create);
+	QVERIFY(remove);
+	QVERIFY(remove->isVisible());
+
+	// Кнопка справа от «Создать копию», прижата к правому краю и не растянута.
+	QVERIFY(remove->geometry().left() > create->geometry().right());
+	QVERIFY(remove->width() <= create->width());
+	const int contentRight = widget.contentsRect().right() - 8;
+	QVERIFY2(qAbs(remove->geometry().right() - contentRight) <= 12,
+		qPrintable(QStringLiteral("right=%1 content=%2")
+			.arg(remove->geometry().right()).arg(contentRight)));
+
+	// Красный фон: точка слева от текста (внутри скругления и padding).
+	const auto image = remove->grab().toImage();
+	const auto color = image.pixelColor(6, image.height() / 2);
+	QVERIFY2(color.red() > 180 && color.green() < 90 && color.blue() < 90,
+		qPrintable(color.name()));
+
+	widget.close();
+	qApp->setStyleSheet(QString());
 }
 
 QTEST_MAIN(TestDatabaseBackup)

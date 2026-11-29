@@ -1,7 +1,7 @@
 #include "Content/DatabaseModule/data_providers/lazy_nodes_data_provider_db.h"
 #include "Content/DatabaseModule/services/databases_service.h"
-#include "Libs/BaseWidgets/tree_view/lazy_load/i_lazy_tree_node.h"
-#include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_data_node.h"
+#include "Libs/BaseWidgets/tree_view/i_tree_node.h"
+#include "Libs/BaseWidgets/tree_view/tree_data_node.h"
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_controller.h"
 #include "Libs/Resources/db/sqlite/sqlite_connection.h"
@@ -9,8 +9,6 @@
 #include "Libs/Resources/resources.h"
 
 #include <QColor>
-#include <QJsonDocument>
-#include <QJsonObject>
 #include <QTemporaryDir>
 #include <QtTest/QtTest>
 
@@ -25,11 +23,24 @@ CREATE TABLE "menu_items" (
 	"id" INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
 	"parent_id" INTEGER,
 	"name" TEXT NOT NULL,
-	"data" TEXT NOT NULL DEFAULT '{}',
 	"expanded" INTEGER NOT NULL DEFAULT 0,
 	CONSTRAINT "FK_menu_items_parent_id" FOREIGN KEY (parent_id) REFERENCES "menu_items"(id) ON DELETE CASCADE ON UPDATE CASCADE
 );
 CREATE INDEX "IX_menu_items_parent_id" ON "menu_items"("parent_id");
+CREATE TABLE "menu_items_properties" (
+	"source_id" INTEGER NOT NULL,
+	"name" TEXT NOT NULL,
+	"value" TEXT,
+	PRIMARY KEY ("source_id", "name"),
+	CONSTRAINT "FK_menu_items_properties_source_id" FOREIGN KEY ("source_id") REFERENCES "menu_items"("id") ON DELETE CASCADE ON UPDATE CASCADE
+);
+CREATE TABLE "menu_items_properties_mime_types" (
+	"source_id" INTEGER NOT NULL,
+	"property_name" TEXT NOT NULL,
+	"name" TEXT NOT NULL,
+	PRIMARY KEY ("source_id", "property_name", "name"),
+	CONSTRAINT "FK_menu_items_properties_mime_types_property" FOREIGN KEY ("source_id", "property_name") REFERENCES "menu_items_properties"("source_id", "name") ON DELETE CASCADE ON UPDATE CASCADE
+);
 )");
 
 class TestController : public CommandController {
@@ -51,8 +62,8 @@ private:
 	}
 };
 
-LazyTreeNodePtr makeNode(const QString& name, const QVariant& parentId = {}) {
-	auto node = std::make_shared<LazyTreeDataNode>();
+TreeNodePtr makeNode(const QString& name, const QVariant& parentId = {}) {
+	auto node = std::make_shared<TreeDataNode>();
 	node->setName(name);
 	node->setParentId(parentId);
 	return node;
@@ -73,9 +84,11 @@ private slots:
 	void updateMovesNode();
 	void searchBuildsHierarchy();
 	void removeCascadesChildren();
+	void removeCascadesProperties();
 	void getNodeReturnsProperties();
 	void storesPropertyMimeTypes();
-	void readsPropertyMimeObject();
+	void readsPropertiesFromTables();
+	void updateReplacesProperties();
 	void emptyPropertiesRoundTrip();
 	void lastErrorForMissingTable();
 
@@ -83,11 +96,13 @@ private:
 	std::unique_ptr<QTemporaryDir> _directory;
 	std::unique_ptr<Resources> _resources;
 	std::unique_ptr<TestController> _controller;
+	std::shared_ptr<CommandContext> _databaseContext;
+	std::shared_ptr<CommandContext> _typesContext;
 	std::shared_ptr<CommandContext> _menuContext;
 	std::unique_ptr<DatabasesService> _databases;
 	std::unique_ptr<LazyNodesDataProviderDb> _provider;
 
-	LazyTreeNodePtr addNode(const QString& name, const QVariant& parentId = {});
+	TreeNodePtr addNode(const QString& name, const QVariant& parentId = {});
 };
 
 void TestLazyNodesDataProviderDb::init() {
@@ -95,17 +110,22 @@ void TestLazyNodesDataProviderDb::init() {
 	QVERIFY(_directory->isValid());
 
 	_resources = std::make_unique<Resources>();
+	_resources->Directories.set("path.profile", _directory->path());
 	_resources->Directories.set("path.databases", _directory->path());
 
 	_controller = std::make_unique<TestController>(_resources.get());
-	auto store = _controller->globalContext()->createScopedContext("store");
-	_menuContext = store->createScopedContext("system_menu");
+	_databaseContext = _controller->globalContext()->createScopedContext("database");
+	_typesContext = _databaseContext->createScopedContext("types");
+	_menuContext = _typesContext->createScopedContext("system_menu");
 
 	QVariantMap migration;
 	migration.insert("version", QVariant::fromValue(kMigrationVersion));
 	migration.insert("description", QStringLiteral("Initialize system menu"));
 	migration.insert("up", kMigrationUp);
-	migration.insert("down", QStringLiteral("DROP TABLE \"menu_items\";"));
+	migration.insert("down", QStringLiteral(
+		"DROP TABLE \"menu_items_properties_mime_types\"; "
+		"DROP TABLE \"menu_items_properties\"; "
+		"DROP TABLE \"menu_items\";"));
 	_menuContext->setVariable("migrations", QVariantList{ migration });
 
 	_databases = std::make_unique<DatabasesService>(_resources.get(), _controller->globalContext());
@@ -117,12 +137,14 @@ void TestLazyNodesDataProviderDb::cleanup() {
 	_provider.reset();
 	_databases.reset();
 	_menuContext.reset();
+	_typesContext.reset();
+	_databaseContext.reset();
 	_controller.reset();
 	_resources.reset();
 	_directory.reset();
 }
 
-LazyTreeNodePtr TestLazyNodesDataProviderDb::addNode(const QString& name, const QVariant& parentId) {
+TreeNodePtr TestLazyNodesDataProviderDb::addNode(const QString& name, const QVariant& parentId) {
 	auto node = _provider->createTreeNode();
 	node->setName(name);
 	node->setParentId(parentId);
@@ -305,6 +327,34 @@ void TestLazyNodesDataProviderDb::removeCascadesChildren() {
 	QVERIFY(!_provider->getNode(childId));
 }
 
+void TestLazyNodesDataProviderDb::removeCascadesProperties() {
+	auto node = addNode(QStringLiteral("Узел"));
+	QVERIFY(node);
+	node->setProperty(QStringLiteral("key"), QStringLiteral("value"));
+	node->setPropertyMimeTypes(QStringLiteral("key"), { QStringLiteral("text/plain") });
+	QVERIFY(_provider->update(node));
+
+	auto* connection = _databases->connection(QStringLiteral("system_menu"));
+	QVERIFY(connection);
+
+	QVERIFY(_provider->remove(node->id()));
+
+	// Свойства и mime-типы удаляются каскадом вместе с узлом.
+	auto properties = connection->executeQuery(QStringLiteral(
+		"select count(*) as count from menu_items_properties where source_id = %1")
+		.arg(node->id().toLongLong()));
+	QVERIFY(properties);
+	QVERIFY(properties->next());
+	QCOMPARE(properties->value(QStringLiteral("count")).toInt(), 0);
+
+	auto mimeTypes = connection->executeQuery(QStringLiteral(
+		"select count(*) as count from menu_items_properties_mime_types where source_id = %1")
+		.arg(node->id().toLongLong()));
+	QVERIFY(mimeTypes);
+	QVERIFY(mimeTypes->next());
+	QCOMPARE(mimeTypes->value(QStringLiteral("count")).toInt(), 0);
+}
+
 void TestLazyNodesDataProviderDb::getNodeReturnsProperties() {
 	auto node = addNode(QStringLiteral("Узел"));
 	QVERIFY(node);
@@ -340,18 +390,28 @@ void TestLazyNodesDataProviderDb::storesPropertyMimeTypes() {
 		QStringList({ QStringLiteral("text/plain"), QStringLiteral("text/x-multiline") }));
 	QVERIFY(loaded->properties().value(QStringLiteral("color")).value<QColor>().isValid());
 
-	// Формат колонки data: { "property": { "mime": [...], "value": ... } }.
+	// Значение лежит в menu_items_properties, mime-типы — в отдельной таблице.
 	auto* connection = _databases->connection(QStringLiteral("system_menu"));
 	QVERIFY(connection);
-	auto reader = connection->executeQuery(
-		QStringLiteral("select data from menu_items where id = %1").arg(node->id().toLongLong()));
-	QVERIFY(reader);
-	QVERIFY(reader->next());
-	const auto object = QJsonDocument::fromJson(reader->value(QStringLiteral("data")).toString().toUtf8()).object();
-	const auto colorEntry = object.value(QStringLiteral("color")).toObject();
-	QVERIFY(colorEntry.value(QStringLiteral("mime")).isArray());
-	QCOMPARE(colorEntry.value(QStringLiteral("value")).toString(),
+	auto values = connection->prepare(QStringLiteral(
+		"select value from menu_items_properties where source_id = :id and name = 'color'"));
+	QVERIFY(values);
+	values->bindValue(QStringLiteral(":id"), node->id());
+	QVERIFY(values->next());
+	QCOMPARE(values->value(QStringLiteral("value")).toString(),
 		QColor(Qt::red).name(QColor::HexArgb));
+
+	auto mimeTypes = connection->prepare(QStringLiteral(
+		"select name from menu_items_properties_mime_types "
+		"where source_id = :id and property_name = 'color' order by rowid"));
+	QVERIFY(mimeTypes);
+	mimeTypes->bindValue(QStringLiteral(":id"), node->id());
+	QStringList storedMimeTypes;
+	while (mimeTypes->next()) {
+		storedMimeTypes << mimeTypes->value(QStringLiteral("name")).toString();
+	}
+	QCOMPARE(storedMimeTypes,
+		QStringList({ QStringLiteral("application/x-color"), QStringLiteral("text/plain") }));
 
 	QVERIFY(loaded->removeProperty(QStringLiteral("title")));
 	QVERIFY(_provider->update(loaded));
@@ -361,37 +421,68 @@ void TestLazyNodesDataProviderDb::storesPropertyMimeTypes() {
 	QVERIFY(afterRemove->propertyMimeTypes(QStringLiteral("title")).isEmpty());
 }
 
-void TestLazyNodesDataProviderDb::readsPropertyMimeObject() {
+void TestLazyNodesDataProviderDb::readsPropertiesFromTables() {
 	auto node = addNode(QStringLiteral("Узел"));
 	QVERIFY(node);
+	const auto nodeId = node->id().toLongLong();
 
-	// Требование допускает mime как объект, а не только массив.
-	QJsonObject mimeObject;
-	mimeObject.insert(QStringLiteral("image/png"), true);
-	QJsonObject entry;
-	entry.insert(QStringLiteral("value"), QStringLiteral("image.png"));
-	entry.insert(QStringLiteral("mime"), mimeObject);
-	QJsonObject data;
-	data.insert(QStringLiteral("image"), entry);
-
+	// Данные записаны напрямую в таблицы свойств (как после миграции старой
+	// JSON-колонки): значение, NULL и mime-типы в порядке вставки.
 	auto* connection = _databases->connection(QStringLiteral("system_menu"));
 	QVERIFY(connection);
-	auto update = connection->prepare(
-		QStringLiteral("update menu_items set data = :data where id = :id"));
-	QVERIFY(update);
-	update->bindValue(QStringLiteral(":data"),
-		QString::fromUtf8(QJsonDocument(data).toJson(QJsonDocument::Compact)));
-	update->bindValue(QStringLiteral(":id"), node->id());
-	QVERIFY(update->exec());
+	QVERIFY(connection->execute(QStringLiteral(
+		"insert into menu_items_properties (source_id, name, value) values (%1, 'image', 'image.png')")
+		.arg(nodeId)));
+	QVERIFY(connection->execute(QStringLiteral(
+		"insert into menu_items_properties (source_id, name, value) values (%1, 'empty', null)")
+		.arg(nodeId)));
+	QVERIFY(connection->execute(QStringLiteral(
+		"insert into menu_items_properties_mime_types (source_id, property_name, name) "
+		"values (%1, 'image', 'image/png')").arg(nodeId)));
+	QVERIFY(connection->execute(QStringLiteral(
+		"insert into menu_items_properties_mime_types (source_id, property_name, name) "
+		"values (%1, 'image', 'text/plain')").arg(nodeId)));
 
 	const auto loaded = _provider->getNode(node->id());
 	QVERIFY(loaded);
 	QCOMPARE(loaded->propertyMimeTypes(QStringLiteral("image")),
-		QStringList({ QStringLiteral("image/png") }));
+		QStringList({ QStringLiteral("image/png"), QStringLiteral("text/plain") }));
 	QCOMPARE(loaded->properties().value(QStringLiteral("image")).toString(),
 		QStringLiteral("image.png"));
+	// NULL в value читается как значение без типа.
+	QVERIFY(!loaded->properties().value(QStringLiteral("empty")).isValid());
 }
 
+void TestLazyNodesDataProviderDb::updateReplacesProperties() {
+	auto node = addNode(QStringLiteral("Узел"));
+	QVERIFY(node);
+	node->setProperty(QStringLiteral("first"), QStringLiteral("1"));
+	node->setPropertyMimeTypes(QStringLiteral("first"), { QStringLiteral("text/plain") });
+	QVERIFY(_provider->update(node));
+
+	auto loaded = _provider->getNode(node->id());
+	QVERIFY(loaded);
+	QVERIFY(loaded->removeProperty(QStringLiteral("first")));
+	loaded->setProperty(QStringLiteral("second"), QStringLiteral("2"));
+	loaded->setPropertyMimeTypes(QStringLiteral("second"), { QStringLiteral("text/plain") });
+	QVERIFY(_provider->update(loaded));
+
+	const auto reloaded = _provider->getNode(node->id());
+	QVERIFY(reloaded);
+	QVERIFY(!reloaded->properties().contains(QStringLiteral("first")));
+	QCOMPARE(reloaded->properties().value(QStringLiteral("second")).toString(),
+		QStringLiteral("2"));
+
+	// Старые строки свойств заменены, а не накоплены.
+	auto* connection = _databases->connection(QStringLiteral("system_menu"));
+	QVERIFY(connection);
+	auto reader = connection->executeQuery(QStringLiteral(
+		"select count(*) as count from menu_items_properties where source_id = %1")
+		.arg(node->id().toLongLong()));
+	QVERIFY(reader);
+	QVERIFY(reader->next());
+	QCOMPARE(reader->value(QStringLiteral("count")).toInt(), 1);
+}
 
 void TestLazyNodesDataProviderDb::emptyPropertiesRoundTrip() {
 	auto node = addNode(QStringLiteral("Узел"));

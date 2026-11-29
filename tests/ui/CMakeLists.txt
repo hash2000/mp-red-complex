@@ -57,6 +57,33 @@ target_compile_definitions(TestDocumentTabs PRIVATE
     REDCOMPLEX_CONFIGURATIONS_DIR="${CMAKE_SOURCE_DIR}/src/Configurations"
 )
 
+# Отступы области чтения документов: assets/themes/{theme}/reading.yaml.
+add_executable(TestReadingLayout
+    test_reading_layout.cpp
+)
+
+target_include_directories(TestReadingLayout PRIVATE
+    ${CMAKE_SOURCE_DIR}/src
+    ${CMAKE_SOURCE_DIR}/tests
+)
+
+target_link_libraries(TestReadingLayout PRIVATE
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Widgets
+    Qt6::Test
+
+    RedComplexEngine
+    RedComplexBase
+    RedComplexResources
+)
+
+target_compile_definitions(TestReadingLayout PRIVATE
+    REDCOMPLEX_CONFIGURATIONS_DIR="${CMAKE_SOURCE_DIR}/src/Configurations"
+)
+
+add_test(NAME TestReadingLayout COMMAND TestReadingLayout)
+
 # Панель свойств: сведения о контексте документа (имя и переменные).
 add_executable(TestPropertiesPanel
     test_properties_panel.cpp
@@ -124,7 +151,7 @@ target_link_libraries(TestHighlighters PRIVATE
     Qt6::Widgets
     Qt6::Test
 
-    RedComplexCodeEditorWidget
+    RedComplexTextEditorModule
     RedComplexEngine
     RedComplexBase
     RedComplexResources
@@ -153,13 +180,35 @@ target_link_libraries(TestCodeEditorSearch PRIVATE
     Qt6::Test
     Qt6::Core5Compat
 
-    RedComplexCodeEditorWidget
+    RedComplexTextEditorModule
     RedComplexEngine
     RedComplexBase
     RedComplexResources
 )
 
 add_test(NAME TestCodeEditorSearch COMMAND TestCodeEditorSearch)
+
+# Прототип виртуального редактора больших файлов.
+add_executable(TestPagedTextEditor
+    test_paged_text_editor.cpp
+)
+target_include_directories(TestPagedTextEditor PRIVATE
+    ${CMAKE_SOURCE_DIR}/src
+    ${CMAKE_SOURCE_DIR}/tests
+)
+target_link_libraries(TestPagedTextEditor PRIVATE
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Widgets
+    Qt6::Test
+    Qt6::Core5Compat
+
+    RedComplexTextEditorModule
+    RedComplexEngine
+    RedComplexBase
+    RedComplexResources
+)
+add_test(NAME TestPagedTextEditor COMMAND TestPagedTextEditor)
 
 # Тест подсветки и форматирования читает правила из эталонной темы.
 target_compile_definitions(TestCodeEditorSearch PRIVATE
@@ -181,7 +230,7 @@ target_link_libraries(BenchCodeEditor PRIVATE
     Qt6::Gui
     Qt6::Widgets
 
-    RedComplexCodeEditorWidget
+    RedComplexTextEditorModule
     RedComplexEngine
     RedComplexBase
     RedComplexResources

@@ -107,7 +107,7 @@ a=1; b=2                            # через ;
 |---|---|
 | `data` | контент ответа строкой (mime-тип — из `content-type`) |
 | `content-type` | `Content-Type` ответа |
-| `headers` | заголовки ответа, по строке на заголовок |
+| `response-headers` | заголовки ответа, по строке на заголовок |
 | `status-code` | код HTTP |
 | `status-text` | причина HTTP («OK», «Not Found») |
 | `error` | текст ошибки; пустая строка при успехе |
@@ -120,10 +120,10 @@ a=1; b=2                            # через ;
 После записи результата документ и команда отправляют событие
 **`fetch-api.complete`** — на него можно подписаться в соседнем документе.
 
-> **`headers` до и после запроса.** До запроса это заголовки запроса, после
-> запроса — заголовки ответа (требование модуля). Документ читает `headers`
-> как заголовки запроса только при привязке контекста, чтобы не подменять
-> редактор ответом.
+> **Заголовки запроса и ответа — разные переменные.** `headers` — всегда
+> заголовки запроса (их же читает параметр `headers` команды `fetch-api`);
+> заголовки ответа пишутся в `response-headers`. Так двунаправленная связь
+> «поле редактора ↔ переменная контекста» не подменяет запрос ответом.
 
 ## 5. `FetchApiService`
 
@@ -199,10 +199,12 @@ fetch-api action=show-ssl
 1. сверху лента (`DocumentRibbon`) с кнопкой **«Отправить»**; её параметры
    редактируются в панели «Свойства»;
 2. при привязке контекста читает входные переменные и заполняет редактор;
-3. перед отправкой записывает параметры редактора в контекст (`location`,
-   `method`, `body`, `params`, `ssl-policy`, `handler`);
+3. при правке полей запроса сразу записывает параметры редактора в контекст
+   (`location`, `method`, `body`, `params`, `headers`, `ssl-policy`, `handler`) —
+   и наоборот, изменение этих переменных обновляет поля (двунаправленная
+   связь, см. `DocumentWidget::applyDocumentVariable`/`setDocumentVariable`);
 4. после ответа вызывает `FetchApiResult::applyToContext()` (`data`,
-   `content-type`, `headers`, `status-code`, ...) и отправляет
+   `content-type`, `response-headers`, `status-code`, ...) и отправляет
    `fetch-api.complete`;
 5. ошибки печатает в консоль, панель свойств показывает статус, время и размер.
 
@@ -219,6 +221,13 @@ fetch-api action=show-ssl
 в панели «Свойства» (`showProperties("request")`). Изменения сразу попадают
 в переменные контекста (`handler`, `ssl-policy`, `ssl-ca-file`), поэтому
 запрос можно восстановить после перезапуска.
+
+Состав переменных, которые считаются состоянием документа, задают метаданные
+типа — `FetchApiDocumentMetadata::variables()`: `location`, `method`, `body`,
+`params`, `headers`, `ssl-policy`, `handler`. Именно они при копировании
+состояния документа (панель свойств, «Копировать узел») помечаются как
+контекстные переменные узла и при выполнении узла восстанавливаются в
+контексте.
 
 Возможности редактора:
 
@@ -249,7 +258,7 @@ documents action=create, target=fetch-api, id=api,
 ## 9. Оформление
 
 Стандартные глиф и цвет вкладки задаёт тема:
-`assets/themes/{theme}/documents.yaml` — `Content.FetchApi.FetchApiDocument` и
+`assets/themes/{theme}/documents.yaml` — `Content.FetchApi.FetchApi` и
 `fetch-api`. Стили контролов — `assets/themes/{theme}/stylesheets/fetch-api.qss`;
 лента и значок свойств оформляются общими правилами `base.qss`. Динамическое
 состояние метки статуса и индикатора — свойство `state` (`success` / `error`).
@@ -259,7 +268,7 @@ documents action=create, target=fetch-api, id=api,
 - `ServicesFactory` (`src/Launcher/services.cpp`):
   `registerFactory<FetchApiService>([]{ return std::make_unique<FetchApiService>(resources); })`;
 - `WidgetsBuilder` (`src/Launcher/widgets_builder.cpp`) регистрирует
-  `Content.FetchApi.FetchApiDocument` / `fetch-api` и метаданные документа;
+  `Content.FetchApi.FetchApi` / `fetch-api` и метаданные документа;
 - команда регистрируется в `ApplicationController::initContext()`
   как `FetchApiCommand`;
 - цель сборки — `RedComplexFetchApiModule`, тест — `TestFetchApi`.

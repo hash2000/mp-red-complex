@@ -1,6 +1,6 @@
 #pragma once
 #include "Libs/BaseWidgets/tree_view/lazy_load/i_lazy_tree_data_provider.h"
-#include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_data_node.h"
+#include "Libs/BaseWidgets/tree_view/tree_data_node.h"
 
 #include <QHash>
 #include <QList>
@@ -12,9 +12,9 @@
 #include <memory>
 
 /// Узел для тестов: обычная реализация из библиотеки.
-inline LazyTreeNodePtr makeLazyTestNode(const QVariant& id, const QVariant& parentId,
+inline TreeNodePtr makeLazyTestNode(const QVariant& id, const QVariant& parentId,
 	const QString& name) {
-	auto node = std::make_shared<LazyTreeDataNode>();
+	auto node = std::make_shared<TreeDataNode>();
 	node->setId(id);
 	node->setParentId(parentId);
 	node->setName(name);
@@ -22,12 +22,12 @@ inline LazyTreeNodePtr makeLazyTestNode(const QVariant& id, const QVariant& pare
 }
 
 /// Пометить узел как ленивый: дети есть, но загружаются отдельным запросом.
-inline void markLazyTestNode(const LazyTreeNodePtr& node) {
-	node->setChildren(LazyTreeNodeList());
+inline void markLazyTestNode(const TreeNodePtr& node) {
+	node->setChildren(TreeNodeList());
 }
 
 /// Пометить узел как лист: детей нет.
-inline void markLeafTestNode(const LazyTreeNodePtr& node) {
+inline void markLeafTestNode(const TreeNodePtr& node) {
 	node->clearChildren();
 }
 
@@ -37,8 +37,8 @@ public:
 	mutable QList<QVariant> getCalls;
 	mutable QList<QString> searchCalls;
 
-	QList<LazyTreeNodePtr> addedNodes;
-	QList<LazyTreeNodePtr> updatedNodes;
+	QList<TreeNodePtr> addedNodes;
+	QList<TreeNodePtr> updatedNodes;
 	QList<QVariant> removedIds;
 	QList<QPair<QVariant, bool>> expandedCalls;
 
@@ -51,17 +51,17 @@ public:
 
 	mutable QString lastErrorValue;
 
-	LazyTreeNodeList searchResult;
+	TreeNodeList searchResult;
 
-	LazyTreeNodePtr createTreeNode() override {
-		return std::make_shared<LazyTreeDataNode>();
+	TreeNodePtr createTreeNode() override {
+		return std::make_shared<TreeDataNode>();
 	}
 
-	LazyTreeNodePtr createRootNode() override {
-		return std::make_shared<LazyTreeDataNode>();
+	TreeNodePtr createRootNode() override {
+		return std::make_shared<TreeDataNode>();
 	}
 
-	LazyTreeNodeList get(const QVariant& parentId) const override {
+	TreeNodeList get(const QVariant& parentId) const override {
 		getCalls.append(parentId);
 		lastErrorValue.clear();
 		if (failGet) {
@@ -72,11 +72,11 @@ public:
 		return _children.value(key(parentId));
 	}
 
-	LazyTreeNodePtr getNode(const QVariant& id) const override {
+	TreeNodePtr getNode(const QVariant& id) const override {
 		return _nodes.value(key(id));
 	}
 
-	LazyTreeNodeList search(const QString& text) const override {
+	TreeNodeList search(const QString& text) const override {
 		searchCalls.append(text);
 		lastErrorValue.clear();
 		if (failSearch) {
@@ -87,7 +87,7 @@ public:
 		return searchResult;
 	}
 
-	bool add(const LazyTreeNodePtr& node) override {
+	bool add(const TreeNodePtr& node) override {
 		lastErrorValue.clear();
 		if (!addResult) {
 			lastErrorValue = QStringLiteral("Не удалось добавить узел");
@@ -101,7 +101,7 @@ public:
 		return true;
 	}
 
-	bool update(const LazyTreeNodePtr& node) override {
+	bool update(const TreeNodePtr& node) override {
 		updatedNodes.append(node);
 		lastErrorValue.clear();
 		if (!updateResult) {
@@ -138,9 +138,9 @@ public:
 
 		_nodes.remove(key(id));
 		for (auto it = _children.begin(); it != _children.end(); it++) {
-			LazyTreeNodeList& list = it.value();
+			TreeNodeList& list = it.value();
 			list.erase(std::remove_if(list.begin(), list.end(),
-				[&id](const LazyTreeNodePtr& node) {
+				[&id](const TreeNodePtr& node) {
 					return !node || node->id() == id;
 				}), list.end());
 		}
@@ -155,15 +155,15 @@ public:
 		lastErrorValue.clear();
 	}
 
-	void setChildren(const QVariant& parentId, const LazyTreeNodeList& nodes) {
+	void setChildren(const QVariant& parentId, const TreeNodeList& nodes) {
 		_children.insert(key(parentId), nodes);
 	}
 
-	void registerNode(const LazyTreeNodePtr& node) {
+	void registerNode(const TreeNodePtr& node) {
 		_nodes.insert(key(node->id()), node);
 	}
 
-	void registerNodes(const LazyTreeNodeList& nodes) {
+	void registerNodes(const TreeNodeList& nodes) {
 		for (const auto& node : nodes) {
 			registerNode(node);
 		}
@@ -178,6 +178,6 @@ private:
 		return QStringLiteral("%1:%2").arg(value.typeId()).arg(value.toString());
 	}
 
-	QHash<QString, LazyTreeNodeList> _children;
-	QHash<QString, LazyTreeNodePtr> _nodes;
+	QHash<QString, TreeNodeList> _children;
+	QHash<QString, TreeNodePtr> _nodes;
 };

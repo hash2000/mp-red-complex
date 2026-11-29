@@ -1,4 +1,5 @@
 #pragma once
+#include <QJsonObject>
 #include <QString>
 #include <QStringList>
 #include <QWidget>
@@ -19,6 +20,11 @@ class QShowEvent;
 ///   группа `context.variables` с видимыми переменными.
 ///
 /// Список переменных контекста строится лениво — только при раскрытии группы.
+///
+/// Кнопки в заголовке панели сохраняют состояние документа в буфер обмена и
+/// восстанавливают его обратно: JSON узла (см. LazyTreeNodeClipboard) можно
+/// вставить в дерево системного маршрутизатора, а затем активировать узел,
+/// чтобы вернуть переменные контекста документа.
 class PropertiesPanel : public QWidget {
 	Q_OBJECT
 public:
@@ -34,9 +40,23 @@ public:
 	bool isGroupExpanded(const QString& groupId) const;
 	QStringList groupIds() const;
 
+	/// JSON узла с состоянием активного документа: переменные контекста
+	/// становятся параметрами узла, а параметр-команда восстанавливает их.
+	/// Пустой объект — у документа нет контекста.
+	QJsonObject nodeClipboardJson() const;
+
+	/// Положить JSON узла в буфер обмена (кнопка «Копировать узел»).
+	bool copyNodeToClipboard();
+
+	/// Обновить переменные контекста документа данными из буфера обмена
+	/// (кнопка «Вставить узел»).
+	bool pasteNodeFromClipboard();
+
 signals:
 	/// Группа раскрыта (программно или пользователем).
 	void groupExpanded(const QString& groupId);
+	/// Копирование или вставка узла не удались.
+	void errorOccurred(const QString& message);
 
 protected:
 	void showEvent(QShowEvent* event) override;

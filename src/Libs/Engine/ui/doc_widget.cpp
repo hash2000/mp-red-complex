@@ -2,6 +2,9 @@
 #include "Libs/Engine/ui/main_window.h"
 #include "Libs/BaseWidgets/properties/tab_color_editor.h"
 #include "Libs/Engine/scripting/command_context.h"
+#include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/Engine/scripting/widgets/i_document_metadata.h"
+#include "Libs/Engine/scripting/widgets/widget_registry.h"
 
 #include <QCheckBox>
 #include <QCloseEvent>
@@ -37,6 +40,13 @@ struct DocumentWidget::Private {
 	QString tabToolTipVariable;
 	std::shared_ptr<CommandContext> context;
 	QMetaObject::Connection variableConnection;
+	/// Имена переменных состояния из метаданных типа (кэш на время жизни
+	/// контекста/типа документа).
+	QStringList documentVariableNames;
+	bool documentVariablesResolved = false;
+	/// Идёт запись переменной из интерфейса: applyDocumentVariable() не
+	/// вызывается, иначе получится петля обратной связи.
+	bool applyingDocumentVariable = false;
 };
 
 DocumentWidget::DocumentWidget(QWidget* parent)
@@ -152,6 +162,8 @@ void DocumentWidget::setXtype(const QString& xtype) {
 	}
 
 	d->xtype = xtype;
+	d->documentVariablesResolved = false;
+	d->documentVariableNames.clear();
 	if (d->context) {
 		d->context->setVariable(kXtypeVariable, xtype);
 	}
@@ -169,6 +181,8 @@ void DocumentWidget::setClassName(const QString& className) {
 	}
 
 	d->className = className;
+	d->documentVariablesResolved = false;
+	d->documentVariableNames.clear();
 	if (d->context) {
 		d->context->setVariable(kClassNameVariable, className);
 	}
@@ -209,6 +223,8 @@ void DocumentWidget::setContext(const std::shared_ptr<CommandContext>& context) 
 	}
 
 	d->context = context;
+	d->documentVariablesResolved = false;
+	d->documentVariableNames.clear();
 	if (context) {
 		// Собственные переменные контекста — источник состояния документа.
 		// Если их ещё нет, в контекст записываются текущие значения.
@@ -325,6 +341,12 @@ void DocumentWidget::setContext(const std::shared_ptr<CommandContext>& context) 
 					d->className = newValue.toString();
 				}
 
+				// Изменение переменной применяется к полям документа:
+				// контекст → UI. Документ сам решает, что ему интересно.
+				if (!d->applyingDocumentVariable) {
+					applyDocumentVariable(name, newValue);
+				}
+
 				if (name == d->tabToolTipVariable) {
 					emit tabToolTipChanged();
 				}
@@ -334,6 +356,16 @@ void DocumentWidget::setContext(const std::shared_ptr<CommandContext>& context) 
 	}
 
 	onContextAttached();
+
+	// Документ открывается с состоянием из контекста: применяем переменные
+	// состояния из метаданных сразу после привязки.
+	if (context) {
+		for (const auto& name : documentVariables()) {
+			if (context->hasVariable(name)) {
+				applyDocumentVariable(name, context->variable(name));
+			}
+		}
+	}
 }
 
 QVariant DocumentWidget::variable(const QString& name, const QVariant& defaultValue) {
@@ -361,6 +393,51 @@ bool DocumentWidget::setVariable(const QString& name, const QVariant& value) {
 
 bool DocumentWidget::hasVariable(const QString& name) const {
 	return d->context && !name.isEmpty() && d->context->hasVariable(name);
+}
+
+QStringList DocumentWidget::documentVariables() const {
+	if (d->documentVariablesResolved) {
+		return d->documentVariableNames;
+	}
+
+	d->documentVariablesResolved = true;
+	d->documentVariableNames.clear();
+
+	if (!d->context) {
+		return d->documentVariableNames;
+	}
+
+	auto* controller = d->context->commandController();
+	auto* widgets = controller ? controller->widgets() : nullptr;
+	if (!widgets) {
+		return d->documentVariableNames;
+	}
+
+	const auto type = d->xtype.isEmpty() ? d->className : d->xtype;
+	const auto* metadata = widgets->documentMetadata(type);
+	if (!metadata) {
+		return d->documentVariableNames;
+	}
+
+	for (const auto& variable : metadata->variables()) {
+		if (!variable.name.isEmpty()) {
+			d->documentVariableNames.append(variable.name);
+		}
+	}
+
+	return d->documentVariableNames;
+}
+
+bool DocumentWidget::setDocumentVariable(const QString& name, const QVariant& value) {
+	if (!d->context || name.isEmpty()) {
+		return false;
+	}
+
+	const bool previous = d->applyingDocumentVariable;
+	d->applyingDocumentVariable = true;
+	const bool result = d->context->setVariable(name, value);
+	d->applyingDocumentVariable = previous;
+	return result;
 }
 
 QWidget* DocumentWidget::createPropertiesEditor(QWidget* parent) {
@@ -397,7 +474,11 @@ QWidget* DocumentWidget::createTabPropertiesEditor(QWidget* parent) {
 
 	auto* modified = new QCheckBox(w);
 	modified->setChecked(isModified());
-	modified->setEnabled(false);
+	// Галочка только показывает состояние. Disabled-стиль темы может скрывать
+	// отметку, поэтому оставляем её включённой, но прозрачной для мыши.
+	modified->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+	modified->setFocusPolicy(Qt::NoFocus);
+	modified->setToolTip(tr("Признак несохранённых изменений (только чтение)"));
 	connect(this, &DocumentWidget::modifiedChanged, modified, &QCheckBox::setChecked);
 
 	auto* xtypeLabel = new QLabel(xtype().isEmpty() ? QStringLiteral("—") : xtype(), w);

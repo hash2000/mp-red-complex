@@ -1,5 +1,5 @@
 #pragma once
-#include "Libs/BaseWidgets/tree_view/lazy_load/i_lazy_tree_node.h"
+#include "Libs/BaseWidgets/tree_view/i_tree_node.h"
 
 #include <QString>
 #include <QVariant>
@@ -14,24 +14,24 @@ public:
 	virtual ~ILazyNodesDataProvider() = default;
 
 	/// Создать пустой узел для добавления в дерево.
-	virtual LazyTreeNodePtr createTreeNode() = 0;
+	virtual TreeNodePtr createTreeNode() = 0;
 
 	/// Создать корневой узел (скрытый владелец верхнего уровня).
-	virtual LazyTreeNodePtr createRootNode() = 0;
+	virtual TreeNodePtr createRootNode() = 0;
 
 	/// Дочерние узлы parentId. Пустой/null parentId — корневые узлы.
-	virtual LazyTreeNodeList get(const QVariant& parentId) const = 0;
+	virtual TreeNodeList get(const QVariant& parentId) const = 0;
 
 	/// Узел по идентификатору (nullptr, если не найден).
-	virtual LazyTreeNodePtr getNode(const QVariant& id) const {
+	virtual TreeNodePtr getNode(const QVariant& id) const {
 		Q_UNUSED(id);
 		return nullptr;
 	}
 
-	virtual LazyTreeNodeList search(const QString& text) const = 0;
-	virtual bool add(const LazyTreeNodePtr& node) = 0;
+	virtual TreeNodeList search(const QString& text) const = 0;
+	virtual bool add(const TreeNodePtr& node) = 0;
 	virtual bool remove(const QVariant& id) = 0;
-	virtual bool update(const LazyTreeNodePtr& node) = 0;
+	virtual bool update(const TreeNodePtr& node) = 0;
 
 	/// Сохранить признак «узел всегда открыт».
 	///

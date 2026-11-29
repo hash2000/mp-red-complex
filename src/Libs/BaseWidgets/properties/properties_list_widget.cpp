@@ -120,19 +120,22 @@ void PropertiesListWidget::Private::clearUI() {
 		return;
 	}
 
-	// Удаляем все виджеты-редакторы
-	for (int i = 0; i < formLayout->rowCount(); i++) {
-		if (auto* item = formLayout->itemAt(i, QFormLayout::FieldRole)) {
-			if (auto* w = item->widget()) {
-				w->deleteLater();
-			}
+	// Строки удаляются сразу, а не через deleteLater(): отложенное удаление
+	// доставляется только по выходу из вложенного цикла событий, поэтому при
+	// перестройке списка до открытия модального диалога осиротевшие редакторы
+	// оставались видимыми поверх новой раскладки со старой геометрией.
+	while (formLayout->count() > 0) {
+		QLayoutItem* item = formLayout->takeAt(0);
+		if (!item) {
+			continue;
 		}
-		if (auto* item = formLayout->itemAt(i, QFormLayout::LabelRole)) {
-			if (auto* l = item->widget()) {
-				l->deleteLater();
-			}
-		}
+
+		// Сначала элемент раскладки, затем сам виджет: удалять нужно и то и другое.
+		QWidget* widget = item->widget();
+		delete item;
+		delete widget;
 	}
+
 	// Сбрасываем layout
 	delete formLayout;
 	formLayout = nullptr;

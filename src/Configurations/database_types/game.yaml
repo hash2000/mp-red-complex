@@ -1,0 +1,10 @@
+# Описание типа базы game.
+# Тип загружается, пока его имя есть в database-types.items в bootstrap.yaml.
+name: game
+encrypted: true
+
+migrations:
+  - version: 20251113181900
+    description: Initialize database
+    up: database_types/migrations/game/20251113181900-up-Initialize-database.sql
+    down: database_types/migrations/game/20251113181900-down.sql
