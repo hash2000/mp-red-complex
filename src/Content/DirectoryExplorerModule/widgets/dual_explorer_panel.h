@@ -1,5 +1,6 @@
 #pragma once
 #include "Content/DirectoryExplorerModule/models/directory_address.h"
+#include "Libs/BaseWidgets/tree_view/drill_down/drill_down_tree_model.h"
 #include "Libs/BaseWidgets/tree_view/i_tree_node.h"
 
 #include <QWidget>
@@ -40,6 +41,9 @@ public:
 	void startAddressEditing();
 	void setShowHidden(bool showHidden);
 	bool showHidden() const;
+	void setColumns(const QList<DrillDownColumn>& columns);
+	void setAlias(const QString& alias);
+	QString alias() const;
 
 	DrillDownTree* tree() const;
 	BreadCrumbsTree* breadCrumbs() const;
@@ -50,6 +54,7 @@ public:
 	void errorOccurred(const QString& message);
 	void nodeActivated(const TreeNodePtr& node);
 	void nodeContextMenuRequested(const TreeNodePtr& node, const QPoint& globalPos);
+	void emptyAreaContextMenuRequested(const QPoint& globalPos);
 	void selectionChanged();
 	void panelSwitchRequested(bool forward);
 

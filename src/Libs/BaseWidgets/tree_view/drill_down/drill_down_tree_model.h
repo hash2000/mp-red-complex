@@ -11,6 +11,12 @@ struct DrillDownColumn {
 	/// Имя свойства узла; пустая строка — имя самого узла.
 	QString property;
 	Qt::Alignment alignment = Qt::AlignLeft | Qt::AlignVCenter;
+	/// Латинский идентификатор колонки для скриптов и конфигурации.
+	QString alias;
+	/// Показывать ли колонку (у «Имени» всегда true).
+	bool visible = true;
+	/// Обязательную колонку нельзя скрыть.
+	bool mandatory = false;
 };
 
 /// Модель плоского списка уровня.

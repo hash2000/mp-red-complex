@@ -9,6 +9,8 @@
 #include "Content/DatabaseModule/services/database_backup_service.h"
 #include "Content/DirectoryExplorerModule/documents/dual_explorer_document.h"
 #include "Content/DirectoryExplorerModule/documents/dual_explorer_document_metadata.h"
+#include "Content/DirectoryExplorerModule/documents/single_explorer_document.h"
+#include "Content/DirectoryExplorerModule/documents/single_explorer_document_metadata.h"
 #include "Content/DirectoryExplorerModule/services/directory_explorer_service.h"
 #include "Content/FetchApiModule/documents/fetch_api_document.h"
 #include "Content/FetchApiModule/documents/fetch_api_document_metadata.h"
@@ -245,6 +247,18 @@ void WidgetsBuilder::Private::registerAll() {
 
 	registry->registerDocumentMetadata(QStringLiteral("Content.DirectoryExplorer.DualExplorer"),
 		std::make_unique<DualExplorerDocumentMetadata>());
+
+	registry->registerFactory({ "Content.DirectoryExplorer.SingleExplorer",
+		"single-explorer", /*singletone*/ false, QStringLiteral("Проводник (одна панель)") },
+		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
+			auto* service = requiredService<DirectoryExplorerService>(
+				servicesFor(type, handler), type, "DirectoryExplorerService");
+			return service ? new SingleExplorerDocument(service, handler.parent) : nullptr;
+		});
+
+	registry->registerDocumentMetadata(
+		QStringLiteral("Content.DirectoryExplorer.SingleExplorer"),
+		std::make_unique<SingleExplorerDocumentMetadata>());
 
 	registry->registerFactory({ "Content.SystemRouter.SystemRouterTree", "system-router",
 		/*singletone*/ true, QStringLiteral("Системный маршрутизатор") },

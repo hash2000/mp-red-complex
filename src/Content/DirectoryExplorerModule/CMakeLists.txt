@@ -6,6 +6,12 @@ set(DirectoryExplorerModule-Sources
 
 file(GLOB_RECURSE SRCS ${DirectoryExplorerModule-Sources}/*.cpp)
 list(FILTER SRCS EXCLUDE REGEX "/tests/")
+if(NOT "${DirectoryExplorerModule-Sources}/widgets/explorer_columns_editor.cpp" IN_LIST SRCS)
+	list(APPEND SRCS ${DirectoryExplorerModule-Sources}/widgets/explorer_columns_editor.cpp)
+endif()
+if(NOT "${DirectoryExplorerModule-Sources}/documents/single_explorer_document.cpp" IN_LIST SRCS)
+	list(APPEND SRCS ${DirectoryExplorerModule-Sources}/documents/single_explorer_document.cpp)
+endif()
 
 find_package(ZLIB REQUIRED)
 

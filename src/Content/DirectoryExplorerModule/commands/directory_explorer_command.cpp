@@ -9,6 +9,9 @@
 #include "Libs/Engine/ui/main_window.h"
 
 #include <QDateTime>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMap>
 #include <QStringList>
 
@@ -26,6 +29,7 @@ constexpr const char* kActionRemove = "remove";
 constexpr const char* kActionRename = "rename";
 constexpr const char* kActionNavigate = "navigate";
 constexpr const char* kActionSchemes = "schemes";
+constexpr const char* kActionColumns = "columns";
 
 bool parseBool(const QVariant& value) {
 	const auto text = value.toString().trimmed().toLower();
@@ -88,6 +92,7 @@ public:
 	bool remove(const std::shared_ptr<CommandContext>& context);
 	bool rename(const std::shared_ptr<CommandContext>& context);
 	bool navigate(const std::shared_ptr<CommandContext>& context);
+	bool columns(const std::shared_ptr<CommandContext>& context);
 	bool schemes(const std::shared_ptr<CommandContext>& context);
 };
 
@@ -100,8 +105,8 @@ DirectoryExplorerCommand::~DirectoryExplorerCommand() = default;
 
 QString DirectoryExplorerCommand::help() const {
 	return QStringLiteral(
-		"directory-explorer [action=open][, id=<id>][, left=<адрес>][, right=<адрес>]"
-		"[, active=left|right][, title=<заголовок>]\n"
+		"directory-explorer [action=open][, id=<id>][, type=dual|single]"
+		"[, left=<адрес>][, right=<адрес>][, active=left|right][, title=<заголовок>]\n"
 		"directory-explorer action=list, path=<адрес>[, base=<адрес>]\n"
 		"directory-explorer action=resolve, path=<адрес>[, base=<адрес>]\n"
 		"directory-explorer action=copy, source=<адрес>, target=<каталог>[, overwrite=true]\n"
@@ -109,7 +114,8 @@ QString DirectoryExplorerCommand::help() const {
 		"directory-explorer action=mkdir, path=<каталог>\n"
 		"directory-explorer action=remove, path=<адрес>\n"
 		"directory-explorer action=rename, path=<адрес>, name=<новое имя>\n"
-		"directory-explorer action=navigate, id=<документ>, panel=left|right|active, path=<адрес>\n"
+		"directory-explorer action=navigate, id=<документ>, panel=left|right|main|active, path=<адрес>\n"
+		"directory-explorer action=columns[, id=<документ>]\n"
 		"directory-explorer action=schemes\n"
 		"Адреса: file:///C:/dir, file://server/share, lan://server/share,"
 		" zip://C:/a.zip!/dir, http://host/dir. Относительный путь разрешается"
@@ -151,6 +157,9 @@ bool DirectoryExplorerCommand::execute(std::shared_ptr<CommandContext> context) 
 	}
 	if (action == QLatin1String(kActionNavigate)) {
 		return d->navigate(context);
+	}
+	if (action == QLatin1String(kActionColumns)) {
+		return d->columns(context);
 	}
 	if (action == QLatin1String(kActionSchemes)) {
 		return d->schemes(context);
@@ -199,8 +208,13 @@ bool DirectoryExplorerCommand::Private::open(
 	}
 
 	auto id = context->variable(QStringLiteral("id")).toString().trimmed();
+	const auto kind = context->variable(QStringLiteral("type")).toString()
+		.trimmed().toLower();
+	const bool single = kind == QLatin1String("single")
+		|| kind == QLatin1String("single-explorer");
 	if (id.isEmpty()) {
-		id = QStringLiteral("dual-explorer");
+		id = single ? QStringLiteral("single-explorer")
+			: QStringLiteral("dual-explorer");
 	}
 
 	const auto active = context->variable(QStringLiteral("active"))
@@ -208,7 +222,8 @@ bool DirectoryExplorerCommand::Private::open(
 
 	QMap<QString, QString> arguments = {
 		{ QStringLiteral("action"), QStringLiteral("create") },
-		{ QStringLiteral("target"), QStringLiteral("dual-explorer") },
+		{ QStringLiteral("target"), single
+			? QStringLiteral("single-explorer") : QStringLiteral("dual-explorer") },
 		{ QStringLiteral("id"), id },
 	};
 
@@ -216,14 +231,21 @@ bool DirectoryExplorerCommand::Private::open(
 	if (!title.isEmpty()) {
 		arguments.insert(QStringLiteral("title"), title);
 	}
-	if (!leftText.isEmpty()) {
-		arguments.insert(QStringLiteral("leftAddress"), leftText);
+	if (single) {
+		if (!leftText.isEmpty()) {
+			arguments.insert(QStringLiteral("address"), leftText);
+		}
 	}
-	if (!rightText.isEmpty()) {
-		arguments.insert(QStringLiteral("rightAddress"), rightText);
-	}
-	if (active == QLatin1String("left") || active == QLatin1String("right")) {
-		arguments.insert(QStringLiteral("activePanel"), active);
+	else {
+		if (!leftText.isEmpty()) {
+			arguments.insert(QStringLiteral("leftAddress"), leftText);
+		}
+		if (!rightText.isEmpty()) {
+			arguments.insert(QStringLiteral("rightAddress"), rightText);
+		}
+		if (active == QLatin1String("left") || active == QLatin1String("right")) {
+			arguments.insert(QStringLiteral("activePanel"), active);
+		}
 	}
 
 	if (!controller->executeCommand(QStringLiteral("documents"), arguments)) {
@@ -510,22 +532,85 @@ bool DirectoryExplorerCommand::Private::navigate(
 	auto panel = context->variable(QStringLiteral("panel")).toString().trimmed().toLower();
 	if (panel.isEmpty() || panel == QLatin1String("active")) {
 		panel = documentContext->variable(QStringLiteral("activePanel")).toString()
-			.compare(QLatin1String("right"), Qt::CaseInsensitive) == 0
-			? QStringLiteral("right") : QStringLiteral("left");
+			.trimmed().toLower();
+		if (panel.isEmpty()) {
+			panel = QStringLiteral("left");
+		}
 	}
 
-	if (panel != QLatin1String("left") && panel != QLatin1String("right")) {
+	QString addressVariable;
+	if (panel == QLatin1String("left")) {
+		addressVariable = QStringLiteral("leftAddress");
+	}
+	else if (panel == QLatin1String("right")) {
+		addressVariable = QStringLiteral("rightAddress");
+	}
+	else if (panel == QLatin1String("main")) {
+		addressVariable = QStringLiteral("address");
+	}
+	else {
 		controller->printError(QStringLiteral(
-			"directory-explorer: panel должен быть left, right или active"));
+			"directory-explorer: panel должен быть left, right, main или active"));
 		return false;
 	}
 
 	// Документ разрешит относительный путь от текущего адреса панели.
-	documentContext->setVariable(panel == QLatin1String("left")
-		? QStringLiteral("leftAddress") : QStringLiteral("rightAddress"), path);
+	documentContext->setVariable(addressVariable, path);
 
 	controller->printSuccess(QStringLiteral("directory-explorer: панель %1 → %2")
 		.arg(panel, path));
+	return true;
+}
+
+bool DirectoryExplorerCommand::Private::columns(
+	const std::shared_ptr<CommandContext>& context) {
+	auto* controller = context->commandController();
+	auto* window = controller->mainWindow();
+	if (!window) {
+		controller->printError(QStringLiteral(
+			"directory-explorer: главное окно недоступно"));
+		return false;
+	}
+
+	auto id = context->variable(QStringLiteral("id")).toString().trimmed();
+	if (id.isEmpty()) {
+		id = window->activeDocumentId();
+	}
+	auto documentContext = window->documentContext(id);
+	if (!documentContext || !documentContext->hasVariable(QStringLiteral("columns"))) {
+		controller->printError(QStringLiteral(
+			"directory-explorer: у документа нет конфигурации колонок: %1").arg(id));
+		return false;
+	}
+
+	const auto document = QJsonDocument::fromJson(
+		documentContext->variable(QStringLiteral("columns")).toString().toUtf8());
+	if (!document.isArray()) {
+		controller->printError(QStringLiteral(
+			"directory-explorer: некорректная конфигурация колонок: %1").arg(id));
+		return false;
+	}
+
+	ConsoleTable table({ QStringLiteral("#"), QStringLiteral("Alias"),
+		QStringLiteral("Название"), QStringLiteral("Видима") });
+	int order = 0;
+	for (const auto& value : document.array()) {
+		const auto object = value.toObject();
+		const auto alias = object.value(QStringLiteral("alias")).toString();
+		if (alias.isEmpty()) {
+			continue;
+		}
+		table.addRow({
+			QString::number(++order),
+			alias,
+			object.value(QStringLiteral("title")).toString(),
+			object.value(QStringLiteral("visible")).toBool(true)
+				? QStringLiteral("да") : QStringLiteral("нет"),
+		});
+	}
+
+	controller->print(QStringLiteral("directory-explorer: колонки [%1]").arg(id));
+	controller->print(table);
 	return true;
 }
 

@@ -22,6 +22,10 @@ inline QString type() {
 inline QString attributes() {
 	return QStringLiteral("attributes");
 }
+/// Порядковый номер строки; значение вычисляет модель после сортировки.
+inline QString index() {
+	return QStringLiteral("#index");
+}
 
 } // namespace DrillDownNodeProperty
 

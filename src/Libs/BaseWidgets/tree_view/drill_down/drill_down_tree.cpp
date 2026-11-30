@@ -154,12 +154,14 @@ public:
 	TreeNodeList nodes;
 	int sortColumn = -1;
 	Qt::SortOrder sortOrder = Qt::AscendingOrder;
+	int configuredColumnCount = -1;
 
 	bool loadLevel(const QVariant& id, bool preserveSelection);
 	bool sortNodes();
 	bool sortAndRebuild(bool preserveSelection);
 	void applyIcons();
 	void applyHeaderModes();
+	void applyDefaultColumnWidths();
 	void applySortIndicator();
 	QIcon glyphIcon(const QString& glyph);
 
@@ -231,6 +233,12 @@ bool DrillDownTree::Private::loadLevel(const QVariant& id, bool preserveSelectio
 bool DrillDownTree::Private::sortNodes() {
 	if (sortColumn < 0 || sortColumn >= model->columns().size()) {
 		return false;
+	}
+
+	// «#» — номер строки, а не значение узла: не переставляем строки,
+	// только пересчитываем номера после текущей сортировки.
+	if (model->columns().at(sortColumn).property == DrillDownNodeProperty::index()) {
+		return true;
 	}
 
 	std::stable_sort(nodes.begin(), nodes.end(),
@@ -351,10 +359,48 @@ void DrillDownTree::Private::applyHeaderModes() {
 		return;
 	}
 
+	viewHeader->setStretchLastSection(false);
+	viewHeader->setMinimumSectionSize(32);
 	const int count = qMin(model->columns().size(), model->columnCount());
 	for (int column = 0; column < count; column++) {
-		viewHeader->setSectionResizeMode(column, column == 0
-			? QHeaderView::Stretch : QHeaderView::ResizeToContents);
+		viewHeader->setSectionResizeMode(column, QHeaderView::Interactive);
+	}
+
+	if (count > 0 && configuredColumnCount != count) {
+		configuredColumnCount = count;
+		applyDefaultColumnWidths();
+	}
+}
+
+void DrillDownTree::Private::applyDefaultColumnWidths() {
+	if (!model || !q->header()) {
+		return;
+	}
+
+	auto* viewHeader = q->header();
+	const int count = qMin(model->columns().size(), model->columnCount());
+	for (int column = 0; column < count; column++) {
+		const auto alias = model->columns().at(column).alias;
+		int width = 120;
+		if (alias == QLatin1String("name")) {
+			width = 320;
+		}
+		else if (alias == QLatin1String("index")) {
+			width = 48;
+		}
+		else if (alias == QLatin1String("size")) {
+			width = 110;
+		}
+		else if (alias == QLatin1String("modified")) {
+			width = 150;
+		}
+		else if (alias == QLatin1String("type")) {
+			width = 140;
+		}
+		else if (alias == QLatin1String("attributes")) {
+			width = 100;
+		}
+		viewHeader->resizeSection(column, width);
 	}
 }
 
@@ -403,6 +449,8 @@ DrillDownTree::DrillDownTree(QWidget* parent)
 		[this](const QPoint& position) {
 			const auto index = indexAt(position);
 			if (!index.isValid()) {
+				emit emptyAreaContextMenuRequested(
+					viewport()->mapToGlobal(position));
 				return;
 			}
 
@@ -414,11 +462,18 @@ DrillDownTree::DrillDownTree(QWidget* parent)
 		});
 
 	setColumns({
-		{ tr("Имя"), QString() },
-		{ tr("Размер"), DrillDownNodeProperty::sizeText(), Qt::AlignRight | Qt::AlignVCenter },
-		{ tr("Изменён"), DrillDownNodeProperty::modifiedText() },
-		{ tr("Тип"), DrillDownNodeProperty::type() },
-		{ tr("Атрибуты"), DrillDownNodeProperty::attributes() },
+		{ tr("Имя"), QString(), Qt::AlignLeft | Qt::AlignVCenter,
+			QStringLiteral("name"), true, true },
+		{ QStringLiteral("#"), DrillDownNodeProperty::index(),
+			Qt::AlignRight | Qt::AlignVCenter, QStringLiteral("index"), true, false },
+		{ tr("Размер"), DrillDownNodeProperty::sizeText(),
+			Qt::AlignRight | Qt::AlignVCenter, QStringLiteral("size"), true, false },
+		{ tr("Изменён"), DrillDownNodeProperty::modifiedText(),
+			Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("modified"), true, false },
+		{ tr("Тип"), DrillDownNodeProperty::type(),
+			Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("type"), true, false },
+		{ tr("Атрибуты"), DrillDownNodeProperty::attributes(),
+			Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("attributes"), true, false },
 	});
 
 	if (auto* viewHeader = header()) {
@@ -462,12 +517,31 @@ IDrillDownTreeDataProvider* DrillDownTree::dataProvider() const {
 }
 
 void DrillDownTree::setColumns(const QList<DrillDownColumn>& columns) {
+	d->sortColumn = -1;
+	d->sortOrder = Qt::AscendingOrder;
+	d->configuredColumnCount = -1;
 	d->model->setColumns(columns);
+	if (!d->nodes.empty()) {
+		d->model->setNodes(d->nodes);
+		d->applyIcons();
+	}
 	d->applyHeaderModes();
+	d->applySortIndicator();
 }
 
 QList<DrillDownColumn> DrillDownTree::columns() const {
 	return d->model->columns();
+}
+
+int DrillDownTree::columnIndex(const QString& alias) const {
+	const auto columns = d->model->columns();
+	for (int column = 0; column < columns.size(); column++) {
+		if (columns.at(column).alias == alias) {
+			return column;
+		}
+	}
+
+	return -1;
 }
 
 void DrillDownTree::sortByColumn(int column, Qt::SortOrder order) {
@@ -633,13 +707,17 @@ void DrillDownTree::contextMenuEvent(QContextMenuEvent* event) {
 	}
 
 	const auto index = indexAt(event->pos());
-	if (index.isValid()) {
-		setCurrentIndex(index);
-		if (auto node = d->model->nodeAt(index.row())) {
-			emit nodeContextMenuRequested(node, event->globalPos());
-			event->accept();
-			return;
-		}
+	if (!index.isValid()) {
+		emit emptyAreaContextMenuRequested(event->globalPos());
+		event->accept();
+		return;
+	}
+
+	setCurrentIndex(index);
+	if (auto node = d->model->nodeAt(index.row())) {
+		emit nodeContextMenuRequested(node, event->globalPos());
+		event->accept();
+		return;
 	}
 
 	QTreeView::contextMenuEvent(event);
