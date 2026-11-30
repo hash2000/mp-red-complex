@@ -2,11 +2,13 @@
 
 #include "Content/DirectoryExplorerModule/data_providers/directory_tree_data_provider.h"
 #include "Content/DirectoryExplorerModule/documents/dual_explorer_document.h"
+#include "Content/DirectoryExplorerModule/documents/single_explorer_document.h"
 #include "Content/DirectoryExplorerModule/models/directory_address.h"
 #include "Content/DirectoryExplorerModule/models/directory_entry.h"
 #include "Content/DirectoryExplorerModule/services/directory_explorer_service.h"
 #include "Content/DirectoryExplorerModule/widgets/bread_crumbs_tree.h"
 #include "Content/DirectoryExplorerModule/widgets/dual_explorer_panel.h"
+#include "Content/DirectoryExplorerModule/widgets/explorer_columns_editor.h"
 #include "Libs/BaseWidgets/properties/properties_list_widget.h"
 #include "Libs/BaseWidgets/ribbon/document_ribbon.h"
 #include "Libs/BaseWidgets/ribbon/ribbon_button.h"
@@ -25,6 +27,7 @@
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QMenu>
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -147,12 +150,16 @@ private slots:
 	void testDrillDownNavigation();
 	void testDrillDownKeyboard();
 	void testDrillDownSorting();
+	void testDrillDownIndexColumn();
 	void testDrillDownContextMenu();
+	void testEmptyAreaContextMenu();
 	void testBreadCrumbsAndPanel();
 	void testBreadCrumbsDrives();
 	void testBreadCrumbsRemembersDrivePath();
 	void testBreadCrumbsCollapseOnResize();
 	void testDualExplorerDocument();
+	void testExplorerColumnsSettings();
+	void testSingleExplorerDocument();
 	void testDocumentTabSwitching();
 	void testNodeContextMenuClipboard();
 	void testRibbonOverflow();
@@ -499,7 +506,9 @@ void TestDirectoryExplorer::testDrillDownSorting() {
 	QVERIFY(!model->nodeAt(2)->properties().value(QStringLiteral("isDir")).toBool());
 
 	// Размер: каталоги (0) выше, затем a.txt, затем z.txt.
-	tree.sortByColumn(1, Qt::AscendingOrder);
+	const int sizeColumn = tree.columnIndex(QStringLiteral("size"));
+	QCOMPARE(sizeColumn, 2);
+	tree.sortByColumn(sizeColumn, Qt::AscendingOrder);
 	QVERIFY(model->nodeAt(0)->properties().value(QStringLiteral("isDir")).toBool());
 	QVERIFY(model->nodeAt(1)->properties().value(QStringLiteral("isDir")).toBool());
 	QCOMPARE(model->nodeAt(2)->name(), QStringLiteral("a.txt"));
@@ -507,11 +516,53 @@ void TestDirectoryExplorer::testDrillDownSorting() {
 
 	// Щелчок по заголовку переключает направление той же колонки.
 	QMetaObject::invokeMethod(&tree, "onHeaderClicked", Qt::DirectConnection,
-		Q_ARG(int, 1));
-	QCOMPARE(tree.sortColumn(), 1);
+		Q_ARG(int, sizeColumn));
+	QCOMPARE(tree.sortColumn(), sizeColumn);
 	QCOMPARE(tree.sortOrder(), Qt::DescendingOrder);
 	QCOMPARE(model->nodeAt(0)->properties().value(QStringLiteral("isDir")).toBool(), true);
 	QCOMPARE(model->nodeAt(2)->name(), QStringLiteral("z.txt"));
+}
+
+void TestDirectoryExplorer::testDrillDownIndexColumn() {
+	QTemporaryDir temporary;
+	QVERIFY(temporary.isValid());
+	QDir root(temporary.path());
+	QVERIFY(root.mkdir(QStringLiteral("alpha")));
+	QVERIFY(root.mkdir(QStringLiteral("beta")));
+	QFile a(root.filePath(QStringLiteral("a.txt")));
+	QVERIFY(a.open(QIODevice::WriteOnly));
+	a.write("a");
+	a.close();
+	QFile z(root.filePath(QStringLiteral("z.txt")));
+	QVERIFY(z.open(QIODevice::WriteOnly));
+	z.write("zz");
+	z.close();
+
+	DirectoryExplorerService service;
+	DirectoryTreeDataProvider provider(&service);
+	DrillDownTree tree;
+	tree.setDataProvider(&provider);
+	tree.resize(800, 400);
+	tree.show();
+	QVERIFY(tree.navigateTo(
+		DirectoryAddress::fromLocalPath(temporary.path()).toString()));
+
+	auto* model = dynamic_cast<DrillDownTreeModel*>(tree.model());
+	QVERIFY(model);
+	const int indexColumn = tree.columnIndex(QStringLiteral("index"));
+	QVERIFY(indexColumn >= 0);
+	QCOMPARE(tree.header()->sectionResizeMode(0), QHeaderView::Interactive);
+	QCOMPARE(tree.header()->sectionSize(indexColumn), 48);
+
+	QCOMPARE(model->item(0, indexColumn)->text(), QStringLiteral("1"));
+	QCOMPARE(model->item(1, indexColumn)->text(), QStringLiteral("2"));
+	QCOMPARE(model->item(3, indexColumn)->text(), QStringLiteral("4"));
+
+	tree.sortByColumn(0, Qt::AscendingOrder);
+	for (int row = 0; row < model->rowCount(); row++) {
+		QCOMPARE(model->item(row, indexColumn)->text(),
+			QString::number(row + 1));
+	}
 }
 
 void TestDirectoryExplorer::testDrillDownContextMenu() {
@@ -552,6 +603,26 @@ void TestDirectoryExplorer::testDrillDownContextMenu() {
 	auto node = menuSpy.first().at(0).value<TreeNodePtr>();
 	QVERIFY(node);
 	QCOMPARE(node->name(), QStringLiteral("alpha"));
+}
+
+void TestDirectoryExplorer::testEmptyAreaContextMenu() {
+	QTemporaryDir temporary;
+	QVERIFY(temporary.isValid());
+	DirectoryExplorerService service;
+	DualExplorerPanel panel(&service);
+	panel.resize(500, 300);
+	panel.show();
+	QVERIFY(panel.navigateTo(
+		DirectoryAddress::fromLocalPath(temporary.path()).toString()));
+	QTest::qWait(30);
+
+	auto* tree = panel.tree();
+	QSignalSpy spy(tree, &DrillDownTree::emptyAreaContextMenuRequested);
+	auto* viewport = tree->viewport();
+	const QPoint position(5, viewport->height() - 5);
+	QVERIFY(QMetaObject::invokeMethod(viewport, "customContextMenuRequested",
+		Qt::DirectConnection, Q_ARG(QPoint, position)));
+	QTRY_COMPARE(spy.count(), 1);
 }
 
 void TestDirectoryExplorer::testBreadCrumbsAndPanel() {
@@ -785,6 +856,82 @@ void TestDirectoryExplorer::testDualExplorerDocument() {
 	QVERIFY(document.leftPanel()->isActive());
 }
 
+void TestDirectoryExplorer::testExplorerColumnsSettings() {
+	DirectoryExplorerService service;
+	DualExplorerDocument document(&service);
+	document.resize(900, 500);
+	document.show();
+	QTest::qWait(30);
+
+	const auto groups = document.createPropertyGroups(&document);
+	QCOMPARE(groups.size(), 2);
+	auto* editor = qobject_cast<ExplorerColumnsEditor*>(groups.at(1).editor);
+	QVERIFY(editor);
+	auto* list = editor->findChild<QListWidget*>(
+		QStringLiteral("ExplorerColumnsList"));
+	QVERIFY(list);
+
+	QListWidgetItem* nameItem = nullptr;
+	QListWidgetItem* indexItem = nullptr;
+	QListWidgetItem* sizeItem = nullptr;
+	for (int row = 0; row < list->count(); row++) {
+		auto* item = list->item(row);
+		const auto alias = item->data(Qt::UserRole).toString();
+		if (alias == QLatin1String("name")) {
+			nameItem = item;
+		}
+		else if (alias == QLatin1String("index")) {
+			indexItem = item;
+		}
+		else if (alias == QLatin1String("size")) {
+			sizeItem = item;
+		}
+	}
+	QVERIFY(nameItem);
+	QVERIFY(indexItem);
+	QVERIFY(sizeItem);
+	QVERIFY(!(nameItem->flags() & Qt::ItemIsUserCheckable));
+
+	// Скрываем «Размер»: колонка исчезает у обеих панелей.
+	sizeItem->setCheckState(Qt::Unchecked);
+	QCoreApplication::processEvents();
+	QCOMPARE(document.leftPanel()->tree()->columnIndex(QStringLiteral("size")), -1);
+	QCOMPARE(document.rightPanel()->tree()->columnIndex(QStringLiteral("size")), -1);
+
+	// Поднимаем «#» выше «Имени»: порядок колонок общий для панелей.
+	list->setCurrentItem(indexItem);
+	auto* up = editor->findChild<QToolButton*>(
+		QStringLiteral("ExplorerColumnsUp"));
+	QVERIFY(up);
+	up->click();
+	QCoreApplication::processEvents();
+	const auto firstColumns = document.leftPanel()->tree()->columns();
+	QVERIFY(!firstColumns.isEmpty());
+	QCOMPARE(firstColumns.first().alias, QStringLiteral("index"));
+	QCOMPARE(document.rightPanel()->tree()->columns().first().alias,
+		QStringLiteral("index"));
+}
+
+void TestDirectoryExplorer::testSingleExplorerDocument() {
+	DirectoryExplorerService service;
+	SingleExplorerDocument document(&service);
+	document.resize(700, 500);
+	document.show();
+	QTest::qWait(30);
+
+	QCOMPARE(document.panelCount(), 1);
+	QVERIFY(document.mainPanel());
+	QVERIFY(!document.rightPanel());
+	QCOMPARE(document.mainPanel()->alias(), QStringLiteral("main"));
+	QVERIFY(document.mainPanel()->breadCrumbs());
+
+	const auto groups = document.createPropertyGroups(&document);
+	QCOMPARE(groups.size(), 2);
+	QCOMPARE(groups.at(0).id, QStringLiteral("view"));
+	QCOMPARE(groups.at(1).id, QStringLiteral("columns"));
+	QVERIFY(qobject_cast<ExplorerColumnsEditor*>(groups.at(1).editor));
+}
+
 void TestDirectoryExplorer::testDocumentTabSwitching() {
 	QTemporaryDir temporary;
 	QVERIFY(temporary.isValid());
@@ -830,11 +977,15 @@ void TestDirectoryExplorer::testDocumentTabSwitching() {
 	QCOMPARE(document.rightPanel()->tree()->selectedNodes().size(), 0);
 
 	const auto groups = document.createPropertyGroups(&document);
-	QCOMPARE(groups.size(), 1);
-	QCOMPARE(groups.first().id, QStringLiteral("view"));
-	auto* properties = qobject_cast<PropertiesListWidget*>(groups.first().editor);
+	QCOMPARE(groups.size(), 2);
+	QCOMPARE(groups.at(0).id, QStringLiteral("view"));
+	auto* properties = qobject_cast<PropertiesListWidget*>(groups.at(0).editor);
 	QVERIFY(properties);
 	QVERIFY(properties->propertyIds().contains(QStringLiteral("showHidden")));
+	QCOMPARE(groups.at(1).id, QStringLiteral("columns"));
+	auto* columnsEditor = qobject_cast<ExplorerColumnsEditor*>(groups.at(1).editor);
+	QVERIFY(columnsEditor);
+	QVERIFY(!columnsEditor->columns().isEmpty());
 }
 
 void TestDirectoryExplorer::testNodeContextMenuClipboard() {
@@ -911,8 +1062,9 @@ void TestDirectoryExplorer::testNodeContextMenuClipboard() {
 	};
 
 	QVERIFY(triggerAction(QStringLiteral("Копировать путь")));
-	QVERIFY(menuActions.contains(QStringLiteral("Просмотр (F3)")));
-	QVERIFY(menuActions.contains(QStringLiteral("Копировать в другую панель (F5)")));
+	QVERIFY(menuActions.contains(QStringLiteral("Редактировать (F4)")));
+	QVERIFY(!menuActions.contains(QStringLiteral("Просмотр (F3)")));
+	QVERIFY(menuActions.contains(QStringLiteral("Копировать в другую панель (Shift+F5)")));
 	QVERIFY(menuActions.contains(QStringLiteral("Переименовать (F2)")));
 	QVERIFY(menuActions.contains(QStringLiteral("Удалить (F8)")));
 	QVERIFY2(menuActions.contains(QStringLiteral("Копировать имя файла")),
@@ -923,13 +1075,13 @@ void TestDirectoryExplorer::testNodeContextMenuClipboard() {
 	QVERIFY(clipboard);
 	QVERIFY(clipboard->text().contains(QStringLiteral("file.txt")));
 
-	QVERIFY(triggerAction(QStringLiteral("Копировать")));
+	QVERIFY(triggerAction(QStringLiteral("Копировать в буфер обмена (F5)")));
 	QVERIFY(clipboard->mimeData());
 	QVERIFY(clipboard->mimeData()->hasUrls());
 
 	QVERIFY(document.navigate(0, targetAddress.toString()));
 	tree->selectNode(targetAddress.child(QStringLiteral("marker.txt")).toString());
-	QVERIFY(triggerAction(QStringLiteral("Вставить")));
+	QVERIFY(triggerAction(QStringLiteral("Вставить из буфера обмена")));
 	QVERIFY(QFileInfo(root.filePath(QStringLiteral("target/file.txt"))).exists());
 }
 

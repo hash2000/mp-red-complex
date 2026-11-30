@@ -33,6 +33,8 @@ public:
 	/// Колонки списка; первая колонка — имя (property пустое).
 	void setColumns(const QList<DrillDownColumn>& columns);
 	QList<DrillDownColumn> columns() const;
+	/// Индекс видимой колонки по её латинскому alias; -1 — не найдена.
+	int columnIndex(const QString& alias) const;
 
 	/// Сортировать текущий уровень по колонке. Каталоги остаются выше файлов
 	/// независимо от направления сортировки.
@@ -69,6 +71,8 @@ signals:
 	void panelSwitchRequested(bool forward);
 	void errorOccurred(const QString& message);
 	void emptyAreaClicked();
+	/// Запрошено контекстное меню пустой области (позиция в глобальных координатах).
+	void emptyAreaContextMenuRequested(const QPoint& globalPos);
 	/// Запрошено контекстное меню узла (правая кнопка мыши).
 	void nodeContextMenuRequested(const TreeNodePtr& node, const QPoint& globalPos);
 

@@ -10,6 +10,12 @@ QList<DocumentVariable> DualExplorerDocumentMetadata::variables() const {
 			{ QString::fromLatin1(DocumentVariableMime::kText) } },
 		{ QStringLiteral("activeAddress"),
 			{ QString::fromLatin1(DocumentVariableMime::kText) } },
+		{ QStringLiteral("columns"),
+			{ QString::fromLatin1(DocumentVariableMime::kText) } },
+		{ QStringLiteral("panelAlias"),
+			{ QString::fromLatin1(DocumentVariableMime::kText) } },
+		{ QStringLiteral("panelAliases"),
+			{ QString::fromLatin1(DocumentVariableMime::kText) } },
 	};
 }
 

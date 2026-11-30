@@ -1,4 +1,5 @@
 #include "Libs/BaseWidgets/tree_view/drill_down/drill_down_tree_model.h"
+#include "Libs/BaseWidgets/tree_view/drill_down/i_drill_down_tree_data_provider.h"
 #include "Libs/BaseWidgets/tree_view/tree_node_role.h"
 
 #include <QDateTime>
@@ -69,11 +70,15 @@ void DrillDownTreeModel::setNodes(const TreeNodeList& nodes) {
 			continue;
 		}
 
+		const int rowNumber = rowCount() + 1;
 		QList<QStandardItem*> row;
 		row.reserve(_columns.size());
 		for (int column = 0; column < _columns.size(); column++) {
 			const auto& definition = _columns.at(column);
-			auto* item = new QStandardItem(displayText(node, definition));
+			const auto text = definition.property == DrillDownNodeProperty::index()
+				? QString::number(rowNumber)
+				: displayText(node, definition);
+			auto* item = new QStandardItem(text);
 			item->setEditable(false);
 			item->setTextAlignment(definition.alignment);
 			item->setToolTip(node->id().toString());

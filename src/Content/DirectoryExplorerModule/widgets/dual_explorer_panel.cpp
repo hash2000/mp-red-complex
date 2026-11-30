@@ -29,6 +29,7 @@ public:
 	DrillDownTree* tree = nullptr;
 	QLabel* status = nullptr;
 	DirectoryAddress address;
+	QString alias;
 	bool active = false;
 };
 
@@ -82,6 +83,8 @@ DualExplorerPanel::DualExplorerPanel(DirectoryExplorerService* service, QWidget*
 		&DualExplorerPanel::nodeActivated);
 	connect(d->tree, &DrillDownTree::nodeContextMenuRequested, this,
 		&DualExplorerPanel::nodeContextMenuRequested);
+	connect(d->tree, &DrillDownTree::emptyAreaContextMenuRequested, this,
+		&DualExplorerPanel::emptyAreaContextMenuRequested);
 	connect(d->tree, &DrillDownTree::levelChanged, this, [this](const TreeNodePtr&) {
 		syncFromTree();
 	});
@@ -291,6 +294,18 @@ void DualExplorerPanel::setShowHidden(bool showHidden) {
 
 bool DualExplorerPanel::showHidden() const {
 	return d->provider->showHidden();
+}
+
+void DualExplorerPanel::setColumns(const QList<DrillDownColumn>& columns) {
+	d->tree->setColumns(columns);
+}
+
+void DualExplorerPanel::setAlias(const QString& alias) {
+	d->alias = alias;
+}
+
+QString DualExplorerPanel::alias() const {
+	return d->alias;
 }
 
 DrillDownTree* DualExplorerPanel::tree() const {

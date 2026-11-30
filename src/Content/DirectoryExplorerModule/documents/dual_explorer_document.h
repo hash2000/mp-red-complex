@@ -1,5 +1,6 @@
 #pragma once
 #include "Content/DirectoryExplorerModule/models/directory_address.h"
+#include "Libs/BaseWidgets/tree_view/drill_down/drill_down_tree_model.h"
 #include "Libs/BaseWidgets/tree_view/i_tree_node.h"
 #include "Libs/Engine/ui/doc_widget.h"
 
@@ -23,7 +24,7 @@ class QPoint;
 /// Состояние хранится в переменных контекста документа: `leftAddress`,
 /// `rightAddress`, `activePanel` ("left"/"right") и `activeAddress`
 /// (адрес активной панели для подсказки вкладки).
-class DualExplorerDocument final : public DocumentWidget {
+class DualExplorerDocument : public DocumentWidget {
 	Q_OBJECT
 public:
 	explicit DualExplorerDocument(DirectoryExplorerService* service,
@@ -35,6 +36,7 @@ public:
 	DualExplorerPanel* panel(int index) const;
 	DualExplorerPanel* activePanel() const;
 	int activePanelIndex() const;
+	int panelCount() const;
 
 	/// Сделать панель активной; `focus` — передать ей клавиатурный фокус.
 	void setActivePanel(int index, bool focus = true);
@@ -52,6 +54,10 @@ signals:
 	void activePanelChanged(int index);
 
 protected:
+	/// Общая реализация для двухпанельного и однопанельного документов.
+	DualExplorerDocument(DirectoryExplorerService* service, int panelCount,
+		QWidget* parent);
+
 	void onContextAttached() override;
 	void applyDocumentVariable(const QString& name, const QVariant& value) override;
 	void keyPressEvent(QKeyEvent* event) override;
@@ -72,13 +78,13 @@ private:
 	void removeSelection();
 	void renameCurrent();
 	void makeDirectory();
-	void viewCurrent();
 	void editCurrent();
 
 	void openNode(const TreeNodePtr& node);
 	void openFileInEditor(const TreeNodePtr& node);
 	void openContentInEditor(const TreeNodePtr& node);
 	void showNodeContextMenu(const TreeNodePtr& node, const QPoint& globalPos);
+	void showEmptyAreaContextMenu(const QPoint& globalPos);
 	void showNodeProperties(const TreeNodePtr& node);
 	void copyPathToClipboard();
 	void copyNameToClipboard();
@@ -90,6 +96,9 @@ private:
 	std::optional<DirectoryAddress> nodeAddress(const TreeNodePtr& node) const;
 
 	void updateContextVariables();
+	void applyColumns(const QList<DrillDownColumn>& columns, bool updateEditor);
+	QList<DrillDownColumn> visibleColumns() const;
+	QString columnsJson() const;
 	void logError(const QString& message);
 	void logSuccess(const QString& message);
 	void logInfo(const QString& message);

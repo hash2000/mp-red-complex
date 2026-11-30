@@ -2,6 +2,7 @@
 #include "Content/DirectoryExplorerModule/services/directory_explorer_service.h"
 #include "Content/DirectoryExplorerModule/widgets/bread_crumbs_tree.h"
 #include "Content/DirectoryExplorerModule/widgets/dual_explorer_panel.h"
+#include "Content/DirectoryExplorerModule/widgets/explorer_columns_editor.h"
 #include "Libs/BaseWidgets/ribbon/document_ribbon.h"
 #include "Libs/BaseWidgets/ribbon/ribbon_button.h"
 #include "Libs/BaseWidgets/properties/properties_list_widget.h"
@@ -20,6 +21,9 @@
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QInputDialog>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QKeyEvent>
 #include <QKeySequence>
 #include <QLabel>
@@ -34,6 +38,7 @@
 #include <QUrl>
 #include <QVBoxLayout>
 
+#include <algorithm>
 #include <functional>
 
 namespace {
@@ -42,6 +47,85 @@ const QString kLeftAddress = QStringLiteral("leftAddress");
 const QString kRightAddress = QStringLiteral("rightAddress");
 const QString kActivePanel = QStringLiteral("activePanel");
 const QString kActiveAddress = QStringLiteral("activeAddress");
+const QString kColumns = QStringLiteral("columns");
+const QString kPanelAliases = QStringLiteral("panelAliases");
+const QString kPanelAlias = QStringLiteral("panelAlias");
+
+QList<DrillDownColumn> defaultExplorerColumns() {
+	const auto text = [](const char* value) {
+		return QCoreApplication::translate("DirectoryExplorerDocument", value);
+	};
+	return {
+		{ text("Имя"), QString(), Qt::AlignLeft | Qt::AlignVCenter,
+			QStringLiteral("name"), true, true },
+		{ QStringLiteral("#"), DrillDownNodeProperty::index(),
+			Qt::AlignRight | Qt::AlignVCenter, QStringLiteral("index"), true, false },
+		{ text("Размер"), DrillDownNodeProperty::sizeText(),
+			Qt::AlignRight | Qt::AlignVCenter, QStringLiteral("size"), true, false },
+		{ text("Изменён"), DrillDownNodeProperty::modifiedText(),
+			Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("modified"), true, false },
+		{ text("Тип"), DrillDownNodeProperty::type(),
+			Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("type"), true, false },
+		{ text("Атрибуты"), DrillDownNodeProperty::attributes(),
+			Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("attributes"), true, false },
+	};
+}
+
+QString columnsToJson(const QList<DrillDownColumn>& columns) {
+	QJsonArray array;
+	for (const auto& column : columns) {
+		QJsonObject object;
+		object.insert(QStringLiteral("alias"), column.alias);
+		object.insert(QStringLiteral("title"), column.title);
+		object.insert(QStringLiteral("visible"), column.visible);
+		array.append(object);
+	}
+
+	return QString::fromUtf8(QJsonDocument(array).toJson(QJsonDocument::Compact));
+}
+
+QList<DrillDownColumn> columnsFromJson(const QString& text,
+	const QList<DrillDownColumn>& defaults) {
+	auto result = defaults;
+	const auto document = QJsonDocument::fromJson(text.toUtf8());
+	if (!document.isArray()) {
+		return result;
+	}
+
+	QList<DrillDownColumn> ordered;
+	for (const auto& value : document.array()) {
+		const auto object = value.toObject();
+		const auto alias = object.value(QStringLiteral("alias")).toString();
+		for (const auto& column : result) {
+			if (column.alias != alias) {
+				continue;
+			}
+
+			auto copy = column;
+			copy.visible = column.mandatory
+				? true : object.value(QStringLiteral("visible")).toBool(true);
+			if (std::none_of(ordered.cbegin(), ordered.cend(),
+				[&alias](const DrillDownColumn& present) {
+					return present.alias == alias;
+				})) {
+				ordered.append(copy);
+			}
+			break;
+		}
+	}
+
+	for (const auto& column : result) {
+		const bool present = std::any_of(ordered.cbegin(), ordered.cend(),
+			[&column](const DrillDownColumn& value) {
+				return value.alias == column.alias;
+			});
+		if (!present) {
+			ordered.append(column);
+		}
+	}
+
+	return ordered;
+}
 
 /// Защита от повторного входа при переносе состояния контекста в интерфейс.
 class ContextGuard {
@@ -101,20 +185,31 @@ struct DualExplorerDocument::Private {
 	DualExplorerDocument* q = nullptr;
 	DirectoryExplorerService* service = nullptr;
 	DualExplorerPanel* panels[2] = { nullptr, nullptr };
+	int panelCount = 2;
 	int active = 0;
 	DocumentRibbon* ribbon = nullptr;
+	ExplorerColumnsEditor* columnsEditor = nullptr;
+	QList<DrillDownColumn> columns;
 	bool applyingContext = false;
 
 	DualExplorerPanel* panel(int index) const {
-		return index >= 0 && index < 2 ? panels[index] : nullptr;
+		return index >= 0 && index < panelCount ? panels[index] : nullptr;
 	}
 };
 
-DualExplorerDocument::DualExplorerDocument(DirectoryExplorerService* service, QWidget* parent)
+DualExplorerDocument::DualExplorerDocument(DirectoryExplorerService* service,
+	QWidget* parent)
+	: DualExplorerDocument(service, 2, parent) {
+}
+
+DualExplorerDocument::DualExplorerDocument(DirectoryExplorerService* service,
+	int panels, QWidget* parent)
 	: DocumentWidget(parent)
 	, d(std::make_unique<Private>()) {
 	d->q = this;
 	d->service = service;
+	d->panelCount = qBound(1, panels, 2);
+	d->columns = defaultExplorerColumns();
 
 	setGlyph(QStringLiteral("🗂"));
 	setTitle(tr("Проводник"));
@@ -123,12 +218,16 @@ DualExplorerDocument::DualExplorerDocument(DirectoryExplorerService* service, QW
 	splitter->setObjectName(QStringLiteral("DualExplorerSplitter"));
 	splitter->setChildrenCollapsible(false);
 
-	for (int index = 0; index < 2; index++) {
+	for (int index = 0; index < d->panelCount; index++) {
 		d->panels[index] = new DualExplorerPanel(service, splitter);
 		d->panels[index]->setProperty("panelSide", index == 0
 			? QStringLiteral("left") : QStringLiteral("right"));
-		d->panels[index]->setAccessibleName(index == 0
-			? tr("Левая панель") : tr("Правая панель"));
+		d->panels[index]->setAccessibleName(d->panelCount == 1
+			? tr("Панель") : (index == 0 ? tr("Левая панель") : tr("Правая панель")));
+		d->panels[index]->setAlias(d->panelCount == 1
+			? QStringLiteral("main")
+			: (index == 0 ? QStringLiteral("left") : QStringLiteral("right")));
+		d->panels[index]->setColumns(visibleColumns());
 		splitter->addWidget(d->panels[index]);
 		splitter->setStretchFactor(index, 1);
 	}
@@ -143,7 +242,7 @@ DualExplorerDocument::DualExplorerDocument(DirectoryExplorerService* service, QW
 	layout->addWidget(d->ribbon, 0);
 	layout->addWidget(splitter, 1);
 
-	for (int index = 0; index < 2; index++) {
+	for (int index = 0; index < d->panelCount; index++) {
 		auto* panel = d->panels[index];
 		connect(panel, &DualExplorerPanel::activeRequested, this,
 			[this, index] { setActivePanel(index, false); });
@@ -159,6 +258,11 @@ DualExplorerDocument::DualExplorerDocument(DirectoryExplorerService* service, QW
 				setActivePanel(index, false);
 				showNodeContextMenu(node, globalPos);
 			});
+		connect(panel, &DualExplorerPanel::emptyAreaContextMenuRequested, this,
+			[this, index](const QPoint& globalPos) {
+				setActivePanel(index, false);
+				showEmptyAreaContextMenu(globalPos);
+			});
 		connect(panel, &DualExplorerPanel::errorOccurred, this,
 			[this](const QString& message) { logError(message); });
 		connect(panel, &DualExplorerPanel::selectionChanged, this,
@@ -171,8 +275,9 @@ DualExplorerDocument::DualExplorerDocument(DirectoryExplorerService* service, QW
 
 	if (d->service) {
 		const auto home = d->service->home();
-		d->panels[0]->navigateTo(home);
-		d->panels[1]->navigateTo(home);
+		for (int index = 0; index < d->panelCount; index++) {
+			d->panels[index]->navigateTo(home);
+		}
 	}
 
 	// Tab должен переключать панели из любой точки документа, в том числе
@@ -189,8 +294,10 @@ DualExplorerDocument::~DualExplorerDocument() {
 }
 
 void DualExplorerDocument::createRibbon() {
-	auto* panelGroup = d->ribbon->addGroup(tr("Панель"));
-	auto* fileGroup = d->ribbon->addGroup(tr("Файлы"));
+	auto* navigationGroup = d->ribbon->addGroup(tr("Навигация"));
+	auto* actionsGroup = d->ribbon->addGroup(tr("Действия"));
+	QHBoxLayout* panelsGroup = d->panelCount > 1
+		? d->ribbon->addGroup(tr("Панели")) : nullptr;
 
 	auto addAction = [this](QHBoxLayout* group, const QString& label,
 		const QString& tooltip, const std::function<void()>& action) {
@@ -201,43 +308,51 @@ void DualExplorerDocument::createRibbon() {
 		return button;
 	};
 
-	addAction(panelGroup, QStringLiteral("⟳"),
+	addAction(navigationGroup, QStringLiteral("⟳"),
 		tr("Обновить — перечитать текущий каталог (Ctrl+R)"),
 		[this] { if (auto* panel = activePanel()) { panel->refresh(); } });
-	addAction(panelGroup, QStringLiteral("↑"),
+	addAction(navigationGroup, QStringLiteral("↑"),
 		tr("Вверх — подняться на уровень выше (Backspace)"),
 		[this] { goUp(); });
-	addAction(panelGroup, QStringLiteral("⌂"),
+	addAction(navigationGroup, QStringLiteral("⌂"),
 		tr("Домой — перейти в домашний каталог"),
 		[this] { goHome(); });
-	addAction(panelGroup, QStringLiteral("⌖"),
+	addAction(navigationGroup, QStringLiteral("⌖"),
 		tr("Адрес — изменить адрес вручную (Ctrl+L)"),
 		[this] { focusAddress(); });
-	addAction(panelGroup, QStringLiteral("⇄"),
-		tr("Панель — переключить активную панель (Tab)"),
-		[this] { switchPanel(); });
+	if (d->panelCount > 1) {
+		addAction(navigationGroup, QStringLiteral("⇄"),
+			tr("Панель — переключить активную панель (Tab)"),
+			[this] { switchPanel(); });
+	}
 
-	addAction(fileGroup, QStringLiteral("👁"),
-		tr("Просмотр — открыть файл для просмотра (F3)"),
-		[this] { viewCurrent(); });
-	addAction(fileGroup, QStringLiteral("✎"),
-		tr("Правка — открыть файл в редакторе (F4)"),
+	addAction(actionsGroup, QStringLiteral("✎"),
+		tr("Редактировать — открыть файл в редакторе (F4)"),
 		[this] { editCurrent(); });
-	addAction(fileGroup, QStringLiteral("⧉"),
-		tr("Копировать — скопировать в другую панель (F5)"),
-		[this] { copySelection(); });
-	addAction(fileGroup, QStringLiteral("↦"),
-		tr("Переместить — переместить в другую панель (F6)"),
-		[this] { moveSelection(); });
-	addAction(fileGroup, QStringLiteral("📁"),
+	addAction(actionsGroup, QStringLiteral("📁"),
 		tr("Новая папка — создать каталог (F7)"),
 		[this] { makeDirectory(); });
-	addAction(fileGroup, QStringLiteral("🏷"),
+	addAction(actionsGroup, QStringLiteral("🏷"),
 		tr("Переименовать — переименовать элемент (F2)"),
 		[this] { renameCurrent(); });
-	addAction(fileGroup, QStringLiteral("🗑"),
+	addAction(actionsGroup, QStringLiteral("🗑"),
 		tr("Удалить — удалить выбранные элементы (F8)"),
 		[this] { removeSelection(); });
+	addAction(actionsGroup, QStringLiteral("⧉"),
+		tr("Копировать — скопировать в буфер обмена (F5)"),
+		[this] { copyToSystemClipboard(); });
+	addAction(actionsGroup, QStringLiteral("📋"),
+		tr("Вставить — вставить из буфера обмена"),
+		[this] { pasteFromSystemClipboard(); });
+
+	if (panelsGroup) {
+		addAction(panelsGroup, QStringLiteral("↦"),
+			tr("Переместить в другую панель (F6)"),
+			[this] { moveSelection(); });
+		addAction(panelsGroup, QStringLiteral("⇉"),
+			tr("Копировать в другую панель (Shift+F5)"),
+			[this] { copySelection(); });
+	}
 }
 
 void DualExplorerDocument::createShortcuts() {
@@ -248,9 +363,10 @@ void DualExplorerDocument::createShortcuts() {
 	};
 
 	add(QStringLiteral("F2"), [this] { renameCurrent(); });
-	add(QStringLiteral("F3"), [this] { viewCurrent(); });
+	add(QStringLiteral("F3"), [this] { editCurrent(); });
 	add(QStringLiteral("F4"), [this] { editCurrent(); });
-	add(QStringLiteral("F5"), [this] { copySelection(); });
+	add(QStringLiteral("F5"), [this] { copyToSystemClipboard(); });
+	add(QStringLiteral("Shift+F5"), [this] { copySelection(); });
 	add(QStringLiteral("F6"), [this] { moveSelection(); });
 	add(QStringLiteral("F7"), [this] { makeDirectory(); });
 	add(QStringLiteral("F8"), [this] { removeSelection(); });
@@ -265,7 +381,7 @@ DualExplorerPanel* DualExplorerDocument::leftPanel() const {
 }
 
 DualExplorerPanel* DualExplorerDocument::rightPanel() const {
-	return d->panels[1];
+	return d->panel(1);
 }
 
 DualExplorerPanel* DualExplorerDocument::panel(int index) const {
@@ -280,6 +396,10 @@ int DualExplorerDocument::activePanelIndex() const {
 	return d->active;
 }
 
+int DualExplorerDocument::panelCount() const {
+	return d->panelCount;
+}
+
 void DualExplorerDocument::setActivePanel(int index, bool focus) {
 	if (!d->panel(index)) {
 		return;
@@ -288,7 +408,7 @@ void DualExplorerDocument::setActivePanel(int index, bool focus) {
 	const bool changed = d->active != index;
 	d->active = index;
 
-	for (int panelIndex = 0; panelIndex < 2; panelIndex++) {
+	for (int panelIndex = 0; panelIndex < d->panelCount; panelIndex++) {
 		if (d->panels[panelIndex]) {
 			d->panels[panelIndex]->setActive(panelIndex == d->active);
 		}
@@ -315,6 +435,10 @@ bool DualExplorerDocument::navigate(int index, const QString& address) {
 }
 
 void DualExplorerDocument::switchPanel() {
+	if (d->panelCount < 2) {
+		return;
+	}
+
 	setActivePanel(d->active == 0 ? 1 : 0, true);
 }
 
@@ -348,6 +472,52 @@ void DualExplorerDocument::toggleHidden() {
 	}
 
 	panel->setShowHidden(!panel->showHidden());
+	emit propertiesChanged();
+}
+
+QList<DrillDownColumn> DualExplorerDocument::visibleColumns() const {
+	QList<DrillDownColumn> result;
+	for (auto column : d->columns) {
+		if (column.mandatory) {
+			column.visible = true;
+		}
+		if (column.visible) {
+			result.append(column);
+		}
+	}
+
+	return result;
+}
+
+QString DualExplorerDocument::columnsJson() const {
+	return columnsToJson(d->columns);
+}
+
+void DualExplorerDocument::applyColumns(const QList<DrillDownColumn>& columns,
+	bool updateEditor) {
+	if (columns.isEmpty()) {
+		return;
+	}
+
+	d->columns = columns;
+	for (auto& column : d->columns) {
+		if (column.mandatory) {
+			column.visible = true;
+		}
+	}
+
+	const auto visible = visibleColumns();
+	for (int index = 0; index < d->panelCount; index++) {
+		if (d->panels[index]) {
+			d->panels[index]->setColumns(visible);
+		}
+	}
+
+	if (updateEditor && d->columnsEditor) {
+		d->columnsEditor->setColumns(d->columns);
+	}
+
+	updateContextVariables();
 	emit propertiesChanged();
 }
 
@@ -619,29 +789,11 @@ void DualExplorerDocument::removeSelection() {
 
 	if (removed > 0) {
 		panel->refresh();
-		d->panel(d->active == 0 ? 1 : 0)->refresh();
+		if (auto* other = d->panel(d->active == 0 ? 1 : 0)) {
+			other->refresh();
+		}
 		logSuccess(tr("Удалено элементов: %1").arg(removed));
 	}
-}
-
-void DualExplorerDocument::viewCurrent() {
-	auto* panel = activePanel();
-	if (!panel) {
-		return;
-	}
-
-	const auto node = panel->tree()->currentNode();
-	if (!node) {
-		logError(tr("Не выбран файл для просмотра"));
-		return;
-	}
-
-	if (isDirectoryNode(node)) {
-		logError(tr("Для просмотра нужен файл, а не папка"));
-		return;
-	}
-
-	openFileInEditor(node);
 }
 
 void DualExplorerDocument::editCurrent() {
@@ -767,15 +919,6 @@ QWidget* DualExplorerDocument::createPropertiesEditor(QWidget* parent) {
 		return editor;
 	}
 
-	auto* leftLabel = new QLabel(editor);
-	leftLabel->setWordWrap(true);
-	leftLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
-	auto* rightLabel = new QLabel(editor);
-	rightLabel->setWordWrap(true);
-	rightLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
-	auto* activeLabel = new QLabel(editor);
-	activeLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
-
 	auto describe = [this](int index) -> QString {
 		const auto* target = d->panel(index);
 		if (!target || !target->currentAddress().isValid()) {
@@ -784,23 +927,41 @@ QWidget* DualExplorerDocument::createPropertiesEditor(QWidget* parent) {
 		return target->currentAddress().toString();
 	};
 
-	auto updateLabels = [this, leftLabel, rightLabel, activeLabel, describe] {
-		leftLabel->setText(describe(0));
-		rightLabel->setText(describe(1));
-		activeLabel->setText(d->active == 0 ? tr("левая") : tr("правая"));
+	QList<QLabel*> addressLabels;
+	for (int index = 0; index < d->panelCount; index++) {
+		auto* label = new QLabel(editor);
+		label->setWordWrap(true);
+		label->setTextInteractionFlags(Qt::TextSelectableByMouse);
+		addressLabels.append(label);
+		const auto alias = d->panels[index]->alias();
+		form->addRow(d->panelCount == 1
+			? tr("Панель [%1]:").arg(alias)
+			: (index == 0 ? tr("Левая панель [%1]:").arg(alias)
+				: tr("Правая панель [%1]:").arg(alias)), label);
+	}
+
+	auto* activeLabel = new QLabel(editor);
+	activeLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+	form->addRow(tr("Активная:"), activeLabel);
+
+	auto updateLabels = [this, addressLabels, activeLabel, describe] {
+		for (int index = 0; index < addressLabels.size(); index++) {
+			addressLabels.at(index)->setText(describe(index));
+		}
+		activeLabel->setText(d->panelCount == 1
+			? tr("единственная")
+			: (d->active == 0 ? tr("левая") : tr("правая")));
 	};
 	updateLabels();
 
-	connect(d->panels[0], &DualExplorerPanel::addressChanged, leftLabel,
-		[updateLabels](const DirectoryAddress&) { updateLabels(); });
-	connect(d->panels[1], &DualExplorerPanel::addressChanged, rightLabel,
-		[updateLabels](const DirectoryAddress&) { updateLabels(); });
+	for (int index = 0; index < d->panelCount; index++) {
+		connect(d->panels[index], &DualExplorerPanel::addressChanged,
+			addressLabels.at(index),
+			[updateLabels](const DirectoryAddress&) { updateLabels(); });
+	}
 	connect(this, &DualExplorerDocument::activePanelChanged, activeLabel,
 		[updateLabels](int) { updateLabels(); });
 
-	form->addRow(tr("Левая панель:"), leftLabel);
-	form->addRow(tr("Правая панель:"), rightLabel);
-	form->addRow(tr("Активная:"), activeLabel);
 	return editor;
 }
 
@@ -836,7 +997,44 @@ QList<DocumentPropertyGroup> DualExplorerDocument::createPropertyGroups(QWidget*
 		});
 
 	view.editor = properties;
-	return { view };
+
+	DocumentPropertyGroup columns;
+	columns.id = QStringLiteral("columns");
+	columns.title = tr("Колонки");
+	columns.expanded = true;
+	d->columnsEditor = new ExplorerColumnsEditor(d->columns, parent);
+	d->columnsEditor->setObjectName(QStringLiteral("DualExplorerColumnsEditor"));
+	columns.editor = d->columnsEditor;
+	connect(d->columnsEditor, &ExplorerColumnsEditor::columnsChanged, this,
+		[this](const QList<DrillDownColumn>& columns) {
+			applyColumns(columns, false);
+		});
+
+	return { view, columns };
+}
+
+void DualExplorerDocument::showEmptyAreaContextMenu(const QPoint& globalPos) {
+	QMenu menu(this);
+	auto* newFolder = menu.addAction(tr("Новая папка"));
+	newFolder->setShortcut(QKeySequence(QStringLiteral("F7")));
+	connect(newFolder, &QAction::triggered, this, [this] { makeDirectory(); });
+
+	auto* paste = menu.addAction(tr("Вставить"));
+	paste->setShortcut(QKeySequence::Paste);
+	const auto* mime = QGuiApplication::clipboard()->mimeData();
+	paste->setEnabled(mime && mime->hasUrls());
+	connect(paste, &QAction::triggered, this, [this] { pasteFromSystemClipboard(); });
+
+	menu.addSeparator();
+	auto* refresh = menu.addAction(tr("Обновить"));
+	refresh->setShortcut(QKeySequence(QStringLiteral("Ctrl+R")));
+	connect(refresh, &QAction::triggered, this, [this] {
+		if (auto* panel = activePanel()) {
+			panel->refresh();
+		}
+	});
+
+	menu.exec(globalPos);
 }
 
 void DualExplorerDocument::showNodeContextMenu(const TreeNodePtr& node,
@@ -855,6 +1053,8 @@ void DualExplorerDocument::showNodeContextMenu(const TreeNodePtr& node,
 	const bool singleFile = single && !isDirectoryNode(nodes.first());
 	const bool hasLocalNodes = !localOperationNodes().isEmpty();
 	const bool hasClipboardFiles = !localClipboardUrls().isEmpty();
+	const bool hasOtherPanel = d->panelCount > 1
+		&& d->panel(d->active == 0 ? 1 : 0);
 
 	QMenu menu(this);
 	const auto addAction = [&menu](const QString& text, bool enabled) {
@@ -863,10 +1063,11 @@ void DualExplorerDocument::showNodeContextMenu(const TreeNodePtr& node,
 		return action;
 	};
 
-	auto* viewAction = addAction(tr("Просмотр (F3)"), singleFile);
-	auto* editAction = addAction(tr("Правка (F4)"), singleFile);
-	auto* copyAction = addAction(tr("Копировать в другую панель (F5)"), hasNodes);
-	auto* moveAction = addAction(tr("Переместить в другую панель (F6)"), hasNodes);
+	auto* editAction = addAction(tr("Редактировать (F4)"), singleFile);
+	auto* copyAction = addAction(tr("Копировать в другую панель (Shift+F5)"),
+		hasNodes && hasOtherPanel);
+	auto* moveAction = addAction(tr("Переместить в другую панель (F6)"),
+		hasNodes && hasOtherPanel);
 	auto* newFolderAction = addAction(tr("Новая папка (F7)"), true);
 	auto* renameAction = addAction(tr("Переименовать (F2)"), single);
 	auto* removeAction = addAction(tr("Удалить (F8)"), hasNodes);
@@ -874,13 +1075,12 @@ void DualExplorerDocument::showNodeContextMenu(const TreeNodePtr& node,
 	menu.addSeparator();
 	auto* copyPathAction = addAction(tr("Копировать путь"), hasNodes);
 	auto* copyNameAction = addAction(tr("Копировать имя файла"), singleFile);
-	auto* clipboardCopyAction = addAction(tr("Копировать"), hasLocalNodes);
-	auto* pasteAction = addAction(tr("Вставить"), hasClipboardFiles);
+	auto* clipboardCopyAction = addAction(tr("Копировать в буфер обмена (F5)"), hasLocalNodes);
+	auto* pasteAction = addAction(tr("Вставить из буфера обмена"), hasClipboardFiles);
 
 	menu.addSeparator();
 	auto* propertiesAction = addAction(tr("Свойства"), true);
 
-	connect(viewAction, &QAction::triggered, this, &DualExplorerDocument::viewCurrent);
 	connect(editAction, &QAction::triggered, this, &DualExplorerDocument::editCurrent);
 	connect(copyAction, &QAction::triggered, this, &DualExplorerDocument::copySelection);
 	connect(moveAction, &QAction::triggered, this, &DualExplorerDocument::moveSelection);
@@ -1143,11 +1343,13 @@ void DualExplorerDocument::onContextAttached() {
 		return;
 	}
 
-	const auto leftText = hasVariable(kLeftAddress)
-		? variable(kLeftAddress).toString() : QString();
-	const auto rightText = hasVariable(kRightAddress)
+	const bool single = d->panelCount == 1;
+	const QString leftName = single ? QStringLiteral("address") : kLeftAddress;
+	const auto leftText = hasVariable(leftName)
+		? variable(leftName).toString() : QString();
+	const auto rightText = !single && hasVariable(kRightAddress)
 		? variable(kRightAddress).toString() : QString();
-	const bool rightActive = hasVariable(kActivePanel)
+	const bool rightActive = !single && hasVariable(kActivePanel)
 		&& variable(kActivePanel).toString().compare(QLatin1String("right"),
 			Qt::CaseInsensitive) == 0;
 
@@ -1158,11 +1360,17 @@ void DualExplorerDocument::onContextAttached() {
 		if (leftText.isEmpty() || !d->panels[0]->navigateTo(leftText)) {
 			d->panels[0]->navigateTo(home);
 		}
-		if (rightText.isEmpty() || !d->panels[1]->navigateTo(rightText)) {
+		if (d->panelCount > 1
+			&& (rightText.isEmpty() || !d->panels[1]->navigateTo(rightText))) {
 			d->panels[1]->navigateTo(home);
 		}
 
 		setActivePanel(rightActive ? 1 : 0, false);
+	}
+
+	if (hasVariable(kColumns)) {
+		applyColumns(columnsFromJson(variable(kColumns).toString(), d->columns),
+			true);
 	}
 
 	updateContextVariables();
@@ -1174,8 +1382,9 @@ void DualExplorerDocument::applyDocumentVariable(const QString& name,
 		return;
 	}
 
-	if (name == kLeftAddress || name == kRightAddress) {
-		const int index = name == kLeftAddress ? 0 : 1;
+	if (name == kLeftAddress || name == kRightAddress
+		|| (d->panelCount == 1 && name == QLatin1String("address"))) {
+		const int index = name == kRightAddress ? 1 : 0;
 		auto* target = d->panel(index);
 		const auto text = value.toString().trimmed();
 		if (!target || text.isEmpty()) {
@@ -1200,9 +1409,16 @@ void DualExplorerDocument::applyDocumentVariable(const QString& name,
 	}
 
 	if (name == kActivePanel) {
-		const bool right = value.toString().compare(QLatin1String("right"),
-			Qt::CaseInsensitive) == 0;
+		const bool right = d->panelCount > 1
+			&& value.toString().compare(QLatin1String("right"),
+				Qt::CaseInsensitive) == 0;
 		setActivePanel(right ? 1 : 0, false);
+		return;
+	}
+
+	if (name == kColumns) {
+		ContextGuard guard(d->applyingContext);
+		applyColumns(columnsFromJson(value.toString(), d->columns), true);
 	}
 }
 
@@ -1214,21 +1430,39 @@ void DualExplorerDocument::updateContextVariables() {
 	ContextGuard guard(d->applyingContext);
 
 	const auto* left = d->panel(0);
-	const auto* right = d->panel(1);
 	if (left && left->currentAddress().isValid()) {
-		setDocumentVariable(kLeftAddress, left->currentAddress().toString());
+		setDocumentVariable(d->panelCount == 1
+			? QStringLiteral("address") : kLeftAddress,
+			left->currentAddress().toString());
 	}
-	if (right && right->currentAddress().isValid()) {
-		setDocumentVariable(kRightAddress, right->currentAddress().toString());
+	if (d->panelCount > 1) {
+		const auto* right = d->panel(1);
+		if (right && right->currentAddress().isValid()) {
+			setDocumentVariable(kRightAddress, right->currentAddress().toString());
+		}
 	}
 
-	setDocumentVariable(kActivePanel, d->active == 0
-		? QStringLiteral("left") : QStringLiteral("right"));
+	setDocumentVariable(kActivePanel, d->panelCount == 1
+		? QStringLiteral("main")
+		: (d->active == 0 ? QStringLiteral("left") : QStringLiteral("right")));
 
 	const auto* active = activePanel();
 	if (active && active->currentAddress().isValid()) {
 		setDocumentVariable(kActiveAddress, active->currentAddress().toString());
 	}
+	if (active) {
+		setDocumentVariable(kPanelAlias, active->alias());
+	}
+
+	QJsonArray aliases;
+	for (int index = 0; index < d->panelCount; index++) {
+		if (d->panels[index]) {
+			aliases.append(d->panels[index]->alias());
+		}
+	}
+	setDocumentVariable(kPanelAliases,
+		QString::fromUtf8(QJsonDocument(aliases).toJson(QJsonDocument::Compact)));
+	setDocumentVariable(kColumns, columnsJson());
 }
 
 void DualExplorerDocument::keyPressEvent(QKeyEvent* event) {

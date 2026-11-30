@@ -145,6 +145,37 @@ QTreeView#DrillDownTree QHeaderView::section {
   padding: 3px 6px;
 }
 
+/* ---------- Редактор колонок ---------- */
+
+QListWidget#ExplorerColumnsList {
+  background: #1e1e1e;
+  color: #cccccc;
+  border: 1px solid #2b2b2b;
+  outline: none;
+}
+
+QListWidget#ExplorerColumnsList::item {
+  padding: 2px 4px;
+}
+
+QListWidget#ExplorerColumnsList::item:selected {
+  background: #094771;
+  color: #ffffff;
+}
+
+QToolButton#ExplorerColumnsUp,
+QToolButton#ExplorerColumnsDown {
+  color: #cccccc;
+  background: transparent;
+  border: none;
+  padding: 1px 5px;
+}
+
+QToolButton#ExplorerColumnsUp:hover,
+QToolButton#ExplorerColumnsDown:hover {
+  background: #3c3c3c;
+}
+
 /* ---------- Строка состояния панели ---------- */
 
 QLabel#DualExplorerStatus {
