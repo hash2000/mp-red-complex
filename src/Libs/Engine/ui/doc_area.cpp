@@ -105,6 +105,20 @@ bool DocumentArea::closeAll() {
 	return true;
 }
 
+bool DocumentArea::closeOthers(DocumentWidget* keep) {
+	if (!keep || !d->docs.contains(keep)) {
+		return false;
+	}
+
+	const auto docs = d->docs;
+	for (auto* doc : docs) {
+		if (doc != keep && !closeDocument(doc)) {
+			return false;
+		}
+	}
+	return true;
+}
+
 void DocumentArea::setCurrentDocument(DocumentWidget* doc) {
 	if (!doc || !d->docs.contains(doc)) return;
 	d->stack->setCurrentWidget(doc);

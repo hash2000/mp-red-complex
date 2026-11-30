@@ -96,6 +96,8 @@ private:
 	std::optional<DirectoryAddress> nodeAddress(const TreeNodePtr& node) const;
 
 	void updateContextVariables();
+	void updateHistoryButtons();
+	void setHistoryDepth(int depth);
 	void applyColumns(const QList<DrillDownColumn>& columns, bool updateEditor);
 	QList<DrillDownColumn> visibleColumns() const;
 	QString columnsJson() const;

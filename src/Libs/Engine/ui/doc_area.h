@@ -13,6 +13,7 @@ public:
 	void addDocument(DocumentWidget* doc);      // забирает владение и активирует
 	bool closeDocument(DocumentWidget* doc);    // false — пользователь отменил
 	bool closeAll();
+	bool closeOthers(DocumentWidget* keep);
 
 	void setCurrentDocument(DocumentWidget* doc);
 	DocumentWidget* currentDocument() const;

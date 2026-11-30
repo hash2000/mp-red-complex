@@ -155,13 +155,17 @@ public:
 	int sortColumn = -1;
 	Qt::SortOrder sortOrder = Qt::AscendingOrder;
 	int configuredColumnCount = -1;
+	QList<int> columnWidths;
+	bool applyingWidths = false;
 
 	bool loadLevel(const QVariant& id, bool preserveSelection);
 	bool sortNodes();
 	bool sortAndRebuild(bool preserveSelection);
+	void setNodes(const TreeNodeList& nodes);
 	void applyIcons();
 	void applyHeaderModes();
 	void applyDefaultColumnWidths();
+	void captureColumnWidths();
 	void applySortIndicator();
 	QIcon glyphIcon(const QString& glyph);
 
@@ -207,7 +211,7 @@ bool DrillDownTree::Private::loadLevel(const QVariant& id, bool preserveSelectio
 	if (sortColumn >= 0) {
 		sortNodes();
 	}
-	model->setNodes(this->nodes);
+	setNodes(this->nodes);
 	applyIcons();
 	applyHeaderModes();
 	applySortIndicator();
@@ -265,7 +269,7 @@ bool DrillDownTree::Private::sortAndRebuild(bool preserveSelection) {
 		currentId = current->id();
 	}
 
-	model->setNodes(nodes);
+	setNodes(nodes);
 	applyIcons();
 	applyHeaderModes();
 	applySortIndicator();
@@ -368,8 +372,40 @@ void DrillDownTree::Private::applyHeaderModes() {
 
 	if (count > 0 && configuredColumnCount != count) {
 		configuredColumnCount = count;
+		columnWidths.clear();
+		applyingWidths = true;
 		applyDefaultColumnWidths();
+		applyingWidths = false;
+		captureColumnWidths();
 	}
+	else if (count > 0 && columnWidths.size() == count) {
+		// Перезаполнение модели сбрасывает секции заголовка к размерам
+		// по умолчанию. Возвращаем размеры, выставленные пользователем.
+		applyingWidths = true;
+		for (int column = 0; column < count; column++) {
+			viewHeader->resizeSection(column, columnWidths.at(column));
+		}
+		applyingWidths = false;
+	}
+}
+
+void DrillDownTree::Private::captureColumnWidths() {
+	columnWidths.clear();
+	auto* viewHeader = q->header();
+	if (!viewHeader) {
+		return;
+	}
+
+	const int count = qMin(model->columns().size(), model->columnCount());
+	for (int column = 0; column < count; column++) {
+		columnWidths.append(viewHeader->sectionSize(column));
+	}
+}
+
+void DrillDownTree::Private::setNodes(const TreeNodeList& nodes) {
+	applyingWidths = true;
+	model->setNodes(nodes);
+	applyingWidths = false;
 }
 
 void DrillDownTree::Private::applyDefaultColumnWidths() {
@@ -481,6 +517,14 @@ DrillDownTree::DrillDownTree(QWidget* parent)
 		viewHeader->setSortIndicatorShown(false);
 		connect(viewHeader, &QHeaderView::sectionClicked,
 			this, &DrillDownTree::onHeaderClicked);
+		connect(viewHeader, &QHeaderView::sectionResized, this,
+			[this](int logical, int, int newSize) {
+				if (d->applyingWidths || logical < 0
+					|| logical >= d->columnWidths.size()) {
+					return;
+				}
+				d->columnWidths[logical] = newSize;
+			});
 	}
 
 	if (auto* application = QCoreApplication::instance()) {
@@ -505,7 +549,7 @@ QString DrillDownTree::directoryPropertyName() {
 void DrillDownTree::setDataProvider(IDrillDownTreeDataProvider* provider) {
 	d->provider = provider;
 	if (d->model) {
-		d->model->setNodes({});
+		d->setNodes({});
 	}
 	d->nodes.clear();
 	d->levelId = QVariant();
@@ -520,9 +564,10 @@ void DrillDownTree::setColumns(const QList<DrillDownColumn>& columns) {
 	d->sortColumn = -1;
 	d->sortOrder = Qt::AscendingOrder;
 	d->configuredColumnCount = -1;
+	d->columnWidths.clear();
 	d->model->setColumns(columns);
 	if (!d->nodes.empty()) {
-		d->model->setNodes(d->nodes);
+		d->setNodes(d->nodes);
 		d->applyIcons();
 	}
 	d->applyHeaderModes();

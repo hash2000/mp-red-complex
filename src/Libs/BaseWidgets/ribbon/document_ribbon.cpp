@@ -300,6 +300,7 @@ void DocumentRibbon::showOverflowMenu() {
 		}
 
 		auto* action = menu.addAction(text);
+		action->setEnabled(button->isEnabled());
 		if (button->isCheckable()) {
 			action->setCheckable(true);
 			action->setChecked(button->isChecked());

@@ -32,6 +32,12 @@ public:
 	bool refresh();
 	bool goUp();
 	bool goHome();
+	bool goBack();
+	bool goForward();
+	bool canGoBack() const;
+	bool canGoForward() const;
+	void setHistoryDepth(int depth);
+	int historyDepth() const;
 
 	DirectoryAddress currentAddress() const;
 	void setActive(bool active);
@@ -56,6 +62,7 @@ public:
 	void nodeContextMenuRequested(const TreeNodePtr& node, const QPoint& globalPos);
 	void emptyAreaContextMenuRequested(const QPoint& globalPos);
 	void selectionChanged();
+	void historyChanged();
 	void panelSwitchRequested(bool forward);
 
 protected:
@@ -63,6 +70,8 @@ protected:
 
 private:
 	void syncFromTree();
+	void recordAddressInHistory(const DirectoryAddress& address);
+	void trimHistory();
 	void updateStatus();
 	void installActivationFilter();
 	void applyActiveSelection();

@@ -57,6 +57,8 @@ public:
 signals:
 	void activateRequested(DocumentWidget* doc);
 	void closeRequested(DocumentWidget* doc);
+	void closeAllRequested();
+	void closeOthersRequested(DocumentWidget* doc);
 	void propertiesRequested(DocumentWidget* doc);
 	void newDocumentRequested();
 

@@ -248,6 +248,9 @@ void MainWindow::Private::wireSignals() {
 	// Левая панель вкладок -> область документов
 	QObject::connect(tabs, &DocumentTabsPanel::activateRequested, area, &DocumentArea::setCurrentDocument);
 	QObject::connect(tabs, &DocumentTabsPanel::closeRequested, area, &DocumentArea::closeDocument);
+	QObject::connect(tabs, &DocumentTabsPanel::closeAllRequested, area, &DocumentArea::closeAll);
+	QObject::connect(tabs, &DocumentTabsPanel::closeOthersRequested, area,
+		&DocumentArea::closeOthers);
 	QObject::connect(tabs, &DocumentTabsPanel::newDocumentRequested, q, [this] { newDocument(); });
 	QObject::connect(tabs, &DocumentTabsPanel::propertiesRequested, q, [this](DocumentWidget* doc) {
 		q->showDocumentProperties(doc);

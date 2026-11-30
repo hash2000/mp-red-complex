@@ -15,15 +15,22 @@
 #include "Libs/Resources/resources.h"
 
 #include <QComboBox>
+#include <QClipboard>
+#include <QContextMenuEvent>
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
+#include <QGuiApplication>
 #include <QLabel>
+#include <QMenu>
 #include <QMouseEvent>
+#include <QSignalSpy>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QtTest/QtTest>
 
 #include <algorithm>
+#include <functional>
 #include <memory>
 
 namespace {
@@ -121,6 +128,7 @@ class TestDocumentTabs : public QObject {
 	Q_OBJECT
 
 private slots:
+	void initTestCase();
 	void orderStrategiesAreRegistered();
 	void systemOptionDescribesStrategies();
 	void manualStrategyKeepsOrder();
@@ -132,6 +140,7 @@ private slots:
 	void documentTabThemeFromConfigurations();
 	void panelKeepsManualOrder();
 	void panelTabToolTipFromContextVariable();
+	void panelContextMenuClosesAndCopiesVariables();
 	void panelMovesDocument();
 	void panelGroupsByColor();
 	void panelGroupsByType();
@@ -147,6 +156,10 @@ private slots:
 	void systemOptionsDocumentUsesPrivilegedContext();
 	void systemOptionsDocumentEditsGlobalSettings();
 };
+
+void TestDocumentTabs::initTestCase() {
+	qRegisterMetaType<DocumentWidget*>("DocumentWidget*");
+}
 
 void TestDocumentTabs::orderStrategiesAreRegistered() {
 	DocumentTabsOrderRegistry registry;
@@ -387,6 +400,162 @@ void TestDocumentTabs::panelTabToolTipFromContextVariable() {
 
 	// Сам документ (рабочая область) подсказку не получает.
 	QVERIFY(document.toolTip().isEmpty());
+}
+
+void TestDocumentTabs::panelContextMenuClosesAndCopiesVariables() {
+	TestCommandController controller;
+	DocumentTabsPanel panel;
+	panel.resize(260, 400);
+
+	DocumentWidget first;
+	DocumentWidget second;
+	first.setTitle(QStringLiteral("Первый"));
+	second.setTitle(QStringLiteral("Второй"));
+
+	auto parent = controller.globalContext();
+	parent->setVariable(QStringLiteral("baseVar"), QStringLiteral("base-value"));
+	auto firstContext = parent->createDocumentContext(QStringLiteral("first"));
+	auto secondContext = parent->createDocumentContext(QStringLiteral("second"));
+	QVERIFY(firstContext);
+	QVERIFY(secondContext);
+	firstContext->setVariable(QStringLiteral("zeta"), QStringLiteral("Z"));
+	firstContext->setVariable(QStringLiteral("alpha"), QStringLiteral("A"));
+	first.setContext(firstContext);
+	second.setContext(secondContext);
+
+	panel.addDocument(&first);
+	panel.addDocument(&second);
+	panel.show();
+	QCoreApplication::processEvents();
+
+	const auto items = tabItems(panel);
+	QCOMPARE(items.size(), 2);
+	auto* item = items.first();
+
+	const auto openMenu = [item](const std::function<void(QMenu*)>& inspect) {
+		bool visited = false;
+		QTimer::singleShot(0, [&visited, inspect] {
+			auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+			if (!menu) {
+				return;
+			}
+			visited = true;
+			inspect(menu);
+			menu->close();
+		});
+		QTimer::singleShot(2000, [] {
+			if (auto* popup = QApplication::activePopupWidget()) {
+				popup->close();
+			}
+		});
+
+		const auto position = item->rect().center();
+		QContextMenuEvent event(QContextMenuEvent::Mouse, position,
+			item->mapToGlobal(position));
+		QApplication::sendEvent(item, &event);
+		return visited;
+	};
+
+	QStringList topLevel;
+	QVERIFY(openMenu([&topLevel](QMenu* menu) {
+		for (auto* action : menu->actions()) {
+			if (!action->isSeparator()) {
+				topLevel << action->text();
+			}
+		}
+	}));
+	QVERIFY(topLevel.contains(QStringLiteral("Закрыть все вкладки")));
+	QVERIFY(topLevel.contains(QStringLiteral("Закрыть вкладку")));
+	QVERIFY(topLevel.contains(QStringLiteral("Закрыть все вкладки, кроме текущей")));
+
+	QSignalSpy closeAll(&panel, &DocumentTabsPanel::closeAllRequested);
+	QVERIFY(openMenu([](QMenu* menu) {
+		for (auto* action : menu->actions()) {
+			if (action->text() == QStringLiteral("Закрыть все вкладки")) {
+				action->trigger();
+				return;
+			}
+		}
+	}));
+	QCOMPARE(closeAll.count(), 1);
+
+	QSignalSpy closeCurrent(&panel, &DocumentTabsPanel::closeRequested);
+	QVERIFY(openMenu([](QMenu* menu) {
+		for (auto* action : menu->actions()) {
+			if (action->text() == QStringLiteral("Закрыть вкладку")) {
+				action->trigger();
+				return;
+			}
+		}
+	}));
+	QCOMPARE(closeCurrent.count(), 1);
+
+	QSignalSpy closeOthers(&panel, &DocumentTabsPanel::closeOthersRequested);
+	QVERIFY(openMenu([](QMenu* menu) {
+		for (auto* action : menu->actions()) {
+			if (action->text() == QStringLiteral("Закрыть все вкладки, кроме текущей")) {
+				action->trigger();
+				return;
+			}
+		}
+	}));
+	QCOMPARE(closeOthers.count(), 1);
+
+	QStringList variableNames;
+	QVERIFY(openMenu([&variableNames](QMenu* menu) {
+		for (auto* action : menu->actions()) {
+			if (action->text() == QStringLiteral("Копировать значение переменной")
+				&& action->menu()) {
+				for (auto* child : action->menu()->actions()) {
+					variableNames << child->text();
+				}
+				return;
+			}
+		}
+	}));
+	QVERIFY(variableNames.contains(QStringLiteral("alpha")));
+	QVERIFY(variableNames.contains(QStringLiteral("zeta")));
+	QVERIFY(variableNames.contains(QStringLiteral("baseVar")));
+	QVERIFY(variableNames.indexOf(QStringLiteral("alpha"))
+		< variableNames.indexOf(QStringLiteral("baseVar")));
+	QVERIFY(variableNames.indexOf(QStringLiteral("zeta"))
+		< variableNames.indexOf(QStringLiteral("baseVar")));
+
+	auto* clipboard = QGuiApplication::clipboard();
+	QVERIFY(clipboard);
+
+	const auto copyAction = [&](const QString& menuTitle,
+		const QString& expected) {
+		for (int attempt = 0; attempt < 5; attempt++) {
+			clipboard->clear();
+			const bool opened = openMenu([&menuTitle](QMenu* menu) {
+				for (auto* action : menu->actions()) {
+					if (action->text() != menuTitle || !action->menu()) {
+						continue;
+					}
+					for (auto* child : action->menu()->actions()) {
+						if (child->text() == QStringLiteral("alpha")) {
+							child->trigger();
+							return;
+						}
+					}
+				}
+			});
+			if (!opened) {
+				return false;
+			}
+			QTest::qWait(50);
+			if (clipboard->text() == expected) {
+				return true;
+			}
+		}
+		return false;
+	};
+
+	QVERIFY(copyAction(QStringLiteral("Копировать значение переменной"),
+		QStringLiteral("A")));
+	QVERIFY(copyAction(QStringLiteral("Копировать имя переменной"),
+		QStringLiteral("alpha")));
 }
 
 void TestDocumentTabs::panelMovesDocument() {

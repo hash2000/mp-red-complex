@@ -8,20 +8,103 @@
 #include "Libs/Resources/resources.h"
 
 #include <QApplication>
+#include <QClipboard>
+#include <QColor>
+#include <QContextMenuEvent>
 #include <QEnterEvent>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QHash>
+#include <QJsonDocument>
 #include <QLabel>
+#include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPointer>
 #include <QScrollArea>
+#include <QSet>
 #include <QStyle>
 #include <QVBoxLayout>
 
 #include <functional>
 
 namespace {
+
+QString variableValueText(const QVariant& value) {
+	if (!value.isValid()) {
+		return {};
+	}
+
+	if (value.canConvert<QColor>()) {
+		const auto color = value.value<QColor>();
+		if (color.isValid()) {
+			return color.name();
+		}
+	}
+
+	if (value.typeId() == QMetaType::QStringList) {
+		return value.toStringList().join(QStringLiteral(", "));
+	}
+
+	if (value.typeId() == QMetaType::QVariantList) {
+		QStringList parts;
+		for (const auto& item : value.toList()) {
+			parts << variableValueText(item);
+		}
+		return parts.join(QStringLiteral(", "));
+	}
+
+	if (value.typeId() == QMetaType::QVariantMap
+		|| value.typeId() == QMetaType::QVariantHash) {
+		return QString::fromUtf8(QJsonDocument::fromVariant(value)
+			.toJson(QJsonDocument::Compact));
+	}
+
+	return value.toString();
+}
+
+/// Имена переменных в порядке панели свойств: сначала собственные,
+/// затем унаследованные от ближайшего родителя к глобальному.
+QStringList orderedVariableNames(
+	const std::shared_ptr<CommandContext>& context) {
+	QStringList result;
+	if (!context) {
+		return result;
+	}
+
+	QSet<QString> seen;
+	const auto append = [&result, &seen](
+		const std::shared_ptr<CommandContext>& source) {
+		if (!source) {
+			return;
+		}
+		const auto own = source->ownVariables();
+		for (auto it = own.cbegin(); it != own.cend(); it++) {
+			if (seen.contains(it.key())) {
+				continue;
+			}
+			seen.insert(it.key());
+			result << it.key();
+		}
+	};
+
+	append(context);
+	for (auto parent = context->parentContext(); parent;
+		parent = parent->parentContext()) {
+		append(parent);
+	}
+
+	const auto visible = context->variables();
+	for (auto it = visible.cbegin(); it != visible.cend(); it++) {
+		if (seen.contains(it.key())) {
+			continue;
+		}
+		seen.insert(it.key());
+		result << it.key();
+	}
+
+	return result;
+}
 
 /// Полоса цвета вкладки. Рисуется вручную: цвета задаются пользователем,
 /// поэтому их нельзя описать правилами темы.
@@ -107,6 +190,7 @@ public:
 	std::function<void()> onActivate;
 	std::function<void()> onClose;
 	std::function<void()> onProperties;
+	std::function<void(const QPoint& globalPos)> onContextMenu;
 	std::function<void()> onDragStarted;
 	std::function<void(const QPoint& globalPos)> onDragMoved;
 	std::function<void()> onDragFinished;
@@ -171,7 +255,19 @@ protected:
 		else if (e->button() == Qt::MiddleButton) {
 			if (onClose) onClose();
 		}
+		else if (e->button() == Qt::RightButton) {
+			if (onActivate) onActivate();
+		}
 		e->accept();
+	}
+
+	void contextMenuEvent(QContextMenuEvent* e) override {
+		if (e && onContextMenu) {
+			onContextMenu(e->globalPos());
+			e->accept();
+			return;
+		}
+		QFrame::contextMenuEvent(e);
 	}
 
 	void mouseMoveEvent(QMouseEvent* e) override {
@@ -284,6 +380,7 @@ struct DocumentTabsPanel::Private {
 	QList<DocumentTabGroup> arrangement();
 	void rebuild();
 	void updateCount();
+	void showContextMenu(DocumentWidget* doc, const QPoint& globalPos);
 
 	QList<DocumentTabItem*> itemsInLayoutOrder() const;
 	int insertionIndexAt(int globalY) const;
@@ -431,6 +528,64 @@ QList<DocumentTabGroup> DocumentTabsPanel::Private::arrangement() {
 
 void DocumentTabsPanel::Private::updateCount() {
 	countLabel->setText(items.isEmpty() ? QString() : QString::number(items.size()));
+}
+
+void DocumentTabsPanel::Private::showContextMenu(DocumentWidget* doc,
+	const QPoint& globalPos) {
+	if (!doc) {
+		return;
+	}
+
+	QMenu menu(q);
+	auto* closeAll = menu.addAction(
+		DocumentTabsPanel::tr("Закрыть все вкладки"));
+	auto* closeCurrent = menu.addAction(
+		DocumentTabsPanel::tr("Закрыть вкладку"));
+	auto* closeOthers = menu.addAction(
+		DocumentTabsPanel::tr("Закрыть все вкладки, кроме текущей"));
+	closeOthers->setEnabled(manualOrder.size() > 1);
+
+	QObject::connect(closeAll, &QAction::triggered, q,
+		&DocumentTabsPanel::closeAllRequested);
+	QObject::connect(closeCurrent, &QAction::triggered, q,
+		[this, doc] { emit q->closeRequested(doc); });
+	QObject::connect(closeOthers, &QAction::triggered, q,
+		[this, doc] { emit q->closeOthersRequested(doc); });
+
+	menu.addSeparator();
+
+	const auto context = doc->context();
+	const auto names = orderedVariableNames(context);
+	auto* copyValue = menu.addMenu(
+		DocumentTabsPanel::tr("Копировать значение переменной"));
+	auto* copyName = menu.addMenu(
+		DocumentTabsPanel::tr("Копировать имя переменной"));
+
+	if (names.isEmpty()) {
+		copyValue->setEnabled(false);
+		copyName->setEnabled(false);
+	}
+	else {
+		for (const auto& name : names) {
+			auto* valueAction = copyValue->addAction(name);
+			auto* nameAction = copyName->addAction(name);
+			QObject::connect(valueAction, &QAction::triggered, q,
+				[context, name] {
+					if (auto* clipboard = QGuiApplication::clipboard()) {
+						clipboard->setText(variableValueText(
+							context->variable(name)));
+					}
+				});
+			QObject::connect(nameAction, &QAction::triggered, q,
+				[context, name] {
+					if (auto* clipboard = QGuiApplication::clipboard()) {
+						clipboard->setText(name);
+					}
+				});
+		}
+	}
+
+	menu.exec(globalPos);
 }
 
 void DocumentTabsPanel::Private::rebuild() {
@@ -642,6 +797,10 @@ void DocumentTabsPanel::addDocument(DocumentWidget* doc) {
 	item->onActivate = [this, doc] { emit activateRequested(doc); };
 	item->onClose = [this, doc] { emit closeRequested(doc); };
 	item->onProperties = [this, doc] { emit propertiesRequested(doc); };
+	item->onContextMenu = [this, doc](const QPoint& globalPos) {
+		emit activateRequested(doc);
+		d->showContextMenu(doc, globalPos);
+	};
 	item->onDragStarted = [this, item] { d->beginDrag(item); };
 	item->onDragMoved = [this](const QPoint& globalPos) { d->updateDrag(globalPos); };
 	item->onDragFinished = [this] { d->finishDrag(true); };

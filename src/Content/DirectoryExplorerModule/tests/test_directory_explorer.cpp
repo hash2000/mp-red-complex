@@ -157,6 +157,7 @@ private slots:
 	void testBreadCrumbsDrives();
 	void testBreadCrumbsRemembersDrivePath();
 	void testBreadCrumbsCollapseOnResize();
+	void testExplorerHistory();
 	void testDualExplorerDocument();
 	void testExplorerColumnsSettings();
 	void testSingleExplorerDocument();
@@ -554,6 +555,20 @@ void TestDirectoryExplorer::testDrillDownIndexColumn() {
 	QCOMPARE(tree.header()->sectionResizeMode(0), QHeaderView::Interactive);
 	QCOMPARE(tree.header()->sectionSize(indexColumn), 48);
 
+	// Пользовательский размер колонки переживает перезаполнение уровня.
+	tree.header()->resizeSection(0, 333);
+	QCOMPARE(tree.header()->sectionSize(0), 333);
+	const auto alphaAddress = DirectoryAddress::fromLocalPath(temporary.path())
+		.child(QStringLiteral("alpha"));
+	QVERIFY(tree.navigateTo(alphaAddress.toString()));
+	QCOMPARE(tree.header()->sectionSize(0), 333);
+	QVERIFY(tree.navigateUp());
+	QCOMPARE(tree.header()->sectionSize(0), 333);
+	QVERIFY(tree.refresh());
+	QCOMPARE(tree.header()->sectionSize(0), 333);
+	tree.sortByColumn(0, Qt::AscendingOrder);
+	QCOMPARE(tree.header()->sectionSize(0), 333);
+
 	QCOMPARE(model->item(0, indexColumn)->text(), QStringLiteral("1"));
 	QCOMPARE(model->item(1, indexColumn)->text(), QStringLiteral("2"));
 	QCOMPARE(model->item(3, indexColumn)->text(), QStringLiteral("4"));
@@ -824,6 +839,50 @@ void TestDirectoryExplorer::testBreadCrumbsCollapseOnResize() {
 	QCOMPARE(current->toolTip(), DirectoryAddress::fromLocalPath(deep).toString());
 }
 
+void TestDirectoryExplorer::testExplorerHistory() {
+	QTemporaryDir temporary;
+	QVERIFY(temporary.isValid());
+	QDir root(temporary.path());
+	QVERIFY(root.mkdir(QStringLiteral("a")));
+	QVERIFY(root.mkdir(QStringLiteral("b")));
+	QVERIFY(root.mkdir(QStringLiteral("c")));
+
+	const auto rootAddress = DirectoryAddress::fromLocalPath(temporary.path());
+	const auto a = rootAddress.child(QStringLiteral("a"));
+	const auto b = rootAddress.child(QStringLiteral("b"));
+	const auto c = rootAddress.child(QStringLiteral("c"));
+
+	DirectoryExplorerService service;
+	DualExplorerPanel panel(&service);
+	panel.resize(500, 300);
+	panel.show();
+	QVERIFY(panel.navigateTo(rootAddress));
+	panel.tree()->header()->resizeSection(0, 321);
+	QCOMPARE(panel.tree()->header()->sectionSize(0), 321);
+	QVERIFY(panel.navigateTo(a));
+	QCOMPARE(panel.tree()->header()->sectionSize(0), 321);
+	QVERIFY(panel.navigateTo(b));
+	QCOMPARE(panel.tree()->header()->sectionSize(0), 321);
+	QVERIFY(panel.canGoBack());
+	QVERIFY(!panel.canGoForward());
+
+	QVERIFY(panel.goBack());
+	QCOMPARE(panel.currentAddress(), a);
+	QVERIFY(panel.canGoForward());
+	QVERIFY(panel.goForward());
+	QCOMPARE(panel.currentAddress(), b);
+
+	QVERIFY(panel.goBack());
+	QVERIFY(panel.navigateTo(c));
+	QVERIFY(!panel.canGoForward());
+
+	panel.setHistoryDepth(2);
+	QVERIFY(panel.canGoBack());
+	QVERIFY(panel.goBack());
+	QCOMPARE(panel.currentAddress(), a);
+	QVERIFY(!panel.canGoBack());
+}
+
 void TestDirectoryExplorer::testDualExplorerDocument() {
 	QTemporaryDir temporary;
 	QVERIFY(temporary.isValid());
@@ -846,6 +905,21 @@ void TestDirectoryExplorer::testDualExplorerDocument() {
 	QVERIFY(document.navigate(1, two.toString()));
 	QCOMPARE(document.leftPanel()->currentAddress().toString(), one.toString());
 	QCOMPARE(document.rightPanel()->currentAddress().toString(), two.toString());
+
+	RibbonButton* backButton = nullptr;
+	RibbonButton* forwardButton = nullptr;
+	for (auto* button : document.findChildren<RibbonButton*>()) {
+		if (button->toolTip().contains(QStringLiteral("Назад"))) {
+			backButton = button;
+		}
+		else if (button->toolTip().contains(QStringLiteral("Вперёд"))) {
+			forwardButton = button;
+		}
+	}
+	QVERIFY(backButton);
+	QVERIFY(forwardButton);
+	QVERIFY(backButton->isEnabled());
+	QVERIFY(!forwardButton->isEnabled());
 
 	document.setActivePanel(1, false);
 	QCOMPARE(document.activePanelIndex(), 1);
@@ -982,6 +1056,7 @@ void TestDirectoryExplorer::testDocumentTabSwitching() {
 	auto* properties = qobject_cast<PropertiesListWidget*>(groups.at(0).editor);
 	QVERIFY(properties);
 	QVERIFY(properties->propertyIds().contains(QStringLiteral("showHidden")));
+	QVERIFY(properties->propertyIds().contains(QStringLiteral("historyDepth")));
 	QCOMPARE(groups.at(1).id, QStringLiteral("columns"));
 	auto* columnsEditor = qobject_cast<ExplorerColumnsEditor*>(groups.at(1).editor);
 	QVERIFY(columnsEditor);

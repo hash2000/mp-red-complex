@@ -42,6 +42,8 @@ tabs:
     # DirectoryExplorerModule
     Content.DirectoryExplorer.DualExplorer: "#e5c07b"
     dual-explorer: "#e5c07b"
+    Content.DirectoryExplorer.SingleExplorer: "#e5c07b"
+    single-explorer: "#e5c07b"
 
     # FetchApi
     Content.FetchApi.FetchApi: "#98c379"
@@ -98,6 +100,8 @@ tabs:
     # DirectoryExplorerModule
     Content.DirectoryExplorer.DualExplorer: "🗂"
     dual-explorer: "🗂"
+    Content.DirectoryExplorer.SingleExplorer: "🗂"
+    single-explorer: "🗂"
 
     # FetchApi
     Content.FetchApi.FetchApi: "🌐"

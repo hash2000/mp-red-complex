@@ -16,6 +16,8 @@ QList<DocumentVariable> DualExplorerDocumentMetadata::variables() const {
 			{ QString::fromLatin1(DocumentVariableMime::kText) } },
 		{ QStringLiteral("panelAliases"),
 			{ QString::fromLatin1(DocumentVariableMime::kText) } },
+		{ QStringLiteral("historyDepth"),
+			{ QString::fromLatin1(DocumentVariableMime::kInteger) } },
 	};
 }
 

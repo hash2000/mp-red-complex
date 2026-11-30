@@ -34,6 +34,7 @@
 #include <QMimeData>
 #include <QShortcut>
 #include <QSplitter>
+#include <QThread>
 #include <QUuid>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -50,6 +51,7 @@ const QString kActiveAddress = QStringLiteral("activeAddress");
 const QString kColumns = QStringLiteral("columns");
 const QString kPanelAliases = QStringLiteral("panelAliases");
 const QString kPanelAlias = QStringLiteral("panelAlias");
+const QString kHistoryDepth = QStringLiteral("historyDepth");
 
 QList<DrillDownColumn> defaultExplorerColumns() {
 	const auto text = [](const char* value) {
@@ -190,6 +192,9 @@ struct DualExplorerDocument::Private {
 	DocumentRibbon* ribbon = nullptr;
 	ExplorerColumnsEditor* columnsEditor = nullptr;
 	QList<DrillDownColumn> columns;
+	int historyDepth = 50;
+	RibbonButton* backButton = nullptr;
+	RibbonButton* forwardButton = nullptr;
 	bool applyingContext = false;
 
 	DualExplorerPanel* panel(int index) const {
@@ -267,6 +272,10 @@ DualExplorerDocument::DualExplorerDocument(DirectoryExplorerService* service,
 			[this](const QString& message) { logError(message); });
 		connect(panel, &DualExplorerPanel::selectionChanged, this,
 			[this] { emit propertiesChanged(); });
+		connect(panel, &DualExplorerPanel::historyChanged, this, [this] {
+			updateHistoryButtons();
+			emit propertiesChanged();
+		});
 		connect(panel, &DualExplorerPanel::panelSwitchRequested, this,
 			[this](bool) { switchPanel(); });
 	}
@@ -276,9 +285,11 @@ DualExplorerDocument::DualExplorerDocument(DirectoryExplorerService* service,
 	if (d->service) {
 		const auto home = d->service->home();
 		for (int index = 0; index < d->panelCount; index++) {
+			d->panels[index]->setHistoryDepth(d->historyDepth);
 			d->panels[index]->navigateTo(home);
 		}
 	}
+	updateHistoryButtons();
 
 	// Tab должен переключать панели из любой точки документа, в том числе
 	// когда фокус находится на кнопке ленты или в адресной строке.
@@ -308,6 +319,12 @@ void DualExplorerDocument::createRibbon() {
 		return button;
 	};
 
+	d->backButton = addAction(navigationGroup, QStringLiteral("←"),
+		tr("Назад по истории (Alt+Left)"),
+		[this] { if (auto* panel = activePanel()) { panel->goBack(); } });
+	d->forwardButton = addAction(navigationGroup, QStringLiteral("→"),
+		tr("Вперёд по истории (Alt+Right)"),
+		[this] { if (auto* panel = activePanel()) { panel->goForward(); } });
 	addAction(navigationGroup, QStringLiteral("⟳"),
 		tr("Обновить — перечитать текущий каталог (Ctrl+R)"),
 		[this] { if (auto* panel = activePanel()) { panel->refresh(); } });
@@ -373,7 +390,16 @@ void DualExplorerDocument::createShortcuts() {
 	add(QStringLiteral("Ctrl+R"), [this] { if (auto* panel = activePanel()) { panel->refresh(); } });
 	add(QStringLiteral("Ctrl+H"), [this] { toggleHidden(); });
 	add(QStringLiteral("Ctrl+L"), [this] { focusAddress(); });
-	add(QStringLiteral("Alt+Left"), [this] { goUp(); });
+	add(QStringLiteral("Alt+Left"), [this] {
+		if (auto* panel = activePanel()) {
+			panel->goBack();
+		}
+	});
+	add(QStringLiteral("Alt+Right"), [this] {
+		if (auto* panel = activePanel()) {
+			panel->goForward();
+		}
+	});
 }
 
 DualExplorerPanel* DualExplorerDocument::leftPanel() const {
@@ -419,6 +445,7 @@ void DualExplorerDocument::setActivePanel(int index, bool focus) {
 	}
 
 	updateContextVariables();
+	updateHistoryButtons();
 	if (changed) {
 		emit activePanelChanged(d->active);
 	}
@@ -473,6 +500,33 @@ void DualExplorerDocument::toggleHidden() {
 
 	panel->setShowHidden(!panel->showHidden());
 	emit propertiesChanged();
+}
+
+void DualExplorerDocument::updateHistoryButtons() {
+	const auto* panel = activePanel();
+	if (d->backButton) {
+		d->backButton->setEnabled(panel && panel->canGoBack());
+	}
+	if (d->forwardButton) {
+		d->forwardButton->setEnabled(panel && panel->canGoForward());
+	}
+}
+
+void DualExplorerDocument::setHistoryDepth(int depth) {
+	const int bounded = qBound(1, depth, 1000);
+	if (d->historyDepth == bounded) {
+		return;
+	}
+
+	d->historyDepth = bounded;
+	for (int index = 0; index < d->panelCount; index++) {
+		if (d->panels[index]) {
+			d->panels[index]->setHistoryDepth(bounded);
+		}
+	}
+
+	updateHistoryButtons();
+	updateContextVariables();
 }
 
 QList<DrillDownColumn> DualExplorerDocument::visibleColumns() const {
@@ -983,10 +1037,25 @@ QList<DocumentPropertyGroup> DualExplorerDocument::createPropertyGroups(QWidget*
 	hidden.value = activePanel() && activePanel()->showHidden();
 	hidden.defaultValue = false;
 	hidden.tooltip = tr("Показывать скрытые файлы и каталоги в активной панели (Ctrl+H)");
-	properties->setProperties({ hidden });
+
+	PropertyData history;
+	history.id = QStringLiteral("historyDepth");
+	history.label = tr("Глубина истории");
+	history.type = PropertyType::Number;
+	history.value = d->historyDepth;
+	history.defaultValue = 50;
+	history.minVal = 1;
+	history.maxVal = 1000;
+	history.step = 1;
+	history.tooltip = tr("Сколько переходов по каталогам хранить для кнопок «Назад» и «Вперёд»");
+	properties->setProperties({ hidden, history });
 
 	connect(properties, &PropertiesListWidget::propertyChanged, this,
 		[this](const QString& id, const QVariant& value) {
+			if (id == QLatin1String("historyDepth")) {
+				setHistoryDepth(value.toInt());
+				return;
+			}
 			if (id != QLatin1String("showHidden")) {
 				return;
 			}
@@ -1188,11 +1257,23 @@ void DualExplorerDocument::copyToSystemClipboard() {
 		return;
 	}
 
-	auto* mime = new QMimeData;
-	mime->setUrls(urls);
-	mime->setText(paths.join(QLatin1Char('\n')));
-	clipboard->setMimeData(mime);
-	logSuccess(tr("Скопировано в буфер обмена: %1").arg(nodes.size()));
+	// Windows иногда ненадолго удерживает буфер обмена другим процессом.
+	// Пробуем несколько раз, не блокируя интерфейс надолго.
+	for (int attempt = 0; attempt < 5; attempt++) {
+		auto* mime = new QMimeData;
+		mime->setUrls(urls);
+		mime->setText(paths.join(QLatin1Char('\n')));
+		clipboard->setMimeData(mime);
+		if (clipboard->mimeData() && clipboard->mimeData()->hasUrls()) {
+			logSuccess(tr("Скопировано в буфер обмена: %1").arg(nodes.size()));
+			return;
+		}
+
+		QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+		QThread::msleep(20);
+	}
+
+	logError(tr("Не удалось записать файлы в буфер обмена"));
 }
 
 void DualExplorerDocument::pasteFromSystemClipboard() {
@@ -1372,6 +1453,13 @@ void DualExplorerDocument::onContextAttached() {
 		applyColumns(columnsFromJson(variable(kColumns).toString(), d->columns),
 			true);
 	}
+	if (hasVariable(kHistoryDepth)) {
+		const int depth = qBound(1, variable(kHistoryDepth).toInt(), 1000);
+		d->historyDepth = depth;
+		for (int index = 0; index < d->panelCount; index++) {
+			d->panels[index]->setHistoryDepth(depth);
+		}
+	}
 
 	updateContextVariables();
 }
@@ -1419,6 +1507,16 @@ void DualExplorerDocument::applyDocumentVariable(const QString& name,
 	if (name == kColumns) {
 		ContextGuard guard(d->applyingContext);
 		applyColumns(columnsFromJson(value.toString(), d->columns), true);
+		return;
+	}
+
+	if (name == kHistoryDepth) {
+		ContextGuard guard(d->applyingContext);
+		d->historyDepth = qBound(1, value.toInt(), 1000);
+		for (int index = 0; index < d->panelCount; index++) {
+			d->panels[index]->setHistoryDepth(d->historyDepth);
+		}
+		updateHistoryButtons();
 	}
 }
 
@@ -1463,6 +1561,7 @@ void DualExplorerDocument::updateContextVariables() {
 	setDocumentVariable(kPanelAliases,
 		QString::fromUtf8(QJsonDocument(aliases).toJson(QJsonDocument::Compact)));
 	setDocumentVariable(kColumns, columnsJson());
+	setDocumentVariable(kHistoryDepth, d->historyDepth);
 }
 
 void DualExplorerDocument::keyPressEvent(QKeyEvent* event) {
