@@ -48,6 +48,9 @@ target_link_libraries(TestSystemRouter PRIVATE
 	RedComplexDatabaseModule
 )
 set_target_properties(TestSystemRouter PROPERTIES CMAKE_AUTOMOC ON)
+target_compile_definitions(TestSystemRouter PRIVATE
+	REDCOMPLEX_CONFIGURATIONS_DIR="${CMAKE_SOURCE_DIR}/src/Configurations"
+)
 
 qt_add_executable(TestSystemRouterDb tests/test_system_router_db.cpp)
 target_include_directories(TestSystemRouterDb PRIVATE

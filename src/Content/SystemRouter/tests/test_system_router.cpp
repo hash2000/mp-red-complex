@@ -7,6 +7,8 @@
 #include "Content/SystemRouter/widgets/system_router_node_view_widget.h"
 #include "Content/SystemRouter/widgets/system_router_script_dialog.h"
 #include "Content/SystemRouter/widgets/system_router_tree_widget.h"
+#include "Libs/BaseWidgets/editor/languages/language_service.h"
+#include "Libs/BaseWidgets/editor/widgets/code_editor_widget.h"
 #include "Libs/BaseWidgets/properties/properties_list_widget.h"
 #include "Libs/BaseWidgets/tree_view/tree_node_glyph.h"
 #include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_view.h"
@@ -100,7 +102,10 @@ private slots:
 	void doubleClickWithParametersOpensView();
 	void doubleClickWithHiddenParametersTogglesNode();
 	void nodeViewDocumentShowsSortedParameters();
+	void nodeViewHeaderShowsIdOnNameLine();
 	void nodeViewCopyButtonsCopyNameAndValue();
+	void nodeViewButtonsAlignRightAndCollapse();
+	void nodeViewValueBlocksGrowAndUseHighlightedEditor();
 	void nodeViewKeepsRowsAtTopAndScrolls();
 	void nodeViewReadingInsetsComeFromTheme();
 	void nodeViewRefreshesOnNodeChange();
@@ -536,6 +541,153 @@ void TestSystemRouter::nodeViewDocumentShowsSortedParameters() {
 	QVERIFY(findEditorByProperty<QWidget>(view, TreeNodeGlyph::propertyName()) == nullptr);
 }
 
+void TestSystemRouter::nodeViewHeaderShowsIdOnNameLine() {
+	auto item = _service->createItem(QVariant(), QStringLiteral("Узел"));
+	QVERIFY(item);
+	QVERIFY(item->setProperty(QStringLiteral("title"), QStringLiteral("Текст")));
+	QVERIFY(item->setPropertyMimeTypes(QStringLiteral("title"),
+		{ QStringLiteral("text/plain") }));
+	QVERIFY(_service->updateItem(item));
+
+	SystemRouterNodeViewDocument document(_service.get(), item->id());
+	document.resize(900, 500);
+	document.show();
+	QApplication::processEvents();
+	QApplication::processEvents();
+
+	auto* view = document.view();
+	QVERIFY(view);
+	auto* nameLabel = view->findChild<QLabel*>(QStringLiteral("SystemRouterNodeViewNodeName"));
+	auto* idLabel = view->findChild<QLabel*>(QStringLiteral("SystemRouterNodeViewNodeId"));
+	QVERIFY(nameLabel);
+	QVERIFY(idLabel);
+	QCOMPARE(idLabel->parentWidget(), nameLabel->parentWidget());
+
+	const auto nameGeometry = nameLabel->geometry();
+	const auto idGeometry = idLabel->geometry();
+	QVERIFY2(idGeometry.left() >= nameGeometry.right(),
+		"идентификатор узла не стоит справа от названия");
+	QVERIFY2(idGeometry.top() < nameGeometry.bottom()
+			&& idGeometry.bottom() > nameGeometry.top(),
+		"идентификатор узла не находится в одной строке с названием");
+}
+
+void TestSystemRouter::nodeViewButtonsAlignRightAndCollapse() {
+	auto item = _service->createItem(QVariant(), QStringLiteral("Узел"));
+	QVERIFY(item);
+	QVERIFY(item->setProperty(QStringLiteral("title"), QStringLiteral("Текст")));
+	QVERIFY(item->setPropertyMimeTypes(QStringLiteral("title"),
+		{ QStringLiteral("text/plain") }));
+	QVERIFY(_service->updateItem(item));
+
+	SystemRouterNodeViewDocument document(_service.get(), item->id());
+	document.resize(900, 500);
+	document.show();
+	QApplication::processEvents();
+	QApplication::processEvents();
+
+	auto* view = document.view();
+	QVERIFY(view);
+	auto* nameLabel = view->findChild<QLabel*>(QStringLiteral("SystemRouterNodeViewParameterName"));
+	QVERIFY(nameLabel);
+	auto* block = nameLabel->parentWidget();
+	QVERIFY(block);
+
+	const auto button = [block](const QString& objectName) -> QToolButton* {
+		for (auto* candidate : block->findChildren<QToolButton*>(objectName)) {
+			if (candidate->property("propertyId").toString() == QStringLiteral("title")) {
+				return candidate;
+			}
+		}
+		return nullptr;
+	};
+
+	auto* copyName = button(QStringLiteral("SystemRouterNodeViewCopyName"));
+	auto* copyValue = button(QStringLiteral("SystemRouterNodeViewCopyValue"));
+	auto* collapse = button(QStringLiteral("SystemRouterNodeViewCollapse"));
+	QVERIFY(copyName);
+	QVERIFY(copyValue);
+	QVERIFY(collapse);
+
+	// Название остаётся слева, все кнопки — справа.
+	QVERIFY(nameLabel->x() < copyName->x());
+	QVERIFY(copyName->x() < copyValue->x());
+	QVERIFY(copyValue->x() < collapse->x());
+	QVERIFY2(block->width() - collapse->geometry().right() <= 4,
+		"кнопка сворачивания не прижата к правому краю блока");
+
+	auto* editor = findEditorByProperty<QLineEdit>(view, QStringLiteral("title"));
+	QVERIFY(editor);
+	QVERIFY(editor->isVisible());
+
+	collapse->click();
+	QVERIFY(!editor->isVisible());
+	QCOMPARE(collapse->property("expanded").toBool(), false);
+
+	collapse->click();
+	QVERIFY(editor->isVisible());
+	QCOMPARE(collapse->property("expanded").toBool(), true);
+}
+
+void TestSystemRouter::nodeViewValueBlocksGrowAndUseHighlightedEditor() {
+	Resources resources;
+	resources.Directories.set(QStringLiteral("path.highlighting"),
+		QDir(QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR "/highlighting")).absolutePath());
+	LanguageService languages(&resources);
+
+	QStringList lines;
+	for (int i = 0; i < 30; i++) {
+		lines.append(QStringLiteral("line %1").arg(i));
+	}
+	const auto longLine = QString(400, QLatin1Char('x'));
+
+	auto item = _service->createItem(QVariant(), QStringLiteral("Узел"));
+	QVERIFY(item);
+	QVERIFY(item->setProperty(QStringLiteral("script"), lines.join(QLatin1Char('\n'))));
+	QVERIFY(item->setPropertyMimeTypes(QStringLiteral("script"),
+		{ QStringLiteral("text/x-multiline") }));
+	QVERIFY(item->setProperty(QStringLiteral("long"), longLine));
+	QVERIFY(item->setPropertyMimeTypes(QStringLiteral("long"),
+		{ QStringLiteral("text/x-multiline") }));
+	QVERIFY(item->setProperty(QStringLiteral("json"),
+		QStringLiteral("{\"key\": \"value\", \"count\": 1}")));
+	QVERIFY(item->setPropertyMimeTypes(QStringLiteral("json"),
+		{ QStringLiteral("application/json") }));
+	QVERIFY(_service->updateItem(item));
+
+	SystemRouterNodeViewDocument document(_service.get(), item->id());
+	auto* view = document.view();
+	QVERIFY(view);
+	view->setLanguageService(&languages);
+	document.resize(900, 400);
+	document.show();
+	QApplication::processEvents();
+	QApplication::processEvents();
+
+	auto* script = findEditorByProperty<QPlainTextEdit>(view, QStringLiteral("script"));
+	QVERIFY(script);
+	QVERIFY(script->isReadOnly());
+	QCOMPARE(script->lineWrapMode(), QPlainTextEdit::NoWrap);
+	QCOMPARE(script->verticalScrollBarPolicy(), Qt::ScrollBarAlwaysOff);
+	QCOMPARE(script->verticalScrollBar()->maximum(), 0);
+	QVERIFY(script->height() > 300);
+
+	auto* longEditor = findEditorByProperty<QPlainTextEdit>(view, QStringLiteral("long"));
+	QVERIFY(longEditor);
+	QVERIFY(longEditor->horizontalScrollBar()->maximum() > 0);
+
+	auto* jsonEditor = findEditorByProperty<QPlainTextEdit>(view, QStringLiteral("json"));
+	QVERIFY(jsonEditor);
+	auto* highlighted = qobject_cast<CodeEditorWidget*>(jsonEditor);
+	QVERIFY2(highlighted, "для application/json не использован text-editor с подсветкой");
+	QVERIFY(highlighted->isReadOnly());
+	QVERIFY(highlighted->highlightingLanguage());
+	QCOMPARE(highlighted->highlightingLanguage()->id(), QStringLiteral("json"));
+	QCOMPARE(highlighted->lineWrapPolicy(), CodeEditorWidget::LineWrapPolicy::Off);
+	QCOMPARE(highlighted->verticalScrollBar()->maximum(), 0);
+	QVERIFY(highlighted->height() > 30);
+}
+
 void TestSystemRouter::nodeViewCopyButtonsCopyNameAndValue() {
 	auto item = _service->createItem(QVariant(), QStringLiteral("Узел"));
 	QVERIFY(item);
@@ -617,6 +769,9 @@ void TestSystemRouter::nodeViewKeepsRowsAtTopAndScrolls() {
 	// центрирована, а прокрутка — остаться у правого края.
 	document.resize(1200, 400);
 	document.show();
+	QApplication::processEvents();
+	// Блоки значений растягиваются по содержимому, поэтому после первого
+	// прохода раскладки нужен ещё один: размеры блоков меняют отступы колонки.
 	QApplication::processEvents();
 
 	auto* content = document.findChild<QWidget*>(

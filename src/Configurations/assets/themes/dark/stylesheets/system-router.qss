@@ -1,13 +1,14 @@
 /* ------------------------------------------------------------------
    Модуль SystemRouter: просмотр узла и диалог запуска скриптов.
 
-   Заголовок документа просмотра собирается из трёх меток:
+   Заголовок документа просмотра собирается из трёх меток в одной строке:
      - SystemRouterNodeViewGlyph    — глиф узла (h3),
      - SystemRouterNodeViewNodeName — название узла (h3),
      - SystemRouterNodeViewNodeId   — идентификатор узла (h4).
 
    Каждый параметр — блок SystemRouterNodeViewParameter: название (h3)
-   со значками копирования имени и значения, под ним виджет значения (h4).
+   слева, справа кнопки копирования и сворачивания, под ним виджет
+   значения (h4).
 
    h3 — 15px, h4 — 12px: размеры и цвета меняются только здесь, код
    виджета задаёт лишь objectName.
@@ -41,9 +42,10 @@ QLabel#SystemRouterNodeViewParameterName {
   font-weight: 600;
 }
 
-/* Маленькие значки копирования рядом с названием параметра. */
+/* Маленькие кнопки копирования и сворачивания рядом с названием параметра. */
 QToolButton#SystemRouterNodeViewCopyName,
-QToolButton#SystemRouterNodeViewCopyValue {
+QToolButton#SystemRouterNodeViewCopyValue,
+QToolButton#SystemRouterNodeViewCollapse {
   color: #8f8f8f;
   font-size: 10px;
   padding: 0px 2px;
@@ -52,13 +54,15 @@ QToolButton#SystemRouterNodeViewCopyValue {
 }
 
 QToolButton#SystemRouterNodeViewCopyName:hover,
-QToolButton#SystemRouterNodeViewCopyValue:hover {
+QToolButton#SystemRouterNodeViewCopyValue:hover,
+QToolButton#SystemRouterNodeViewCollapse:hover {
   color: #ffffff;
   background: #3c3c3c;
 }
 
 QToolButton#SystemRouterNodeViewCopyName:disabled,
-QToolButton#SystemRouterNodeViewCopyValue:disabled {
+QToolButton#SystemRouterNodeViewCopyValue:disabled,
+QToolButton#SystemRouterNodeViewCollapse:disabled {
   color: #4a4a4a;
   background: transparent;
 }
@@ -73,6 +77,7 @@ QPlainTextEdit#SystemRouterNodeViewValue {
   background-color: #313131;
   border: 1px solid #3c3c3c;
   border-radius: 3px;
+  font-family: Consolas, "Courier New", monospace;
   font-size: 12px;
 }
 

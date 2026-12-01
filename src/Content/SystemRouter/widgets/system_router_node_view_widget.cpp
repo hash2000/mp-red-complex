@@ -1,11 +1,15 @@
 #include "Content/SystemRouter/widgets/system_router_node_view_widget.h"
 #include "Content/SystemRouter/models/system_router_mime.h"
 #include "Content/SystemRouter/services/system_router_service.h"
+#include "Libs/BaseWidgets/editor/languages/language_service.h"
+#include "Libs/BaseWidgets/editor/highlights/highlight_language.h"
+#include "Libs/BaseWidgets/editor/widgets/code_editor_widget.h"
 #include "Libs/BaseWidgets/properties/property_mime.h"
 #include "Libs/BaseWidgets/tree_view/tree_node_glyph.h"
 #include "Libs/Engine/themes/reading_layout_theme.h"
 #include "Libs/Engine/ui/glyph_tool_button.h"
 
+#include <QAbstractTextDocumentLayout>
 #include <QCheckBox>
 #include <QClipboard>
 #include <QColor>
@@ -20,9 +24,13 @@
 #include <QPlainTextEdit>
 #include <QResizeEvent>
 #include <QScrollArea>
+#include <QScrollBar>
+#include <QTextBlock>
+#include <QTextDocument>
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
+#include <QtMath>
 
 #include <algorithm>
 
@@ -30,10 +38,12 @@ namespace {
 
 constexpr const char* kCopyNameGlyph = "⧉";
 constexpr const char* kCopyValueGlyph = "📋";
-/// Предел текста для показа в редакторе значения: полное значение остаётся
-/// в параметре и копируется кнопкой.
+constexpr const char* kCollapseGlyph = "▾";
+constexpr const char* kExpandGlyph = "▸";
+/// Предел текста для показа в однострочном редакторе: полное значение
+/// остаётся в параметре и копируется кнопкой. Многострочные блоки
+/// показываются целиком.
 constexpr int kMaxDisplayTextLength = 4000;
-constexpr int kMultilineEditorHeight = 120;
 constexpr int kImagePreviewWidth = 320;
 constexpr int kImagePreviewHeight = 240;
 
@@ -67,6 +77,12 @@ QString truncateForDisplay(const QString& text) {
 /// к тексту так же, как их видит редактор свойств.
 QString valueText(const QVariant& value, const QString& mimeType) {
 	return truncateForDisplay(PropertyMime::normalizeValue(value, mimeType).toString());
+}
+
+/// Полный текст значения для многострочного блока: без обрезки по длине,
+/// потому что блок растягивается по содержимому.
+QString fullValueText(const QVariant& value, const QString& mimeType) {
+	return PropertyMime::normalizeValue(value, mimeType).toString();
 }
 
 QString valueToClipboardText(const QVariant& value) {
@@ -193,6 +209,100 @@ private:
 	int contentMaxWidth = ReadingLayoutTheme::defaultContentMaxWidth();
 };
 
+/// Растягивает многострочный редактор по высоте документа.
+///
+/// В просмотре узла текст параметра должен быть виден целиком: вертикальная
+/// прокрутка у блока не нужна, высота растёт вместе с числом строк. Длинные
+/// строки не переносятся — вместо переноса у редактора появляется
+/// горизонтальная прокрутка.
+class AutoHeightTextEditController final : public QObject {
+public:
+	explicit AutoHeightTextEditController(QPlainTextEdit* editor)
+		: QObject(editor)
+		, editor(editor) {
+		editor->setLineWrapMode(QPlainTextEdit::NoWrap);
+		editor->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+		editor->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+		editor->setTabChangesFocus(true);
+
+		QObject::connect(editor->document()->documentLayout(),
+			&QAbstractTextDocumentLayout::documentSizeChanged,
+			this, &AutoHeightTextEditController::scheduleUpdate);
+		QObject::connect(editor->horizontalScrollBar(), &QScrollBar::rangeChanged,
+			this, &AutoHeightTextEditController::scheduleUpdate);
+		QObject::connect(editor, &QPlainTextEdit::textChanged,
+			this, &AutoHeightTextEditController::scheduleUpdate);
+		editor->installEventFilter(this);
+
+		updateHeight();
+	}
+
+protected:
+	bool eventFilter(QObject* watched, QEvent* event) override {
+		// Тема меняет шрифт после создания виджета: пересчитываем высоту,
+		// когда стиль или шрифт применились.
+		if (watched == editor
+			&& (event->type() == QEvent::FontChange
+				|| event->type() == QEvent::StyleChange
+				|| event->type() == QEvent::Polish)) {
+			scheduleUpdate();
+		}
+
+		return QObject::eventFilter(watched, event);
+	}
+
+private:
+	void scheduleUpdate() {
+		if (updateScheduled) {
+			return;
+		}
+
+		updateScheduled = true;
+		QTimer::singleShot(0, this, [this]() {
+			updateScheduled = false;
+			updateHeight();
+		});
+	}
+
+	void updateHeight() {
+		if (!editor) {
+			return;
+		}
+
+		const int frame = 2 * editor->frameWidth();
+		const int horizontal = editor->horizontalScrollBar()->isVisible()
+			? editor->horizontalScrollBar()->sizeHint().height() : 0;
+		const int content = contentHeight();
+		const int minimum = editor->fontMetrics().height() + frame + 2;
+		const int height = qMax(minimum, content + frame + 2 + horizontal);
+		if (editor->height() != height) {
+			editor->setFixedHeight(height);
+		}
+	}
+
+	int contentHeight() const {
+		const auto* document = editor->document();
+		const auto* layout = document->documentLayout();
+
+		// QPlainTextDocumentLayout раскладывает блоки лениво: size()
+		// документа отражает только видимую часть. Сумма высот блоков даёт
+		// полную высоту, в том числе для строк разного размера.
+		qreal total = 0;
+		for (QTextBlock block = document->begin(); block.isValid(); block = block.next()) {
+			total += layout->blockBoundingRect(block).height();
+		}
+
+		if (total <= 0) {
+			total = document->blockCount() * editor->fontMetrics().lineSpacing();
+		}
+
+		return qCeil(total + 2 * document->documentMargin());
+	}
+
+	QPlainTextEdit* editor = nullptr;
+	bool updateScheduled = false;
+};
+
 } // namespace
 
 class SystemRouterNodeViewWidget::Private {
@@ -203,6 +313,9 @@ public:
 
 	SystemRouterNodeViewWidget* q;
 	SystemRouterService* service = nullptr;
+	/// Сервис подсветки: по нему выбирается text-editor для mime-типов,
+	/// которые он поддерживает. nullptr — значения показываются без подсветки.
+	const LanguageService* languages = nullptr;
 	QVariant nodeId;
 	TreeNodePtr node;
 	QStringList names;
@@ -231,12 +344,16 @@ public:
 	void applyReadingMetrics();
 	void addParameter(const QString& name, const QStringList& mimeTypes);
 	QWidget* createValueEditor(const QString& name, const QStringList& mimeTypes);
-	QWidget* createCommandEditor(const QVariant& value);
+	QWidget* createCommandEditor(const QVariant& value, const QString& mimeType);
 	QWidget* createImageEditor(const QVariant& value);
 	QWidget* createColorEditor(const QVariant& value);
 	QWidget* createBooleanEditor(bool value);
 	QWidget* createTextEditor(const QString& text);
+	QWidget* createTextBlock(const QString& text, const QString& mimeType);
 	QWidget* createMultilineEditor(const QString& text);
+	QWidget* createHighlightedEditor(const QString& text, const QString& mimeType);
+	const HighlightLanguage* languageForMimeType(const QString& mimeType) const;
+	bool canUseHighlightedEditor(const QString& text, const QString& mimeType) const;
 	QString propertyTooltip(const QStringList& mimeTypes) const;
 	QString propertyClipboardText(const QString& name, const QStringList& mimeTypes) const;
 	void copyToClipboard(const QString& text, const QString& message);
@@ -264,7 +381,7 @@ void SystemRouterNodeViewWidget::Private::setupUi() {
 	contentLayout->setContentsMargins(0, 0, 0, 0);
 	contentLayout->setSpacing(4);
 
-	// Информация об узле: глиф и название (h3), затем идентификатор (h4).
+	// Информация об узле: глиф, название и идентификатор в одной строке.
 	// Отступы, цвета и размеры шрифтов задаёт тема (system-router.qss).
 	auto* header = new QWidget(content);
 	header->setObjectName(QStringLiteral("SystemRouterNodeViewHeader"));
@@ -285,15 +402,16 @@ void SystemRouterNodeViewWidget::Private::setupUi() {
 	nodeNameLabel->setObjectName(QStringLiteral("SystemRouterNodeViewNodeName"));
 	nodeNameLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
 	nodeNameLabel->setWordWrap(true);
-	titleRow->addWidget(nodeNameLabel, 1, Qt::AlignVCenter);
-	headerLayout->addLayout(titleRow);
+	titleRow->addWidget(nodeNameLabel, 0, Qt::AlignVCenter);
 
 	nodeIdLabel = new QLabel(header);
 	nodeIdLabel->setObjectName(QStringLiteral("SystemRouterNodeViewNodeId"));
 	nodeIdLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
-	nodeIdLabel->setWordWrap(true);
-	headerLayout->addWidget(nodeIdLabel);
+	nodeIdLabel->setWordWrap(false);
+	titleRow->addWidget(nodeIdLabel, 0, Qt::AlignVCenter);
+	titleRow->addStretch(1);
 
+	headerLayout->addLayout(titleRow);
 	contentLayout->addWidget(header);
 
 	// Блоки параметров вынесены в отдельный контейнер: при обновлении узла
@@ -416,8 +534,8 @@ void SystemRouterNodeViewWidget::Private::rebuild() {
 
 void SystemRouterNodeViewWidget::Private::addParameter(const QString& name,
 	const QStringList& mimeTypes) {
-	// Параметр — блок: строка названия (h3) со значками копирования, под ней
-	// виджет значения (h4). Оформление задаёт тема.
+	// Параметр — блок: строка названия (h3) слева, справа кнопки копирования
+	// и сворачивания, под ней виджет значения (h4). Оформление задаёт тема.
 	auto* block = new QWidget(parameters);
 	block->setObjectName(QStringLiteral("SystemRouterNodeViewParameter"));
 	auto* blockLayout = new QVBoxLayout(block);
@@ -433,7 +551,13 @@ void SystemRouterNodeViewWidget::Private::addParameter(const QString& name,
 	nameLabel->setProperty("propertyName", name);
 	nameLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
 	nameLabel->setToolTip(propertyTooltip(mimeTypes));
-	titleRow->addWidget(nameLabel, 0, Qt::AlignVCenter);
+	titleRow->addWidget(nameLabel, 1, Qt::AlignVCenter);
+
+	// Кнопки стоят справа, порядок: копировать имя, копировать значение,
+	// свернуть. Кнопка сворачивания — крайняя справа.
+	auto* buttonRow = new QHBoxLayout();
+	buttonRow->setContentsMargins(0, 0, 0, 0);
+	buttonRow->setSpacing(2);
 
 	auto* copyName = new GlyphToolButton(QString::fromUtf8(kCopyNameGlyph),
 		SystemRouterNodeViewWidget::tr("Копировать имя параметра"), block);
@@ -443,7 +567,7 @@ void SystemRouterNodeViewWidget::Private::addParameter(const QString& name,
 		copyToClipboard(name, SystemRouterNodeViewWidget::tr("Имя параметра скопировано: %1")
 			.arg(name));
 	});
-	titleRow->addWidget(copyName, 0, Qt::AlignVCenter);
+	buttonRow->addWidget(copyName, 0, Qt::AlignVCenter);
 
 	const bool secret = PropertyMime::isSecret(mimeTypes);
 	auto* copyValue = new GlyphToolButton(QString::fromUtf8(kCopyValueGlyph),
@@ -461,12 +585,29 @@ void SystemRouterNodeViewWidget::Private::addParameter(const QString& name,
 				SystemRouterNodeViewWidget::tr("Значение параметра скопировано: %1").arg(name));
 		});
 	}
-	titleRow->addWidget(copyValue, 0, Qt::AlignVCenter);
-	titleRow->addStretch(1);
+	buttonRow->addWidget(copyValue, 0, Qt::AlignVCenter);
+
+	auto* collapse = new GlyphToolButton(QString::fromUtf8(kCollapseGlyph),
+		SystemRouterNodeViewWidget::tr("Свернуть значение"), block);
+	collapse->setObjectName(QStringLiteral("SystemRouterNodeViewCollapse"));
+	collapse->setProperty("propertyId", name);
+	collapse->setProperty("expanded", true);
+	buttonRow->addWidget(collapse, 0, Qt::AlignVCenter);
+
+	titleRow->addLayout(buttonRow);
 	blockLayout->addLayout(titleRow);
 
 	auto* valueEditor = createValueEditor(name, mimeTypes);
 	valueEditor->setProperty("propertyId", name);
+	QObject::connect(collapse, &QToolButton::clicked, q, [collapse, valueEditor]() {
+		const bool expanded = !collapse->property("expanded").toBool();
+		collapse->setProperty("expanded", expanded);
+		valueEditor->setVisible(expanded);
+		collapse->setText(QString::fromUtf8(expanded ? kCollapseGlyph : kExpandGlyph));
+		collapse->setToolTip(expanded
+			? SystemRouterNodeViewWidget::tr("Свернуть значение")
+			: SystemRouterNodeViewWidget::tr("Развернуть значение"));
+	});
 	blockLayout->addWidget(valueEditor);
 
 	parametersLayout->addWidget(block);
@@ -484,12 +625,12 @@ QWidget* SystemRouterNodeViewWidget::Private::createValueEditor(const QString& n
 		return secret;
 	}
 
-	if (hasMime(mimeTypes, SystemRouterMime::kCommand)) {
-		return createCommandEditor(value);
-	}
-
 	const auto primary = PropertyMime::primaryValueMimeType(mimeTypes, ignoredValueMimeTypes());
 	const auto mime = primary.trimmed().toLower();
+
+	if (hasMime(mimeTypes, SystemRouterMime::kCommand)) {
+		return createCommandEditor(value, primary);
+	}
 
 	if (mime.startsWith(QLatin1String("image/"))) {
 		if (auto* image = createImageEditor(value)) {
@@ -498,14 +639,14 @@ QWidget* SystemRouterNodeViewWidget::Private::createValueEditor(const QString& n
 	}
 
 	if (mime == QLatin1String(PropertyMimeType::kJson)) {
-		return createMultilineEditor(formattedJson(value));
+		return createTextBlock(formattedJson(value), primary);
 	}
 
 	if (mime == QLatin1String(PropertyMimeType::kMultiline)
 		|| mime == QLatin1String(PropertyMimeType::kXml)
 		|| mime == QLatin1String("text/xml")
 		|| mime == QLatin1String("text/x-ini")) {
-		return createMultilineEditor(valueText(value, primary));
+		return createTextBlock(fullValueText(value, primary), primary);
 	}
 
 	if (mime == QLatin1String(PropertyMimeType::kBoolean)) {
@@ -516,12 +657,23 @@ QWidget* SystemRouterNodeViewWidget::Private::createValueEditor(const QString& n
 		return createColorEditor(value);
 	}
 
-	return createTextEditor(valueText(value, primary));
+	const auto text = valueText(value, primary);
+	const auto fullText = fullValueText(value, primary);
+	if (fullText.contains(QLatin1Char('\n'))) {
+		return createTextBlock(fullText, primary);
+	}
+
+	if (canUseHighlightedEditor(text, primary)) {
+		return createHighlightedEditor(fullText, primary);
+	}
+
+	return createTextEditor(text);
 }
 
-QWidget* SystemRouterNodeViewWidget::Private::createCommandEditor(const QVariant& value) {
+QWidget* SystemRouterNodeViewWidget::Private::createCommandEditor(const QVariant& value,
+	const QString& mimeType) {
 	// Значение свойства-команды — сам текст скрипта.
-	auto* editor = createMultilineEditor(value.toString());
+	auto* editor = createTextBlock(value.toString(), mimeType);
 	editor->setToolTip(SystemRouterNodeViewWidget::tr("Скрипт узла"));
 	return editor;
 }
@@ -597,13 +749,66 @@ QWidget* SystemRouterNodeViewWidget::Private::createTextEditor(const QString& te
 	return editor;
 }
 
+QWidget* SystemRouterNodeViewWidget::Private::createTextBlock(const QString& text,
+	const QString& mimeType) {
+	if (canUseHighlightedEditor(text, mimeType)) {
+		return createHighlightedEditor(text, mimeType);
+	}
+
+	return createMultilineEditor(text);
+}
+
 QWidget* SystemRouterNodeViewWidget::Private::createMultilineEditor(const QString& text) {
 	auto* editor = new QPlainTextEdit(content);
 	editor->setObjectName(QStringLiteral("SystemRouterNodeViewValue"));
 	editor->setReadOnly(true);
 	editor->setPlainText(text);
-	editor->setFixedHeight(kMultilineEditorHeight);
+	new AutoHeightTextEditController(editor);
 	return editor;
+}
+
+QWidget* SystemRouterNodeViewWidget::Private::createHighlightedEditor(const QString& text,
+	const QString& mimeType) {
+	auto* editor = new CodeEditorWidget(languages, nullptr, content);
+	editor->setObjectName(QStringLiteral("SystemRouterNodeViewValue"));
+	editor->setReadOnly(true);
+	editor->setLineWrapPolicy(CodeEditorWidget::LineWrapPolicy::Off);
+	editor->setText(text);
+	if (const auto* language = languageForMimeType(mimeType)) {
+		editor->setLanguage(language->id());
+	}
+
+	new AutoHeightTextEditController(editor);
+	return editor;
+}
+
+const HighlightLanguage* SystemRouterNodeViewWidget::Private::languageForMimeType(
+	const QString& mimeType) const {
+	if (!languages) {
+		return nullptr;
+	}
+
+	const auto normalized = mimeType.trimmed().toLower();
+	auto* language = languages->languageForMimeType(normalized);
+	if (!language && normalized == QLatin1String("text/plain")) {
+		// В правилах подсветки обычный текст исторически называется
+		// text/plane; поддерживаем и стандартный text/plain.
+		language = languages->language(QStringLiteral("plain-text"));
+	}
+
+	return language;
+}
+
+bool SystemRouterNodeViewWidget::Private::canUseHighlightedEditor(const QString& text,
+	const QString& mimeType) const {
+	const auto* language = languageForMimeType(mimeType);
+	if (!language) {
+		return false;
+	}
+
+	// Для обычного текста без переносов хватает QLineEdit: он не занимает
+	// лишнюю высоту, а длинная строка прокручивается внутри него.
+	return language->id() != QLatin1String("plain-text") || text.contains(QLatin1Char('\n'));
 }
 
 QString SystemRouterNodeViewWidget::Private::propertyTooltip(const QStringList& mimeTypes) const {
@@ -679,6 +884,19 @@ void SystemRouterNodeViewWidget::refresh() {
 
 QStringList SystemRouterNodeViewWidget::propertyNames() const {
 	return d->names;
+}
+
+void SystemRouterNodeViewWidget::setLanguageService(const LanguageService* service) {
+	if (d->languages == service) {
+		return;
+	}
+
+	d->languages = service;
+	d->rebuild();
+}
+
+const LanguageService* SystemRouterNodeViewWidget::languageService() const {
+	return d->languages;
 }
 
 void SystemRouterNodeViewWidget::setContentMargins(const QMargins& margins) {

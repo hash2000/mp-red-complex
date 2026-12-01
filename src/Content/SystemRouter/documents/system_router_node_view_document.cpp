@@ -1,8 +1,10 @@
 #include "Content/SystemRouter/documents/system_router_node_view_document.h"
 #include "Content/SystemRouter/services/system_router_service.h"
 #include "Content/SystemRouter/widgets/system_router_node_view_widget.h"
+#include "Libs/BaseWidgets/editor/languages/language_service.h"
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/Engine/services/services_registry.h"
 #include "Libs/Engine/themes/reading_layout_theme.h"
 #include "Libs/Resources/resources.h"
 
@@ -62,6 +64,14 @@ void SystemRouterNodeViewDocument::Private::applyTheme() {
 		const auto themeDir = resources->Directories.get(QStringLiteral("path.theme"));
 		if (themeDir) {
 			theme = ReadingLayoutTheme::loadFromThemeDirectory(themeDir->absolutePath());
+		}
+	}
+
+	// Подсветка нужна просмотру, чтобы показывать значения mime-типов,
+	// которые поддерживает text-editor, в режиме только чтения.
+	if (controller) {
+		if (auto* services = controller->services()) {
+			view->setLanguageService(services->get<LanguageService>());
 		}
 	}
 
