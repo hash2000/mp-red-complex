@@ -1,195 +1,162 @@
-# Подсветка Markdown с вложенными блоками кода.
+# Markdown: простые правила разбора.
+#
+# Блоки кода ``` не описаны здесь: это динамические вложенные блоки, их
+# обрабатывает встроенный MarkdownHighlightHandler. Он же делегирует
+# подсветку содержимого блока языку, указанному после ограждения.
 language:
+  id: markdown
   name: Markdown
   mimeType: text/markdown
   extensions: [.md]
   icon: ":/icons/md.png"
+  handler: markdown
 
 rules:
   # Заголовки ATX
   - pattern: '^# [^\n]+$'
+    style: heading1
     priority: 10
-    foreground: "#569CD6"
-    bold: true
-    pointSize: 24
 
   - pattern: '^## [^\n]+$'
+    style: heading2
     priority: 10
-    foreground: "#569CD6"
-    bold: true
-    pointSize: 20
 
   - pattern: '^### [^\n]+$'
+    style: heading3
     priority: 10
-    foreground: "#569CD6"
-    bold: true
-    pointSize: 16
 
   - pattern: '^#### [^\n]+$'
+    style: heading4
     priority: 10
-    foreground: "#569CD6"
-    bold: true
-    pointSize: 14
 
   - pattern: '^##### [^\n]+$'
+    style: heading5
     priority: 10
-    foreground: "#569CD6"
-    bold: true
 
   - pattern: '^###### [^\n]+$'
+    style: heading6
     priority: 10
-    foreground: "#569CD6"
-    bold: true
 
   # Заголовки Setext
   - pattern: '^=+$'
+    style: heading
     priority: 11
-    foreground: "#569CD6"
-    bold: true
-    underline: true
 
   - pattern: '^-+$'
+    style: heading
     priority: 11
-    foreground: "#569CD6"
-    bold: true
-    underline: true
 
   # Жирный текст
   - pattern: '\*\*[^\*]+\*\*'
+    style: strong
     priority: 20
-    bold: true
 
   - pattern: '__[^_]+__'
+    style: strong
     priority: 20
-    bold: true
 
   # Курсив
   - pattern: '(?<!\*)\*(?!\*)[^\*]+\*(?!\*)'
+    style: emphasis
     priority: 21
-    italic: true
 
   - pattern: '(?<!_)_(?!_)[^_]+_(?!_)'
+    style: emphasis
     priority: 21
-    italic: true
 
   # Жирный курсив
   - pattern: '\*\*\*[^\*]+\*\*\*'
+    style: strong_emphasis
     priority: 19
-    bold: true
-    italic: true
 
   - pattern: '___[^_]+___'
+    style: strong_emphasis
     priority: 19
-    bold: true
-    italic: true
 
   - pattern: '\*\*_[^_]+_\*\*'
+    style: strong_emphasis
     priority: 19
-    bold: true
-    italic: true
 
   # Зачёркнутый текст
   - pattern: '~~[^~]+~~'
+    style: strikethrough
     priority: 22
-    strikeout: true
-    foreground: "#808080"
 
   # Ссылки [text](url)
   - pattern: '\[([^\]]+)\]\(([^\)]+)\)'
+    style: link
     priority: 25
-    foreground: "#4EA1FE"
-    underline: true
 
   # Простые URL
   - pattern: 'https?://[^\s\)]+|ftp://[^\s\)]+|www\.[^\s\)]+'
+    style: link
     priority: 26
-    foreground: "#4EA1FE"
-    underline: true
 
   # Ссылки-сноски [text][id]
   - pattern: '\[([^\]]+)\]\[([^\]]*)\]'
+    style: link
     priority: 25
-    foreground: "#4EA1FE"
-    underline: true
 
   # Изображения
   - pattern: '!\[([^\]]*)\]\(([^\)]+)\)'
+    style: image
     priority: 27
-    foreground: "#CE9178"
-    italic: true
 
   # Цитаты
   - pattern: '^> .*$'
+    style: quote
     priority: 30
-    foreground: "#6A9955"
-    italic: true
-    background: "#2D2D2D"
 
   # Маркированные списки
   - pattern: '^[\s]*[-*+] .*$'
+    style: list
     priority: 35
-    foreground: "#FFE66D"
-    bold: true
 
   # Нумерованные списки
   - pattern: '^[\s]*\d+\. .*$'
+    style: list
     priority: 35
-    foreground: "#FFE66D"
-    bold: true
 
   # Горизонтальные линии
   - pattern: '^[-*_]{3,}$'
+    style: rule
     priority: 40
-    foreground: "#808080"
 
   # Маркеры списков
   - pattern: '^[\s]*[-*+] '
+    style: list_marker
     priority: 36
-    foreground: "#808080"
 
   - pattern: '^[\s]*\d+\. '
+    style: list_marker
     priority: 36
-    foreground: "#808080"
 
   # Маркер цитаты
   - pattern: '^> '
+    style: list_marker
     priority: 31
-    foreground: "#808080"
 
   # Escape-последовательности
   - pattern: '\\[\*_\[\]()#\+\-\.!|~`<>]'
+    style: escape
     priority: 5
-    foreground: "#D7BA7D"
-    bold: true
 
-  # HTML-теги
+  # HTML-теги внутри Markdown
   - pattern: '</?\w+[^>]*>'
+    style: tag
     priority: 45
-    foreground: "#808080"
-    fontFamily: "Courier New"
 
   # Разделители таблиц
   - pattern: '^\|[\s\-:]+\|'
+    style: table
     priority: 40
-    foreground: "#569CD6"
 
   # Строки таблиц
   - pattern: '^\|[^\n]+\|$'
+    style: table
     priority: 41
-    foreground: "#569CD6"
 
-# Блоки кода: язык берётся из захваченной группы или задан явно.
-embeddedBlocks:
-  - start: '^```(\w+)[\r\n]*$'
-    end: '^```$'
-    language: '$1'
-    priority: 14
-    foreground: "#CE9178"
-    background: "#1E1E1E"
-
-  - start: '^```$'
-    end: '^```$'
-    language: ''
-    priority: 14
-    foreground: "#CE9178"
-    background: "#1E1E1E"
+  # Встроенный код
+  - pattern: '`[^`]+`'
+    style: fenced_code
+    priority: 18

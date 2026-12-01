@@ -653,7 +653,7 @@ void TestEngine::testContext_ReferenceBootstrap() {
 	QCOMPARE(config.appearance.themeName, QStringLiteral("dark"));
 	QCOMPARE(config.appearance.application.name, QStringLiteral("base"));
 	QCOMPARE(config.appearance.application.viewport, QStringLiteral("BaseViewport"));
-	QCOMPARE(config.databaseTypes.size(), size_t(5));
+	QCOMPARE(config.databaseTypes.size(), size_t(6));
 	QVERIFY(config.databases.empty());
 
 	const auto findStore = [&config](const QString& name) -> const BootstrapConfig::DatabaseType* {
@@ -664,6 +664,15 @@ void TestEngine::testContext_ReferenceBootstrap() {
 		}
 		return nullptr;
 	};
+
+	// Тип базы подсветки: языки и простые правила, одна миграция с seed-данными.
+	const auto* highlighting = findStore(QStringLiteral("highlighting"));
+	QVERIFY(highlighting);
+	QCOMPARE(highlighting->migrations.size(), size_t(1));
+	QVERIFY(highlighting->migrations.front().up.contains(
+		QStringLiteral("CREATE TABLE languages")));
+	QVERIFY(highlighting->migrations.front().up.contains(
+		QStringLiteral("INSERT INTO rules")));
 
 	// Настройки вынесены в database_types/<имя>.yaml и читаются по списку database-types.items.
 	// У каждого хранилища одна миграция: она описывает актуальную схему.

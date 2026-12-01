@@ -1,102 +1,99 @@
-# Подсветка Bash. Правила читаются ThemeHighlighterPlugin.
+# Bash: правила разбора. Цвета — в теме, группами стилей.
 language:
+  id: bash
   name: Bash
   mimeType: text/x-sh
   extensions: [.sh, .bash, .bashrc, .bash_profile, .profile]
   icon: ":/icons/bash.png"
+  handler: simple
 
 rules:
   # Комментарии
   - pattern: '#[^\n]*'
+    style: comment
     priority: 5
-    foreground: "#6A9955"
-    italic: true
 
   # Строки в двойных кавычках
   - pattern: '"[^"]*"'
+    style: string
     priority: 6
-    foreground: "#CE9178"
 
   # Строки в одинарных кавычках
   - pattern: "'[^']*'"
+    style: string
     priority: 6
-    foreground: "#CE9178"
 
   # Ключевые слова
   - pattern: '\b(if|then|else|elif|fi|case|esac|for|while|until|do|done|in|select|function|time|coproc)\b'
+    style: keyword
     priority: 10
-    foreground: "#569CD6"
-    bold: true
 
   # Встроенные команды
   - pattern: '\b(alias|bg|bind|break|builtin|caller|cd|command|compgen|complete|compopt|continue|declare|dirs|disown|echo|enable|eval|exec|exit|export|false|fc|fg|getopts|hash|help|history|jobs|kill|let|local|logout|mapfile|popd|printf|pushd|pwd|read|readarray|readonly|return|set|shift|shopt|source|suspend|test|times|trap|true|type|typeset|ulimit|umask|unalias|unset|wait)\b'
+    style: builtin
     priority: 11
-    foreground: "#4EC9B0"
-    bold: true
 
   # Переменные $var и ${var}
   - pattern: '\$\{?\w+\}?'
+    style: variable
     priority: 12
-    foreground: "#9CDCFE"
 
   # Специальные переменные $0-$9, $#, $?, $$, $!, $@, $*
   - pattern: '\$[0-9#?!@*\-$]'
+    style: variable
     priority: 12
-    foreground: "#9CDCFE"
 
   # Числа
   - pattern: '\b[0-9]+\.?[0-9]*(?:[eE][+-]?[0-9]+)?\b|\b0[xX][0-9a-fA-F]+\b'
+    style: number
     priority: 7
-    foreground: "#B5CEA8"
 
   # Операторы и перенаправления
   - pattern: '[<>|&!]+|&&|\|\||>>|<<|>|>>|<|<<<|&>|>&|2>|2>>|2>&1|1>&2'
+    style: operator
     priority: 30
-    foreground: "#D4D4D4"
 
   # Тестовые операторы
   - pattern: '\b(-eq|-ne|-lt|-le|-gt|-ge|-z|-n|-f|-d|-e|-x|-r|-w|-s|-h|-L|-O|-G|-nt|-ot|-ef)\b'
+    style: keyword
     priority: 13
-    foreground: "#569CD6"
 
   # Here-documents
-  - pattern: '<<[-]?\s*['']?(\w+)['']?'
+  - pattern: '<<[-]?\s*["'']?(\w+)["'']?'
+    style: string
     priority: 15
-    foreground: "#CE9178"
 
   # Арифметические выражения
   - pattern: '\$?\(\(.*\)\)'
+    style: constant
     priority: 14
-    foreground: "#FFE66D"
 
   # Подстановки команд $(command)
   - pattern: '\$\([^)]+\)'
+    style: escape
     priority: 14
-    foreground: "#D7BA7D"
 
   # Подстановки команд `command`
   - pattern: '`[^`]+`'
+    style: escape
     priority: 14
-    foreground: "#D7BA7D"
 
   # Объявление функций
   - pattern: '^\s*(function\s+)?(\w+)\s*\(\s*\)\s*\{?'
+    style: function
     priority: 8
-    foreground: "#DCDCAA"
-    bold: true
 
   # Shebang
   - pattern: '^#!/.*$'
+    style: shebang
     priority: 3
-    foreground: "#9B9B9B"
-    bold: true
 
   # Escape-последовательности в строках
-  - pattern: '\\[\\nrtabfv\"''$]'
+  - pattern: '\\[\\nrtabfv"''$]'
+    style: escape
     priority: 4
-    foreground: "#D7BA7D"
 
   # Массивы
   - pattern: '\w+\s*=\s*\([^)]*\)'
+    style: variable
     priority: 16
-    foreground: "#9CDCFE"

@@ -155,6 +155,7 @@ target_link_libraries(TestHighlighters PRIVATE
     RedComplexEngine
     RedComplexBase
     RedComplexResources
+    RedComplexDatabaseModule
 )
 
 target_compile_definitions(TestHighlighters PRIVATE
@@ -209,6 +210,11 @@ target_link_libraries(TestPagedTextEditor PRIVATE
     RedComplexResources
 )
 add_test(NAME TestPagedTextEditor COMMAND TestPagedTextEditor)
+
+# Тест подсветки читает эталонные цвета темы и правила языков.
+target_compile_definitions(TestPagedTextEditor PRIVATE
+    REDCOMPLEX_CONFIGURATIONS_DIR="${CMAKE_SOURCE_DIR}/src/Configurations"
+)
 
 # Тест подсветки и форматирования читает правила из эталонной темы.
 target_compile_definitions(TestCodeEditorSearch PRIVATE

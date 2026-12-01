@@ -1,0 +1,16 @@
+# Описание типа базы данных подсветки (TextEditorModule).
+# Тип загружается, пока его имя есть в database-types.items в bootstrap.yaml.
+name: highlighting
+description: Языки и простые правила подсветки
+
+wal:
+  checkInterval: 60000
+  maxSizeMb: 10
+
+# Одна миграция описывает актуальную схему целиком и сразу заполняет её
+# существующими правилами из эталонной конфигурации.
+migrations:
+  - version: 20261201120000
+    description: Initialize highlighting database
+    up: database_types/migrations/highlighting/20261201120000-up-Initialize-highlighting.sql
+    down: database_types/migrations/highlighting/20261201120000-down.sql

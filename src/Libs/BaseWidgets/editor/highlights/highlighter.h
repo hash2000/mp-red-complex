@@ -3,10 +3,15 @@
 
 #include <memory>
 
-class HighlightingPluginManager;
-class HighlightingPlugin;
+class HighlightLanguage;
+class LanguageService;
 
-/// Подсветка синтаксиса по правилам темы.
+/// Подсветка синтаксиса по правилам языка.
+///
+/// Язык (правила разбора и обработчик) берётся у LanguageService: здесь
+/// остаётся только адаптация к QTextDocument. Логика разбора живёт в
+/// обработчике языка, поэтому тот же код подсвечивает и paged-редактор,
+/// и отдельный блок текста без QTextDocument.
 ///
 /// Для небольших документов подсветка считается целиком (штатное поведение
 /// QSyntaxHighlighter). Для больших включается ленивый режим: форматы
@@ -21,12 +26,18 @@ public:
 	/// подсветка отключается целиком (см. setEnabled).
 	static constexpr int MaxHighlightedBlockLength = 2048;
 
-	explicit Highlighter(HighlightingPluginManager* pluginManager, QTextDocument* parent = nullptr);
+	explicit Highlighter(const LanguageService* languages, QTextDocument* parent = nullptr);
 	~Highlighter() override;
 
-	const HighlightingPlugin* plugin() const;
+	/// Язык подсветки; nullptr — подсветка выключена.
+	const HighlightLanguage* language() const;
+
+	/// Язык по идентификатору, расширению или mime-типу.
 	bool setLanguage(const QString& language);
+	/// Язык по mime-типу содержимого.
 	bool setContentType(const QString& type);
+	/// Язык по имени файла.
+	bool setLanguageForFile(const QString& path);
 
 	/// Подсветка выключена (вручную или из-за слишком длинной строки):
 	/// форматы сняты, регулярные выражения не выполняются. При включении

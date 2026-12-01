@@ -1,8 +1,11 @@
 // Стенд для измерений производительности редактора кода.
 // Не входит в набор штатных тестов: собирается отдельной целью.
 #include "Libs/BaseWidgets/editor/formatters/formatter_plugin_manager.h"
+#include "Libs/BaseWidgets/editor/highlights/highlight_handler.h"
+#include "Libs/BaseWidgets/editor/highlights/highlight_language.h"
+#include "Libs/BaseWidgets/editor/highlights/highlight_span.h"
 #include "Libs/BaseWidgets/editor/highlights/highlighter.h"
-#include "Libs/BaseWidgets/editor/highlights/highlighter_plugin_manager.h"
+#include "Libs/BaseWidgets/editor/languages/language_service.h"
 #include "Libs/BaseWidgets/editor/widgets/code_editor_widget.h"
 #include "Libs/Resources/resources.h"
 
@@ -87,7 +90,7 @@ void wait(int ms) {
 }
 
 template <typename Editor>
-void measureRaw(const QString& text, const char* name, HighlightingPluginManager& manager) {
+void measureRaw(const QString& text, const char* name, LanguageService& manager) {
 	std::printf("%s:\n", name);
 	QElapsedTimer timer;
 
@@ -128,7 +131,7 @@ void measureRaw(const QString& text, const char* name, HighlightingPluginManager
 		static_cast<long long>(resize), static_cast<long long>(scroll));
 }
 
-void measureNew(const QString& text, HighlightingPluginManager& highlighting,
+void measureNew(const QString& text, LanguageService& highlighting,
 	FormatterPluginManager& formatters) {
 	std::printf("CodeEditorWidget (новый путь):\n");
 	QElapsedTimer timer;
@@ -301,7 +304,7 @@ void measureTextEditLongLines(const QString& text) {
 		static_cast<long long>(hscroll));
 }
 
-void measureLongLines(const QString& text, HighlightingPluginManager& highlighting,
+void measureLongLines(const QString& text, LanguageService& highlighting,
 	FormatterPluginManager& formatters) {
 	std::printf("CodeEditorWidget, длинные строки (новый путь):\n");
 	QElapsedTimer timer;
@@ -355,6 +358,39 @@ void measureLongLines(const QString& text, HighlightingPluginManager& highlighti
 		static_cast<long long>(vscroll));
 }
 
+/// Подсветка независимых блоков — путь для списка сообщений чата:
+/// каждое сообщение разбирается отдельно, без QTextDocument.
+void measureIndependentBlocks(LanguageService& languages, const char* languageId,
+	const QString& text, int count) {
+	const auto* language = languages.language(QString::fromLatin1(languageId));
+	if (!language || !language->handler) {
+		std::printf("  %s: язык не найден\n", languageId);
+		return;
+	}
+
+	QElapsedTimer timer;
+	timer.start();
+
+	qsizetype spans = 0;
+	const int iterations = 5;
+	for (int pass = 0; pass < iterations; pass++) {
+		for (int index = 0; index < count; index++) {
+			language->handler->highlightLine(text, 0,
+				[&spans](const HighlightSpan& span) {
+					Q_UNUSED(span);
+					spans++;
+				});
+		}
+	}
+
+	const qint64 elapsed = timer.elapsed();
+	const qint64 blocks = static_cast<qint64>(count) * iterations;
+	std::printf("  %-8s %lld блоков = %lld ms (%.3f мс/блок, %lld фрагментов)\n",
+		languageId, static_cast<long long>(blocks), static_cast<long long>(elapsed),
+		blocks > 0 ? static_cast<double>(elapsed) / static_cast<double>(blocks) : 0.0,
+		static_cast<long long>(spans));
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -363,7 +399,9 @@ int main(int argc, char** argv) {
 	Resources resources;
 	resources.Directories.set(QStringLiteral("path.theme"),
 		QDir(QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR) + QStringLiteral("/assets/themes/dark")));
-	HighlightingPluginManager highlighting(&resources);
+	resources.Directories.set(QStringLiteral("path.highlighting"),
+		QDir(QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR) + QStringLiteral("/highlighting")));
+	LanguageService highlighting(&resources);
 	FormatterPluginManager formatters(&resources);
 
 	for (const int bytes : { 100 * 1024, 440 * 1024 }) {
@@ -384,6 +422,17 @@ int main(int argc, char** argv) {
 		static_cast<long long>(longLines.toUtf8().size()),
 		static_cast<int>(longLines.count(QLatin1Char('\n'))));
 	measureLongLines(longLines, highlighting, formatters);
+
+	// Список независимых блоков (сообщения чата): подсветка без QTextDocument.
+	std::printf("=== независимые блоки (10 000 сообщений) ===\n");
+	measureIndependentBlocks(highlighting, "json",
+		QStringLiteral(R"({"user":"alice","text":"hello **world**","id":42})"), 10000);
+	measureIndependentBlocks(highlighting, "markdown",
+		QStringLiteral("**Привет**, `code` и https://example.com"), 10000);
+	measureIndependentBlocks(highlighting, "html",
+		QStringLiteral("<div class=\"msg\">Привет, <b>мир</b></div>"), 10000);
+	measureIndependentBlocks(highlighting, "css",
+		QStringLiteral(".message { color: #ff0000; margin: 4px; }"), 10000);
 
 	// Масштабирование по длине строки — долгий режим (десятки секунд).
 	if (app.arguments().contains(QStringLiteral("--scaling"))) {

@@ -3,7 +3,7 @@
 #include "Launcher/app_controller.h"
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/BaseWidgets/editor/formatters/formatter_plugin_manager.h"
-#include "Libs/BaseWidgets/editor/highlights/highlighter_plugin_manager.h"
+#include "Libs/BaseWidgets/editor/languages/language_service.h"
 
 #include "Libs/Engine/services/services_registry.h"
 
@@ -87,7 +87,7 @@ void CodeEditorWindow::Private::setupUI(ServicesRegistry* services) {
   buttonsLayout->addStretch();
 
   editor = new CodeEditorWidget(
-    services->get<HighlightingPluginManager>(),
+    services->get<LanguageService>(),
     services->get<FormatterPluginManager>(),
     buttonsContainer);
   editor->setHorizontalScrollBarPolicy(Qt::ScrollBarPolicy::ScrollBarAsNeeded);
@@ -217,7 +217,7 @@ void CodeEditorWindow::onSaveDocumentClick() {
     if (res.isEmpty()) {
       return;
     }
-    
+
     d->changeTargetPath(res);
     d->editor->setHoghlighterByPath(res);
   }
@@ -226,7 +226,7 @@ void CodeEditorWindow::onSaveDocumentClick() {
   if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
     return;
   }
-  
+
   QString content = d->editor->toPlainText();
   QTextStream stream(&file);
   stream.setEncoding(QStringConverter::Utf8);

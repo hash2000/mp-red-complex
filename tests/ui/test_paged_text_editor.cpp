@@ -3,9 +3,9 @@
 #include "Libs/Base/background_task_registry.h"
 #include "Libs/BaseWidgets/editor/formatters/formatter_plugin.h"
 #include "Libs/BaseWidgets/editor/formatters/formatter_plugin_manager.h"
-#include "Libs/BaseWidgets/editor/highlights/highlighter_plugin.h"
-#include "Libs/BaseWidgets/editor/highlights/highlighter_plugin_manager.h"
-#include "Libs/BaseWidgets/editor/language_info.h"
+#include "Libs/BaseWidgets/editor/highlights/highlight_language.h"
+#include "Libs/BaseWidgets/editor/languages/language_info.h"
+#include "Libs/BaseWidgets/editor/languages/language_service.h"
 #include "Libs/DataStream/paged_text/text_layout.h"
 #include "Libs/BaseWidgets/editor/navigation/text_navigation.h"
 #include "Libs/BaseWidgets/editor/widgets/code_editor_widget.h"
@@ -125,161 +125,30 @@ private:
 
 namespace {
 
-class TestHighlightingPlugin : public HighlightingPlugin {
+/// Test resources and language service built from the reference configuration.
+class TestLanguages {
 public:
-	TestHighlightingPlugin() {
-		Rule rule;
-		rule.pattern = QRegularExpression(QStringLiteral("\\bfoo\\b"));
-		QTextCharFormat format;
-		format.setForeground(Qt::red);
-		rule.format = format;
-		addRule(rule);
+	TestLanguages() {
+		resources.Directories.set(QStringLiteral("path.theme"),
+			QDir(QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR)
+				+ QStringLiteral("/assets/themes/dark")));
+		resources.Directories.set(QStringLiteral("path.highlighting"),
+			QDir(QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR)
+				+ QStringLiteral("/highlighting")));
+		service = std::make_unique<LanguageService>(&resources);
 	}
 
-	LanguageInfo languageInfo() const override {
-		LanguageInfo info;
-		info.name = QStringLiteral("Test");
-		info.mimeType = QStringLiteral("text/x-test");
-		return info;
+	const HighlightLanguage* language(const QString& id) const {
+		return service ? service->language(id) : nullptr;
 	}
 
-	void install() override {
-	}
+	Resources resources;
+	std::unique_ptr<LanguageService> service;
 };
-
-/// Правило с крупным шрифтом: так Markdown-заголовки меняют высоту строки.
-class TestHeadingPlugin : public HighlightingPlugin {
-public:
-	TestHeadingPlugin() {
-		Rule rule;
-		rule.pattern = QRegularExpression(QStringLiteral("^# .*"));
-		rule.priority = 10;
-		QTextCharFormat format;
-		format.setFontPointSize(36);
-		format.setForeground(Qt::blue);
-		rule.format = format;
-		addRule(rule);
-	}
-
-	LanguageInfo languageInfo() const override {
-		LanguageInfo info;
-		info.name = QStringLiteral("TestMarkdown");
-		info.mimeType = QStringLiteral("text/x-test-markdown");
-		info.extensions = { QStringLiteral(".md") };
-		return info;
-	}
-
-	void install() override {
-	}
-};
-
-/// Markdown с вложенными блоками кода ```bash.
-class TestEmbeddedMarkdownPlugin : public HighlightingPlugin {
-public:
-	TestEmbeddedMarkdownPlugin() {
-		Rule heading;
-		heading.pattern = QRegularExpression(QStringLiteral("^# .*"));
-		heading.priority = 10;
-		QTextCharFormat red;
-		red.setForeground(Qt::red);
-		heading.format = red;
-		addRule(heading);
-
-		EmbeddedBlockRule fence;
-		fence.startPattern = QRegularExpression(QStringLiteral("^```(\\w+)$"));
-		fence.endPattern = QRegularExpression(QStringLiteral("^```$"));
-		fence.languageId = QStringLiteral("$1");
-		QTextCharFormat background;
-		background.setBackground(Qt::darkGray);
-		fence.format = background;
-		fence.priority = 5;
-		addEmbeddedBlockRule(fence);
-	}
-
-	LanguageInfo languageInfo() const override {
-		LanguageInfo info;
-		info.name = QStringLiteral("TestEmbeddedMarkdown");
-		info.mimeType = QStringLiteral("text/x-test-embedded-markdown");
-		info.extensions = { QStringLiteral(".emd") };
-		return info;
-	}
-
-	void install() override {
-	}
-};
-
-/// «Bash» для вложенных блоков: комментарий зелёный, а не красный заголовок.
-class TestBashPlugin : public HighlightingPlugin {
-public:
-	TestBashPlugin() {
-		Rule comment;
-		comment.pattern = QRegularExpression(QStringLiteral("^# .*"));
-		comment.priority = 10;
-		QTextCharFormat green;
-		green.setForeground(Qt::green);
-		comment.format = green;
-		addRule(comment);
-	}
-
-	LanguageInfo languageInfo() const override {
-		LanguageInfo info;
-		info.name = QStringLiteral("TestBash");
-		info.mimeType = QStringLiteral("text/x-test-bash");
-		info.extensions = { QStringLiteral(".bash") };
-		return info;
-	}
-
-	void install() override {
-	}
-};
-
-/// HTML: обычные теги/атрибуты и многострочный <script ...> без языка.
-class TestHtmlPlugin : public HighlightingPlugin {
-public:
-	TestHtmlPlugin() {
-		Rule tag;
-		tag.pattern = QRegularExpression(QStringLiteral("</?[\\w\\-]+[^>]*/?>"));
-		tag.priority = 10;
-		QTextCharFormat blue;
-		blue.setForeground(QColor(QStringLiteral("#569CD6")));
-		blue.setFontWeight(QFont::Bold);
-		tag.format = blue;
-		addRule(tag);
-
-		Rule attribute;
-		attribute.pattern = QRegularExpression(QStringLiteral("(?<=\\s)[\\w\\-]+(?=\\s*=)"));
-		attribute.priority = 15;
-		QTextCharFormat light;
-		light.setForeground(QColor(QStringLiteral("#9CDCFE")));
-		attribute.format = light;
-		addRule(attribute);
-
-		EmbeddedBlockRule script;
-		script.startPattern = QRegularExpression(QStringLiteral("<script\\b"));
-		script.endPattern = QRegularExpression(QStringLiteral(">"));
-		script.languageId = QString();
-		script.format = blue;
-		script.priority = 22;
-		addEmbeddedBlockRule(script);
-	}
-
-	LanguageInfo languageInfo() const override {
-		LanguageInfo info;
-		info.name = QStringLiteral("TestHtml");
-		info.mimeType = QStringLiteral("text/x-test-html");
-		info.extensions = { QStringLiteral(".html") };
-		return info;
-	}
-
-	void install() override {
-	}
-};
-
-/// Форматтер для тестов: синхронно заменяет «bad» на «good».
 class TestFormatPlugin : public FormatterPlugin {
 public:
 	QString mimeType() const override {
-		return QStringLiteral("text/x-test");
+		return QStringLiteral("application/json");
 	}
 
 	void formatAsync(const QString& text) override {
@@ -910,21 +779,24 @@ void TestPagedTextEditor::shiftSelectionCrossesLines() {
 }
 
 void TestPagedTextEditor::highlightingSpansByRules() {
-	TestHighlightingPlugin plugin;
-	PagedTextHighlighter highlighter;
-	highlighter.setPlugin(&plugin);
+	TestLanguages languages;
+	const auto* json = languages.language(QStringLiteral("json"));
+	QVERIFY(json);
 
-	const auto spans = highlighter.spansForLine(QStringLiteral("foo bar foo"));
+	PagedTextHighlighter highlighter;
+	highlighter.setLanguage(json);
+
+	const auto spans = highlighter.spansForLine(QStringLiteral("\"a\": \"b\""));
 	QCOMPARE(spans.size(), 2);
 	QCOMPARE(spans.at(0).start, 0);
-	QCOMPARE(spans.at(0).length, 3);
-	QCOMPARE(spans.at(1).start, 8);
+	QCOMPARE(spans.at(0).length, 4);
+	QCOMPARE(spans.at(1).start, 5);
 	QCOMPARE(spans.at(1).length, 3);
 
 	PagedTextEditor editor;
-	QVERIFY(editor.setHighlightingPlugin(&plugin));
-	QCOMPARE(editor.highlightingPlugin(), &plugin);
-	QVERIFY(!editor.setHighlightingPlugin(&plugin));
+	QVERIFY(editor.setHighlightingLanguage(json));
+	QCOMPARE(editor.highlightingLanguage(), json);
+	QVERIFY(!editor.setHighlightingLanguage(json));
 }
 
 void TestPagedTextEditor::searchReportsBackgroundProgress() {
@@ -1776,12 +1648,13 @@ void TestPagedTextEditor::formatsUnsavedDocumentInMemory() {
 	Resources resources;
 	FormatterPluginManager formatters(&resources);
 	formatters.registerPlugin(std::make_unique<TestFormatPlugin>());
-	TestHighlightingPlugin highlightingPlugin;
+	TestLanguages languages;
+	const auto* language = languages.language(QStringLiteral("json"));
 
 	PagedTextEditor editor;
 	editor.resize(600, 400);
 	editor.setFormatterManager(&formatters);
-	editor.setHighlightingPlugin(&highlightingPlugin);
+	editor.setHighlightingLanguage(language);
 	editor.newDocument();
 	QVERIFY(editor.insertText(QStringLiteral("bad one\nbad two")));
 	QVERIFY(editor.isModified());
@@ -1821,14 +1694,15 @@ void TestPagedTextEditor::formatsModifiedDocumentWithoutTouchingFile() {
 	Resources resources;
 	FormatterPluginManager formatters(&resources);
 	formatters.registerPlugin(std::make_unique<TestFormatPlugin>());
-	TestHighlightingPlugin highlightingPlugin;
+	TestLanguages languages;
+	const auto* language = languages.language(QStringLiteral("json"));
 
 	PagedTextEditor editor;
 	editor.resize(600, 400);
 	editor.setFormatterManager(&formatters);
 	editor.openFile(path);
 	QTRY_VERIFY_WITH_TIMEOUT(!editor.isIndexing(), 10000);
-	editor.setHighlightingPlugin(&highlightingPlugin);
+	editor.setHighlightingLanguage(language);
 
 	QVERIFY(editor.insertText(QStringLiteral("new ")));
 	QVERIFY(editor.isModified());
@@ -1860,14 +1734,15 @@ void TestPagedTextEditor::formatsSavedDocumentInPlace() {
 	Resources resources;
 	FormatterPluginManager formatters(&resources);
 	formatters.registerPlugin(std::make_unique<TestFormatPlugin>());
-	TestHighlightingPlugin highlightingPlugin;
+	TestLanguages languages;
+	const auto* language = languages.language(QStringLiteral("json"));
 
 	PagedTextEditor editor;
 	editor.resize(600, 400);
 	editor.setFormatterManager(&formatters);
 	editor.openFile(path);
 	QTRY_VERIFY_WITH_TIMEOUT(!editor.isIndexing(), 10000);
-	editor.setHighlightingPlugin(&highlightingPlugin);
+	editor.setHighlightingLanguage(language);
 	QVERIFY(!editor.isModified());
 
 	QSignalSpy finished(&editor, &PagedTextEditor::formattingFinished);
@@ -1886,7 +1761,8 @@ void TestPagedTextEditor::formatsSharedBufferInMemory() {
 	Resources resources;
 	FormatterPluginManager formatters(&resources);
 	formatters.registerPlugin(std::make_unique<TestFormatPlugin>());
-	TestHighlightingPlugin highlightingPlugin;
+	TestLanguages languages;
+	const auto* language = languages.language(QStringLiteral("json"));
 
 	auto buffer = std::make_shared<ContextBuffer>(
 		QStringLiteral("bad one\nbad two"));
@@ -1895,7 +1771,7 @@ void TestPagedTextEditor::formatsSharedBufferInMemory() {
 	editor.resize(600, 400);
 	editor.setFormatterManager(&formatters);
 	QVERIFY(editor.attachBuffer(buffer));
-	editor.setHighlightingPlugin(&highlightingPlugin);
+	editor.setHighlightingLanguage(language);
 	QVERIFY(editor.hasBufferWriteAccess());
 
 	QSignalSpy finished(&editor, &PagedTextEditor::formattingFinished);
@@ -2259,14 +2135,14 @@ void TestPagedTextEditor::editorMouseDetails() {
 
 	// Заголовок рисуется крупным шрифтом: клик по второй строке должен
 	// учитывать реальную высоту первой, а не fontMetrics().
-	TestHeadingPlugin plugin;
-	QVERIFY(editor.setHighlightingPlugin(&plugin));
+	TestLanguages languages;
+	QVERIFY(editor.setHighlightingLanguage(languages.language(QStringLiteral("markdown"))));
 	QVERIFY(editor.isHighlightingEnabled());
 
 	const int gutter = editorGutterWidth(editor);
 	const int width = qMax(1, editor.viewport()->width() - gutter - 8);
 	QTextCharFormat headingFormat;
-	headingFormat.setFontPointSize(36);
+	headingFormat.setFontPointSize(24);
 	QVector<QTextLayout::FormatRange> formats;
 	formats.append({ 0, static_cast<int>(editor.lineText(0).size()),
 		headingFormat });
@@ -2325,14 +2201,10 @@ void TestPagedTextEditor::selectionStaysVisibleOverHighlight() {
 }
 
 void TestPagedTextEditor::embeddedHighlightingMatchesCodeEditor() {
-	Resources resources;
-	HighlightingPluginManager manager(&resources);
-	manager.registerPlugin(std::make_unique<TestEmbeddedMarkdownPlugin>());
-	manager.registerPlugin(std::make_unique<TestBashPlugin>());
-
-	HighlightingPlugin* markdown = manager.pluginForLanguage(QStringLiteral("emd"));
+	TestLanguages languages;
+	const auto* markdown = languages.language(QStringLiteral("markdown"));
 	QVERIFY(markdown != nullptr);
-	QVERIFY(markdown->hasEmbeddedRules());
+	QCOMPARE(markdown->handlerId, QStringLiteral("markdown"));
 
 	const QStringList lines = {
 		QStringLiteral("# Heading"),
@@ -2342,40 +2214,49 @@ void TestPagedTextEditor::embeddedHighlightingMatchesCodeEditor() {
 	};
 
 	PagedTextHighlighter highlighter;
-	highlighter.setPluginManager(&manager);
+	highlighter.setLanguageService(languages.service.get());
 	highlighter.setLineSource([&lines](int line) {
 		return line >= 0 && line < lines.size() ? lines.at(line) : QString();
 	});
 	highlighter.setLineCount(lines.size());
-	highlighter.setPlugin(markdown);
+	highlighter.setLanguage(markdown);
 
 	const auto heading = highlighter.spansForLine(0, lines.at(0));
-	QCOMPARE(heading.size(), 1);
-	QCOMPARE(heading.first().format.foreground().color(), QColor(Qt::red));
+	QVERIFY(!heading.isEmpty());
+	QCOMPARE(heading.first().format.foreground().color(),
+		QColor(QStringLiteral("#569CD6")));
 
 	const auto fence = highlighter.spansForLine(1, lines.at(1));
 	QCOMPARE(fence.size(), 1);
-	QCOMPARE(fence.first().format.background().color(), QColor(Qt::darkGray));
+	QCOMPARE(fence.first().format.background().color(),
+		QColor(QStringLiteral("#1E1E1E")));
 
 	// Внутри блока работает подсветка вложенного языка, а не Markdown.
 	const auto comment = highlighter.spansForLine(2, lines.at(2));
 	QCOMPARE(comment.size(), 1);
-	QCOMPARE(comment.first().format.foreground().color(), QColor(Qt::green));
+	QCOMPARE(comment.first().format.foreground().color(),
+		QColor(QStringLiteral("#6A9955")));
 
 	const auto closing = highlighter.spansForLine(3, lines.at(3));
 	QCOMPARE(closing.size(), 1);
-	QCOMPARE(closing.first().format.background().color(), QColor(Qt::darkGray));
+	QCOMPARE(closing.first().format.background().color(),
+		QColor(QStringLiteral("#1E1E1E")));
 
 	// После закрывающего блока снова действуют правила Markdown.
 	const auto outside = highlighter.spansForLine(4, QStringLiteral("# Again"));
-	QCOMPARE(outside.size(), 1);
-	QCOMPARE(outside.first().format.foreground().color(), QColor(Qt::red));
+	QVERIFY(!outside.isEmpty());
+	QCOMPARE(outside.first().format.foreground().color(),
+		QColor(QStringLiteral("#569CD6")));
 }
 
 void TestPagedTextEditor::htmlEmbeddedBlocks() {
-	TestHtmlPlugin plugin;
+	TestLanguages languages;
+	const auto* html = languages.language(QStringLiteral("html"));
+	QVERIFY(html != nullptr);
+
 	PagedTextHighlighter highlighter;
-	highlighter.setPlugin(&plugin);
+	highlighter.setLanguageService(languages.service.get());
+	highlighter.setLanguage(html);
 
 	const QStringList lines = {
 		QStringLiteral("  <script"),
@@ -2409,15 +2290,16 @@ void TestPagedTextEditor::htmlEmbeddedBlocks() {
 
 	const auto closing = highlighter.spansForLine(2, lines.at(2));
 	QVERIFY(hasSpan(closing, 2, 1, tagColor));
-	QVERIFY(hasSpan(closing, 3, 9, tagColor));
+	QVERIFY(hasSpan(closing, 3, 8, tagColor));
+	QVERIFY(hasSpan(closing, 11, 1, tagColor));
 
-	// Однострочный блок: start и end тоже подсвечиваются.
+	// Однострочный блок: начало, конец и закрывающий тег тоже подсвечиваются.
 	const QString oneLine = QStringLiteral("<script src=\"x\"></script>");
 	const auto inlineSpans = highlighter.spansForLine(oneLine);
 	QVERIFY(hasSpan(inlineSpans, 0, 7, tagColor));
-	QVERIFY(hasSpan(inlineSpans, oneLine.indexOf(QLatin1Char('>')), 1, tagColor));
-	QVERIFY(hasSpan(inlineSpans, oneLine.indexOf(QStringLiteral("</script>")),
-		9, tagColor));
+	QVERIFY(hasSpan(inlineSpans, 15, 1, tagColor));
+	QVERIFY(hasSpan(inlineSpans, 16, 8, tagColor));
+	QVERIFY(hasSpan(inlineSpans, 24, 1, tagColor));
 }
 
 void TestPagedTextEditor::documentsReactToModifications() {

@@ -17,8 +17,8 @@ class QWheelEvent;
 class BackgroundTaskRegistry;
 class FormatterPlugin;
 class FormatterPluginManager;
-class HighlightingPlugin;
-class HighlightingPluginManager;
+class HighlightLanguage;
+class LanguageService;
 class ITextNavigationStrategy;
 
 /// Виртуальный редактор для очень больших файлов.
@@ -186,7 +186,7 @@ public:
 	void cut();
 	void paste();
 
-	void setHighlightingManager(HighlightingPluginManager* manager);
+	void setLanguageService(const LanguageService* service);
 	void setFormatterManager(FormatterPluginManager* manager);
 	/// Реестр фоновых задач приложения (индексация, поиск, форматирование).
 	///
@@ -194,9 +194,9 @@ public:
 	/// (`CommandController::backgroundTasks()`). nullptr — задачи не
 	/// регистрируются, поведение редактора не меняется.
 	void setBackgroundTaskRegistry(BackgroundTaskRegistry* registry);
-	/// Включить подсветку по плагину; nullptr — без подсветки.
-	bool setHighlightingPlugin(HighlightingPlugin* plugin);
-	HighlightingPlugin* highlightingPlugin() const;
+	/// Включить подсветку по языку; nullptr — без подсветки.
+	bool setHighlightingLanguage(const HighlightLanguage* language);
+	const HighlightLanguage* highlightingLanguage() const;
 	bool isHighlightingEnabled() const;
 	void setHighlightingEnabled(bool enabled);
 

@@ -3,9 +3,9 @@
 #include "Libs/BaseWidgets/editor/formatters/formatter_plugin.h"
 #include "Libs/BaseWidgets/editor/formatters/formatter_plugin_manager.h"
 #include "Libs/BaseWidgets/editor/highlights/highlighter.h"
-#include "Libs/BaseWidgets/editor/highlights/highlighter_plugin.h"
-#include "Libs/BaseWidgets/editor/highlights/highlighter_plugin_manager.h"
-#include "Libs/BaseWidgets/editor/language_info.h"
+#include "Libs/BaseWidgets/editor/highlights/highlight_language.h"
+#include "Libs/BaseWidgets/editor/languages/language_info.h"
+#include "Libs/BaseWidgets/editor/languages/language_service.h"
 #include "Libs/DataStream/paged_text/text_layout.h"
 #include "Libs/BaseWidgets/editor/navigation/text_navigation.h"
 #include "Libs/DataStream/paged_text/paged_document_buffer.h"
@@ -103,7 +103,7 @@ struct PagedTextEditor::Private {
 	PagedLineChunks chunks;
 	PagedTextHighlighter highlighter;
 	bool highlightingEnabled = true;
-	HighlightingPluginManager* highlightingManager = nullptr;
+	const LanguageService* languageService = nullptr;
 	FormatterPluginManager* formatterManager = nullptr;
 	FormatterPlugin* currentFormatter = nullptr;
 	QString formatSource;
@@ -2219,8 +2219,8 @@ bool PagedTextEditor::attachBuffer(const std::shared_ptr<IPagedTextBuffer>& buff
 		d->searchRefreshTimer->stop();
 	}
 
-	if (d->highlightingManager) {
-		setHighlightingPlugin(d->highlightingManager->pluginForFile(d->path));
+	if (d->languageService) {
+		setHighlightingLanguage(d->languageService->languageForFile(d->path));
 	}
 
 	d->resetEditState();
@@ -2681,8 +2681,8 @@ void PagedTextEditor::openFile(const QString& path, const QString& encoding) {
 	if (!d->codec) {
 		d->codec = QTextCodec::codecForName("UTF-8");
 	}
-	if (d->highlightingManager) {
-		setHighlightingPlugin(d->highlightingManager->pluginForFile(path));
+	if (d->languageService) {
+		setHighlightingLanguage(d->languageService->languageForFile(path));
 	}
 	d->resetEditState();
 	d->syncSpillState();
@@ -3330,11 +3330,11 @@ void PagedTextEditor::paste() {
 	}
 }
 
-void PagedTextEditor::setHighlightingManager(HighlightingPluginManager* manager) {
-	d->highlightingManager = manager;
-	d->highlighter.setPluginManager(manager);
-	if (manager && !d->path.isEmpty()) {
-		setHighlightingPlugin(manager->pluginForFile(d->path));
+void PagedTextEditor::setLanguageService(const LanguageService* service) {
+	d->languageService = service;
+	d->highlighter.setLanguageService(service);
+	if (service && !d->path.isEmpty()) {
+		setHighlightingLanguage(service->languageForFile(d->path));
 	}
 }
 
@@ -3373,13 +3373,13 @@ void PagedTextEditor::setBackgroundTaskRegistry(BackgroundTaskRegistry* registry
 	}
 }
 
-bool PagedTextEditor::setHighlightingPlugin(HighlightingPlugin* plugin) {
-	if (d->highlighter.plugin() == plugin) {
+bool PagedTextEditor::setHighlightingLanguage(const HighlightLanguage* language) {
+	if (d->highlighter.language() == language) {
 		return false;
 	}
 
-	d->highlighter.setPlugin(plugin);
-	const bool enabled = plugin != nullptr;
+	d->highlighter.setLanguage(language);
+	const bool enabled = language != nullptr;
 	if (d->highlightingEnabled != enabled) {
 		d->highlightingEnabled = enabled;
 		emit highlightingEnabledChanged(enabled);
@@ -3389,12 +3389,12 @@ bool PagedTextEditor::setHighlightingPlugin(HighlightingPlugin* plugin) {
 	return true;
 }
 
-HighlightingPlugin* PagedTextEditor::highlightingPlugin() const {
-	return d->highlighter.plugin();
+const HighlightLanguage* PagedTextEditor::highlightingLanguage() const {
+	return d->highlighter.language();
 }
 
 bool PagedTextEditor::isHighlightingEnabled() const {
-	return d->highlightingEnabled && d->highlighter.plugin() != nullptr;
+	return d->highlightingEnabled && d->highlighter.language() != nullptr;
 }
 
 void PagedTextEditor::setHighlightingEnabled(bool enabled) {
@@ -3410,9 +3410,9 @@ bool PagedTextEditor::canFormat() const {
 	if (!d->ready || d->currentFormatter || !d->formatterManager) {
 		return false;
 	}
-	const auto* plugin = d->highlighter.plugin();
-	return plugin != nullptr
-		&& d->formatterManager->formatter(plugin->languageInfo()) != nullptr;
+	const auto* language = d->highlighter.language();
+	return language != nullptr
+		&& d->formatterManager->formatter(language->info) != nullptr;
 }
 
 bool PagedTextEditor::isFormatting() const {
@@ -3442,7 +3442,7 @@ bool PagedTextEditor::formatDocument() {
 
 	QTextCodec* codec = d->codec ? d->codec : QTextCodec::codecForName("UTF-8");
 	auto* formatter = d->formatterManager->formatter(
-		d->highlighter.plugin()->languageInfo());
+		d->highlighter.language()->info);
 	if (!formatter) {
 		d->clearFormatTemp();
 		return false;

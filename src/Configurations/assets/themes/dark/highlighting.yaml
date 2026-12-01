@@ -1,0 +1,63 @@
+# Стили подсветки темы.
+#
+# Здесь только цвета и начертания: правила разбора (какие участки текста
+# к какому стилю относятся) лежат отдельно, в
+# `Configurations/highlighting/languages/*.yaml`.
+#
+# Группы общие: `comment`, `keyword`, `string` и т.д. задают оформление сразу
+# во всех языках. Язык переопределяет группу только там, где нужен свой
+# вариант: для этого используется раздел `languages` (см. `highlighting/`).
+styles:
+  # Обычный текст: нейтральный цвет для содержимого, у которого нет
+  # собственной подсветки.
+  text: { foreground: "#D4D4D4" }
+
+  comment: { foreground: "#6A9955", italic: true }
+  keyword: { foreground: "#569CD6", bold: true }
+  type: { foreground: "#4EC9B0" }
+  builtin: { foreground: "#4EC9B0", bold: true }
+  constant: { foreground: "#569CD6", bold: true }
+  function: { foreground: "#DCDCAA" }
+  variable: { foreground: "#9CDCFE" }
+  property: { foreground: "#9CDCFE" }
+  string: { foreground: "#CE9178" }
+  escape: { foreground: "#D7BA7D", bold: true }
+  number: { foreground: "#B5CEA8" }
+  operator: { foreground: "#D4D4D4" }
+  punctuation: { foreground: "#D4D4D4", bold: true }
+
+  # Разметка и структура.
+  key: { foreground: "#CE9178", bold: true }
+  tag: { foreground: "#569CD6", bold: true }
+  attribute: { foreground: "#9CDCFE" }
+  attribute_value: { foreground: "#CE9178" }
+  entity: { foreground: "#D7BA7D", bold: true }
+  doctype: { foreground: "#808080", italic: true }
+  cdata: { foreground: "#808080", background: "#2D2D2D" }
+  server: { foreground: "#FF6B6B", background: "#2D2D2D" }
+  table: { foreground: "#569CD6" }
+
+  # Markdown и текст.
+  heading: { foreground: "#569CD6", bold: true }
+  strong: { bold: true }
+  emphasis: { italic: true }
+  strong_emphasis: { bold: true, italic: true }
+  strikethrough: { strikeout: true, foreground: "#808080" }
+  link: { foreground: "#4EA1FE", underline: true }
+  image: { foreground: "#CE9178", italic: true }
+  quote: { foreground: "#6A9955", italic: true, background: "#2D2D2D" }
+  list: { foreground: "#FFE66D", bold: true }
+  list_marker: { foreground: "#808080" }
+  rule: { foreground: "#808080" }
+  fenced_code: { foreground: "#CE9178", background: "#1E1E1E" }
+
+  # CSS.
+  selector: { foreground: "#D7BA7D", bold: true }
+  at_rule: { foreground: "#C586C0", bold: true }
+  media: { foreground: "#4EC9B0" }
+  important: { foreground: "#FF6B6B", bold: true }
+  color: { foreground: "#CE9178" }
+
+  # Препроцессор и служебные строки.
+  preprocessor: { foreground: "#9B9B9B", bold: true }
+  shebang: { foreground: "#9B9B9B", bold: true }

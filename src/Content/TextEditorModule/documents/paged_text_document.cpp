@@ -1,9 +1,9 @@
 #include "Content/TextEditorModule/documents/paged_text_document.h"
 #include "Content/TextEditorModule/documents/text_document_options.h"
 #include "Libs/BaseWidgets/editor/formatters/formatter_plugin_manager.h"
-#include "Libs/BaseWidgets/editor/highlights/highlighter_plugin.h"
-#include "Libs/BaseWidgets/editor/highlights/highlighter_plugin_manager.h"
-#include "Libs/BaseWidgets/editor/language_info.h"
+#include "Libs/BaseWidgets/editor/highlights/highlight_language.h"
+#include "Libs/BaseWidgets/editor/languages/language_info.h"
+#include "Libs/BaseWidgets/editor/languages/language_service.h"
 #include "Libs/BaseWidgets/editor/navigation/text_navigation.h"
 #include "Libs/BaseWidgets/editor/widgets/code_editor_widget.h"
 #include "Libs/BaseWidgets/editor/widgets/editor_settings_builder.h"
@@ -61,7 +61,7 @@ struct PagedTextDocument::Private {
 	RibbonButton* pasteButton = nullptr;
 	RibbonButton* requestWriteAccessButton = nullptr;
 	RibbonButton* releaseWriteAccessButton = nullptr;
-	HighlightingPluginManager* highlighting = nullptr;
+	const LanguageService* languages = nullptr;
 	FormatterPluginManager* formatters = nullptr;
 
 	QWidget* searchBar = nullptr;
@@ -320,16 +320,14 @@ void PagedTextDocument::Private::syncHighlightingCombo() {
 		return;
 	}
 
-	const auto* current = editor->highlightingPlugin();
+	const auto* current = editor->highlightingLanguage();
 	const QSignalBlocker blocker(highlightingCombo);
 	if (!current) {
 		highlightingCombo->setCurrentIndex(-1);
 		return;
 	}
 	for (int i = 0; i < highlightingCombo->count(); i++) {
-		const auto pointer = reinterpret_cast<HighlightingPlugin*>(
-			highlightingCombo->itemData(i).value<qulonglong>());
-		if (pointer == current) {
+		if (highlightingCombo->itemData(i).toString() == current->id()) {
 			highlightingCombo->setCurrentIndex(i);
 			return;
 		}
@@ -348,7 +346,7 @@ void PagedTextDocument::Private::updateHighlightButton() {
 		return;
 	}
 	const QSignalBlocker blocker(highlightButton);
-	highlightButton->setEnabled(editor->highlightingPlugin() != nullptr);
+	highlightButton->setEnabled(editor->highlightingLanguage() != nullptr);
 	highlightButton->setChecked(editor->isHighlightingEnabled());
 }
 
@@ -794,15 +792,15 @@ PagedTextDocument::PagedTextDocument(QWidget* parent)
 	: PagedTextDocument(nullptr, nullptr, parent) {
 }
 
-PagedTextDocument::PagedTextDocument(HighlightingPluginManager* highlighting,
+PagedTextDocument::PagedTextDocument(const LanguageService* languages,
 	FormatterPluginManager* formatters, QWidget* parent)
 	: DocumentWidget(parent)
 	, d(std::make_unique<Private>()) {
 	d->q = this;
-	d->highlighting = highlighting;
+	d->languages = languages;
 	d->formatters = formatters;
 	d->editor = new PagedTextEditor(this);
-	d->editor->setHighlightingManager(highlighting);
+	d->editor->setLanguageService(languages);
 	d->editor->setFormatterManager(formatters);
 
 	auto* layout = new QVBoxLayout(this);
@@ -996,26 +994,24 @@ QWidget* PagedTextDocument::createPropertiesEditor(QWidget* parent) {
 		d->showEncodingDialog();
 	});
 
-	if (d->highlighting) {
+	if (d->languages) {
 		d->highlightingCombo = new QComboBox(widget);
 		d->highlightingCombo->setObjectName(QStringLiteral("PagedHighlightingCombo"));
 		d->highlightingCombo->setToolTip(tr("Язык подсветки документа"));
 
-		QList<QPair<QString, HighlightingPlugin*>> items;
-		for (auto* plugin : d->highlighting->allPlugins()) {
-			const auto info = plugin->languageInfo();
+		QList<QPair<QString, QString>> items;
+		for (const auto* language : d->languages->languages()) {
+			const auto& info = language->info;
 			if (info.mimeType.isEmpty()) {
 				continue;
 			}
-			items.append({ info.name.isEmpty() ? info.mimeType : info.name, plugin });
+			items.append({ info.name.isEmpty() ? info.id : info.name, info.id });
 		}
 		std::sort(items.begin(), items.end(), [](const auto& left, const auto& right) {
 			return left.first.localeAwareCompare(right.first) < 0;
 		});
 		for (const auto& item : items) {
-			d->highlightingCombo->addItem(item.first,
-				QVariant::fromValue<qulonglong>(
-					static_cast<qulonglong>(reinterpret_cast<quintptr>(item.second))));
+			d->highlightingCombo->addItem(item.first, item.second);
 		}
 
 		connect(d->highlightingCombo, &QComboBox::currentIndexChanged, this,
@@ -1023,10 +1019,10 @@ QWidget* PagedTextDocument::createPropertiesEditor(QWidget* parent) {
 				if (!d->highlightingCombo || index < 0) {
 					return;
 				}
-				auto* plugin = reinterpret_cast<HighlightingPlugin*>(
-					d->highlightingCombo->itemData(index).value<qulonglong>());
-				d->editor->setHighlightingPlugin(plugin);
-				d->editor->setHighlightingEnabled(plugin != nullptr);
+				const auto id = d->highlightingCombo->itemData(index).toString();
+				const auto* language = d->languages ? d->languages->language(id) : nullptr;
+				d->editor->setHighlightingLanguage(language);
+				d->editor->setHighlightingEnabled(language != nullptr);
 				d->updateHighlightButton();
 				d->updateFormatButton();
 			});

@@ -1,5 +1,4 @@
 #pragma once
-#include <QHash>
 #include <QMap>
 #include <QString>
 #include <QTextCharFormat>
@@ -7,8 +6,8 @@
 
 #include <functional>
 
-class HighlightingPlugin;
-class HighlightingPluginManager;
+class HighlightLanguage;
+class LanguageService;
 
 /// Фрагмент подсветки одной строки: границы в символах и формат.
 struct PagedTextSpan {
@@ -19,57 +18,39 @@ struct PagedTextSpan {
 
 /// Построчная подсветка для paged-редактора.
 ///
-/// Использует правила HighlightingPlugin, но не QSyntaxHighlighter: редактор
-/// не держит QTextDocument, поэтому подсвечиваются только видимые строки.
-///
-/// Вложенные блоки (например, ``` в Markdown) требуют состояния от начала
-/// документа. Состояние считается лениво по запросу строки и кэшируется
-/// контрольными точками; после правки кэш сбрасывается от изменённой строки.
+/// Использует обработчик языка из LanguageService, но не QSyntaxHighlighter:
+/// редактор не держит QTextDocument, поэтому подсвечиваются только видимые
+/// строки. Состояние разбора (например, блок кода в Markdown) считается
+/// лениво по запросу строки и кэшируется контрольными точками; после правки
+/// кэш сбрасывается от изменённой строки.
 class PagedTextHighlighter {
 public:
-	void setPluginManager(HighlightingPluginManager* manager);
-	void setPlugin(HighlightingPlugin* plugin);
-	HighlightingPlugin* plugin() const;
+	void setLanguageService(const LanguageService* service);
+	void setLanguage(const HighlightLanguage* language);
+	const HighlightLanguage* language() const;
 
 	/// Источник текста строк (обычно PagedDocumentBuffer::lineAt).
 	void setLineSource(std::function<QString(int)> source);
 	/// Текущее число строк; кэш не сбрасывает (см. invalidateFrom).
 	void setLineCount(int count);
-	/// Сбросить состояние вложенных блоков, начиная со строки `line`:
+	/// Сбросить состояние разбора, начиная со строки `line`:
 	/// строки выше не изменились и остаются валидными.
 	void invalidateFrom(int line);
 	void invalidateAll();
 
-	/// Подсветка строки без учёта состояния вложенных блоков (совместимый API).
+	/// Подсветка строки без учёта состояния предыдущих строк.
 	QVector<PagedTextSpan> spansForLine(const QString& line) const;
-	/// Подсветка строки с учётом вложенных блоков.
+	/// Подсветка строки с учётом состояния разбора.
 	QVector<PagedTextSpan> spansForLine(int lineNumber, const QString& line) const;
 
 private:
-	struct EmbeddedState {
-		bool inside = false;
-		QString language;
-	};
+	/// Состояние разбора перед строкой `line`.
+	int stateAt(int line) const;
 
-	struct EmbeddedMatch {
-		int startColumn = 0;
-		int length = 0;
-		QTextCharFormat format;
-		bool startOfBlock = false;
-		QString language;
-	};
-
-	QVector<EmbeddedMatch> embeddedMatches(const QString& text) const;
-	EmbeddedState stateAfter(const EmbeddedState& state,
-		const QVector<EmbeddedMatch>& matches) const;
-	EmbeddedState stateAt(int line) const;
-	HighlightingPlugin* embeddedPlugin(const QString& language) const;
-
-	HighlightingPluginManager* pluginManager = nullptr;
-	HighlightingPlugin* highlightingPlugin = nullptr;
+	const LanguageService* languageService = nullptr;
+	const HighlightLanguage* highlightingLanguage = nullptr;
 	std::function<QString(int)> lineSource;
 	int lineCount = 0;
 	/// Состояние перед строкой-ключом (контрольные точки и запрошенные строки).
-	mutable QMap<int, EmbeddedState> states;
-	mutable QHash<QString, HighlightingPlugin*> embeddedPlugins;
+	mutable QMap<int, int> states;
 };

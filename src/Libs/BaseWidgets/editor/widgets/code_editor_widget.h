@@ -5,8 +5,8 @@
 #include <QWheelEvent>
 #include <memory>
 
-class HighlightingPlugin;
-class HighlightingPluginManager;
+class HighlightLanguage;
+class LanguageService;
 class FormatterPluginManager;
 class ITextNavigationStrategy;
 
@@ -25,7 +25,7 @@ class CodeEditorWidget : public QPlainTextEdit {
 	Q_OBJECT
 public:
 	explicit CodeEditorWidget(
-		HighlightingPluginManager* pluginManager,
+		const LanguageService* languages,
 		FormatterPluginManager* formatterManager,
 		QWidget* parent = nullptr);
 	~CodeEditorWidget() override;
@@ -124,8 +124,8 @@ public:
 	QString encoding() const;
 	void setEncoding(const QString& encoding);
 
-	/// Плагин подсветки, выбранный для текущего содержимого.
-	const HighlightingPlugin* highlightingPlugin() const;
+	/// Язык подсветки, выбранный для текущего содержимого.
+	const HighlightLanguage* highlightingLanguage() const;
 
 protected:
 	bool event(QEvent* event) override;

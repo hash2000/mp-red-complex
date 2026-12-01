@@ -25,8 +25,9 @@
 #include "Content/UsersModule/services/users_registry_service.h"
 #include "Content/UsersModule/data_providers/users_registry/users_registry_data_provider_db.h"
 
-// HighlightingPluginManager
-#include "Libs/BaseWidgets/editor/highlights/highlighter_plugin_manager.h"
+// LanguageService
+#include "Content/TextEditorModule/data_providers/language_db_provider.h"
+#include "Libs/BaseWidgets/editor/languages/language_service.h"
 #include "Libs/BaseWidgets/editor/formatters/formatter_plugin_manager.h"
 
 #include <mutex>
@@ -110,8 +111,13 @@ public:
 			return std::make_unique<SystemRouterDocumentStateClipboard>();
 		});
 
-		registerFactory<HighlightingPluginManager>([this] {
-			return std::make_unique<HighlightingPluginManager>(resources);
+		registerFactory<LanguageService>([this] {
+			auto service = std::make_unique<LanguageService>(resources);
+			// Правила языков хранятся в базе данных `highlighting`; при её
+			// отсутствии сервис сам вернётся к файлам конфигурации.
+			service->setDefinitionProvider(
+				std::make_unique<LanguageDbProvider>(databasesService.get()));
+			return service;
 		});
 
 		registerFactory<FormatterPluginManager>([this] {

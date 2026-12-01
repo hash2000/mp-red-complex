@@ -1,14 +1,16 @@
 #include "Libs/BaseWidgets/editor/widgets/paged_text_editor/paged_text_highlighter.h"
+#include "Libs/BaseWidgets/editor/highlights/highlight_handler.h"
+#include "Libs/BaseWidgets/editor/highlights/highlight_language.h"
+#include "Libs/BaseWidgets/editor/highlights/highlight_span.h"
 #include "Libs/BaseWidgets/editor/highlights/highlighter.h"
-#include "Libs/BaseWidgets/editor/highlights/highlighter_plugin.h"
-#include "Libs/BaseWidgets/editor/highlights/highlighter_plugin_manager.h"
+#include "Libs/BaseWidgets/editor/languages/language_service.h"
 
 #include <QtGlobal>
 
 namespace {
 
-/// Как часто сохранять состояние вложенных блоков. Чем реже, тем меньше
-/// памяти на больших файлах и тем больше строк пересчитывается при прыжке.
+/// Как часто сохранять состояние разбора. Чем реже, тем меньше памяти
+/// на больших файлах и тем больше строк пересчитывается при прыжке.
 constexpr int kStateCheckpointInterval = 512;
 
 /// Сколько строк максимум пересчитывать назад при прыжке в неизвестное место:
@@ -17,27 +19,26 @@ constexpr int kMaxStateScan = 20000;
 
 } // namespace
 
-void PagedTextHighlighter::setPluginManager(HighlightingPluginManager* manager) {
-	if (pluginManager == manager) {
+void PagedTextHighlighter::setLanguageService(const LanguageService* service) {
+	if (languageService == service) {
 		return;
 	}
 
-	pluginManager = manager;
-	embeddedPlugins.clear();
-}
-
-void PagedTextHighlighter::setPlugin(HighlightingPlugin* plugin) {
-	if (highlightingPlugin == plugin) {
-		return;
-	}
-
-	highlightingPlugin = plugin;
-	embeddedPlugins.clear();
+	languageService = service;
 	invalidateAll();
 }
 
-HighlightingPlugin* PagedTextHighlighter::plugin() const {
-	return highlightingPlugin;
+void PagedTextHighlighter::setLanguage(const HighlightLanguage* language) {
+	if (highlightingLanguage == language) {
+		return;
+	}
+
+	highlightingLanguage = language;
+	invalidateAll();
+}
+
+const HighlightLanguage* PagedTextHighlighter::language() const {
+	return highlightingLanguage;
 }
 
 void PagedTextHighlighter::setLineSource(std::function<QString(int)> source) {
@@ -53,7 +54,7 @@ void PagedTextHighlighter::setLineCount(int count) {
 }
 
 void PagedTextHighlighter::invalidateFrom(int line) {
-	if (!highlightingPlugin || line <= 0) {
+	if (!highlightingLanguage || line <= 0) {
 		invalidateAll();
 		return;
 	}
@@ -65,58 +66,20 @@ void PagedTextHighlighter::invalidateFrom(int line) {
 
 void PagedTextHighlighter::invalidateAll() {
 	states.clear();
-	states.insert(0, EmbeddedState());
+	states.insert(0, 0);
 }
 
-QVector<PagedTextSpan> PagedTextHighlighter::spansForLine(const QString& line) const {
-	return spansForLine(-1, line);
-}
-
-QVector<PagedTextHighlighter::EmbeddedMatch>
-PagedTextHighlighter::embeddedMatches(const QString& text) const {
-	QVector<EmbeddedMatch> result;
-	if (!highlightingPlugin || !highlightingPlugin->hasEmbeddedRules()) {
-		return result;
-	}
-
-	highlightingPlugin->visitEmbeddedMatches(text,
-		[&result](qsizetype start, qsizetype length, const QTextCharFormat& format,
-			int, HighlightingPlugin::HighlightingMatch::Type type,
-			const QString& language) {
-			result.append({ static_cast<int>(start), static_cast<int>(length),
-				format,
-				type == HighlightingPlugin::HighlightingMatch::Type::Start,
-				language });
-		});
-	return result;
-}
-
-PagedTextHighlighter::EmbeddedState PagedTextHighlighter::stateAfter(
-	const EmbeddedState& state, const QVector<EmbeddedMatch>& matches) const {
-	EmbeddedState result = state;
-	for (const EmbeddedMatch& match : matches) {
-		if (match.startOfBlock) {
-			result.inside = true;
-			result.language = match.language;
-		}
-		else {
-			result.inside = false;
-			result.language.clear();
-		}
-	}
-	return result;
-}
-
-PagedTextHighlighter::EmbeddedState PagedTextHighlighter::stateAt(int line) const {
-	EmbeddedState state;
-	if (!highlightingPlugin || !highlightingPlugin->hasEmbeddedRules()
+int PagedTextHighlighter::stateAt(int line) const {
+	if (!highlightingLanguage || !highlightingLanguage->handler
+		|| !highlightingLanguage->handler->hasState()
 		|| !lineSource || line <= 0) {
-		return state;
+		return 0;
 	}
 
 	const int target = qMin(line, qMax(0, lineCount));
 	auto it = states.upperBound(target);
 	int current = 0;
+	int state = 0;
 	if (it != states.begin()) {
 		--it;
 		current = it.key();
@@ -127,11 +90,12 @@ PagedTextHighlighter::EmbeddedState PagedTextHighlighter::stateAt(int line) cons
 	// с ограниченного окна, чтобы не пересчитывать весь файл.
 	if (target - current > kMaxStateScan) {
 		current = target - kMaxStateScan;
-		state = EmbeddedState();
+		state = 0;
 	}
 
+	auto skip = [](const HighlightSpan&) {};
 	for (; current < target; current++) {
-		state = stateAfter(state, embeddedMatches(lineSource(current)));
+		state = highlightingLanguage->handler->highlightLine(lineSource(current), state, skip);
 		if ((current + 1) % kStateCheckpointInterval == 0) {
 			states.insert(current + 1, state);
 		}
@@ -141,26 +105,14 @@ PagedTextHighlighter::EmbeddedState PagedTextHighlighter::stateAt(int line) cons
 	return state;
 }
 
-HighlightingPlugin* PagedTextHighlighter::embeddedPlugin(
-	const QString& language) const {
-	if (!pluginManager || language.isEmpty()) {
-		return nullptr;
-	}
-
-	const auto cached = embeddedPlugins.constFind(language);
-	if (cached != embeddedPlugins.constEnd()) {
-		return cached.value();
-	}
-
-	HighlightingPlugin* plugin = pluginManager->pluginForLanguage(language);
-	embeddedPlugins.insert(language, plugin);
-	return plugin;
+QVector<PagedTextSpan> PagedTextHighlighter::spansForLine(const QString& line) const {
+	return spansForLine(-1, line);
 }
 
 QVector<PagedTextSpan> PagedTextHighlighter::spansForLine(int lineNumber,
 	const QString& line) const {
 	QVector<PagedTextSpan> spans;
-	if (!highlightingPlugin || line.isEmpty()) {
+	if (!highlightingLanguage || !highlightingLanguage->handler || line.isEmpty()) {
 		return spans;
 	}
 
@@ -170,37 +122,18 @@ QVector<PagedTextSpan> PagedTextHighlighter::spansForLine(int lineNumber,
 		return spans;
 	}
 
-	const EmbeddedState state = lineNumber >= 0 ? stateAt(lineNumber)
-		: EmbeddedState();
-	const QVector<EmbeddedMatch> matches = embeddedMatches(line);
+	const int state = lineNumber >= 0 ? stateAt(lineNumber) : 0;
+	highlightingLanguage->handler->highlightLine(line, state,
+		[&spans, length = line.size()](const HighlightSpan& span) {
+			if (!span.format || span.length <= 0) {
+				return;
+			}
 
-	// Внутри блока с заданным языком подсвечиваем его правилами; блок без
-	// языка (например, HTML-тег) оставляет правила базового плагина.
-	HighlightingPlugin* active = highlightingPlugin;
-	if (state.inside) {
-		if (HighlightingPlugin* embedded = embeddedPlugin(state.language)) {
-			active = embedded;
-		}
-	}
-
-	active->visitMatches(line,
-		[&spans, length = line.size()](qsizetype start, qsizetype spanLength,
-			const QTextCharFormat& format, int) {
-			const int from = qBound(0, int(start), length);
-			const int to = qBound(0, int(start + spanLength), length);
+			const int from = qBound(0, span.start, static_cast<int>(length));
+			const int to = qBound(0, span.start + span.length, static_cast<int>(length));
 			if (to > from) {
-				spans.append({ from, to - from, format });
+				spans.append({ from, to - from, *span.format });
 			}
 		});
-
-	// start/end вложенного блока важнее подсветки содержимого и должны
-	// применяться даже без вложенного языка.
-	for (const EmbeddedMatch& match : matches) {
-		const int from = qBound(0, match.startColumn, line.size());
-		const int to = qBound(0, match.startColumn + match.length, line.size());
-		if (to > from) {
-			spans.append({ from, to - from, match.format });
-		}
-	}
 	return spans;
 }

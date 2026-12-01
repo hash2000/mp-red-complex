@@ -1,0 +1,18 @@
+# Обычный текст: числа и строки. Язык по умолчанию для файлов без
+# известного расширения.
+language:
+  id: plain-text
+  name: Text File
+  mimeType: text/plane
+  extensions: [.txt]
+  icon: ":/icons/glsl.png"
+  handler: simple
+
+rules:
+  - pattern: '\b[0-9]+\b'
+    style: number
+    priority: 100
+
+  - pattern: '"[^"]*"'
+    style: string
+    priority: 0

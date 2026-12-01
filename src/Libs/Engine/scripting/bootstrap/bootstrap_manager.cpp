@@ -6,9 +6,11 @@
 #include "Libs/Resources/resources.h"
 #include <QApplication>
 #include <QDir>
+#include <QFileInfo>
 #include <QPalette>
 #include <QStyleHints>
 #include <QDebug>
+#include <QSet>
 
 class BootstrapManager::Private {
 public:
@@ -48,6 +50,42 @@ bool BootstrapManager::reload() {
 
 		qDebug() << "Loading bootstrap from:" << bootstrapPath;
 		d->config = BootstrapConfig::loadBootstrap(bootstrapPath);
+
+		// Рабочая копия профиля может остаться от предыдущей версии: в её
+		// bootstrap.yaml ещё нет новых типов баз. Типы, описание которых
+		// отсутствует в профиле, но есть в эталонной конфигурации, добавляем
+		// из неё. Если описание в профиле есть (тип отключён вручную),
+		// ничего не добавляем.
+		if (const auto referenceDir = d->resources->Directories.get(
+			QStringLiteral("path.configurations"))) {
+			try {
+				const auto reference = BootstrapConfig::loadBootstrap(
+					referenceDir->filePath(QStringLiteral("bootstrap.yaml")));
+				QSet<QString> profileTypes;
+				for (const auto& type : d->config.databaseTypes) {
+					profileTypes.insert(type.name);
+				}
+
+				for (const auto& type : reference.databaseTypes) {
+					if (profileTypes.contains(type.name)) {
+						continue;
+					}
+
+					const auto profileDescription = basePath->filePath(
+						QStringLiteral("database_types/%1.yaml").arg(type.name));
+					if (QFileInfo::exists(profileDescription)) {
+						continue;
+					}
+
+					d->config.databaseTypes.push_back(type);
+					qInfo() << "Database type" << type.name
+						<< "is taken from the reference configuration";
+				}
+			}
+			catch (const std::exception& error) {
+				qWarning() << "Cannot read reference configuration:" << error.what();
+			}
+		}
 
 		// 1.1. Профиль пользователя: его appearance.yaml перекрывает
 		// значения по умолчанию из bootstrap.yaml. Пустой профиль
@@ -99,8 +137,8 @@ bool BootstrapManager::reload() {
 		}
 
 		// 4. Загрузка и применение Palette
-		// Используем наш парсер. 
-		// Примечание: В реальной системе здесь мог бы вызываться DataFlow граф 
+		// Используем наш парсер.
+		// Примечание: В реальной системе здесь мог бы вызываться DataFlow граф
 		// (cfg.processorPath), который вернул бы готовый QPalette.
 		// Сейчас мы делаем прямую загрузку для демонстрации механики.
 

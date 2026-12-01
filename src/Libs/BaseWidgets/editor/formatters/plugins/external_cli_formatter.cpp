@@ -1,5 +1,5 @@
 #include "Libs/BaseWidgets/editor/formatters/plugins/external_cli_formatter.h"
-#include "Libs/BaseWidgets/editor/language_info.h"
+#include "Libs/BaseWidgets/editor/languages/language_info.h"
 
 #include <QDebug>
 #include <QDir>

@@ -1,9 +1,10 @@
 #include "Launcher/widgets_builder.h"
 #include "Content/TextEditorModule/documents/code_editor_document.h"
 #include "Content/TextEditorModule/documents/code_editor_document_metadata.h"
+#include "Content/TextEditorModule/documents/highlighting_rules_document.h"
 #include "Content/TextEditorModule/documents/paged_text_document.h"
 #include "Libs/BaseWidgets/editor/formatters/formatter_plugin_manager.h"
-#include "Libs/BaseWidgets/editor/highlights/highlighter_plugin_manager.h"
+#include "Libs/BaseWidgets/editor/languages/language_service.h"
 #include "Content/DatabaseModule/documents/database_backup_document.h"
 #include "Content/DatabaseModule/documents/database_backup_document_metadata.h"
 #include "Content/DatabaseModule/services/database_backup_service.h"
@@ -325,9 +326,9 @@ void WidgetsBuilder::Private::registerAll() {
 		/*singletone*/ false, QStringLiteral("Редактор кода") },
 		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
 			auto* services = servicesFor(type, handler);
-			auto* highlighter = requiredService<HighlightingPluginManager>(services, type, "HighlightingPluginManager");
+			auto* languages = requiredService<LanguageService>(services, type, "LanguageService");
 			auto* formatter = requiredService<FormatterPluginManager>(services, type, "FormatterPluginManager");
-			return highlighter && formatter ? new CodeEditorDocument(highlighter, formatter, handler.parent) : nullptr;
+			return languages && formatter ? new CodeEditorDocument(languages, formatter, handler.parent) : nullptr;
 		});
 
 	// Обязательные переменные документа-редактора: путь к файлу.
@@ -340,15 +341,27 @@ void WidgetsBuilder::Private::registerAll() {
 		/*singletone*/ false, QStringLiteral("Текстовый редактор") },
 		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
 			auto* services = servicesFor(type, handler);
-			auto* highlighter = requiredService<HighlightingPluginManager>(
-				services, type, "HighlightingPluginManager");
+			auto* languages = requiredService<LanguageService>(
+				services, type, "LanguageService");
 			auto* formatter = requiredService<FormatterPluginManager>(
 				services, type, "FormatterPluginManager");
-			return highlighter && formatter
-				? new PagedTextDocument(highlighter, formatter, handler.parent) : nullptr;
+			return languages && formatter
+				? new PagedTextDocument(languages, formatter, handler.parent) : nullptr;
 		});
 	registry->registerDocumentMetadata(QStringLiteral("Content.TextEditor.PagedText"),
 		std::make_unique<PagedTextDocumentMetadata>());
+
+	// Пользовательские варианты подсветки: документ правит файлы в профиле,
+	// эталонная конфигурация остаётся неизменной. Синглтон: одновременно
+	// открыт один редактор правил.
+	registry->registerFactory({ "Content.TextEditor.HighlightingRules",
+		"highlighting-rules", /*singletone*/ true,
+		QStringLiteral("Пользовательская подсветка") },
+		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
+			auto* service = requiredService<LanguageService>(servicesFor(type, handler), type,
+				"LanguageService");
+			return service ? new HighlightingRulesDocument(service, handler.parent) : nullptr;
+		});
 
 	//registry->registerFactory({ "Launcher.WarmupWidget", "warmup" },
 	//	[](const QString&, const WidgetBuildHandler& handler) -> QWidget* {

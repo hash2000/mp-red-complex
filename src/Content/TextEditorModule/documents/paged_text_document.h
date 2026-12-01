@@ -5,7 +5,7 @@
 #include <memory>
 
 class FormatterPluginManager;
-class HighlightingPluginManager;
+class LanguageService;
 class PagedTextEditor;
 
 /// Документ-обёртка над виртуальным редактором больших файлов.
@@ -18,7 +18,7 @@ class PagedTextDocument : public DocumentWidget {
 	Q_OBJECT
 public:
 	explicit PagedTextDocument(QWidget* parent = nullptr);
-	PagedTextDocument(HighlightingPluginManager* highlighting,
+	PagedTextDocument(const LanguageService* languages,
 		FormatterPluginManager* formatters, QWidget* parent = nullptr);
 	~PagedTextDocument() override;
 

@@ -1,0 +1,52 @@
+# HTML: простые правила разбора тегов, атрибутов и сущностей.
+#
+# Комментарии, CDATA, серверные вставки, многострочные открывающие теги и
+# содержимое <script>/<style> обрабатывает встроенный HtmlHighlightHandler:
+# это динамические вложенные блоки, которых нет в простых правилах.
+language:
+  id: html
+  name: HTML
+  mimeType: text/html
+  extensions: [.html, .htm, .xhtml, .shtml]
+  handler: html
+
+rules:
+  # Открывающие и закрывающие теги
+  - pattern: '</?[\w\-]+'
+    style: tag
+    priority: 10
+
+  # Закрывающая скобка тега
+  - pattern: '/?>'
+    style: tag
+    priority: 10
+
+  # Имена атрибутов
+  - pattern: '(?<=\s)[\w\-]+(?=\s*=)'
+    style: attribute
+    priority: 15
+
+  # Значения атрибутов в двойных кавычках
+  - pattern: '=\s*"[^"]*"'
+    style: attribute_value
+    priority: 16
+
+  # Значения атрибутов в одинарных кавычках
+  - pattern: "=\\s*'[^']*'"
+    style: attribute_value
+    priority: 16
+
+  # Значения атрибутов без кавычек
+  - pattern: '=\s*[\w\-]+'
+    style: attribute_value
+    priority: 16
+
+  # DOCTYPE
+  - pattern: '<!DOCTYPE[\s\S]*?>'
+    style: doctype
+    priority: 8
+
+  # HTML-сущности
+  - pattern: '&[a-zA-Z]+;|&#\d+;|&#x[0-9a-fA-F]+;'
+    style: entity
+    priority: 20

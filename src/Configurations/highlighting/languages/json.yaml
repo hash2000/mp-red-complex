@@ -1,68 +1,60 @@
-# Подсветка JSON / JSONC / JSON5.
+# Язык подсветки: как его найти в файлах и простые правила разбора.
+# Цвета правил берутся из темы по имени группы (`style`).
 language:
+  id: json
   name: JSON
   mimeType: application/json
   extensions: [.json, .jsonc, .json5, .geojson, .har, .jsonld]
+  handler: simple
 
 rules:
   # Ключи объектов
   - pattern: '"[^"]*"\s*:'
+    style: key
     priority: 10
-    foreground: "#CE9178"
-    bold: true
 
   # Строковые значения
   - pattern: '"[^"]*"'
+    style: string
     priority: 11
-    foreground: "#CE9178"
 
   # Числа
   - pattern: '\b-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?\b'
+    style: number
     priority: 12
-    foreground: "#B5CEA8"
 
-  # Булевы значения
-  - pattern: '\b(?:true|false)\b'
+  # Булевы значения и null
+  - pattern: '\b(?:true|false|null)\b'
+    style: constant
     priority: 13
-    foreground: "#569CD6"
-    bold: true
-
-  # null
-  - pattern: '\bnull\b'
-    priority: 13
-    foreground: "#569CD6"
-    bold: true
 
   # Структурные символы
   - pattern: '[{}\[\]:,]'
+    style: punctuation
     priority: 30
-    foreground: "#D4D4D4"
-    bold: true
 
   # Однострочные комментарии (JSONC/JSON5)
   - pattern: '//[^\n]*'
+    style: comment
     priority: 5
-    foreground: "#6A9955"
-    italic: true
 
   # Многострочные комментарии (JSONC/JSON5)
-  - pattern: '/\*[\s\S]*?\*/'
+  - start: '/\*'
+    end: '\*/'
+    style: comment
     priority: 5
-    foreground: "#6A9955"
-    italic: true
 
   # NaN и Infinity (JSON5)
   - pattern: '\b(?:NaN|Infinity|-Infinity)\b'
+    style: constant
     priority: 14
-    foreground: "#D7BA7D"
 
   # Шестнадцатеричные числа (JSON5)
   - pattern: '\b0[xX][0-9a-fA-F]+\b'
+    style: number
     priority: 14
-    foreground: "#D7BA7D"
 
   # Escape-последовательности
   - pattern: '\\[\\"bfnrt/]|\\u[0-9a-fA-F]{4}'
+    style: escape
     priority: 9
-    foreground: "#D7BA7D"
-    bold: true

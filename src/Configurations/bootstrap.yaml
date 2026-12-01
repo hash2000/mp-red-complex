@@ -19,6 +19,7 @@ appearance:
 database-types:
   items:
     - fetch_api
+    - highlighting
     - messages
     - system_router
     - accounts

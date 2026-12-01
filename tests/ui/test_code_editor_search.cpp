@@ -2,7 +2,7 @@
 #include "Content/TextEditorModule/documents/code_editor_document_metadata.h"
 #include "Libs/BaseWidgets/editor/formatters/formatter_plugin.h"
 #include "Libs/BaseWidgets/editor/formatters/formatter_plugin_manager.h"
-#include "Libs/BaseWidgets/editor/highlights/highlighter_plugin_manager.h"
+#include "Libs/BaseWidgets/editor/languages/language_service.h"
 #include "Libs/BaseWidgets/editor/widgets/code_editor_search_panel.h"
 #include "Libs/BaseWidgets/editor/widgets/code_editor_widget.h"
 #include "Libs/BaseWidgets/properties/properties_list_widget.h"
@@ -88,9 +88,14 @@ bool propertyValue(QWidget* root, const QString& id) {
 	return false;
 }
 
-/// Каталог эталонной темы: из него загружаются правила подсветки.
+/// Каталог эталонной темы: из него загружаются цвета подсветки.
 QString themeDirectory() {
 	return QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR) + QStringLiteral("/assets/themes/dark");
+}
+
+/// Каталог эталонных правил подсветки.
+QString highlightingDirectory() {
+	return QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR) + QStringLiteral("/highlighting");
 }
 
 /// Сколько строк документа получили форматы подсветки.
@@ -348,7 +353,7 @@ void TestCodeEditorSearch::documentPathComesFromContext() {
 	QVERIFY(dir.isValid());
 
 	Resources resources;
-	HighlightingPluginManager highlighting(&resources);
+	LanguageService highlighting(&resources);
 	FormatterPluginManager formatters(&resources);
 	TestCommandController controller;
 
@@ -390,7 +395,7 @@ void TestCodeEditorSearch::documentPathFromCreationVariables() {
 	file.close();
 
 	Resources resources;
-	HighlightingPluginManager highlighting(&resources);
+	LanguageService highlighting(&resources);
 	FormatterPluginManager formatters(&resources);
 	TestCommandController controller;
 
@@ -425,7 +430,7 @@ void TestCodeEditorSearch::documentPathFromCreationVariables() {
 
 void TestCodeEditorSearch::dataVariablePopulatesEditor() {
 	Resources resources;
-	HighlightingPluginManager highlighting(&resources);
+	LanguageService highlighting(&resources);
 	FormatterPluginManager formatters(&resources);
 	TestCommandController controller;
 
@@ -441,7 +446,7 @@ void TestCodeEditorSearch::dataVariablePopulatesEditor() {
 
 void TestCodeEditorSearch::saveDataUpdatesContextVariable() {
 	Resources resources;
-	HighlightingPluginManager highlighting(&resources);
+	LanguageService highlighting(&resources);
 	FormatterPluginManager formatters(&resources);
 	TestCommandController controller;
 
@@ -471,7 +476,7 @@ void TestCodeEditorSearch::dataAndExistingFilePrefersFile() {
 	}
 
 	Resources resources;
-	HighlightingPluginManager highlighting(&resources);
+	LanguageService highlighting(&resources);
 	FormatterPluginManager formatters(&resources);
 	TestCommandController controller;
 
@@ -501,7 +506,7 @@ void TestCodeEditorSearch::dataAndMissingFileSavesBoth() {
 	QVERIFY(!QFileInfo::exists(path));
 
 	Resources resources;
-	HighlightingPluginManager highlighting(&resources);
+	LanguageService highlighting(&resources);
 	FormatterPluginManager formatters(&resources);
 	TestCommandController controller;
 
@@ -577,7 +582,7 @@ void TestCodeEditorSearch::newDocumentDialogShowsCodeEditorPath() {
 
 void TestCodeEditorSearch::dataDocumentReopensFromBytes() {
 	Resources resources;
-	HighlightingPluginManager highlighting(&resources);
+	LanguageService highlighting(&resources);
 	FormatterPluginManager formatters(&resources);
 	TestCommandController controller;
 
@@ -612,7 +617,7 @@ void TestCodeEditorSearch::dataDocumentReopensFromBytes() {
 
 void TestCodeEditorSearch::dataDocumentReinterpretsTextWithoutBytes() {
 	Resources resources;
-	HighlightingPluginManager highlighting(&resources);
+	LanguageService highlighting(&resources);
 	FormatterPluginManager formatters(&resources);
 	TestCommandController controller;
 
@@ -636,7 +641,7 @@ void TestCodeEditorSearch::dataDocumentReinterpretsTextWithoutBytes() {
 
 void TestCodeEditorSearch::searchPropertiesGroupIsExposed() {
 	Resources resources;
-	HighlightingPluginManager highlighting(&resources);
+	LanguageService highlighting(&resources);
 	FormatterPluginManager formatters(&resources);
 
 	CodeEditorDocument document(&highlighting, &formatters);
@@ -669,7 +674,7 @@ void TestCodeEditorSearch::searchPropertiesGroupIsExposed() {
 
 void TestCodeEditorSearch::documentInfoGroupShowsCounts() {
 	Resources resources;
-	HighlightingPluginManager highlighting(&resources);
+	LanguageService highlighting(&resources);
 	FormatterPluginManager formatters(&resources);
 
 	CodeEditorDocument document(&highlighting, &formatters);
@@ -700,7 +705,7 @@ void TestCodeEditorSearch::documentInfoGroupShowsCounts() {
 
 void TestCodeEditorSearch::encodingDialogIsSearchableAndApplied() {
 	Resources resources;
-	HighlightingPluginManager highlighting(&resources);
+	LanguageService highlighting(&resources);
 	FormatterPluginManager formatters(&resources);
 
 	CodeEditorDocument document(&highlighting, &formatters);
@@ -772,7 +777,7 @@ void TestCodeEditorSearch::encodingDialogIsSearchableAndApplied() {
 
 void TestCodeEditorSearch::searchPropertiesToggleModes() {
 	Resources resources;
-	HighlightingPluginManager highlighting(&resources);
+	LanguageService highlighting(&resources);
 	FormatterPluginManager formatters(&resources);
 
 	CodeEditorDocument document(&highlighting, &formatters);
@@ -834,7 +839,7 @@ void TestCodeEditorSearch::searchPropertiesToggleModes() {
 
 void TestCodeEditorSearch::ribbonSearchButtonControlsPanel() {
 	Resources resources;
-	HighlightingPluginManager highlighting(&resources);
+	LanguageService highlighting(&resources);
 	FormatterPluginManager formatters(&resources);
 
 	CodeEditorDocument document(&highlighting, &formatters);
@@ -857,7 +862,7 @@ void TestCodeEditorSearch::ribbonSearchButtonControlsPanel() {
 
 void TestCodeEditorSearch::ribbonSearchButtonOpensProperties() {
 	Resources resources;
-	HighlightingPluginManager highlighting(&resources);
+	LanguageService highlighting(&resources);
 	FormatterPluginManager formatters(&resources);
 
 	CodeEditorDocument document(&highlighting, &formatters);
@@ -874,7 +879,7 @@ void TestCodeEditorSearch::ribbonSearchButtonOpensProperties() {
 
 void TestCodeEditorSearch::propertiesVisibleOnFirstShow() {
 	Resources resources;
-	HighlightingPluginManager highlighting(&resources);
+	LanguageService highlighting(&resources);
 	FormatterPluginManager formatters(&resources);
 	TestCommandController controller;
 
@@ -928,7 +933,8 @@ void TestCodeEditorSearch::propertiesVisibleOnFirstShow() {
 void TestCodeEditorSearch::smallDocumentHighlightsAllBlocks() {
 	Resources resources;
 	resources.Directories.set(QStringLiteral("path.theme"), QDir(themeDirectory()));
-	HighlightingPluginManager highlighting(&resources);
+	resources.Directories.set(QStringLiteral("path.highlighting"), QDir(highlightingDirectory()));
+	LanguageService highlighting(&resources);
 	FormatterPluginManager formatters(&resources);
 
 	CodeEditorDocument document(&highlighting, &formatters);
@@ -952,7 +958,8 @@ void TestCodeEditorSearch::smallDocumentHighlightsAllBlocks() {
 void TestCodeEditorSearch::largeDocumentHighlightsOnlyVisibleBlocks() {
 	Resources resources;
 	resources.Directories.set(QStringLiteral("path.theme"), QDir(themeDirectory()));
-	HighlightingPluginManager highlighting(&resources);
+	resources.Directories.set(QStringLiteral("path.highlighting"), QDir(highlightingDirectory()));
+	LanguageService highlighting(&resources);
 	FormatterPluginManager formatters(&resources);
 
 	CodeEditorDocument document(&highlighting, &formatters);
@@ -989,7 +996,8 @@ void TestCodeEditorSearch::largeDocumentHighlightsOnlyVisibleBlocks() {
 void TestCodeEditorSearch::longLineDisablesHighlighting() {
 	Resources resources;
 	resources.Directories.set(QStringLiteral("path.theme"), QDir(themeDirectory()));
-	HighlightingPluginManager highlighting(&resources);
+	resources.Directories.set(QStringLiteral("path.highlighting"), QDir(highlightingDirectory()));
+	LanguageService highlighting(&resources);
 	FormatterPluginManager formatters(&resources);
 
 	CodeEditorDocument document(&highlighting, &formatters);
@@ -1033,7 +1041,8 @@ void TestCodeEditorSearch::longLineDisablesHighlighting() {
 void TestCodeEditorSearch::longLineSuppressionIsReportedToConsole() {
 	Resources resources;
 	resources.Directories.set(QStringLiteral("path.theme"), QDir(themeDirectory()));
-	HighlightingPluginManager highlighting(&resources);
+	resources.Directories.set(QStringLiteral("path.highlighting"), QDir(highlightingDirectory()));
+	LanguageService highlighting(&resources);
 	FormatterPluginManager formatters(&resources);
 
 	TestCommandController controller;
@@ -1081,7 +1090,8 @@ void TestCodeEditorSearch::longLineSuppressionIsReportedToConsole() {
 void TestCodeEditorSearch::manualHighlightingOverridesLongLines() {
 	Resources resources;
 	resources.Directories.set(QStringLiteral("path.theme"), QDir(themeDirectory()));
-	HighlightingPluginManager highlighting(&resources);
+	resources.Directories.set(QStringLiteral("path.highlighting"), QDir(highlightingDirectory()));
+	LanguageService highlighting(&resources);
 	FormatterPluginManager formatters(&resources);
 
 	CodeEditorDocument document(&highlighting, &formatters);
@@ -1123,7 +1133,8 @@ void TestCodeEditorSearch::manualHighlightingOverridesLongLines() {
 void TestCodeEditorSearch::manualHighlightingIsReportedToConsole() {
 	Resources resources;
 	resources.Directories.set(QStringLiteral("path.theme"), QDir(themeDirectory()));
-	HighlightingPluginManager highlighting(&resources);
+	resources.Directories.set(QStringLiteral("path.highlighting"), QDir(highlightingDirectory()));
+	LanguageService highlighting(&resources);
 	FormatterPluginManager formatters(&resources);
 
 	TestCommandController controller;
@@ -1157,7 +1168,8 @@ void TestCodeEditorSearch::manualHighlightingIsReportedToConsole() {
 void TestCodeEditorSearch::ribbonHighlightButtonToggles() {
 	Resources resources;
 	resources.Directories.set(QStringLiteral("path.theme"), QDir(themeDirectory()));
-	HighlightingPluginManager highlighting(&resources);
+	resources.Directories.set(QStringLiteral("path.highlighting"), QDir(highlightingDirectory()));
+	LanguageService highlighting(&resources);
 	FormatterPluginManager formatters(&resources);
 
 	CodeEditorDocument document(&highlighting, &formatters);
@@ -1195,7 +1207,8 @@ void TestCodeEditorSearch::ribbonHighlightButtonToggles() {
 void TestCodeEditorSearch::newTextResetsHighlightingPolicy() {
 	Resources resources;
 	resources.Directories.set(QStringLiteral("path.theme"), QDir(themeDirectory()));
-	HighlightingPluginManager highlighting(&resources);
+	resources.Directories.set(QStringLiteral("path.highlighting"), QDir(highlightingDirectory()));
+	LanguageService highlighting(&resources);
 	FormatterPluginManager formatters(&resources);
 
 	CodeEditorDocument document(&highlighting, &formatters);
@@ -1227,7 +1240,7 @@ void TestCodeEditorSearch::newTextResetsHighlightingPolicy() {
 
 void TestCodeEditorSearch::longLinesEnableAutoWrap() {
 	Resources resources;
-	HighlightingPluginManager highlighting(&resources);
+	LanguageService highlighting(&resources);
 	FormatterPluginManager formatters(&resources);
 
 	CodeEditorDocument document(&highlighting, &formatters);
@@ -1269,7 +1282,7 @@ void TestCodeEditorSearch::longLinesEnableAutoWrap() {
 
 void TestCodeEditorSearch::lineWrapComboControlsWrap() {
 	Resources resources;
-	HighlightingPluginManager highlighting(&resources);
+	LanguageService highlighting(&resources);
 	FormatterPluginManager formatters(&resources);
 
 	CodeEditorDocument document(&highlighting, &formatters);
@@ -1296,7 +1309,8 @@ void TestCodeEditorSearch::lineWrapComboControlsWrap() {
 void TestCodeEditorSearch::formatAppliesResultAndKeepsCursor() {
 	Resources resources;
 	resources.Directories.set(QStringLiteral("path.theme"), QDir(themeDirectory()));
-	HighlightingPluginManager highlighting(&resources);
+	resources.Directories.set(QStringLiteral("path.highlighting"), QDir(highlightingDirectory()));
+	LanguageService highlighting(&resources);
 	FormatterPluginManager formatters(&resources);
 	formatters.registerPlugin(std::make_unique<TestFormatter>(TestFormatter::Mode::Success));
 
@@ -1328,7 +1342,8 @@ void TestCodeEditorSearch::formatAppliesResultAndKeepsCursor() {
 void TestCodeEditorSearch::formatFailureIsReported() {
 	Resources resources;
 	resources.Directories.set(QStringLiteral("path.theme"), QDir(themeDirectory()));
-	HighlightingPluginManager highlighting(&resources);
+	resources.Directories.set(QStringLiteral("path.highlighting"), QDir(highlightingDirectory()));
+	LanguageService highlighting(&resources);
 	FormatterPluginManager formatters(&resources);
 	formatters.registerPlugin(std::make_unique<TestFormatter>(TestFormatter::Mode::Failure));
 

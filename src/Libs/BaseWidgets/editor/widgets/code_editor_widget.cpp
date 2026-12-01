@@ -1,8 +1,8 @@
 #include "Libs/BaseWidgets/editor/widgets/code_editor_widget.h"
-#include "Libs/BaseWidgets/editor/language_info.h"
 #include "Libs/BaseWidgets/editor/highlights/highlighter.h"
-#include "Libs/BaseWidgets/editor/highlights/highlighter_plugin.h"
-#include "Libs/BaseWidgets/editor/highlights/highlighter_plugin_manager.h"
+#include "Libs/BaseWidgets/editor/highlights/highlight_language.h"
+#include "Libs/BaseWidgets/editor/languages/language_info.h"
+#include "Libs/BaseWidgets/editor/languages/language_service.h"
 #include "Libs/BaseWidgets/editor/formatters/formatter_plugin_manager.h"
 #include "Libs/BaseWidgets/editor/formatters/formatter_plugin.h"
 #include "Libs/BaseWidgets/editor/navigation/text_navigation.h"
@@ -62,7 +62,7 @@ public:
 	CodeEditorWidget* q;
 
 	Highlighter* highlighter = nullptr;
-	HighlightingPluginManager* pluginManager = nullptr;
+	const LanguageService* languageService = nullptr;
 	FormatterPluginManager* formatterManager = nullptr;
 	FormatterPlugin* currentFormatter = nullptr;
 	FileReader* reader = nullptr;
@@ -112,7 +112,7 @@ public:
 void CodeEditorWidget::Private::setupUI() {
 	using namespace Extensions;
 
-	highlighter = new Highlighter(pluginManager, q->document());
+	highlighter = new Highlighter(languageService, q->document());
 	highlighter->setLanguage(QStringLiteral("txt"));
 	TextEdit::setTabDistance(q, tabWidth);
 
@@ -357,12 +357,12 @@ void CodeEditorWidget::Private::finishFormatting() {
 }
 
 CodeEditorWidget::CodeEditorWidget(
-	HighlightingPluginManager* pluginManager,
+	const LanguageService* languages,
 	FormatterPluginManager* formatterManager,
 	QWidget* parent)
 	: QPlainTextEdit(parent)
 	, d(std::make_unique<Private>(this)) {
-	d->pluginManager = pluginManager;
+	d->languageService = languages;
 	d->formatterManager = formatterManager;
 	d->setupUI();
 	d->setupStyling();
@@ -400,8 +400,7 @@ CodeEditorWidget::~CodeEditorWidget() {
 }
 
 void CodeEditorWidget::setHoghlighterByPath(const QString& path) {
-	QFileInfo info(path);
-	d->highlighter->setLanguage(info.suffix().toLower());
+	d->highlighter->setLanguageForFile(path);
 }
 
 void CodeEditorWidget::openFile(const QString& path) {
@@ -520,13 +519,13 @@ bool CodeEditorWidget::formatDocument() {
 		return true;
 	}
 
-	const auto plugin = d->highlighter->plugin();
-	if (!plugin) {
+	const auto language = d->highlighter->language();
+	if (!language) {
 		return false;
 	}
 
 	const auto formatter = d->formatterManager
-		? d->formatterManager->formatter(plugin->languageInfo()) : nullptr;
+		? d->formatterManager->formatter(language->info) : nullptr;
 	if (!formatter) {
 		return false;
 	}
@@ -652,8 +651,8 @@ void CodeEditorWidget::setNavigationStrategy(const ITextNavigationStrategy* stra
 	d->navigation = strategy;
 }
 
-const HighlightingPlugin* CodeEditorWidget::highlightingPlugin() const {
-	return d->highlighter->plugin();
+const HighlightLanguage* CodeEditorWidget::highlightingLanguage() const {
+	return d->highlighter->language();
 }
 
 QList<CodeEditorWidget::EncodingInfo> CodeEditorWidget::availableEncodings() {

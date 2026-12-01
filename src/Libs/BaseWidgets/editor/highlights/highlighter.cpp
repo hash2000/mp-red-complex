@@ -1,31 +1,21 @@
 #include "Libs/BaseWidgets/editor/highlights/highlighter.h"
-#include "Libs/BaseWidgets/editor/highlights/highlighter_plugin_manager.h"
-#include "Libs/BaseWidgets/editor/highlights/highlighter_plugin.h"
+#include "Libs/BaseWidgets/editor/highlights/highlight_handler.h"
+#include "Libs/BaseWidgets/editor/highlights/highlight_language.h"
+#include "Libs/BaseWidgets/editor/highlights/highlight_span.h"
+#include "Libs/BaseWidgets/editor/languages/language_service.h"
 
 #include <QTextBlock>
 #include <QTextCursor>
 #include <QTextDocument>
 #include <QTextLayout>
 
-namespace {
-/// Длинная строка не подсвечивается вовсе: регулярные выражения на ней
-/// растут квадратично (жадные `[^...]+` с возвратом), и подсветка одной
-/// строки занимает секунды. Граница — Highlighter::MaxHighlightedBlockLength.
-}
-
 class Highlighter::Private {
 public:
 	Private(Highlighter* parent) : q(parent) {}
 	Highlighter* q;
 
-	HighlightingPluginManager* pluginManager = nullptr;
-	HighlightingPlugin* plugin = nullptr;
-
-	/// Состояние вложенного блока: внутри ли мы и на каком языке содержимое.
-	/// Пустой язык — блок без вложенной подсветки: строки внутри него
-	/// подсвечиваются правилами базового плагина.
-	bool insideEmbedded = false;
-	QString embeddedLanguage;
+	const LanguageService* languages = nullptr;
+	const HighlightLanguage* language = nullptr;
 
 	bool lazy = false;
 	/// Подсветка включена: false — форматы сняты и правила не выполняются.
@@ -40,69 +30,79 @@ public:
 	bool isVisible(int blockNumber) const {
 		return blockNumber >= visibleFirst && blockNumber <= visibleLast;
 	}
+
+	/// Применить язык: старые форматы снимаются, подсветка пересчитывается.
+	void applyLanguage(const HighlightLanguage* value);
+	void applyLanguageAndRehighlight(const HighlightLanguage* value);
 };
 
-Highlighter::Highlighter(HighlightingPluginManager* pluginManager, QTextDocument* parent)
+void Highlighter::Private::applyLanguage(const HighlightLanguage* value) {
+	language = value;
+	refreshedFirst = -1;
+	refreshedLast = -1;
+}
+
+void Highlighter::Private::applyLanguageAndRehighlight(const HighlightLanguage* value) {
+	applyLanguage(value);
+
+	// После смены языка старые форматы не должны оставаться: в ленивом
+	// режиме rehighlight() покрасит только видимые строки.
+	q->clearFormats();
+	if (!enabled) {
+		return;
+	}
+
+	if (lazy) {
+		q->refreshVisibleBlocks();
+	}
+	else {
+		q->rehighlight();
+	}
+}
+
+Highlighter::Highlighter(const LanguageService* languages, QTextDocument* parent)
 	: QSyntaxHighlighter(parent)
 	, d(std::make_unique<Private>(this)) {
-	d->pluginManager = pluginManager;
+	d->languages = languages;
 }
 
 Highlighter::~Highlighter() = default;
 
-const HighlightingPlugin* Highlighter::plugin() const {
-	return d->plugin;
+const HighlightLanguage* Highlighter::language() const {
+	return d->language;
 }
 
 bool Highlighter::setLanguage(const QString& language) {
-	HighlightingPlugin* plugin = d->pluginManager ? d->pluginManager->pluginForLanguage(language)
-		: nullptr;
-	if (plugin == d->plugin) {
-		return plugin != nullptr;
+	const HighlightLanguage* resolved = d->languages
+		? d->languages->language(language) : nullptr;
+	if (resolved == d->language) {
+		return resolved != nullptr;
 	}
 
-	d->plugin = plugin;
-	d->insideEmbedded = false;
-	d->embeddedLanguage.clear();
-
-	// После смены языка старые форматы не должны оставаться: в ленивом
-	// режиме rehighlight() покрасит только видимые строки.
-	clearFormats();
-	if (!d->enabled) {
-		return plugin != nullptr;
-	}
-	if (d->lazy) {
-		refreshVisibleBlocks();
-	}
-	else {
-		rehighlight();
-	}
-
-	return plugin != nullptr;
+	d->applyLanguageAndRehighlight(resolved);
+	return resolved != nullptr;
 }
 
 bool Highlighter::setContentType(const QString& type) {
-	HighlightingPlugin* plugin = d->pluginManager
-		? d->pluginManager->pluginForContentType(type) : nullptr;
-	if (plugin == d->plugin) {
-		return plugin != nullptr;
+	const HighlightLanguage* resolved = d->languages
+		? d->languages->languageForMimeType(type) : nullptr;
+	if (resolved == d->language) {
+		return resolved != nullptr;
 	}
 
-	d->plugin = plugin;
-	d->insideEmbedded = false;
-	d->embeddedLanguage.clear();
-	clearFormats();
-	if (!d->enabled) {
-		return plugin != nullptr;
-	}
-	if (d->lazy) {
-		refreshVisibleBlocks();
-	}
-	else {
-		rehighlight();
+	d->applyLanguageAndRehighlight(resolved);
+	return resolved != nullptr;
+}
+
+bool Highlighter::setLanguageForFile(const QString& path) {
+	const HighlightLanguage* resolved = d->languages
+		? d->languages->languageForFile(path) : nullptr;
+	if (resolved == d->language) {
+		return resolved != nullptr;
 	}
 
-	return plugin != nullptr;
+	d->applyLanguageAndRehighlight(resolved);
+	return resolved != nullptr;
 }
 
 bool Highlighter::isLazyMode() const {
@@ -144,7 +144,7 @@ void Highlighter::setEnabled(bool enabled) {
 		return;
 	}
 
-	if (!d->plugin) {
+	if (!d->language) {
 		return;
 	}
 
@@ -158,7 +158,7 @@ void Highlighter::setEnabled(bool enabled) {
 
 void Highlighter::refreshVisibleBlocks() {
 	QTextDocument* doc = document();
-	if (!doc || !d->plugin || !d->enabled) {
+	if (!doc || !d->language || !d->enabled) {
 		return;
 	}
 
@@ -167,12 +167,14 @@ void Highlighter::refreshVisibleBlocks() {
 		return;
 	}
 
-	// Состояние вложенных блоков за пределами видимой области неизвестно:
-	// начинаем с чистого состояния на первой видимой строке.
-	d->insideEmbedded = false;
-	d->embeddedLanguage.clear();
+	// Состояние разбора за пределами видимой области неизвестно: начинаем
+	// с чистого состояния на первой видимой строке.
+	QTextBlock first = doc->findBlockByNumber(d->visibleFirst);
+	if (first.previous().isValid()) {
+		first.previous().setUserState(0);
+	}
 
-	QTextBlock block = doc->findBlockByNumber(d->visibleFirst);
+	QTextBlock block = first;
 	for (int number = d->visibleFirst; block.isValid() && number <= last;
 		number++, block = block.next()) {
 		rehighlightBlock(block);
@@ -203,12 +205,11 @@ void Highlighter::clearFormats() {
 
 	d->refreshedFirst = -1;
 	d->refreshedLast = -1;
-	d->insideEmbedded = false;
-	d->embeddedLanguage.clear();
 }
 
 void Highlighter::highlightBlock(const QString& text) {
-	if (!d->plugin) {
+	if (!d->language || !d->language->handler) {
+		setCurrentBlockState(0);
 		return;
 	}
 
@@ -232,56 +233,16 @@ void Highlighter::highlightBlock(const QString& text) {
 		return;
 	}
 
-	struct EmbeddedMatch {
-		int start = 0;
-		int length = 0;
-		QTextCharFormat format;
-		bool startOfBlock = false;
-		QString language;
-	};
-
-	QVector<EmbeddedMatch> matches;
-	if (d->plugin->hasEmbeddedRules()) {
-		d->plugin->visitEmbeddedMatches(text,
-			[&matches](qsizetype start, qsizetype length,
-				const QTextCharFormat& format, int,
-				HighlightingPlugin::HighlightingMatch::Type type,
-				const QString& language) {
-				matches.append({ static_cast<int>(start),
-					static_cast<int>(length), format,
-					type == HighlightingPlugin::HighlightingMatch::Type::Start,
-					language });
-			});
+	int state = previousBlockState();
+	if (state < 0) {
+		state = 0;
 	}
 
-	// Строку внутри вложенного блока подсвечиваем языком этого блока; если
-	// язык не задан (например, тег HTML), остаются правила базового плагина.
-	HighlightingPlugin* contentPlugin = d->plugin;
-	if (d->insideEmbedded && !d->embeddedLanguage.isEmpty() && d->pluginManager) {
-		if (HighlightingPlugin* embedded =
-			d->pluginManager->pluginForLanguage(d->embeddedLanguage)) {
-			contentPlugin = embedded;
-		}
-	}
-	contentPlugin->visitMatches(text,
-		[this](qsizetype start, qsizetype length, const QTextCharFormat& format, int) {
-			setFormat(static_cast<int>(start), static_cast<int>(length), format);
+	const int next = d->language->handler->highlightLine(text, state,
+		[this](const HighlightSpan& span) {
+			if (span.format && span.length > 0) {
+				setFormat(span.start, span.length, *span.format);
+			}
 		});
-
-	// Форматы start/end накладываются последними: они важнее подсветки
-	// содержимого. Обрабатываются все совпадения строки, а не только первое:
-	// так подсвечиваются и однострочные блоки, и закрывающий тег.
-	for (const EmbeddedMatch& match : matches) {
-		if (match.length > 0) {
-			setFormat(match.start, match.length, match.format);
-		}
-		if (match.startOfBlock) {
-			d->insideEmbedded = true;
-			d->embeddedLanguage = match.language;
-		}
-		else {
-			d->insideEmbedded = false;
-			d->embeddedLanguage.clear();
-		}
-	}
+	setCurrentBlockState(next);
 }

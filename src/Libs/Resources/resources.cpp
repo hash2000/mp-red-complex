@@ -1,7 +1,40 @@
 #include "Libs/Resources/resources.h"
 #include "Libs/Resources/profiles/profile_name.h"
 
+#include <QCoreApplication>
+#include <QFileInfo>
 #include <QStandardPaths>
+
+namespace {
+
+/// Эталонная конфигурация рядом с приложением (упаковка) или в дереве
+/// исходников (запуск из IDE). Нужна как запасной источник для частей,
+/// которых ещё нет в рабочей копии профиля: после обновления приложения
+/// профиль может остаться от предыдущей версии.
+QString findReferenceConfigurations() {
+	QStringList candidates;
+	candidates << QDir(QCoreApplication::applicationDirPath())
+		.filePath(QStringLiteral("Configurations"));
+
+	QDir directory = QDir::current();
+	for (int depth = 0; depth < 5; depth++) {
+		candidates << directory.filePath(QStringLiteral("Configurations"));
+		candidates << directory.filePath(QStringLiteral("src/Configurations"));
+		if (!directory.cdUp()) {
+			break;
+		}
+	}
+
+	for (const auto& candidate : candidates) {
+		if (QFileInfo::exists(QDir(candidate).filePath(QStringLiteral("bootstrap.yaml")))) {
+			return QDir(candidate).absolutePath();
+		}
+	}
+
+	return { };
+}
+
+} // namespace
 
 class Resources::Private {
 public:
@@ -110,6 +143,16 @@ bool Resources::Private::loadDefaults() {
 
 	q->Directories.set("path.tools", resourcesPath.value().filePath("tools"));
 	q->Directories.set("path.databases", resourcesPath.value().filePath("data"));
+	// Правила подсветки лежат отдельно от темы: тема задаёт только цвета.
+	q->Directories.set("path.highlighting", resourcesPath.value().filePath("highlighting"));
+
+	// Рабочая копия профиля может быть от предыдущей версии приложения.
+	// Новые части эталонной конфигурации (например, правила подсветки)
+	// читаются из неё как запасной источник, пока профиль не обновлён.
+	const auto reference = findReferenceConfigurations();
+	if (!reference.isEmpty()) {
+		q->Directories.set("path.configurations", QDir(reference));
+	}
 	q->Directories.set("path.auth.words", resourcesPath.value().filePath("data/recovery/english.txt"));
 	q->Directories.set("path.users", resourcesPath.value().filePath("users"));
 	q->Directories.set("path.profiles", resourcesPath.value().filePath("profiles"));

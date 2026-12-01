@@ -4,10 +4,10 @@
 #include "Libs/BaseWidgets/editor/widgets/code_editor_search_panel.h"
 #include "Libs/BaseWidgets/editor/widgets/encoding_dialog.h"
 #include "Libs/BaseWidgets/editor/widgets/editor_settings_builder.h"
-#include "Libs/BaseWidgets/editor/language_info.h"
 #include "Libs/BaseWidgets/editor/navigation/text_navigation.h"
-#include "Libs/BaseWidgets/editor/highlights/highlighter_plugin.h"
-#include "Libs/BaseWidgets/editor/highlights/highlighter_plugin_manager.h"
+#include "Libs/BaseWidgets/editor/highlights/highlight_language.h"
+#include "Libs/BaseWidgets/editor/languages/language_info.h"
+#include "Libs/BaseWidgets/editor/languages/language_service.h"
 #include "Libs/BaseWidgets/editor/formatters/formatter_plugin_manager.h"
 #include "Libs/BaseWidgets/properties/properties_list_widget.h"
 #include "Libs/BaseWidgets/ribbon/document_ribbon.h"
@@ -54,7 +54,7 @@ public:
 	CodeEditorDocument* q;
 
 	CodeEditorWidget* editor = nullptr;
-	HighlightingPluginManager* highlighting = nullptr;
+	const LanguageService* languages = nullptr;
 	FormatterPluginManager* formatters = nullptr;
 
 	DocumentRibbon* ribbon = nullptr;
@@ -121,7 +121,7 @@ public:
 };
 
 void CodeEditorDocument::Private::setupUi() {
-	editor = new CodeEditorWidget(highlighting, formatters, q);
+	editor = new CodeEditorWidget(languages, formatters, q);
 	editor->setLineWrapMode(QPlainTextEdit::NoWrap);
 	editor->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
 
@@ -355,9 +355,9 @@ void CodeEditorDocument::Private::setupLanguages() {
 	}
 
 	QList<QPair<QString, QString>> items;
-	if (highlighting) {
-		for (const auto* plugin : highlighting->allPlugins()) {
-			const auto info = plugin->languageInfo();
+	if (languages) {
+		for (const auto* language : languages->languages()) {
+			const auto& info = language->info;
 			if (info.mimeType.isEmpty()) {
 				continue;
 			}
@@ -423,23 +423,22 @@ void CodeEditorDocument::Private::syncFontSizeCombo(int size) {
 }
 
 QString CodeEditorDocument::Private::currentMimeType() const {
-	const auto* plugin = editor ? editor->highlightingPlugin() : nullptr;
-	if (!plugin) {
+	const auto* language = editor ? editor->highlightingLanguage() : nullptr;
+	if (!language) {
 		return QStringLiteral("text/plane");
 	}
 
-	const auto info = plugin->languageInfo();
-	return info.mimeType.isEmpty() ? QStringLiteral("text/plane") : info.mimeType;
+	return language->info.mimeType.isEmpty()
+		? QStringLiteral("text/plane") : language->info.mimeType;
 }
 
 QString CodeEditorDocument::Private::currentLanguageName() const {
-	const auto* plugin = editor ? editor->highlightingPlugin() : nullptr;
-	if (!plugin) {
+	const auto* language = editor ? editor->highlightingLanguage() : nullptr;
+	if (!language) {
 		return {};
 	}
 
-	const auto info = plugin->languageInfo();
-	return info.name.isEmpty() ? info.mimeType : info.name;
+	return language->info.name.isEmpty() ? language->info.mimeType : language->info.name;
 }
 
 CommandController* CodeEditorDocument::Private::controller() const {
@@ -605,12 +604,12 @@ void CodeEditorDocument::Private::setPath(const QString& value) {
 }
 
 CodeEditorDocument::CodeEditorDocument(
-	HighlightingPluginManager* highlighting,
+	const LanguageService* languages,
 	FormatterPluginManager* formatters,
 	QWidget* parent)
 	: DocumentWidget(parent)
 	, d(std::make_unique<Private>(this)) {
-	d->highlighting = highlighting;
+	d->languages = languages;
 	d->formatters = formatters;
 
 	setGlyph(QStringLiteral("📝"));
@@ -951,7 +950,7 @@ QWidget* CodeEditorDocument::createPropertiesEditor(QWidget* parent) {
 
 			const auto mimeType = languageCombo->itemData(index).toString();
 			if (!mimeType.isEmpty() && !d->editor->setContentType(mimeType)) {
-				qWarning() << "CodeEditorDocument: highlighting plugin is not found for"
+				qWarning() << "CodeEditorDocument: highlighting language is not found for"
 					<< mimeType;
 			}
 			d->syncLanguageCombo();

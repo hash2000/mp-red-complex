@@ -3,7 +3,7 @@
 #include <memory>
 
 class CodeEditorWidget;
-class HighlightingPluginManager;
+class LanguageService;
 class FormatterPluginManager;
 
 /// Документ редактора кода: лента управления (файл, шрифт, язык,
@@ -16,7 +16,7 @@ class CodeEditorDocument : public DocumentWidget {
 	Q_OBJECT
 public:
 	explicit CodeEditorDocument(
-		HighlightingPluginManager* highlighting,
+		const LanguageService* languages,
 		FormatterPluginManager* formatters,
 		QWidget* parent = nullptr);
 	~CodeEditorDocument() override;

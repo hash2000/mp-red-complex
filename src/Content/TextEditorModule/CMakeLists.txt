@@ -7,10 +7,13 @@ set(TextEditorModule-Sources
 file(GLOB_RECURSE SRCS ${TextEditorModule-Sources}/*.cpp)
 list(FILTER SRCS EXCLUDE REGEX "/tests/")
 
-# Заголовок с Q_OBJECT добавляем явно: AUTOMOC собирает moc по списку
+# Заголовки с Q_OBJECT добавляем явно: AUTOMOC собирает moc по списку
 # исходников цели, а GLOB выше перечисляет только .cpp.
 set(TextEditorModule-Headers
+	${TextEditorModule-Sources}/documents/highlighting_rules_document.h
 	${TextEditorModule-Sources}/documents/paged_text_document.h
+	${TextEditorModule-Sources}/documents/code_editor_document.h
+	${TextEditorModule-Sources}/widgets/highlighting_rules_widget.h
 )
 
 qt_add_library(RedComplexTextEditorModule STATIC
@@ -34,6 +37,7 @@ target_link_libraries(RedComplexTextEditorModule
 
 		RedComplexBaseWidgets
 		RedComplexEngine
+		RedComplexDatabaseModule
 )
 
 find_package(Qt6 REQUIRED COMPONENTS Test)
