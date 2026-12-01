@@ -1,7 +1,7 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-	Общие функции скриптов запуска тестов RedComplex.
+	Общие функции скриптов RedComplex: тесты, сборка и упаковка релиза.
 
 .DESCRIPTION
 	Файл не запускается самостоятельно. Остальные скрипты каталога подключают его
@@ -310,6 +310,136 @@ function Initialize-RedComplexVsEnvironment {
 			[Environment]::SetEnvironmentVariable($matches[1], $matches[2])
 		}
 	}
+}
+
+function Find-RedComplexClangCl {
+	# Ищет clang-cl: сначала в Visual Studio (как в CMakeSettings.json), затем
+	# в PATH и в отдельной установке LLVM. Возвращает полный путь или $null.
+
+	$candidates = New-Object 'System.Collections.Generic.List[string]'
+
+	if ($env:VCINSTALLDIR) {
+		$candidates.Add((Join-Path $env:VCINSTALLDIR 'Tools\Llvm\x64\bin\clang-cl.exe'))
+		$candidates.Add((Join-Path $env:VCINSTALLDIR 'Tools\Llvm\bin\clang-cl.exe'))
+	}
+
+	$vsDevCmd = Find-RedComplexVsDevCmd
+	if ($vsDevCmd) {
+		# VsDevCmd.bat лежит в <VS>\Common7\Tools, а clang-cl — в <VS>\VC\Tools\Llvm.
+		$vsRoot = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $vsDevCmd))
+		if ($vsRoot) {
+			$candidates.Add((Join-Path $vsRoot 'VC\Tools\Llvm\x64\bin\clang-cl.exe'))
+			$candidates.Add((Join-Path $vsRoot 'VC\Tools\Llvm\bin\clang-cl.exe'))
+		}
+	}
+
+	$command = Get-Command clang-cl.exe -ErrorAction SilentlyContinue
+	if ($command) {
+		$candidates.Add($command.Source)
+	}
+	$candidates.Add('C:\Program Files\LLVM\bin\clang-cl.exe')
+
+	foreach ($candidate in $candidates) {
+		if ($candidate -and (Test-Path -LiteralPath $candidate)) {
+			return $candidate
+		}
+	}
+	return $null
+}
+
+function Resolve-RedComplexVcpkgToolchain {
+	# Возвращает путь к vcpkg.cmake. Порядок: явный каталог vcpkg, готовый
+	# CMAKE_TOOLCHAIN_FILE из окружения, cmakeToolchain из CMakeSettings.json,
+	# затем VCPKG_ROOT и VCPKG_INSTALLATION_ROOT.
+	#
+	# CMAKE_TOOLCHAIN_FILE и CMakeSettings.json идут раньше VCPKG_ROOT, потому
+	# что VsDevCmd подставляет в VCPKG_ROOT собственный клон vcpkg из Visual
+	# Studio, а проект должен собираться с зависимостями из своего клона.
+	param(
+		[string]$VcpkgRoot
+	)
+
+	$toolchain = $null
+	if ($VcpkgRoot) {
+		$toolchain = Join-Path $VcpkgRoot 'scripts\buildsystems\vcpkg.cmake'
+	}
+	elseif ($env:CMAKE_TOOLCHAIN_FILE -and $env:CMAKE_TOOLCHAIN_FILE -like '*vcpkg.cmake') {
+		$toolchain = $env:CMAKE_TOOLCHAIN_FILE
+	}
+
+	if (-not $toolchain) {
+		$settingsPath = Join-Path (Get-RedComplexRepositoryRoot) 'CMakeSettings.json'
+		if (Test-Path -LiteralPath $settingsPath) {
+			$settings = Get-Content -LiteralPath $settingsPath -Raw | ConvertFrom-Json
+			foreach ($configuration in @($settings.configurations)) {
+				if ($configuration.cmakeToolchain) {
+					$toolchain = $configuration.cmakeToolchain
+					break
+				}
+			}
+		}
+	}
+
+	if (-not $toolchain -and $env:VCPKG_ROOT) {
+		$toolchain = Join-Path $env:VCPKG_ROOT 'scripts\buildsystems\vcpkg.cmake'
+	}
+	if (-not $toolchain -and $env:VCPKG_INSTALLATION_ROOT) {
+		$toolchain = Join-Path $env:VCPKG_INSTALLATION_ROOT 'scripts\buildsystems\vcpkg.cmake'
+	}
+
+	if (-not $toolchain -or -not (Test-Path -LiteralPath $toolchain)) {
+		throw 'Не найден toolchain vcpkg. Укажите каталог vcpkg в -VcpkgRoot или задайте переменную окружения VCPKG_ROOT.'
+	}
+
+	return (Resolve-Path -LiteralPath $toolchain).Path
+}
+
+function Get-RedComplexReleaseVersion {
+	# Версия архива: тег текущего коммита (v0.1.0 -> 0.1.0), иначе запасное
+	# значение. Так локально собранный пакет называется так же, как релиз.
+	param(
+		[string]$Fallback = '0.0.0-local'
+	)
+
+	if (Get-Command git.exe -ErrorAction SilentlyContinue) {
+		$previousPreference = $ErrorActionPreference
+		try {
+			$ErrorActionPreference = 'Continue'
+			$tag = & git.exe -C (Get-RedComplexRepositoryRoot) describe --tags --exact-match 2>$null
+		}
+		finally {
+			$ErrorActionPreference = $previousPreference
+		}
+
+		if ($LASTEXITCODE -eq 0 -and $tag) {
+			$version = @($tag)[0].Trim()
+			if ($version -match '^[vV]?([0-9A-Za-z][0-9A-Za-z._-]*)$') {
+				return $matches[1]
+			}
+		}
+	}
+
+	return $Fallback
+}
+
+function Assert-RedComplexSafeBuildDirectory {
+	# Защита от случайного удаления: каталог сборки не может быть корнем
+	# репозитория или диска. Возвращает абсолютный путь.
+	param(
+		[Parameter(Mandatory = $true)]
+		[string]$Path
+	)
+
+	$full = [IO.Path]::GetFullPath($Path)
+	$trimmed = $full.TrimEnd('\', '/')
+	$driveRoot = [IO.Path]::GetPathRoot($full).TrimEnd('\', '/')
+	if ($trimmed -ieq $driveRoot) {
+		throw "Каталог сборки не может быть корнем диска: '$full'."
+	}
+	if ($trimmed -ieq (Get-RedComplexRepositoryRoot).TrimEnd('\', '/')) {
+		throw "Каталог сборки не может быть корнем репозитория: '$full'."
+	}
+	return $full
 }
 
 function Initialize-RedComplexTestEnvironment {

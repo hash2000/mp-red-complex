@@ -1,16 +1,22 @@
-# Скрипты запуска тестов RedComplex
+# Скрипты RedComplex
 
-Каталог содержит обёртки над CMake и CTest для Windows. Все скрипты работают с тем
-же каталогом сборки, что и `CMakeSettings.json`, и не создают отдельную конфигурацию.
+Каталог содержит обёртки над CMake и CTest для Windows: запуск тестов и сборка
+релизного пакета. Все скрипты работают с тем же деревом исходников, что и
+`CMakeSettings.json`, и не создают отдельную копию проекта.
 
 ## Требования
 
 - Windows и Windows PowerShell 5.1 или новее.
-- CMake 4.1+ в `PATH` (`cmake`, `ctest`).
-- Сконфигурированный каталог сборки, по умолчанию `build\x64-Clang-Debug`.
+- CMake 4.1+ в `PATH` (`cmake`, `ctest`) и Ninja в `PATH`.
+- Клон vcpkg и переменная `VCPKG_ROOT` (либо `CMakeSettings.json` с
+  `cmakeToolchain`).
 - Visual Studio с clang-cl. Окружение Visual Studio (`INCLUDE`, `LIB`, `PATH`)
   подхватывается автоматически через `VsDevCmd.bat`; если оно уже настроено,
   передайте `-NoVsEnvironment`.
+- Свободное место: около 3 ГБ на релизный каталог сборки (зависимости vcpkg
+  устанавливаются в него) и около 60 МБ на готовый архив. Первая установка
+  портов с нуля требует заметно больше места, поэтому пакет собирается
+  локально, а не в GitHub Actions.
 - Файлы `.ps1` сохранены в UTF-8 с BOM: Windows PowerShell 5.1 иначе неверно
   читает русские строки сообщений.
 
@@ -19,6 +25,9 @@
 Из корня репозитория:
 
 ```powershell
+# Собрать релизный пакет (Release-сборка + zip в artifacts)
+.\scripts\build-release.ps1
+
 # Собрать и запустить все тесты
 .\scripts\run-tests.ps1
 
@@ -47,7 +56,78 @@
 Если PowerShell блокирует выполнение сценариев:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\run-tests.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-release.ps1
+```
+
+## Сборка релизного пакета
+
+`build-release.ps1` выполняет весь путь выпуска версии:
+
+1. инициализирует окружение Visual Studio и ищет clang-cl;
+2. конфигурирует отдельный каталог `build\x64-Clang-Release` (Ninja + vcpkg,
+   конфигурация Release);
+3. собирает цель `Launcher`;
+4. вызывает `package-release.ps1`, который готовит каталог развёртывания и zip.
+
+Штатная Debug-сборка `build\x64-Clang-Debug` не переиспользуется: у неё другая
+конфигурация, а её кэш CMake нельзя переконфигурировать под Release без потери
+Debug-сборки. Повторные запуски релизного скрипта работают с тем же
+`build\x64-Clang-Release`, поэтому зависимости vcpkg не переустанавливаются, а
+CMake пересобирает только изменившиеся файлы.
+
+```powershell
+# Версия берётся из тега текущего коммита (v0.1.0 -> 0.1.0), иначе 0.0.0-local
+.\scripts\build-release.ps1
+
+# Явная версия, прогон тестов и сохранённый каталог развёртывания
+.\scripts\build-release.ps1 -Version 0.2.0-beta -RunTests -KeepStaging
+
+# Полная пересборка с нуля
+.\scripts\build-release.ps1 -Clean -Version 0.2.0
+
+# Только собрать, без упаковки
+.\scripts\build-release.ps1 -NoPackage
+```
+
+| Параметр | По умолчанию | Назначение |
+|----------|--------------|------------|
+| `-Version` | тег текущего коммита или `0.0.0-local` | Версия для имени архива; ведущая `v` отбрасывается. |
+| `-BuildDirectory` | `build\x64-Clang-Release` | Каталог релизной сборки. |
+| `-Triplet` | `x64-windows` | Триплет vcpkg. В `x64-windows` уже есть Release-библиотеки, поэтому Qt не пересобирается; `x64-windows-release` требует установки всех портов заново. |
+| `-OutputDirectory` | `artifacts` | Каталог для готового архива. |
+| `-VcpkgRoot` | из окружения или `CMakeSettings.json` | Каталог клона vcpkg. |
+| `-ClangClPath` | поиск в Visual Studio, PATH и LLVM | Компилятор; без него сборка идёт MSVC. |
+| `-Clean` | выключен | Удалить каталог сборки перед конфигурацией. |
+| `-Reconfigure` | выключен | Заново выполнить конфигурацию CMake. |
+| `-NoPackage` | выключен | Только собрать `Launcher`. |
+| `-RunTests` | выключен | Собрать и прогнать тесты до упаковки. |
+| `-NoVerify` | выключен | Не проверять через `dumpbin`, что все внешние DLL в архиве. |
+| `-KeepStaging` | выключен | Оставить каталог развёртывания для проверки. |
+| `-NoQtDeploy` | выключен | Не вызывать `windeployqt`. |
+| `-Parallel` | все ядра | Число параллельных задач сборки. |
+| `-NoVsEnvironment` | выключен | Не инициализировать окружение Visual Studio. |
+
+Скрипт печатает путь к готовому архиву и размер. Как опубликовать архив и что
+делать при ошибках — в [docs/releases/README.md](../docs/releases/README.md).
+
+## package-release.ps1
+
+Собирает каталог развёртывания из уже собранного `Launcher.exe` и упаковывает
+его в zip. Обычно вызывается из `build-release.ps1`; отдельный запуск нужен,
+чтобы переупаковать готовую сборку (например, с другим `-Version`).
+
+| Параметр | По умолчанию | Назначение |
+|----------|--------------|------------|
+| `-Version` | обязателен | Версия для имени архива. |
+| `-BuildDirectory` | `build\x64-Clang-Release` | Каталог с `Launcher.exe`; если релизного нет — единственный сконфигурированный каталог в `build`. |
+| `-OutputDirectory` | `artifacts` | Каталог для архива. |
+| `-NoQtDeploy` | выключен | Не вызывать `windeployqt`: Qt копируется из vcpkg вручную. |
+| `-VerifyDependencies` | выключен | Проверить через `dumpbin`, что каждая импортируемая DLL есть в пакете или в System32. |
+| `-KeepStaging` | выключен | Оставить каталог развёртывания. |
+
+```powershell
+# Переупаковать уже собранную релизную сборку
+.\scripts\package-release.ps1 -Version 0.0.0-local -KeepStaging
 ```
 
 ## Наборы тестов
@@ -125,7 +205,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\run-tests.ps1
 ## Коды возврата
 
 Скрипты возвращают код сборки или тестов: `0` — успех, ненулевое значение — ошибка.
-`run-tests.ps1` дополнительно печатает итоговое сообщение, но не скрывает вывод ctest.
+`run-tests.ps1` и `build-release.ps1` дополнительно печатают итоговое сообщение,
+но не скрывают вывод CMake, ctest и компилятора.
 
 ## Ограничения
 
@@ -134,3 +215,5 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\run-tests.ps1
 - GUI-тесты на headless-агенте запускайте с `-Platform offscreen`.
 - Скрипты рассчитаны на Windows и Visual Studio; для Linux используйте `ctest`
   напрямую.
+- Релизный пакет собирается только под Windows x64: триплет `x64-windows` и
+  `windeployqt` из vcpkg.

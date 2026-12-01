@@ -6,17 +6,21 @@
 
 ## Релизы
 
-Сборка версий автоматизирована: тег вида `vX.Y.Z` запускает
-[workflow](.github/workflows/release.yml), который собирает Release-сборку под
-Windows x64 и прикладывает zip-архив к GitHub Release. Как выпустить версию,
-проверить сборку без тега и что лежит в архиве — в
-[docs/releases/README.md](docs/releases/README.md).
-
-Локально тот же архив собирается скриптом:
+Релизный пакет собирается локально: сборка Qt через vcpkg требует больше диска,
+чем даёт стандартный раннер GitHub Actions, поэтому CI-workflow в проекте нет.
+Один скрипт выполняет весь путь — Release-сборка под Windows x64 и zip-архив:
 
 ```powershell
-.\scripts\package-release.ps1 -Version 0.1.0-local
+# Версия из тега текущего коммита, иначе 0.0.0-local
+.\scripts\build-release.ps1
+
+# Явная версия, прогон тестов и сохранённый каталог развёртывания
+.\scripts\build-release.ps1 -Version 0.1.0 -RunTests -KeepStaging
 ```
+
+Готовый архив появляется в `artifacts\RedComplex-<версия>-win64.zip` и
+прикладывается к GitHub Release вручную. Как выпустить версию, что лежит в
+архиве и что делать при ошибках — в [docs/releases/README.md](docs/releases/README.md).
 
 ## Тесты
 

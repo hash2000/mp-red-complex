@@ -10,16 +10,15 @@
 	LICENSE и README.txt.
 
 	Скрипт не собирает проект: перед запуском соберите цель Launcher.
-
-	Используется и локально, и в CI (.github/workflows/release.yml), поэтому
-	не зависит от переменных окружения GitHub Actions.
+	Обычно его вызывает build-release.ps1, который выполняет и Release-сборку;
+	запуск напрямую нужен, чтобы переупаковать уже собранный каталог.
 
 .PARAMETER Version
 	Версия для имени архива, например 0.1.0. Ведущая «v» отбрасывается.
 
 .PARAMETER BuildDirectory
-	Каталог сборки с Launcher.exe. По умолчанию — штатный build\x64-Clang-Debug,
-	иначе единственный сконфигурированный каталог в build.
+	Каталог сборки с Launcher.exe. По умолчанию — штатный релизный
+	build\x64-Clang-Release, иначе единственный сконфигурированный каталог в build.
 
 .PARAMETER OutputDirectory
 	Каталог для готового архива. По умолчанию — artifacts в корне репозитория.
@@ -83,7 +82,15 @@ function Get-RedComplexPeDependency {
 }
 
 if (-not $BuildDirectory) {
-	$BuildDirectory = Resolve-RedComplexBuildDirectory
+	# Релиз собирается локально в build\x64-Clang-Release; Debug-каталог
+	# используется, только если релизного нет.
+	$releaseBuild = Join-Path $root 'build\x64-Clang-Release'
+	if (Test-Path -LiteralPath (Join-Path $releaseBuild 'CMakeCache.txt')) {
+		$BuildDirectory = $releaseBuild
+	}
+	else {
+		$BuildDirectory = Resolve-RedComplexBuildDirectory
+	}
 }
 elseif (-not [IO.Path]::IsPathRooted($BuildDirectory)) {
 	$BuildDirectory = Join-Path $root $BuildDirectory
@@ -413,7 +420,3 @@ $sizeMb = [math]::Round((Get-Item -LiteralPath $archivePath).Length / 1MB, 1)
 
 Write-Host ''
 Write-Host "Готов архив: $archivePath ($sizeMb МБ)" -ForegroundColor Green
-
-if ($env:GITHUB_OUTPUT) {
-	Add-Content -Path $env:GITHUB_OUTPUT -Value "archive=$archivePath"
-}

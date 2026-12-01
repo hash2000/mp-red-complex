@@ -23,7 +23,7 @@
 | [SystemRouter](system-router/README.md) | устройство модуля, таблицы, сервисы и точки интеграции |
 | [Узлы SystemRouter](system-router/nodes.md) | `nodes`, свойства, mime-типы, настройка через UI |
 | [Скрипты SystemRouter](system-router/scripts.md) | скрипты в свойствах, подстановка параметров, контекстные переменные |
-| [Релизы](releases/README.md) | тег версии, GitHub Actions, сборка архива и публикация релиза |
+| [Релизы](releases/README.md) | локальная сборка релизного архива, проверка и публикация в GitHub Releases |
 | [Внешний вид](appearance/README.md) | стиль Fusion, палитра и шрифт; почему тема отличалась на разных машинах |
 
 ## Быстрый старт

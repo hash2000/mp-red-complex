@@ -93,7 +93,7 @@ htmlcov/
 # debug information files
 *.dwo
 
-# Релизные артефакты и кэш пакетов CI
+# Релизные артефакты и локальный кэш пакетов vcpkg
 /artifacts/
 /.vcpkg-cache/
 
