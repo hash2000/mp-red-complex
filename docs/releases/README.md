@@ -94,6 +94,10 @@ git push origin :refs/tags/v0.2.0 # удалить на GitHub
    генератор Ninja, `CMAKE_BUILD_TYPE=Release`, триплет `x64-windows`. Штатная
    Debug-сборка `build\x64-Clang-Debug` не затрагивается.
 3. **Сборка.** `cmake --build build\x64-Clang-Release --target Launcher`.
+   Цель `Launcher` собирается как GUI-приложение Windows (`WIN32_EXECUTABLE`),
+   поэтому окно консоли при запуске не появляется. В Debug подсистема остаётся
+   консольной — `qDebug()` и `stdout` видны при отладке. В Release сообщения Qt
+   попадают в отладчик (OutputDebugString): консольного вывода у приложения нет.
 4. **Упаковка.** Вызывает `scripts/package-release.ps1`: копирует
    `Launcher.exe`, библиотеки Qt и зависимости из vcpkg, вызывает
    `windeployqt`, добавляет плагины Qt, `Configurations`, `README.txt`,
