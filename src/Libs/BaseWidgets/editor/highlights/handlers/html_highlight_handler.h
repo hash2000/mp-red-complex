@@ -1,6 +1,6 @@
 #pragma once
 #include "Libs/BaseWidgets/editor/highlights/highlight_handler.h"
-#include "Libs/BaseWidgets/editor/highlights/highlight_state_table.h"
+#include "Libs/BaseWidgets/editor/highlights/handlers/highlight_state_table.h"
 
 #include <QString>
 #include <QTextCharFormat>

@@ -1,4 +1,4 @@
-#include "Libs/BaseWidgets/editor/highlights/markdown_highlight_handler.h"
+#include "Libs/BaseWidgets/editor/highlights/handlers/markdown_highlight_handler.h"
 #include "Libs/BaseWidgets/editor/highlights/highlight_rules.h"
 #include "Libs/BaseWidgets/editor/highlights/highlight_theme.h"
 

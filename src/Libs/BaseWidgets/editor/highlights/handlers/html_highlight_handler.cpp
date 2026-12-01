@@ -1,4 +1,4 @@
-#include "Libs/BaseWidgets/editor/highlights/html_highlight_handler.h"
+#include "Libs/BaseWidgets/editor/highlights/handlers/html_highlight_handler.h"
 #include "Libs/BaseWidgets/editor/highlights/highlight_rules.h"
 #include "Libs/BaseWidgets/editor/highlights/highlight_theme.h"
 
@@ -270,12 +270,15 @@ int HtmlHighlightHandler::highlightLine(const QString& text, int state,
 			const QString name = tagNameAt(text, open + 1, &closing);
 			const int end = tagEnd(text, open);
 			if (end < 0) {
-				// Открывающий тег продолжается на следующей строке:
-				// запоминаем его имя и язык содержимого.
+				// Открывающий тег продолжается на следующей строке.
+				// Вложенный язык бывает только у script/style: у остальных
+				// тегов после `>` разбор возвращается в обычный текст.
+				const bool executable = !closing
+					&& (name == QLatin1String("script") || name == QLatin1String("style"));
 				current.kind = State::Kind::OpenTag;
 				current.tag = name;
-				current.language = closing
-					? QString() : embeddedLanguage(name, text.mid(open));
+				current.language = executable
+					? embeddedLanguage(name, text.mid(open)) : QString();
 				position = length;
 				break;
 			}

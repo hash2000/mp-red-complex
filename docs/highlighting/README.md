@@ -101,7 +101,8 @@ int highlightLine(const QString& text, int state,
 сообщения чата: на каждое сообщение достаточно вызвать
 `language->handler->highlightLine`).
 
-Встроенные обработчики:
+Встроенные обработчики (каталог
+`src/Libs/BaseWidgets/editor/highlights/handlers`):
 
 - `SimpleRuleHighlightHandler` — применяет `SimpleHighlightRules`;
 - `MarkdownHighlightHandler` — блоки кода с ограждением и языком, делегирование

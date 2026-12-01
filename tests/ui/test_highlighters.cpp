@@ -193,6 +193,7 @@ private slots:
 	void blockCommentSpansLines();
 	void markdownFenceDelegatesToLanguage();
 	void htmlScriptAndCommentAreHandled();
+	void htmlMultiLineTagsDoNotCaptureRestOfFile();
 	void userLanguageIsSavedAndRemoved();
 	void missingDirectoryLoadsNothing();
 	void staleProfileFallsBackToReferenceConfiguration();
@@ -335,6 +336,66 @@ void TestHighlighters::markdownFenceDelegatesToLanguage() {
 	// После закрытия снова действуют правила Markdown.
 	const auto again = lineSpans(*markdown, QStringLiteral("# Again"));
 	QVERIFY(hasColor(again, 0, 7, QStringLiteral("#569CD6")));
+}
+
+void TestHighlighters::htmlMultiLineTagsDoNotCaptureRestOfFile() {
+	Resources resources;
+	configureResources(resources);
+	LanguageService service(&resources);
+
+	const auto* html = service.language(QStringLiteral("html"));
+	QVERIFY(html);
+
+	// Настоящие страницы разбивают теги по строкам: <meta ... /> занимает
+	// несколько строк. После закрытия такого тега разбор обязан вернуться
+	// к обычному HTML, а не считать остаток файла вложенным языком.
+	const QStringList lines = {
+		QStringLiteral("<html lang=\"ru\">"),
+		QStringLiteral("  <meta"),
+		QStringLiteral("    charset=\"utf-8\""),
+		QStringLiteral("  />"),
+		QStringLiteral("  <p>Текст</p>"),
+		QStringLiteral("  <style>"),
+		QStringLiteral("    .x { color: red; }"),
+		QStringLiteral("  </style>"),
+		QStringLiteral("  <p>После стиля</p>"),
+	};
+
+	PagedTextHighlighter highlighter;
+	highlighter.setLanguageService(&service);
+	highlighter.setLanguage(html);
+	highlighter.setLineSource([&lines](int line) {
+		return line >= 0 && line < lines.size() ? lines.at(line) : QString();
+	});
+	highlighter.setLineCount(lines.size());
+
+	const QColor tagColor(QStringLiteral("#569CD6"));
+	const auto hasSpan = [](const QVector<PagedTextSpan>& spans, int start, int length,
+		const QColor& color) {
+		for (const auto& span : spans) {
+			if (span.start == start && span.length == length
+				&& span.format.foreground().color() == color) {
+				return true;
+			}
+		}
+		return false;
+	};
+
+	QVERIFY(hasSpan(highlighter.spansForLine(0, lines.at(0)), 0, 5, tagColor));
+	QVERIFY(!highlighter.spansForLine(1, lines.at(1)).isEmpty());
+	QVERIFY(!highlighter.spansForLine(2, lines.at(2)).isEmpty());
+	QVERIFY(hasSpan(highlighter.spansForLine(3, lines.at(3)), 2, 2, tagColor));
+
+	// Если многострочный тег «проглотил» состояние, здесь не будет тегов.
+	const auto paragraph = highlighter.spansForLine(4, lines.at(4));
+	QVERIFY2(hasSpan(paragraph, 2, 2, tagColor),
+		"после многострочного тега перестал подсвечиваться обычный HTML");
+	QVERIFY(hasSpan(paragraph, 4, 1, tagColor));
+
+	// Блок style закрывается, и разбор снова возвращается к HTML.
+	const auto afterStyle = highlighter.spansForLine(8, lines.at(8));
+	QVERIFY2(hasSpan(afterStyle, 2, 2, tagColor),
+		"после </style> перестал подсвечиваться обычный HTML");
 }
 
 void TestHighlighters::htmlScriptAndCommentAreHandled() {

@@ -3,8 +3,9 @@
 #include "Libs/BaseWidgets/editor/highlights/highlight_handler.h"
 #include "Libs/BaseWidgets/editor/highlights/highlight_rules.h"
 #include "Libs/BaseWidgets/editor/highlights/highlight_theme.h"
-#include "Libs/BaseWidgets/editor/highlights/html_highlight_handler.h"
-#include "Libs/BaseWidgets/editor/highlights/markdown_highlight_handler.h"
+#include "Libs/BaseWidgets/editor/highlights/handlers/html_highlight_handler.h"
+#include "Libs/BaseWidgets/editor/highlights/handlers/markdown_highlight_handler.h"
+#include "Libs/BaseWidgets/editor/highlights/handlers/simple_rule_highlight_handler.h"
 #include "Libs/Resources/resources.h"
 
 #include <yaml-cpp/yaml.h>

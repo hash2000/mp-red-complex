@@ -5,9 +5,6 @@
 
 #include <functional>
 
-class HighlightTheme;
-class SimpleHighlightRules;
-
 /// Обработчик подсветки языка.
 ///
 /// Обработчик не зависит от QTextDocument: он получает строку, состояние
@@ -15,10 +12,10 @@ class SimpleHighlightRules;
 /// логика работает и в редакторе на QSyntaxHighlighter, и в paged-редакторе,
 /// и в списке сообщений чата, где подсвечивается отдельный блок текста.
 ///
-/// Простой обработчик (`SimpleRuleHighlightHandler`) применяет базу простых
-/// правил. Сложные (`MarkdownHighlightHandler`, `HtmlHighlightHandler`)
-/// ведут собственное состояние, находят вложенные языки и делегируют им
-/// подсветку содержимого.
+/// Встроенные обработчики лежат в `highlights/handlers`:
+/// `SimpleRuleHighlightHandler` применяет базу простых правил,
+/// `MarkdownHighlightHandler` и `HtmlHighlightHandler` ведут собственное
+/// состояние, находят вложенные языки и делегируют им подсветку содержимого.
 class IHighlightHandler {
 public:
 	virtual ~IHighlightHandler();
@@ -43,18 +40,4 @@ protected:
 
 private:
 	std::function<const IHighlightHandler*(const QString&)> languageResolver;
-};
-
-/// Обработчик, который применяет базу простых правил языка.
-class SimpleRuleHighlightHandler final : public IHighlightHandler {
-public:
-	explicit SimpleRuleHighlightHandler(const SimpleHighlightRules* rules);
-	~SimpleRuleHighlightHandler() override;
-
-	bool hasState() const override;
-	int highlightLine(const QString& text, int state,
-		const HighlightSpanVisitor& visitor) const override;
-
-private:
-	const SimpleHighlightRules* rules = nullptr;
 };
