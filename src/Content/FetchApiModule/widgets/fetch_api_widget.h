@@ -8,6 +8,8 @@
 
 class FetchApiOpt;
 class FetchApiService;
+class FetchApiHeadersService;
+class LanguageService;
 
 /// Виджет «аналог Postman»: редактор REST-запроса и просмотр ответа.
 ///
@@ -16,8 +18,10 @@ class FetchApiService;
 /// `FetchApiService`) и сообщает о завершении сигналом `requestFinished`.
 /// Документ, которому принадлежит виджет, решает, что делать с результатом.
 ///
-/// Ответ показывается в простом текстовом поле (`QPlainTextEdit`) без
-/// подсветки синтаксиса: модуль не зависит от редактора кода.
+/// Ответ показывается в text-editor (`CodeEditorWidget`) в режиме только
+/// чтения: кодировка берётся из `charset` заголовка `Content-Type`, язык
+/// подсветки — из mime-типа ответа (сервис передаёт документ). Без
+/// `Content-Type` тело показывается как обычный текст.
 class FetchApiWidget : public QWidget {
 	Q_OBJECT
 public:
@@ -26,6 +30,11 @@ public:
 
 	/// Параметры запроса из полей редактора, включая авторизацию.
 	FetchApiOpt requestOptions() const;
+
+	/// Собранный запрос компактным JSON: метод, URL с query, заголовки, тело,
+	/// тайм-ауты. В отличие от requestOptions() не читает файл CA: сертификаты
+	/// в JSON не входят, а переменная `request` обновляется при каждой правке.
+	QString requestJson() const;
 
 	// -------------------------------------------------------- параметры запроса
 	QString location() const;
@@ -52,6 +61,17 @@ public:
 	FetchApiHandlerType handler() const;
 	void setHandler(FetchApiHandlerType handler);
 
+	/// Тайм-аут ответа, мс: -1 — умолчание сервиса, 0 — бесконечно.
+	int timeoutMs() const;
+	void setTimeoutMs(int value);
+	/// Тайм-аут подключения, мс: -1 — умолчание сервиса, 0 — бесконечно.
+	int connectionTimeoutMs() const;
+	void setConnectionTimeoutMs(int value);
+
+	/// Подробный вывод запроса в лог.
+	bool verbose() const;
+	void setVerbose(bool value);
+
 	// ---------------------------------------------------------- состояние ответа
 	void showResult(const FetchApiResult& result);
 	void showError(const QString& message);
@@ -59,6 +79,15 @@ public:
 	void clearResult();
 
 	bool isBusy() const;
+
+	/// Сервис подсветки для text-editor'а ответа и текстового вида параметров.
+	/// nullptr — без подсветки.
+	void setLanguageService(const LanguageService* service);
+	const LanguageService* languageService() const;
+
+	/// Справочник известных заголовков для диалога кнопки «+» в заголовках.
+	/// nullptr — диалог показывает стандартный набор.
+	void setHeadersService(FetchApiHeadersService* service);
 
 public slots:
 	/// Отправить запрос из текущих параметров редактора.

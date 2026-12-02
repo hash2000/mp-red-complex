@@ -4,6 +4,7 @@
 #include "Libs/Resources/resources.h"
 
 // FetchApiModule
+#include "Content/FetchApiModule/services/fetch_api_headers_service.h"
 #include "Content/FetchApiModule/services/fetch_service.h"
 
 // SystemRouter
@@ -92,6 +93,11 @@ public:
 
 		registerFactory<FetchApiService>([this]() {
 			return std::make_unique<FetchApiService>(resources);
+		});
+
+		// Справочник известных заголовков FetchApi живёт в базе fetch_api.
+		registerFactory<FetchApiHeadersService>([this]() {
+			return std::make_unique<FetchApiHeadersService>(databasesService.get());
 		});
 
 		registerFactory<DirectoryExplorerService>([]() {

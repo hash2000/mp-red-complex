@@ -49,6 +49,9 @@ BottomPanel::BottomPanel(QWidget* parent)
 	hl->addStretch();
 
 	d->stack = new QStackedWidget(this);
+	// Правило системы: контент панели не растягивает главное окно: явный
+	// минимум (1 px) перекрывает минимум страницы в QStackedLayout.
+	d->stack->setMinimumSize(1, 1);
 
 	d->tabs = new QTabBar;
 	d->tabs->setObjectName(QStringLiteral("BottomTabs"));

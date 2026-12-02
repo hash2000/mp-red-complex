@@ -150,6 +150,7 @@ private slots:
 	void newDocumentDialogSortsByClass();
 	void propertiesListWidgetAddsAndRemoves();
 	void registryBuildWrapsWidgetIntoDocument();
+	void documentContentDoesNotStretchWindow();
 };
 
 void TestUiZones::createWidgetInEveryZone() {
@@ -1199,6 +1200,41 @@ void TestUiZones::propertiesListWidgetAddsAndRemoves() {
 	widget.clearProperties();
 	QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 	QVERIFY(!findPropertyEditor<QCheckBox>(&widget, QStringLiteral("second")));
+}
+
+void TestUiZones::documentContentDoesNotStretchWindow() {
+	TestCommandController controller;
+	WidgetFixture fixture(controller);
+	MainWindow window(controller.globalContext(), nullptr, false);
+	window.resize(1000, 700);
+	window.show();
+	QApplication::processEvents();
+
+	const int minimumBefore = window.minimumSizeHint().width();
+
+	// Контент с огромной минимальной шириной: длинная строка без пробелов
+	// (адрес, путь, JSON в одну строку). Правило системы: контент документа
+	// не растягивает и не двигает главное окно.
+	const auto wideContent = []() -> QWidget* {
+		auto* label = new QLabel(QString(5000, QLatin1Char('x')));
+		label->setWordWrap(false);
+		return label;
+	};
+
+	window.createWidget(QStringLiteral("wide-document"),
+		MainWindow::WidgetKind::Document, QStringLiteral("Широкий документ"),
+		QStringLiteral("#"), wideContent, QString(), QStringLiteral("test-widget"));
+	window.createWidget(QStringLiteral("wide-side"),
+		MainWindow::WidgetKind::SidePanel, QStringLiteral("Широкая панель"),
+		QStringLiteral("*"), wideContent, QString(), QStringLiteral("test-widget"));
+	QApplication::processEvents();
+
+	QVERIFY2(window.minimumSizeHint().width() <= minimumBefore + 1,
+		qPrintable(QStringLiteral("минимальная ширина окна выросла: %1 → %2")
+			.arg(minimumBefore).arg(window.minimumSizeHint().width())));
+	// Область документов тоже не перенимает минимум контента.
+	QVERIFY(window.documentArea()->minimumSizeHint().width() < 100);
+	QCOMPARE(window.size(), QSize(1000, 700));
 }
 
 void TestUiZones::registryBuildWrapsWidgetIntoDocument() {

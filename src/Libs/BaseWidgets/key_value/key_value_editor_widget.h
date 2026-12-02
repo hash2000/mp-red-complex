@@ -1,7 +1,10 @@
 #pragma once
 #include <QWidget>
+#include <functional>
 #include <memory>
 #include <map>
+
+class LanguageService;
 
 class KeyValueEditorWidget : public QWidget {
 	Q_OBJECT
@@ -20,9 +23,20 @@ public:
 	std::map<QString, QString> parametersMap(bool enabledOnly = true) const;
 	std::vector<Parameter> parameters() const;
 	void setParameters(const std::vector<Parameter>& params);
+	/// Добавляет параметры в конец списка (без очистки).
 	void applyParameters(const std::vector<Parameter>& params);
+	/// Добавляет один параметр в конец списка.
+	void addParameter(const Parameter& parameter);
 
 	void setReadonly(bool set = true);
+
+	/// Сервис подсветки для текстового вида. nullptr — без подсветки.
+	void setLanguageService(const LanguageService* service);
+
+	/// Обработчик кнопки «+». Если задан, вместо пустой строки вызывается он:
+	/// так владелец (например, FetchApi) показывает диалог известных значений.
+	/// true — строки добавлены, нужно сообщить об изменении.
+	void setAddHandler(std::function<bool()> handler);
 
 signals:
 	/// Содержимое изменилось (правка ячейки, добавление/удаление строки,

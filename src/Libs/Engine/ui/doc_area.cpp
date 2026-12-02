@@ -20,6 +20,12 @@ DocumentArea::DocumentArea(QWidget* parent)
 	lay->setContentsMargins(0, 0, 0, 0);
 
 	d->stack = new QStackedWidget(this);
+	// Правило системы: контент документа не растягивает и не двигает главное
+	// окно. Минимальный размер стека задан явно (1 px), иначе минимум страницы
+	// (длинная строка, широкий редактор) через QStackedLayout доходит до
+	// QMainWindow и увеличивает окно. Документ, которому не хватило места,
+	// просто обрезается.
+	d->stack->setMinimumSize(1, 1);
 	lay->addWidget(d->stack);
 
 	d->emptyPage = new QWidget;

@@ -122,7 +122,6 @@ using FetchApiKeyValues = std::map<QString, QString>;
 namespace FetchApiVariables {
 	/// Входные параметры запроса.
 	inline constexpr const char* kLocation = "location";
-	inline constexpr const char* kUrlAlias = "url";
 	inline constexpr const char* kMethod = "method";
 	inline constexpr const char* kBody = "body";
 	inline constexpr const char* kParams = "params";
@@ -133,6 +132,16 @@ namespace FetchApiVariables {
 	inline constexpr const char* kSslPolicy = "ssl-policy";
 	inline constexpr const char* kSslCaFile = "ssl-ca-file";
 	inline constexpr const char* kHandler = "handler";
+	/// Тайм-аут ожидания ответа, мс; 0 — бесконечно (по умолчанию сервиса).
+	inline constexpr const char* kTimeoutMs = "timeout-ms";
+	/// Тайм-аут подключения, мс; 0 — бесконечно (по умолчанию сервиса).
+	inline constexpr const char* kConnectionTimeoutMs = "connection-timeout-ms";
+	/// Подробный вывод запроса в консоль (лог).
+	inline constexpr const char* kVerbose = "verbose";
+
+	/// Собранный запрос (JSON): метод, итоговый URL с query, заголовки, тело,
+	/// тайм-ауты. Пишется перед отправкой и не меняет location.
+	inline constexpr const char* kRequest = "request";
 
 	/// Результат запроса.
 	inline constexpr const char* kData = "data";
@@ -144,9 +153,10 @@ namespace FetchApiVariables {
 	inline constexpr const char* kErrorCode = "error-code";
 	inline constexpr const char* kElapsedMs = "elapsed-ms";
 	inline constexpr const char* kSize = "size";
-	/// Фактический адрес ответа (после редиректов); совпадает с входным
-	/// псевдонимом `url`, поэтому после запроса в переменной лежит ответ.
-	inline constexpr const char* kUrl = "url";
+	/// Фактический адрес ответа (после редиректов). `url` — устаревший
+	/// алиас для совместимости; на поле location он больше не влияет.
+	inline constexpr const char* kResponseUrl = "response-url";
+	inline constexpr const char* kUrlLegacy = "url";
 
 	/// Событие контекста: запрос завершён, результат уже записан в переменные.
 	inline constexpr const char* kCompleteEvent = "fetch-api.complete";
@@ -174,4 +184,11 @@ namespace FetchApiFormat {
 	QString headerValue(const QHttpHeaders& headers, const QString& name);
 	/// Все значения заголовка (например, несколько Set-Cookie).
 	QStringList headerValues(const QHttpHeaders& headers, const QString& name);
+
+	/// Mime-тип из `Content-Type` без параметров, в нижнем регистре.
+	/// Пустая строка — заголовка нет.
+	QString contentTypeMime(const QString& contentType);
+	/// Значение параметра `charset` из `Content-Type` (без кавычек).
+	/// Пустая строка — кодировка не задана.
+	QString contentTypeCharset(const QString& contentType);
 } // namespace FetchApiFormat

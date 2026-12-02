@@ -1,6 +1,9 @@
 #include "Content/FetchApiModule/models/fetch_api_result.h"
 #include "Libs/Engine/scripting/command_context.h"
 
+#include <QStringConverter>
+#include <QStringDecoder>
+
 namespace {
 
 const QString kContentTypeHeader = QStringLiteral("Content-Type");
@@ -17,11 +20,34 @@ bool FetchApiResult::isHttpError() const {
 }
 
 QString FetchApiResult::text() const {
-	return QString::fromUtf8(data);
+	if (data.isEmpty()) {
+		return {};
+	}
+
+	// Кодировка из ответа: сервер сам сообщает, как читать тело. Неизвестное
+	// имя кодека и отсутствие charset — UTF-8.
+	const auto encoding = charset();
+	if (!encoding.isEmpty()) {
+		QStringDecoder decoder(encoding);
+		if (decoder.isValid()) {
+			return decoder.decode(data);
+		}
+	}
+
+	QStringDecoder utf8(QStringDecoder::Utf8);
+	return utf8.decode(data);
 }
 
 QString FetchApiResult::contentType() const {
 	return FetchApiFormat::headerValue(headers, kContentTypeHeader);
+}
+
+QString FetchApiResult::mimeType() const {
+	return FetchApiFormat::contentTypeMime(contentType());
+}
+
+QString FetchApiResult::charset() const {
+	return FetchApiFormat::contentTypeCharset(contentType());
 }
 
 QString FetchApiResult::headersFormatted() const {
@@ -86,7 +112,13 @@ void FetchApiResult::applyToContext(CommandContext& context) const {
 	context.setVariable(FetchApiVariables::kErrorCode, errorCode);
 	context.setVariable(FetchApiVariables::kElapsedMs, elapsedMs);
 	context.setVariable(FetchApiVariables::kSize, size);
-	context.setVariable(FetchApiVariables::kUrl, url.isValid() ? url.toString() : location);
+
+	// Адрес ответа пишется отдельно: location — ввод пользователя, и ответ
+	// его не перезаписывает. `url` оставлен устаревшим алиасом.
+	const auto responseUrl = url.isValid() ? url.toString() : location;
+	context.setVariable(FetchApiVariables::kResponseUrl, responseUrl);
+	context.setVariable(FetchApiVariables::kUrlLegacy, responseUrl);
+
 	context.setVariable(FetchApiVariables::kMethod,
 		Format<FetchApiMethod>::format(method));
 

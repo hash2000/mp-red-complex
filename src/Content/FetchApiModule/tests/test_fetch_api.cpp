@@ -1,28 +1,42 @@
 #include "Content/FetchApiModule/documents/fetch_api_document.h"
 #include "Content/FetchApiModule/documents/fetch_api_document_metadata.h"
+#include "Content/FetchApiModule/models/fetch_api_header.h"
 #include "Content/FetchApiModule/models/fetch_api_result.h"
 #include "Content/FetchApiModule/models/fetch_opt.h"
+#include "Content/FetchApiModule/services/fetch_api_headers_service.h"
 #include "Content/FetchApiModule/services/fetch_service.h"
 #include "Content/FetchApiModule/widgets/fetch_api_widget.h"
+#include "Content/FetchApiModule/widgets/fetch_header_dialog.h"
+#include "Content/DatabaseModule/services/databases_service.h"
+#include "Libs/BaseWidgets/editor/widgets/code_editor_widget.h"
+#include "Libs/BaseWidgets/key_value/key_value_editor_widget.h"
 #include "Libs/BaseWidgets/properties/properties_list_widget.h"
 #include "Libs/BaseWidgets/ribbon/ribbon_button.h"
-#include "Libs/BaseWidgets/key_value/key_value_editor_widget.h"
 #include "Libs/Engine/scripting/command_context.h"
+#include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/Engine/scripting/command_processor.h"
+#include "Libs/Resources/resources.h"
 
 #include <QComboBox>
+#include <QDir>
+#include <QFile>
 #include <QHostAddress>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QPlainTextEdit>
+#include <QPushButton>
 #include <QSignalSpy>
 #include <QTableWidget>
 #include <QTcpServer>
 #include <QTcpSocket>
+#include <QTemporaryDir>
 #include <QToolButton>
 #include <QUrlQuery>
 #include <QtTest/QtTest>
 
 #include <memory>
+#include <vector>
 
 namespace {
 
@@ -58,6 +72,127 @@ RibbonButton* findRibbonButton(QWidget* root, const QString& label) {
 	return nullptr;
 }
 
+/// Контроллер без команд и сервисов: нужен только глобальный контекст
+/// с описанием типа базы `fetch_api`.
+class TestController final : public CommandController {
+public:
+	explicit TestController(Resources* resources)
+		: CommandController(resources) {
+	}
+
+	~TestController() override = default;
+
+	CommandProcessor* commandProcessor() const override {
+		return nullptr;
+	}
+
+	ServicesRegistry* services() const override {
+		return nullptr;
+	}
+
+private:
+	void initContext() override {
+	}
+};
+
+/// Временная база `fetch_api` с миграциями из эталонной конфигурации.
+///
+/// Позволяет проверить справочник заголовков на настоящей схеме: миграции
+/// применяются при открытии соединения, стандартный набор приходит из сида.
+class FetchApiDatabase {
+public:
+	FetchApiDatabase() {
+		if (!temporary.isValid()) {
+			errorText = QStringLiteral("Не удалось создать временный каталог");
+			return;
+		}
+
+		const QDir root(temporary.path());
+		resources.Directories.set(QStringLiteral("path.profile"), root.path());
+		if (!QDir().mkpath(root.filePath(QStringLiteral("profiles")))) {
+			errorText = QStringLiteral("Не удалось создать каталог профилей");
+			return;
+		}
+
+		resources.Directories.set(QStringLiteral("path.profiles"),
+			root.filePath(QStringLiteral("profiles")));
+		resources.Directories.set(QStringLiteral("path.databases"),
+			root.filePath(QStringLiteral("data")));
+		resources.Directories.set(QStringLiteral("path.configurations"),
+			QDir(QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR)));
+		if (!resources.selectProfile(QStringLiteral("default"))) {
+			errorText = QStringLiteral("Не удалось выбрать временный профиль");
+			return;
+		}
+
+		controller = std::make_unique<TestController>(&resources);
+		auto databaseContext = controller->globalContext()->createScopedContext(
+			QStringLiteral("database"));
+		auto typesContext = databaseContext->createScopedContext(QStringLiteral("types"));
+		auto fetchContext = typesContext->createScopedContext(QStringLiteral("fetch_api"));
+		contexts.push_back(databaseContext);
+		contexts.push_back(typesContext);
+		contexts.push_back(fetchContext);
+
+		const auto rootPath = QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR);
+		const auto readSql = [&rootPath](const QString& name) {
+			QFile file(rootPath
+				+ QStringLiteral("/database_types/migrations/fetch_api/") + name);
+			if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+				return QString();
+			}
+			return QString::fromUtf8(file.readAll());
+		};
+
+		QVariantList migrations;
+		const auto addMigration = [&migrations](qint64 version, const QString& description,
+			const QString& up, const QString& down) {
+			QVariantMap migration;
+			migration.insert(QStringLiteral("version"), QVariant::fromValue<qint64>(version));
+			migration.insert(QStringLiteral("description"), description);
+			migration.insert(QStringLiteral("up"), up);
+			migration.insert(QStringLiteral("down"), down);
+			migrations.append(migration);
+		};
+		addMigration(20261128090000LL, QStringLiteral("Initialize database"),
+			readSql(QStringLiteral("20261128090000-up-Initialize-database.sql")),
+			readSql(QStringLiteral("20261128090000-down.sql")));
+		addMigration(20261202190000LL, QStringLiteral("Add known headers"),
+			readSql(QStringLiteral("20261202190000-up-Add-known-headers.sql")),
+			readSql(QStringLiteral("20261202190000-down.sql")));
+
+		fetchContext->setVariable(QStringLiteral("encrypted"), false);
+		fetchContext->setVariable(QStringLiteral("migrations"), migrations);
+		fetchContext->setVariable(QStringLiteral("wal.checkInterval"), 60000);
+		fetchContext->setVariable(QStringLiteral("wal.maxSizeMb"), 40);
+
+		databases = std::make_unique<DatabasesService>(
+			&resources, controller->globalContext());
+	}
+
+	~FetchApiDatabase() = default;
+
+	bool isValid() const {
+		return errorText.isEmpty();
+	}
+
+	QString error() const {
+		return errorText;
+	}
+
+	DatabasesService* service() const {
+		return databases.get();
+	}
+
+private:
+	QTemporaryDir temporary;
+	Resources resources;
+	std::unique_ptr<TestController> controller;
+	std::vector<std::shared_ptr<CommandContext>> contexts;
+	std::unique_ptr<DatabasesService> databases;
+	QString errorText;
+};
+
 } // namespace
 
 class TestFetchApi : public QObject {
@@ -72,10 +207,12 @@ private slots:
 	void requestBuilding();
 	void requestKeepsExplicitContentType();
 	void requestKeepsEmptyParameter();
+	void requestAppliesTimeouts();
 
 	void resultInContext();
 	void resultErrorInContext();
 	void resultCookies();
+	void resultDecodesCharset();
 
 	void serviceValidation();
 	void serviceExecutesRequest();
@@ -83,12 +220,17 @@ private slots:
 	void widgetParameterRoundTrip();
 	void widgetAuthentication();
 	void widgetShowsResult();
-	void widgetShowsPlainTextResponse();
+	void widgetShowsResponseInTextEditor();
+	void keyValuesTextFormat();
+	void headerDialogUsesStandardSet();
+	void headersServiceFallsBackToStandardSet();
+	void headersServiceReadsAndWritesDatabase();
 
 	void documentExposesSendProperties();
 	void documentRequestPropertiesChangeWidget();
 	void documentRequestPropertiesWriteContext();
 	void documentHeadersBidirectional();
+	void documentLocationStaysUserInput();
 	void metadataContainsHeaders();
 	void documentRibbonSendsRequest();
 };
@@ -240,9 +382,62 @@ void TestFetchApi::resultInContext() {
 		QStringLiteral("POST"));
 	QCOMPARE(document->variableMimeType(QStringLiteral("data")),
 		QStringLiteral("application/json"));
+	// Адрес ответа пишется отдельно и location не подменяет.
+	QCOMPARE(document->variable(QStringLiteral("response-url")).toString(),
+		QStringLiteral("https://api.example.com/items"));
+	QVERIFY(!document->hasVariable(QStringLiteral("location")));
 
 	QCOMPARE(events.count(), 1);
 	QCOMPARE(events.takeFirst().at(0).toString(), FetchApiResult::completeEventName());
+}
+
+void TestFetchApi::requestAppliesTimeouts() {
+	FetchApiOpt options(QStringLiteral("https://example.com"));
+
+	// Без настроек действует умолчание сервиса: модель значение не задаёт.
+	QCOMPARE(options.timeoutMs(), -1);
+	QCOMPARE(options.connectionTimeoutMs(), -1);
+
+	// 0 — бесконечно: тайм-аут явно отключён.
+	options.setTimeoutMs(0);
+	QCOMPARE(options.request().transferTimeout(), 0);
+
+	options.setTimeoutMs(2500);
+	QCOMPARE(options.request().transferTimeout(), 2500);
+
+	options.setConnectionTimeoutMs(0);
+	options.setConnectionTimeoutMs(700);
+	QCOMPARE(options.connectionTimeoutMs(), 700);
+}
+
+void TestFetchApi::resultDecodesCharset() {
+	FetchApiResult result;
+	result.headers.append(QStringLiteral("Content-Type"),
+		QStringLiteral("text/plain; charset=utf-16le"));
+
+	const auto text = QStringLiteral("hello");
+	QByteArray data;
+	data.append(reinterpret_cast<const char*>(text.utf16()),
+		static_cast<qsizetype>(text.size() * 2));
+	result.data = data;
+
+	QCOMPARE(result.mimeType(), QStringLiteral("text/plain"));
+	QCOMPARE(result.charset(), QStringLiteral("utf-16le"));
+	QCOMPARE(result.text(), text);
+
+	// Неизвестная кодировка — UTF-8.
+	result.headers.clear();
+	result.headers.append(QStringLiteral("Content-Type"),
+		QStringLiteral("text/plain; charset=unknown-xyz"));
+	const auto utf8 = QStringLiteral("привет");
+	result.data = utf8.toUtf8();
+	QCOMPARE(result.charset(), QStringLiteral("unknown-xyz"));
+	QCOMPARE(result.text(), utf8);
+
+	// Без Content-Type — mime-тип пустой, текст читается как UTF-8.
+	result.headers.clear();
+	QCOMPARE(result.mimeType(), QString());
+	QCOMPARE(result.text(), utf8);
 }
 
 void TestFetchApi::resultErrorInContext() {
@@ -501,7 +696,7 @@ void TestFetchApi::documentExposesSendProperties() {
 	auto* properties = qobject_cast<PropertiesListWidget*>(groups.first().editor);
 	QVERIFY(properties);
 	QVERIFY(!properties->isScrollable());
-	QCOMPARE(properties->propertyCount(), 3);
+	QCOMPARE(properties->propertyCount(), 6);
 
 	// Тип запроса: сейчас реализован только REST.
 	auto* handler = qobject_cast<QComboBox*>(
@@ -518,6 +713,12 @@ void TestFetchApi::documentExposesSendProperties() {
 	QCOMPARE(policy->currentText(), QStringLiteral("Strict"));
 
 	QVERIFY(findPropertyEditor(properties, QStringLiteral("ssl-ca-file")));
+
+	// Тайм-ауты настраиваются отдельно: ответ ждём вплоть до бесконечности,
+	// подключение ограничено своим значением.
+	QVERIFY(findPropertyEditor(properties, QStringLiteral("timeout-ms")));
+	QVERIFY(findPropertyEditor(properties, QStringLiteral("connection-timeout-ms")));
+	QVERIFY(findPropertyEditor(properties, QStringLiteral("verbose")));
 }
 
 void TestFetchApi::documentRequestPropertiesChangeWidget() {
@@ -607,12 +808,221 @@ void TestFetchApi::metadataContainsHeaders() {
 	QVERIFY(names.contains(QStringLiteral("headers")));
 	QVERIFY(names.contains(QStringLiteral("body")));
 	QVERIFY(names.contains(QStringLiteral("location")));
+	QVERIFY(names.contains(QStringLiteral("timeout-ms")));
+	QVERIFY(names.contains(QStringLiteral("connection-timeout-ms")));
+	QVERIFY(names.contains(QStringLiteral("verbose")));
+	QCOMPARE(metadata.tooltipVariable(), QStringLiteral("location"));
+}
+
+void TestFetchApi::keyValuesTextFormat() {
+	KeyValueEditorWidget editor;
+
+	std::vector<KeyValueEditorWidget::Parameter> parameters;
+	parameters.push_back({ QStringLiteral("webparameter"), QStringLiteral("webvalue"),
+		QString(), true });
+	parameters.push_back({ QStringLiteral("webarray[0].webvalue"),
+		QStringLiteral("value"), QString(), true });
+	parameters.push_back({ QStringLiteral("disabled"), QStringLiteral("no"),
+		QStringLiteral("выключен"), false });
+	editor.setParameters(parameters);
+
+	// Текстовый вид — text-editor с форматом `имя: значение`; имена с
+	// индексами массива и точками допустимы.
+	auto* convert = editor.findChild<QToolButton*>(QStringLiteral("KeyValueConvert"));
+	QVERIFY(convert);
+	convert->click();
+
+	auto* textEditor = editor.findChild<CodeEditorWidget*>(
+		QStringLiteral("KeyValueTextEditor"));
+	QVERIFY(textEditor);
+	const auto text = textEditor->toPlainText();
+	QVERIFY2(text.contains(QStringLiteral("webparameter: webvalue")), qPrintable(text));
+	QVERIFY2(text.contains(QStringLiteral("webarray[0].webvalue: value")),
+		qPrintable(text));
+	QVERIFY2(text.contains(QStringLiteral("// disabled: no <p>выключен</p>")),
+		qPrintable(text));
+
+	// В текстовом виде «+» дописывает строку формата, а не открывает диалог.
+	auto* add = editor.findChild<QToolButton*>(QStringLiteral("KeyValueAdd"));
+	QVERIFY(add);
+	const auto linesBefore = textEditor->toPlainText().count(QLatin1Char('\n'));
+	add->click();
+	QCOMPARE(textEditor->toPlainText().count(QLatin1Char('\n')), linesBefore + 1);
+	textEditor->setPlainText(textEditor->toPlainText()
+		+ QStringLiteral("\nadded: 3"));
+
+	// Обратный перевод сохраняет пары и выключенность.
+	convert->click();
+	const auto restored = editor.parameters();
+	QCOMPARE(static_cast<int>(restored.size()), 4);
+	QCOMPARE(restored.at(1).name, QStringLiteral("webarray[0].webvalue"));
+	QCOMPARE(restored.at(1).value, QStringLiteral("value"));
+	QCOMPARE(restored.at(2).isEnabled, false);
+	QCOMPARE(restored.at(2).description, QStringLiteral("выключен"));
+	QCOMPARE(restored.at(3).name, QStringLiteral("added"));
+	QCOMPARE(restored.at(3).value, QStringLiteral("3"));
+}
+
+void TestFetchApi::headerDialogUsesStandardSet() {
+	// Без базы диалог показывает стандартный набор из кода.
+	FetchHeaderDialog dialog(nullptr);
+	auto* list = dialog.findChild<QListWidget*>(QStringLiteral("FetchHeaderList"));
+	QVERIFY(list);
+	QVERIFY(list->count() >= 15);
+	QVERIFY(dialog.selectedHeaders().isEmpty());
+
+	list->item(0)->setCheckState(Qt::Checked);
+	const auto selected = dialog.selectedHeaders();
+	QCOMPARE(static_cast<int>(selected.size()), 1);
+	QCOMPARE(selected.first().name, QStringLiteral("Accept"));
+
+	// Свой заголовок добавляется в список и отмечается.
+	auto* nameEdit = dialog.findChild<QLineEdit*>(QStringLiteral("FetchHeaderName"));
+	auto* valueEdit = dialog.findChild<QLineEdit*>(QStringLiteral("FetchHeaderValue"));
+	auto* save = dialog.findChild<QPushButton*>(QStringLiteral("FetchHeaderSave"));
+	QVERIFY(nameEdit);
+	QVERIFY(valueEdit);
+	QVERIFY(save);
+	nameEdit->setText(QStringLiteral("X-Custom-Test"));
+	valueEdit->setText(QStringLiteral("42"));
+	save->click();
+
+	bool found = false;
+	for (int row = 0; row < list->count(); row++) {
+		if (list->item(row)->text().startsWith(QStringLiteral("X-Custom-Test:"))) {
+			found = true;
+			QCOMPARE(list->item(row)->checkState(), Qt::Checked);
+		}
+	}
+	QVERIFY(found);
+}
+
+void TestFetchApi::headersServiceFallsBackToStandardSet() {
+	FetchApiHeadersService service(nullptr);
+	const auto headers = service.headers();
+	QVERIFY(headers.size() >= 15);
+	QVERIFY(!service.save(FetchApiHeader{ QStringLiteral("X-Test"),
+		QStringLiteral("1"), QString(), false }));
+	QVERIFY(!service.lastError().isEmpty());
+}
+
+void TestFetchApi::headersServiceReadsAndWritesDatabase() {
+	FetchApiDatabase database;
+	QVERIFY2(database.isValid(), qPrintable(database.error()));
+
+	FetchApiHeadersService service(database.service());
+
+	// Миграция сеет стандартный набор: он приходит из таблицы headers.
+	auto headers = service.headers();
+	QVERIFY(headers.size() >= 15);
+	bool acceptIsBuiltin = false;
+	for (const auto& header : headers) {
+		if (header.name == QStringLiteral("Accept")) {
+			acceptIsBuiltin = header.builtin;
+		}
+	}
+	QVERIFY(acceptIsBuiltin);
+
+	// Пользовательский заголовок сохраняется в базу и читается обратно.
+	QString error;
+	QVERIFY2(service.save({ QStringLiteral("X-Custom-Test"), QStringLiteral("1"),
+		QStringLiteral("свой заголовок"), false }, &error), qPrintable(error));
+
+	headers = service.headers();
+	bool customFound = false;
+	for (const auto& header : headers) {
+		if (header.name != QStringLiteral("X-Custom-Test")) {
+			continue;
+		}
+
+		customFound = true;
+		QCOMPARE(header.value, QStringLiteral("1"));
+		QCOMPARE(header.description, QStringLiteral("свой заголовок"));
+		QVERIFY(!header.builtin);
+	}
+	QVERIFY(customFound);
+
+	// Повторное сохранение обновляет значение, а не дублирует запись.
+	QVERIFY(service.save({ QStringLiteral("X-Custom-Test"), QStringLiteral("2"),
+		QString(), false }));
+	headers = service.headers();
+	int customCount = 0;
+	for (const auto& header : headers) {
+		if (header.name == QStringLiteral("X-Custom-Test")) {
+			customCount++;
+			QCOMPARE(header.value, QStringLiteral("2"));
+		}
+	}
+	QCOMPARE(customCount, 1);
+
+	// Диалог показывает справочник из базы: сохранённый заголовок виден и
+	// отмечен по запросу пользователя.
+	FetchHeaderDialog dialog(&service);
+	auto* list = dialog.findChild<QListWidget*>(QStringLiteral("FetchHeaderList"));
+	QVERIFY(list);
+	bool listed = false;
+	for (int row = 0; row < list->count(); row++) {
+		if (list->item(row)->text().startsWith(QStringLiteral("X-Custom-Test:"))) {
+			listed = true;
+			QVERIFY(list->item(row)->text().contains(QStringLiteral("2")));
+		}
+	}
+	QVERIFY(listed);
+	list->item(0)->setCheckState(Qt::Checked);
+	QCOMPARE(dialog.selectedHeaders().size(), 1);
+}
+
+void TestFetchApi::documentLocationStaysUserInput() {
+	auto global = makeGlobalContext();
+	auto context = std::make_shared<CommandContext>(nullptr, global, QStringLiteral("doc"));
+
+	FetchApiDocument document(nullptr);
+	document.setContext(context);
+
+	document.widget()->setLocation(QStringLiteral("https://api.example.com/items"));
+	QCOMPARE(context->variable(QStringLiteral("location")).toString(),
+		QStringLiteral("https://api.example.com/items"));
+
+	// Ответ с другим адресом не меняет поле location: адрес ответа лежит в
+	// response-url.
+	FetchApiResult result;
+	result.location = QStringLiteral("https://api.example.com/items");
+	result.url = QUrl(QStringLiteral("https://cdn.example.com/redirected?page=2"));
+	result.statusCode = 200;
+	result.failed = false;
+	result.applyToContext(*context);
+
+	QCOMPARE(document.widget()->location(),
+		QStringLiteral("https://api.example.com/items"));
+	QCOMPARE(context->variable(QStringLiteral("location")).toString(),
+		QStringLiteral("https://api.example.com/items"));
+	QCOMPARE(context->variable(QStringLiteral("response-url")).toString(),
+		QStringLiteral("https://cdn.example.com/redirected?page=2"));
+
+	// Собранный запрос — отдельная переменная: параметры видны в ней, а
+	// location остаётся введённым адресом. Правка параметров — как у
+	// пользователя: через ячейку таблицы.
+	auto* paramsEditor = document.widget()->findChild<KeyValueEditorWidget*>(
+		QStringLiteral("FetchRequestParams"));
+	QVERIFY(paramsEditor);
+	auto* table = paramsEditor->findChild<QTableWidget*>();
+	QVERIFY(table);
+	if (table->rowCount() == 0) {
+		paramsEditor->findChild<QToolButton*>(QStringLiteral("KeyValueAdd"))->click();
+	}
+	table->item(0, 0)->setText(QStringLiteral("page"));
+	table->item(0, 1)->setText(QStringLiteral("2"));
+
+	const auto request = context->variable(QStringLiteral("request")).toString();
+	QVERIFY2(request.contains(QStringLiteral("page=2")), qPrintable(request));
+	QCOMPARE(context->variable(QStringLiteral("location")).toString(),
+		QStringLiteral("https://api.example.com/items"));
 }
 void TestFetchApi::documentRibbonSendsRequest() {
 	FetchApiDocument document(nullptr);
 	QVERIFY(document.widget());
 
-	auto* send = findRibbonButton(&document, QStringLiteral("Отправить"));
+	auto* send = findRibbonButton(&document, QStringLiteral("📨"));
 	QVERIFY(send);
 	QCOMPARE(send->propertiesGroup(), QStringLiteral("request"));
 	QVERIFY(send->propertiesButton());
@@ -629,21 +1039,15 @@ void TestFetchApi::documentRibbonSendsRequest() {
 	QCOMPARE(requested.first().at(0).toString(), QStringLiteral("request"));
 }
 
-void TestFetchApi::widgetShowsPlainTextResponse() {
+void TestFetchApi::widgetShowsResponseInTextEditor() {
 	FetchApiWidget widget(nullptr);
 
-	// Ответ — простое текстовое поле: модуль не использует CodeEditorWidget.
-	auto* body = widget.findChild<QPlainTextEdit*>(QStringLiteral("FetchResponseBody"));
+	// Ответ — text-editor, а не простое текстовое поле.
+	auto* body = widget.findChild<CodeEditorWidget*>(QStringLiteral("FetchResponseBody"));
 	QVERIFY(body);
 	QVERIFY(body->isReadOnly());
 	QCOMPARE(QString::fromLatin1(body->metaObject()->className()),
-		QStringLiteral("QPlainTextEdit"));
-
-	for (auto* child : widget.findChildren<QWidget*>()) {
-		QVERIFY2(!QString::fromLatin1(child->metaObject()->className())
-			.contains(QStringLiteral("CodeEditorWidget")),
-			"в FetchApi не должно быть редактора кода");
-	}
+		QStringLiteral("CodeEditorWidget"));
 
 	FetchApiResult result;
 	result.statusCode = 200;
@@ -654,6 +1058,20 @@ void TestFetchApi::widgetShowsPlainTextResponse() {
 
 	widget.showResult(result);
 	QCOMPARE(body->toPlainText(), QStringLiteral("plain response"));
+
+	// Кодировка берётся из charset заголовка Content-Type.
+	FetchApiResult encoded;
+	encoded.statusCode = 200;
+	encoded.headers.append(QStringLiteral("Content-Type"),
+		QStringLiteral("text/plain; charset=utf-16le"));
+	const auto text = QStringLiteral("hello");
+	encoded.data.reserve(static_cast<qsizetype>(text.size() * 2));
+	encoded.data.append(reinterpret_cast<const char*>(text.utf16()),
+		static_cast<qsizetype>(text.size() * 2));
+	encoded.failed = false;
+
+	widget.showResult(encoded);
+	QCOMPARE(body->toPlainText(), text);
 }
 
 QTEST_MAIN(TestFetchApi)

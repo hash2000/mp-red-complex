@@ -677,13 +677,18 @@ void TestEngine::testContext_ReferenceBootstrap() {
 		QStringLiteral("'sql'")));
 
 	// Настройки вынесены в database_types/<имя>.yaml и читаются по списку database-types.items.
-	// Схему каждого хранилища задаёт отдельная миграция; у highlighting их две:
-	// базовая схема с seed и добавление популярных форматов.
+	// Схему узлового хранилища задаёт отдельная миграция, вторые миграции
+	// добавляют данные: у highlighting — популярные форматы, у fetch_api —
+	// справочник известных HTTP-заголовков.
 	const auto* fetch = findStore(QStringLiteral("fetch_api"));
 	QVERIFY(fetch);
 	QCOMPARE(fetch->wal.checkInterval, 60000);
 	QCOMPARE(fetch->wal.maxSizeMb, 40);
-	QCOMPARE(fetch->migrations.size(), size_t(1));
+	QCOMPARE(fetch->migrations.size(), size_t(2));
+	QVERIFY(fetch->migrations.back().up.contains(
+		QStringLiteral("CREATE TABLE IF NOT EXISTS \"headers\"")));
+	QVERIFY(fetch->migrations.back().up.contains(
+		QStringLiteral("INSERT OR IGNORE INTO \"headers\"")));
 	QVERIFY(!fetch->encrypted);
 
 	const auto* messages = findStore(QStringLiteral("messages"));

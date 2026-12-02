@@ -1,16 +1,21 @@
 #include "Content/FetchApiModule/documents/fetch_api_document.h"
 #include "Content/FetchApiModule/models/fetch_opt.h"
+#include "Content/FetchApiModule/services/fetch_api_headers_service.h"
 #include "Content/FetchApiModule/services/fetch_service.h"
 #include "Content/FetchApiModule/widgets/fetch_api_widget.h"
 
+#include "Libs/BaseWidgets/editor/languages/language_service.h"
 #include "Libs/BaseWidgets/properties/properties_list_widget.h"
 #include "Libs/BaseWidgets/ribbon/document_ribbon.h"
 #include "Libs/BaseWidgets/ribbon/ribbon_button.h"
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/Engine/services/services_registry.h"
 
+#include <QFontMetrics>
 #include <QFormLayout>
 #include <QLabel>
+#include <QResizeEvent>
 #include <QVBoxLayout>
 
 #include <utility>
@@ -21,10 +26,48 @@ namespace {
 const QString kHandlerProperty = QStringLiteral("handler");
 const QString kSslPolicyProperty = QStringLiteral("ssl-policy");
 const QString kSslCaFileProperty = QStringLiteral("ssl-ca-file");
+const QString kTimeoutProperty = QStringLiteral("timeout-ms");
+const QString kConnectionTimeoutProperty = QStringLiteral("connection-timeout-ms");
+const QString kVerboseProperty = QStringLiteral("verbose");
+
+/// Пределы тайм-аутов в свойствах: 0 — бесконечно, -1 — умолчание приложения.
+constexpr double kTimeoutMaxValue = 3600000;
+constexpr double kTimeoutStep = 1000;
 
 /// Идентификатор группы свойств, которую раскрывает значок у кнопки
 /// «Отправить».
 const QString kRequestGroup = QStringLiteral("request");
+
+/// Метка с однострочным текстом, которая не растягивает панель: длинный адрес
+/// обрезается по центру. Правило системы — контент документа не задаёт
+/// минимальную ширину главного окна.
+class ElidedLabel final : public QLabel {
+public:
+	explicit ElidedLabel(QWidget* parent = nullptr)
+		: QLabel(parent) {
+		setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+	}
+
+	void setFullText(const QString& text) {
+		fullText = text;
+		setToolTip(text);
+		updateElidedText();
+	}
+
+protected:
+	void resizeEvent(QResizeEvent* event) override {
+		QLabel::resizeEvent(event);
+		updateElidedText();
+	}
+
+private:
+	void updateElidedText() {
+		QLabel::setText(fontMetrics().elidedText(fullText, Qt::ElideMiddle,
+			qMax(0, width())));
+	}
+
+	QString fullText;
+};
 
 /// Прочитать метод запроса из контекста; некорректное значение игнорируется.
 std::optional<FetchApiMethod> methodFromContext(const QVariant& value) {
@@ -88,6 +131,9 @@ struct FetchApiDocument::Private {
 	QList<PropertyData> requestProperties() const;
 	void applyRequestProperty(const QString& id, const QVariant& value);
 	void writeContextVariable(const char* name, const QVariant& value);
+	/// Подключает сервисы, которые виджет берёт из контекста: подсветку
+	/// (язык ответа) и справочник известных заголовков.
+	void applyServices();
 };
 
 FetchApiDocument::FetchApiDocument(FetchApiService* service, QWidget* parent)
@@ -134,6 +180,18 @@ FetchApiDocument::FetchApiDocument(FetchApiService* service, QWidget* parent)
 			d->sendButton->setEnabled(false);
 		}
 	});
+	connect(d->widget, &FetchApiWidget::requestStarted, this, [this] {
+		if (!d->widget->verbose()) {
+			return;
+		}
+
+		auto context = this->context();
+		auto* controller = context ? context->commandController() : nullptr;
+		if (controller) {
+			controller->print(QStringLiteral("fetch-api: запрос\n%1")
+				.arg(d->widget->requestOptions().describeRequest()));
+		}
+	});
 	connect(d->widget, &FetchApiWidget::requestFinished,
 		this, &FetchApiDocument::onRequestFinished);
 	connect(d->widget, &FetchApiWidget::requestFinished, this, [this](const FetchApiResult&) {
@@ -158,6 +216,19 @@ FetchApiWidget* FetchApiDocument::widget() const {
 
 void FetchApiDocument::Private::writeContextVariable(const char* name, const QVariant& value) {
 	q->setDocumentVariable(QString::fromLatin1(name), value);
+}
+
+void FetchApiDocument::Private::applyServices() {
+	auto context = q->context();
+	auto* controller = context ? context->commandController() : nullptr;
+	auto* services = controller ? controller->services() : nullptr;
+	if (!services || !widget) {
+		return;
+	}
+
+	// Подсветка ответа и справочник заголовков живут в реестре сервисов.
+	widget->setLanguageService(services->get<LanguageService>());
+	widget->setHeadersService(services->get<FetchApiHeadersService>());
 }
 
 QList<PropertyData> FetchApiDocument::Private::requestProperties() const {
@@ -197,6 +268,42 @@ QList<PropertyData> FetchApiDocument::Private::requestProperties() const {
 	caFile.fileFilter = q->tr("Сертификаты (*.pem *.crt *.cer *.der);;Все файлы (*.*)");
 	caFile.tooltip = q->tr("Используется при политике «Trust custom CA».");
 	result << caFile;
+
+	// Тайм-ауты: 0 — ждать бесконечно. Ответ и подключение настраиваются
+	// отдельно, потому что подключение ограничивается своим таймером.
+	PropertyData timeout;
+	timeout.id = kTimeoutProperty;
+	timeout.label = q->tr("Тайм-аут ответа, мс");
+	timeout.type = PropertyType::Number;
+	timeout.value = widget->timeoutMs();
+	timeout.defaultValue = -1;
+	timeout.minVal = -1;
+	timeout.maxVal = kTimeoutMaxValue;
+	timeout.step = kTimeoutStep;
+	timeout.tooltip = q->tr("Сколько ждать ответ сервера. 0 — бесконечно, "
+		"−1 — значение из настроек приложения.");
+	result << timeout;
+
+	PropertyData connectionTimeout;
+	connectionTimeout.id = kConnectionTimeoutProperty;
+	connectionTimeout.label = q->tr("Тайм-аут подключения, мс");
+	connectionTimeout.type = PropertyType::Number;
+	connectionTimeout.value = widget->connectionTimeoutMs();
+	connectionTimeout.defaultValue = -1;
+	connectionTimeout.minVal = -1;
+	connectionTimeout.maxVal = kTimeoutMaxValue;
+	connectionTimeout.step = kTimeoutStep;
+	connectionTimeout.tooltip = q->tr("Сколько ждать установления соединения. "
+		"0 — бесконечно, −1 — значение из настроек приложения.");
+	result << connectionTimeout;
+
+	PropertyData verbose;
+	verbose.id = kVerboseProperty;
+	verbose.label = q->tr("Подробный лог запросов");
+	verbose.type = PropertyType::Boolean;
+	verbose.value = widget->verbose();
+	verbose.tooltip = q->tr("Выводить в консоль собранный запрос и заголовки ответа.");
+	result << verbose;
 
 	return result;
 }
@@ -248,6 +355,25 @@ void FetchApiDocument::Private::applyRequestProperty(const QString& id, const QV
 	if (id == kSslCaFileProperty) {
 		widget->setCaFile(value.toString());
 		writeContextVariable(FetchApiVariables::kSslCaFile, value.toString());
+		return;
+	}
+
+	if (id == kTimeoutProperty) {
+		widget->setTimeoutMs(value.toInt());
+		writeContextVariable(FetchApiVariables::kTimeoutMs, widget->timeoutMs());
+		return;
+	}
+
+	if (id == kConnectionTimeoutProperty) {
+		widget->setConnectionTimeoutMs(value.toInt());
+		writeContextVariable(FetchApiVariables::kConnectionTimeoutMs,
+			widget->connectionTimeoutMs());
+		return;
+	}
+
+	if (id == kVerboseProperty) {
+		widget->setVerbose(value.toBool());
+		writeContextVariable(FetchApiVariables::kVerbose, widget->verbose());
 	}
 }
 
@@ -264,11 +390,10 @@ void FetchApiDocument::applyContextToWidget() {
 		}
 	}
 
+	// location — только ввод пользователя: адрес ответа (`response-url`/`url`)
+	// поле не меняет, иначе собранные параметры «залипают» в строке адреса.
 	if (hasVariable(FetchApiVariables::kLocation)) {
 		d->widget->setLocation(variable(FetchApiVariables::kLocation).toString());
-	}
-	else if (hasVariable(FetchApiVariables::kUrlAlias)) {
-		d->widget->setLocation(variable(FetchApiVariables::kUrlAlias).toString());
 	}
 
 	if (hasVariable(FetchApiVariables::kBody)) {
@@ -310,6 +435,19 @@ void FetchApiDocument::applyContextToWidget() {
 		}
 	}
 
+	if (hasVariable(FetchApiVariables::kTimeoutMs)) {
+		d->widget->setTimeoutMs(variable(FetchApiVariables::kTimeoutMs).toInt());
+	}
+
+	if (hasVariable(FetchApiVariables::kConnectionTimeoutMs)) {
+		d->widget->setConnectionTimeoutMs(
+			variable(FetchApiVariables::kConnectionTimeoutMs).toInt());
+	}
+
+	if (hasVariable(FetchApiVariables::kVerbose)) {
+		d->widget->setVerbose(variable(FetchApiVariables::kVerbose).toBool());
+	}
+
 	d->applying = false;
 }
 
@@ -330,10 +468,18 @@ void FetchApiDocument::writeRequestToContext() {
 		Format<FetchApiSslPolicy>::format(d->widget->sslPolicy()));
 	setDocumentVariable(FetchApiVariables::kHandler,
 		Format<FetchApiHandlerType>::format(d->widget->handler()));
+	setDocumentVariable(FetchApiVariables::kTimeoutMs, d->widget->timeoutMs());
+	setDocumentVariable(FetchApiVariables::kConnectionTimeoutMs,
+		d->widget->connectionTimeoutMs());
+	setDocumentVariable(FetchApiVariables::kVerbose, d->widget->verbose());
 
 	if (d->widget->sslPolicy() == FetchApiSslPolicy::TrustCustomCa) {
 		setDocumentVariable(FetchApiVariables::kSslCaFile, d->widget->caFile());
 	}
+
+	// Собранный запрос (метод, итоговый URL с query, заголовки, тело) —
+	// отдельная переменная: location остаётся введённым пользователем адресом.
+	setDocumentVariable(FetchApiVariables::kRequest, d->widget->requestJson());
 }
 
 void FetchApiDocument::flushDocumentVariables() {
@@ -362,6 +508,7 @@ void FetchApiDocument::printError(const QString& message) {
 }
 
 void FetchApiDocument::onContextAttached() {
+	d->applyServices();
 	applyContextToWidget();
 }
 
@@ -381,8 +528,7 @@ void FetchApiDocument::applyDocumentVariable(const QString& name, const QVariant
 		}
 	} guard{ d->applying };
 
-	if (name == QLatin1String(FetchApiVariables::kLocation)
-		|| name == QLatin1String(FetchApiVariables::kUrlAlias)) {
+	if (name == QLatin1String(FetchApiVariables::kLocation)) {
 		d->widget->setLocation(value.toString());
 		return;
 	}
@@ -431,6 +577,24 @@ void FetchApiDocument::applyDocumentVariable(const QString& name, const QVariant
 		emit propertiesChanged();
 		return;
 	}
+
+	if (name == QLatin1String(FetchApiVariables::kTimeoutMs)) {
+		d->widget->setTimeoutMs(value.toInt());
+		emit propertiesChanged();
+		return;
+	}
+
+	if (name == QLatin1String(FetchApiVariables::kConnectionTimeoutMs)) {
+		d->widget->setConnectionTimeoutMs(value.toInt());
+		emit propertiesChanged();
+		return;
+	}
+
+	if (name == QLatin1String(FetchApiVariables::kVerbose)) {
+		d->widget->setVerbose(value.toBool());
+		emit propertiesChanged();
+		return;
+	}
 }
 QWidget* FetchApiDocument::createPropertiesEditor(QWidget* parent) {
 	auto* editor = DocumentWidget::createPropertiesEditor(parent);
@@ -439,10 +603,9 @@ QWidget* FetchApiDocument::createPropertiesEditor(QWidget* parent) {
 		return editor;
 	}
 
-	auto* requestLabel = new QLabel(editor);
-	requestLabel->setWordWrap(true);
-	requestLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
-	requestLabel->setText(QStringLiteral("%1 %2")
+	auto* requestLabel = new ElidedLabel(editor);
+	requestLabel->setObjectName(QStringLiteral("FetchRequestLocation"));
+	requestLabel->setFullText(QStringLiteral("%1 %2")
 		.arg(Format<FetchApiMethod>::format(d->widget->method()),
 			d->widget->location()));
 
@@ -476,6 +639,7 @@ QList<DocumentPropertyGroup> FetchApiDocument::createPropertyGroups(QWidget* par
 }
 
 void FetchApiDocument::refresh() {
+	d->applyServices();
 	applyContextToWidget();
 }
 

@@ -6,10 +6,16 @@ wal:
   checkInterval: 60000
   maxSizeMb: 40
 
-# Одна миграция описывает актуальную схему целиком: выпусков программы ещё не
-# было, поэтому истории изменений и старых схем нет.
+# Первая миграция описывает схему запросов целиком: выпусков программы ещё не
+# было, поэтому истории изменений и старых схем нет. Вторая добавляет
+# справочник известных HTTP-заголовков: незаявленные файлы не загружаются,
+# профиль получает новые миграции из эталонной конфигурации.
 migrations:
   - version: 20261128090000
     description: Initialize database
     up: database_types/migrations/fetch_api/20261128090000-up-Initialize-database.sql
     down: database_types/migrations/fetch_api/20261128090000-down.sql
+  - version: 20261202190000
+    description: Add known headers
+    up: database_types/migrations/fetch_api/20261202190000-up-Add-known-headers.sql
+    down: database_types/migrations/fetch_api/20261202190000-down.sql
