@@ -388,10 +388,9 @@ void SystemRouterTreeDocument::launchNodeScripts(const TreeNodePtr& node) {
 		return;
 	}
 
-	// Контекст нужен для переменных-источников
-	// (application/x-mp-context-variable-source): например, имя контекста
-	// активного документа подставляется при выполнении.
-	const auto previews = SystemRouterScript::forNode(node, context());
+	// Скрипт выполняется как есть: подстановку параметров узла и переменных
+	// контекста делает CommandProcessor.
+	const auto previews = SystemRouterScript::forNode(node);
 	if (previews.isEmpty()) {
 		return;
 	}

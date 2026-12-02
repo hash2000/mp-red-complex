@@ -16,6 +16,7 @@
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_controller.h"
 #include "Libs/Engine/scripting/command_processor.h"
+#include "Libs/Engine/scripting/i_command.h"
 #include "Libs/Engine/services/services_registry.h"
 #include "Libs/Engine/themes/reading_layout_theme.h"
 #include "Libs/Engine/ui/main_window.h"
@@ -71,6 +72,65 @@ private:
 	}
 };
 
+/// Команда-шпион: запоминает контекст, с которым её вызвали.
+class SpyCommand : public ICommand {
+public:
+	SpyCommand()
+		: ICommand(nullptr) {
+	}
+
+	bool execute(std::shared_ptr<CommandContext> context) override {
+		executed = true;
+		received = std::move(context);
+		return true;
+	}
+
+	QString name() const override {
+		return QStringLiteral("probe");
+	}
+
+	QString description() const override {
+		return QStringLiteral("Тестовая команда");
+	}
+
+	bool executed = false;
+	std::shared_ptr<CommandContext> received;
+};
+
+/// Контроллер с настоящим процессором команд: скрипт узла выполняется так же,
+/// как в приложении, включая подстановку параметров.
+class ProbeCommandController : public CommandController {
+public:
+	ProbeCommandController()
+		: CommandController(nullptr, nullptr) {
+		_processor = std::make_unique<CommandProcessor>(nullptr);
+		auto command = std::make_unique<SpyCommand>();
+		_spy = command.get();
+		_processor->registerCommand(std::move(command));
+	}
+
+	~ProbeCommandController() override = default;
+
+	CommandProcessor* commandProcessor() const override {
+		return _processor.get();
+	}
+
+	ServicesRegistry* services() const override {
+		return nullptr;
+	}
+
+	SpyCommand* spy() const {
+		return _spy;
+	}
+
+private:
+	void initContext() override {
+	}
+
+	std::unique_ptr<CommandProcessor> _processor;
+	SpyCommand* _spy = nullptr;
+};
+
 /// Значение редактора PropertiesListWidget/просмотра по идентификатору
 /// свойства.
 template<typename T>
@@ -116,9 +176,11 @@ private slots:
 	void nodeViewReadingInsetsComeFromTheme();
 	void nodeViewRefreshesOnNodeChange();
 	void scriptDialogOffersView();
-	void rendersScriptParameters();
+	void previewsKeepScriptText();
 	void previewsForNodeUsesPropertyValues();
-	void scriptSubstitutesContextVariableSource();
+	void scriptExecuteSubstitutesNodeParameters();
+	void scriptExecuteResolvesContextVariableSource();
+	void scriptExecuteFailsWithoutContextVariable();
 	void scriptDialogShowsPreview();
 
 private:
@@ -1121,47 +1183,28 @@ void TestSystemRouter::scriptDialogOffersView() {
 	QCOMPARE(dialog.result(), SystemRouterScriptDialog::ViewResult);
 }
 
-void TestSystemRouter::rendersScriptParameters() {
+void TestSystemRouter::previewsKeepScriptText() {
 	auto item = _service->createItem(QVariant(), QStringLiteral("Узел"));
 	QVERIFY(item);
 
 	item->setProperty(QStringLiteral("first-url"), QStringLiteral("https://www.google.com"));
 	item->setPropertyMimeTypes(QStringLiteral("first-url"),
 		{ QString::fromLatin1(SystemRouterMime::kCommandParameter), QStringLiteral("text/plain") });
-	item->setProperty(QStringLiteral("first-token"), QStringLiteral("ADFRTKEERMG4345"));
-	item->setPropertyMimeTypes(QStringLiteral("first-token"),
-		{ QString::fromLatin1(SystemRouterMime::kCommandParameter), QStringLiteral("text/plain") });
-	item->setProperty(QStringLiteral("payload"), QStringLiteral(R"({"a":1})"));
-	item->setPropertyMimeTypes(QStringLiteral("payload"),
-		{ QString::fromLatin1(SystemRouterMime::kCommandParameter), QStringLiteral("application/json") });
-	item->setProperty(QStringLiteral("count"), 5);
-	item->setPropertyMimeTypes(QStringLiteral("count"),
-		{ QString::fromLatin1(SystemRouterMime::kCommandParameter), QStringLiteral("application/x-integer") });
-	item->setProperty(QStringLiteral("enabled"), true);
-	item->setPropertyMimeTypes(QStringLiteral("enabled"),
-		{ QString::fromLatin1(SystemRouterMime::kCommandParameter), QStringLiteral("application/x-boolean") });
-	item->setProperty(QStringLiteral("text"), QStringLiteral("line1\nline2"));
-	item->setPropertyMimeTypes(QStringLiteral("text"),
-		{ QString::fromLatin1(SystemRouterMime::kCommandParameter), QStringLiteral("text/x-multiline") });
 	item->setProperty(QStringLiteral("script"), QStringLiteral(
-		"authorize url={{first-url}}, token={{first-token}}, "
-		"payload={{payload}}, count={{count}}, enabled={{enabled}}, "
-		"text={{text}}, missing={{missing}}"));
+		"authorize url={{first-url}}, missing={{missing}}"));
 	item->setPropertyMimeTypes(QStringLiteral("script"),
 		{ QString::fromLatin1(SystemRouterMime::kCommand) });
 
+	// Preview хранит текст скрипта как он сохранён в узле: подстановку
+	// выполняет CommandProcessor при запуске.
 	const auto previews = SystemRouterScript::forNode(item);
 	QCOMPARE(previews.size(), 1);
 
 	const auto& preview = previews.first();
 	QVERIFY(preview.error.isEmpty());
 	QCOMPARE(preview.propertyName, QStringLiteral("script"));
-	QVERIFY(preview.missingParameters.contains(QStringLiteral("missing")));
-	QCOMPARE(preview.renderedScript,
-		QStringLiteral("authorize url=\"https://www.google.com\", "
-			"token=\"ADFRTKEERMG4345\", payload=<<json>>{\"a\":1}<</json>>, "
-			"count=5, enabled=true, text=<<text>>line1\nline2<</text>>, "
-			"missing=<<undefined>>"));
+	QCOMPARE(preview.script,
+		QStringLiteral("authorize url={{first-url}}, missing={{missing}}"));
 }
 
 void TestSystemRouter::previewsForNodeUsesPropertyValues() {
@@ -1177,18 +1220,49 @@ void TestSystemRouter::previewsForNodeUsesPropertyValues() {
 	const auto previews = SystemRouterScript::forNode(item);
 	QCOMPARE(previews.size(), 2);
 	QCOMPARE(previews.at(0).propertyName, QStringLiteral("first"));
-	QCOMPARE(previews.at(0).renderedScript, QStringLiteral("first script"));
+	QCOMPARE(previews.at(0).script, QStringLiteral("first script"));
 	QVERIFY(previews.at(0).error.isEmpty());
 	QCOMPARE(previews.at(1).propertyName, QStringLiteral("second"));
-	QCOMPARE(previews.at(1).renderedScript, QStringLiteral("second script"));
+	QCOMPARE(previews.at(1).script, QStringLiteral("second script"));
 	QVERIFY(previews.at(1).error.isEmpty());
 }
 
-void TestSystemRouter::scriptSubstitutesContextVariableSource() {
+void TestSystemRouter::scriptExecuteSubstitutesNodeParameters() {
+	auto item = _service->createItem(QVariant(), QStringLiteral("Узел"));
+	QVERIFY(item);
+	item->setProperty(QStringLiteral("url"), QStringLiteral("https://www.google.com"));
+	item->setPropertyMimeTypes(QStringLiteral("url"),
+		{ QString::fromLatin1(SystemRouterMime::kCommandParameter), QStringLiteral("text/plain") });
+	item->setProperty(QStringLiteral("token"), QStringLiteral("secret"));
+	item->setPropertyMimeTypes(QStringLiteral("token"),
+		{ QString::fromLatin1(SystemRouterMime::kContextVariable) });
+	item->setProperty(QStringLiteral("script"),
+		QStringLiteral("probe url={{url}}, action=create"));
+	item->setPropertyMimeTypes(QStringLiteral("script"),
+		{ QString::fromLatin1(SystemRouterMime::kCommand) });
+
+	ProbeCommandController controller;
+	const auto previews = SystemRouterScript::forNode(item);
+	QCOMPARE(previews.size(), 1);
+	QVERIFY2(SystemRouterScript::execute(item, previews.first(),
+		controller.globalContext(), &controller), "скрипт не выполнен");
+
+	// Параметр подставлен из свойства узла, команда получила его значение.
+	QVERIFY(controller.spy()->executed);
+	QCOMPARE(controller.spy()->received->variable(QStringLiteral("url")).toString(),
+		QStringLiteral("https://www.google.com"));
+	QCOMPARE(controller.spy()->received->variable(QStringLiteral("action")).toString(),
+		QStringLiteral("create"));
+	// Контекстная переменная узла доступна команде.
+	QCOMPARE(controller.spy()->received->variable(QStringLiteral("token")).toString(),
+		QStringLiteral("secret"));
+}
+
+void TestSystemRouter::scriptExecuteResolvesContextVariableSource() {
 	auto item = _service->createItem(QVariant(), QStringLiteral("Узел"));
 	QVERIFY(item);
 	item->setProperty(QStringLiteral("restore-context"),
-		QStringLiteral("variable action=set-many, context={{destination-context-name}}"));
+		QStringLiteral("probe context={{destination-context-name}}"));
 	item->setPropertyMimeTypes(QStringLiteral("restore-context"),
 		{ QString::fromLatin1(SystemRouterMime::kCommand) });
 	item->setProperty(QStringLiteral("destination-context-name"),
@@ -1196,26 +1270,41 @@ void TestSystemRouter::scriptSubstitutesContextVariableSource() {
 	item->setPropertyMimeTypes(QStringLiteral("destination-context-name"),
 		{ QString::fromLatin1(SystemRouterMime::kContextVariableSource) });
 
-	// В контексте есть переменная-источник: подставляется её значение.
-	TestCommandController controller;
+	ProbeCommandController controller;
 	QVariantMap active;
 	active.insert(QStringLiteral("namespace"), QStringLiteral(".documents.notes"));
 	controller.globalContext()->setVariable(QStringLiteral("documents.active.context"), active);
 
-	auto previews = SystemRouterScript::forNode(item, controller.globalContext());
+	const auto previews = SystemRouterScript::forNode(item);
 	QCOMPARE(previews.size(), 1);
-	QVERIFY2(previews.first().error.isEmpty(), qPrintable(previews.first().error));
-	QCOMPARE(previews.first().renderedScript,
-		QStringLiteral("variable action=set-many, context=\".documents.notes\""));
-	QVERIFY(previews.first().unresolvedContextVariables.isEmpty());
+	QVERIFY2(SystemRouterScript::execute(item, previews.first(),
+		controller.globalContext(), &controller), "скрипт не выполнен");
 
-	// Переменной нет — ошибка, запуск запрещён.
-	controller.globalContext()->removeVariable(QStringLiteral("documents.active.context"));
-	previews = SystemRouterScript::forNode(item, controller.globalContext());
+	// Свойство-источник подставило значение переменной контекста, а не имя.
+	QCOMPARE(controller.spy()->received->variable(QStringLiteral("context")).toString(),
+		QStringLiteral(".documents.notes"));
+}
+
+void TestSystemRouter::scriptExecuteFailsWithoutContextVariable() {
+	auto item = _service->createItem(QVariant(), QStringLiteral("Узел"));
+	QVERIFY(item);
+	item->setProperty(QStringLiteral("destination-context-name"),
+		QStringLiteral("documents.active.context"));
+	item->setPropertyMimeTypes(QStringLiteral("destination-context-name"),
+		{ QString::fromLatin1(SystemRouterMime::kContextVariableSource) });
+	item->setProperty(QStringLiteral("script"),
+		QStringLiteral("probe context={{destination-context-name}}"));
+	item->setPropertyMimeTypes(QStringLiteral("script"),
+		{ QString::fromLatin1(SystemRouterMime::kCommand) });
+
+	ProbeCommandController controller;
+	const auto previews = SystemRouterScript::forNode(item);
 	QCOMPARE(previews.size(), 1);
-	QVERIFY(!previews.first().error.isEmpty());
-	QCOMPARE(previews.first().unresolvedContextVariables,
-		QStringList({ QStringLiteral("documents.active.context") }));
+
+	// Переменной-источника нет — скрипт не выполняется.
+	QVERIFY(!SystemRouterScript::execute(item, previews.first(),
+		controller.globalContext(), &controller));
+	QVERIFY(!controller.spy()->executed);
 }
 
 void TestSystemRouter::scriptDialogShowsPreview() {
@@ -1236,7 +1325,7 @@ void TestSystemRouter::scriptDialogShowsPreview() {
 
 	auto* code = dialog.findChild<QPlainTextEdit*>(QStringLiteral("SystemRouterScriptCode"));
 	QVERIFY(code);
-	QCOMPARE(code->toPlainText(), QStringLiteral("run <<undefined>>"));
+	QCOMPARE(code->toPlainText(), QStringLiteral("run {{missing}}"));
 	QVERIFY(dialog.selectedPreview().error.isEmpty());
 }
 

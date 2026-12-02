@@ -5,9 +5,11 @@
 #include "Libs/Engine/scripting/i_command.h"
 #include "Libs/Engine/scripting/parser/commands/parser_command.h"
 
+#include <QCoreApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSignalSpy>
 
 #include <memory>
 #include <optional>
@@ -202,4 +204,131 @@ void TestEngine::testCommandProcessor_Execute_KeepsParentVariables() {
 	QVERIFY(result);
 	QCOMPARE(spy->received->variable("action").toString(), QString("create"));
 	QCOMPARE(ctl->globalContext()->variable("action").toString(), QString("base"));
+}
+
+void TestEngine::testCommandProcessor_Execute_SubstitutesContextVariables() {
+	// Given: в контексте вызывающей стороны есть значения
+	auto ctl = std::make_unique<TestCommandController>();
+	CommandProcessor processor(nullptr);
+
+	auto command = std::make_unique<SpyCommand>("probe");
+	auto* spy = command.get();
+	processor.registerCommand(std::move(command));
+
+	ctl->globalContext()->setVariable("test.value", "hello");
+	ctl->globalContext()->setVariable("count", 5);
+	QVariantMap payload;
+	payload.insert("a", 1);
+	ctl->globalContext()->setVariable("payload", payload);
+
+	// When: параметры ссылаются на переменные контекста
+	const auto result = processor.execute(
+		"probe test={{test.value}}, count={{count}}, "
+		"text=prefix-{{test.value}}-suffix, body={{payload}}",
+		ctl->globalContext());
+
+	// Then: в параметры подставлены значения переменных
+	QVERIFY(result);
+	QVERIFY(spy->executed);
+	QCOMPARE(spy->received->variable("test").toString(), QString("hello"));
+	QCOMPARE(spy->received->variable("count").toString(), QString("5"));
+	QCOMPARE(spy->received->variable("text").toString(), QString("prefix-hello-suffix"));
+	QCOMPARE(spy->received->variable("body").toString(), QString("{\"a\":1}"));
+	// Исходные переменные не изменились.
+	QCOMPARE(ctl->globalContext()->variable("test.value").toString(), QString("hello"));
+}
+
+void TestEngine::testCommandProcessor_Execute_SubstitutesBindingStyleName() {
+	// Given
+	auto ctl = std::make_unique<TestCommandController>();
+	CommandProcessor processor(nullptr);
+
+	auto command = std::make_unique<SpyCommand>("probe");
+	auto* spy = command.get();
+	processor.registerCommand(std::move(command));
+
+	ctl->globalContext()->setVariable("documents.active.context", ".documents.notes");
+
+	// When: имя записано в стиле биндинга DSL — с ведущей точкой
+	const auto result = processor.execute(
+		"probe context={{.documents.active.context}}", ctl->globalContext());
+
+	// Then
+	QVERIFY(result);
+	QCOMPARE(spy->received->variable("context").toString(), QString(".documents.notes"));
+}
+
+void TestEngine::testCommandProcessor_Execute_FailsWithoutContextVariable() {
+	// Given
+	auto ctl = std::make_unique<TestCommandController>();
+	CommandProcessor processor(nullptr);
+
+	auto command = std::make_unique<SpyCommand>("probe");
+	auto* spy = command.get();
+	processor.registerCommand(std::move(command));
+
+	QSignalSpy output(ctl.get(), &CommandController::outputRequested);
+
+	// When: переменной, на которую ссылается параметр, нет в контексте
+	const auto result = processor.execute("probe test={{missing.value}}",
+		ctl->globalContext());
+
+	// Then: команда не выполнена, в консоль выведена ошибка
+	QVERIFY(!result);
+	QVERIFY(!spy->executed);
+	QVERIFY(!ctl->globalContext()->context(".probe"));
+
+	QCoreApplication::processEvents();
+	QVERIFY(!output.isEmpty());
+
+	QStringList messages;
+	for (const auto& arguments : output) {
+		messages.append(arguments.at(0).toString());
+	}
+	const auto error = messages.filter(QStringLiteral("В контексте нет переменной"));
+	QVERIFY2(!error.isEmpty(), qPrintable(messages.join(QStringLiteral(" | "))));
+	QVERIFY2(error.last().contains(QStringLiteral("missing.value")),
+		qPrintable(error.last()));
+}
+
+void TestEngine::testCommandProcessor_ExecuteCommand_SubstitutesContextVariables() {
+	// Given
+	auto ctl = std::make_unique<TestCommandController>();
+	CommandProcessor processor(nullptr);
+
+	auto command = std::make_unique<SpyCommand>("probe");
+	auto* spy = command.get();
+	processor.registerCommand(std::move(command));
+
+	ctl->globalContext()->setVariable("target.name", "notes");
+
+	// When: параметры передаются картой строк
+	QMap<QString, QString> args;
+	args.insert("name", "{{target.name}}");
+	const auto result = processor.executeCommand("probe", args, ctl->globalContext());
+
+	// Then
+	QVERIFY(result);
+	QCOMPARE(spy->received->variable("name").toString(), QString("notes"));
+}
+
+void TestEngine::testCommandProcessor_Execute_CommandContextIsScoped() {
+	// Given
+	auto ctl = std::make_unique<TestCommandController>();
+	CommandProcessor processor(nullptr);
+
+	auto command = std::make_unique<SpyCommand>("probe");
+	auto* spy = command.get();
+	processor.registerCommand(std::move(command));
+
+	// When
+	const auto result = processor.execute("probe action=create", ctl->globalContext());
+
+	// Then: контекст команды — дочерний к вызывающей стороне и не попадает
+	// в дерево namespace, поэтому повторные вызовы не конфликтуют.
+	QVERIFY(result);
+	QVERIFY(spy->received != nullptr);
+	QCOMPARE(spy->received->parentContext().get(), ctl->globalContext().get());
+	QCOMPARE(spy->received->nameSpace(), QString(".probe"));
+	QVERIFY(!ctl->globalContext()->context(".probe"));
 }

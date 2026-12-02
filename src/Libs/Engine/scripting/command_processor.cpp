@@ -9,11 +9,61 @@
 
 #include <QDebug>
 #include <QElapsedTimer>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QRegularExpression>
 #include <map>
 #include <memory>
 #include <optional>
 #include <utility>
 #include <vector>
+
+namespace {
+
+/// Блок подстановки значения переменной контекста в значение параметра.
+const QRegularExpression& variableBlockExpression() {
+	static const QRegularExpression expression(QStringLiteral(R"(\{\{\s*([^{}]+?)\s*\}\})"));
+	return expression;
+}
+
+/// Текст значения переменной для подстановки. Структуры выводятся компактным
+/// JSON, двоичные данные — как текст UTF-8: подставляется именно значение.
+QString substitutionText(const QVariant& value) {
+	const auto type = value.metaType().id();
+	if (type == QMetaType::QVariantMap || type == QMetaType::QVariantList
+		|| type == QMetaType::QVariantHash) {
+		return QString::fromUtf8(QJsonDocument::fromVariant(value)
+			.toJson(QJsonDocument::Compact));
+	}
+
+	if (type == QMetaType::QJsonDocument) {
+		const auto document = value.toJsonDocument();
+		if (document.isNull()) {
+			return QString();
+		}
+
+		return QString::fromUtf8(document.toJson(QJsonDocument::Compact));
+	}
+
+	if (type == QMetaType::QJsonObject) {
+		return QString::fromUtf8(QJsonDocument(value.toJsonObject())
+			.toJson(QJsonDocument::Compact));
+	}
+
+	if (type == QMetaType::QJsonArray) {
+		return QString::fromUtf8(QJsonDocument(value.toJsonArray())
+			.toJson(QJsonDocument::Compact));
+	}
+
+	if (type == QMetaType::QByteArray) {
+		return QString::fromUtf8(value.toByteArray());
+	}
+
+	return value.toString();
+}
+
+} // namespace
 
 class CommandProcessor::Private {
 public:
@@ -41,9 +91,15 @@ public:
 		const std::vector<Parameter>& parameters,
 		std::shared_ptr<CommandContext> parent);
 
+	/// Подставляет значения переменных контекста в значения параметров:
+	/// блок `{{имя}}` заменяется значением переменной из контекста вызывающей
+	/// стороны. false — переменной нет; ошибка печатается в консоль.
+	bool substituteVariables(std::vector<Parameter>& parameters,
+		const std::shared_ptr<CommandContext>& context);
+
 	/// Выполняет команду с уже разобранными параметрами.
 	bool executeWithParameters(const QString& name,
-		const std::vector<Parameter>& parameters,
+		std::vector<Parameter> parameters,
 		std::shared_ptr<CommandContext> context);
 };
 
@@ -100,9 +156,10 @@ std::shared_ptr<CommandContext> CommandProcessor::Private::createCommandContext(
 		return nullptr;
 	}
 
-	// Контекст живёт только на время вызова команды, поэтому не регистрируется
-	// в глобальном дереве: повторные вызовы не конфликтуют по namespace.
-	auto commandContext = std::make_shared<CommandContext>(parent->commandController(), parent, name);
+	// Контекст команды — scoped-контекст вызывающей стороны. В дерево
+	// namespace он не попадает: живёт только на время вызова, поэтому
+	// повторные вызовы не конфликтуют по namespace.
+	auto commandContext = parent->createScopedContext(name, false);
 
 	// Параметры пишутся как собственные переменные контекста команды,
 	// после чего контекст открывается для изменения переменных базовых контекстов.
@@ -115,8 +172,66 @@ std::shared_ptr<CommandContext> CommandProcessor::Private::createCommandContext(
 	return commandContext;
 }
 
+bool CommandProcessor::Private::substituteVariables(std::vector<Parameter>& parameters,
+	const std::shared_ptr<CommandContext>& context) {
+	if (!context) {
+		return false;
+	}
+
+	QStringList unresolved;
+	for (auto& parameter : parameters) {
+		// Подставляются только текстовые значения: числа, bool и блоки
+		// разбора DSL пришли уже типизированными.
+		if (parameter.value.metaType().id() != QMetaType::QString) {
+			continue;
+		}
+
+		const auto text = parameter.value.toString();
+		auto iterator = variableBlockExpression().globalMatch(text);
+		if (!iterator.hasNext()) {
+			continue;
+		}
+
+		QString result;
+		int last = 0;
+		while (iterator.hasNext()) {
+			const auto match = iterator.next();
+			result += text.mid(last, match.capturedStart() - last);
+			last = match.capturedEnd();
+
+			auto name = match.captured(1).trimmed();
+			// Имя допустимо писать в стиле биндинга DSL: `{{.имя}}`.
+			if (name.startsWith(QLatin1Char('.'))) {
+				name.remove(0, 1);
+			}
+
+			if (!name.isEmpty() && context->hasVariable(name)) {
+				result += substitutionText(context->variable(name));
+				continue;
+			}
+
+			// Значения нет — блок остаётся как есть, ошибка печатается ниже.
+			result += match.captured(0);
+			if (!name.isEmpty() && !unresolved.contains(name)) {
+				unresolved.append(name);
+			}
+		}
+
+		result += text.mid(last);
+		parameter.value = result;
+	}
+
+	if (unresolved.isEmpty()) {
+		return true;
+	}
+
+	context->commandController()->printError(QString("В контексте нет переменной: %1")
+		.arg(unresolved.join(QStringLiteral(", "))));
+	return false;
+}
+
 bool CommandProcessor::Private::executeWithParameters(const QString& name,
-	const std::vector<Parameter>& parameters,
+	std::vector<Parameter> parameters,
 	std::shared_ptr<CommandContext> context) {
 	if (!context) {
 		qWarning() << "CommandContext is null";
@@ -151,6 +266,13 @@ bool CommandProcessor::Private::executeWithParameters(const QString& name,
 		controller->print(QString("Usage: %1")
 			.arg(command->help()));
 		emit q->commandError(name, "Too many arguments");
+		return false;
+	}
+
+	// Подстановка в значения параметров выполняется до создания контекста
+	// команды: значения берутся из контекста вызывающей стороны.
+	if (!substituteVariables(parameters, context)) {
+		emit q->commandError(name, "Context variable is not found");
 		return false;
 	}
 

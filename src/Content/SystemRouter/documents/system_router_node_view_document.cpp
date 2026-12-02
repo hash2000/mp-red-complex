@@ -106,7 +106,7 @@ void SystemRouterNodeViewDocument::Private::launchNodeCommands(const TreeNodePtr
 		return;
 	}
 
-	const auto previews = SystemRouterScript::forNode(node, q->context());
+	const auto previews = SystemRouterScript::forNode(node);
 	if (previews.isEmpty()) {
 		reportWarning(SystemRouterNodeViewDocument::tr("У узла нет команд"));
 		return;
@@ -131,7 +131,7 @@ void SystemRouterNodeViewDocument::Private::launchNodeCommand(const TreeNodePtr&
 		return;
 	}
 
-	const auto previews = SystemRouterScript::forNode(node, q->context());
+	const auto previews = SystemRouterScript::forNode(node);
 	for (const auto& preview : previews) {
 		if (preview.propertyName != propertyName) {
 			continue;

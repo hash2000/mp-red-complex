@@ -146,10 +146,14 @@ QString CommandContext::nameSpace() const {
 	return d->nameSpace;
 }
 
-std::shared_ptr<CommandContext> CommandContext::createScopedContext(const QString& name) {
+std::shared_ptr<CommandContext> CommandContext::createScopedContext(const QString& name,
+	bool registerInTree) {
 	auto self = shared_from_this();
 	auto scoped = std::make_shared<CommandContext>(d->commandController, self, name);
-	d->commandController->globalContext()->registerContext(scoped->nameSpace(), scoped);
+	if (registerInTree) {
+		d->commandController->globalContext()->registerContext(scoped->nameSpace(), scoped);
+	}
+
 	return scoped;
 }
 

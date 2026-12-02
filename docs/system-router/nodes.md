@@ -95,8 +95,8 @@ nodes_properties_mime_types (
 | `application/x-number` | число |
 | `application/x-color` | цвет |
 | `application/x-mp-command` | текст скрипта команды |
-| `application/x-mp-command-parameter` | параметр для `{{имя}}` в скрипте |
-| `application/x-mp-context-variable` | переменная для `CommandContext` |
+| `application/x-mp-command-parameter` | параметр для `{{имя}}` в скрипте: значение переносится в контекст выполнения |
+| `application/x-mp-context-variable` | переменная для `CommandContext` (тоже участвует в подстановке) |
 | `application/x-mp-context-variable-source` | значение — имя переменной контекста, подставляется при выполнении |
 | `application/x-mp-shared` | переменную можно передать в контекст создаваемого документа |
 | `application/x-mp-secret` | секретные данные: в просмотре узла значение скрыто |
@@ -153,8 +153,8 @@ mime-типа `application/x-mp-hidden`.
 
 ## 6. Параметры команды
 
-Свойство с `application/x-mp-command-parameter` подставляется в скрипт вместо
-`{{имя}}`:
+Свойство с `application/x-mp-command-parameter` переносится в контекст
+выполнения, поэтому заменяет `{{имя}}` в скрипте:
 
 ```sql
 -- nodes_properties:            user → admin
@@ -166,32 +166,34 @@ mime-типа `application/x-mp-hidden`.
 echo user={{user}}
 ```
 
-Значение форматируется по mime-типу: строки — в кавычках, числа — без кавычек,
-boolean — `true`/`false`, многострочный текст — блоком `<<text>>`, JSON —
-блоком `<<json>>`, XML — `<<xml>>`, INI — `<<ini>>`.
+Подстановку выполняет `CommandProcessor` — она общая для всех команд
+приложения (см. [Консоль и команды](../console/README.md#подстановка-значений-переменных)).
+Подставляется текст значения: строки и числа — как есть, структуры — компактным
+JSON. Отдельного форматирования в кавычки и блоки `<<json>>`/`<<text>>` больше
+нет: значение подставляется в уже разобранный параметр.
 
-Если параметр не найден, в скрипт попадает `<<undefined>>`, а в консоль —
-предупреждение со списком отсутствующих параметров.
+Если параметра нет, команда не выполняется, а в консоль выводится ошибка
+`В контексте нет переменной: …`.
 
 ### Переменная-источник
 
 Свойство с `application/x-mp-context-variable-source` хранит **имя**
-переменной контекста; при выполнении вместо `{{имя}}` подставляется значение
+переменной контекста; в контекст выполнения вместо него попадает значение
 этой переменной:
 
-`sql
+```sql
 -- nodes_properties:            destination-context-name → documents.active.context
 -- nodes_properties_mime_types: (destination-context-name,
 --                               application/x-mp-context-variable-source)
-`
+```
 
-`	ext
+```text
 variable action=set-many, context={{destination-context-name}}
-`
+```
 
 У дескрипторов контекста (`documents.active.context`) значение — объект, и
 подставляется его поле `namespace`. Если переменной в контексте нет, скрипт
-не выполняется: кнопка «Запуск» недоступна, в консоль выводится ошибка
+не выполняется, в консоль выводится ошибка
 `В контексте нет переменной: …`.
 
 Так панель свойств сохраняет состояние документа: имя контекста не зашивается
@@ -210,8 +212,8 @@ variable action=set-many, context={{destination-context-name}}
 --                              (token, text/plain)
 ```
 
-В скрипте `{{token}}` **не** подставляется: переменная просто доступна команде
-через `context->variable("token")`.
+Команда читает её через `context->variable("token")`. Она же участвует в
+подстановке `{{token}}`, потому что тоже лежит в контексте выполнения.
 
 Если команда создаёт документ, а свойству нужен переход в контекст этого
 документа, добавьте также `application/x-mp-shared` — свойству нужны mime-типы
@@ -321,8 +323,8 @@ variable action=set-many, context={{destination-context-name}}
 echo user={{user}}, server={{server}}
 ```
 
-`{{user}}` будет заменён, `{{server}}` останется как есть, а `server` попадёт
-в контекст команды и в контекст созданного ею документа.
+`{{user}}` и `{{server}}` подставятся из контекста выполнения, а `server`
+попадёт в контекст команды и в контекст созданного ею документа.
 
 ## 13. Копирование и вставка узлов
 

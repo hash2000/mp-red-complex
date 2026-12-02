@@ -40,15 +40,11 @@ public:
 		const auto& preview = previews.at(currentIndex);
 
 		title->setText(displayName(preview));
-		code->setPlainText(preview.renderedScript);
+		code->setPlainText(preview.script);
 
 		QStringList messages;
 		if (!preview.error.isEmpty()) {
 			messages.append(preview.error);
-		}
-		if (!preview.missingParameters.isEmpty()) {
-			messages.append(SystemRouterScriptDialog::tr("Не найдены параметры: %1")
-				.arg(preview.missingParameters.join(QStringLiteral(", "))));
 		}
 		warning->setText(messages.join(QStringLiteral("\n")));
 		warning->setVisible(!messages.isEmpty());

@@ -48,7 +48,14 @@ public:
 	bool isGlobalContext() const;
 	std::shared_ptr<CommandContext> parentContext() const;
 	std::shared_ptr<CommandContext> globalContext() const;
-	std::shared_ptr<CommandContext> createScopedContext(const QString& name);
+	/// Создать дочерний контекст с именем `name`.
+	/// По умолчанию он регистрируется в глобальном дереве по namespace.
+	/// `registerInTree = false` — временный контекст: он живёт только у
+	/// владельца и не находится через `context(ns)`. Так создаётся контекст
+	/// команды: повторные вызовы не конфликтуют по namespace, а команда с
+	/// именем scope (например `documents`) не подменяет сам scope.
+	std::shared_ptr<CommandContext> createScopedContext(const QString& name,
+		bool registerInTree = true);
 	std::shared_ptr<CommandContext> context(const QString& ns) const;
 	/// Живые зарегистрированные прямые потомки; без передачи постоянного владения.
 	/// Мёртвые записи (владелец уничтожил контекст) не возвращаются.

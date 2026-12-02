@@ -439,8 +439,10 @@ JSON узла (формат `LazyTreeNodeClipboard`,
   сохраняется — узел получает глиф по умолчанию;
 - `destination-context-name` — имя переменной контекста, в который нужно
   вернуть состояние: значение `documents.active.context`, mime-тип
-  `application/x-mp-context-variable-source`. При выполнении команды вместо
-  параметра подставляется значение этой переменной;
+  `application/x-mp-context-variable-source`. При выполнении команды
+  `SystemRouterScript::execute()` кладёт в контекст выполнения значение этой
+  переменной (для дескриптора — поле `namespace`), и `{{destination-context-name}}`
+  подставляет его;
 - `restore-context` — параметр-команда: текст скрипта, который перезаписывает
   переменные контекста. Скрипт собирает `IDocumentStateClipboard`
   (`src/Libs/Engine/scripting/documents/i_document_state_clipboard.h`),
@@ -452,7 +454,8 @@ JSON узла (формат `LazyTreeNodeClipboard`,
 Контекст для команды не зашивается в текст: узел хранит параметр
 `destination-context-name` со значением `documents.active.context`, а при
 выполнении команды вместо `{{destination-context-name}}` подставляется значение
-этой переменной — текущий документ центральной области. `MainWindow` пишет туда
+этой переменной — текущий документ центральной области (подстановку `{{…}}`
+делает `CommandProcessor` для всех команд). `MainWindow` пишет туда
 полное имя контекста (поле `namespace`: `showWidget`, переключение вкладки,
 закрытие). Панели справа и снизу активный документ не подменяют, поэтому узел
 дерева можно держать в боковой панели. Помощник — `DocumentsActiveContext`
