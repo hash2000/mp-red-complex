@@ -14,6 +14,10 @@ inline constexpr const char* kContextVariableSource = PropertyMimeType::kContext
 inline constexpr const char* kSecret = PropertyMimeType::kSecret;
 /// Скрытый параметр: в просмотре узла не отображается.
 inline constexpr const char* kHidden = PropertyMimeType::kHidden;
+/// Параметр свёрнут в просмотре узла: показано только название.
+inline constexpr const char* kCollapsed = PropertyMimeType::kCollapsed;
+/// Параметр развёрнут в просмотре узла (по умолчанию параметр развёрнут).
+inline constexpr const char* kExpanded = PropertyMimeType::kExpanded;
 
 /// Свойство — ссылка на команду: значение открывается в code-editor как
 /// скрипт команды. Значения остальных свойств редактируются по mime-типам.

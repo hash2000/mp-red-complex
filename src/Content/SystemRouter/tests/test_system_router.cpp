@@ -7,6 +7,7 @@
 #include "Content/SystemRouter/widgets/system_router_node_view_widget.h"
 #include "Content/SystemRouter/widgets/system_router_script_dialog.h"
 #include "Content/SystemRouter/widgets/system_router_tree_widget.h"
+#include "Content/TextEditorModule/data_providers/language_db_provider.h"
 #include "Libs/BaseWidgets/editor/languages/language_service.h"
 #include "Libs/BaseWidgets/editor/widgets/code_editor_widget.h"
 #include "Libs/BaseWidgets/properties/properties_list_widget.h"
@@ -26,6 +27,7 @@
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QDialog>
 #include <QDir>
 #include <QFile>
 #include <QLabel>
@@ -70,6 +72,43 @@ public:
 private:
 	void initContext() override {
 	}
+};
+
+/// Реестр сервисов, в который тест кладёт язык подсветки.
+class TestServicesRegistry final : public ServicesRegistry {
+public:
+	void setLanguageService(std::unique_ptr<LanguageService> service) {
+		registerService<LanguageService>(std::move(service));
+	}
+};
+
+/// Контроллер с реестром сервисов: диалог свойств узла берёт из него
+/// mime-типы языков подсветки.
+class LanguagesCommandController final : public CommandController {
+public:
+	LanguagesCommandController()
+		: CommandController(nullptr, nullptr) {
+	}
+
+	~LanguagesCommandController() override = default;
+
+	CommandProcessor* commandProcessor() const override {
+		return nullptr;
+	}
+
+	ServicesRegistry* services() const override {
+		return &_services;
+	}
+
+	void setLanguageService(std::unique_ptr<LanguageService> service) {
+		_services.setLanguageService(std::move(service));
+	}
+
+private:
+	void initContext() override {
+	}
+
+	mutable TestServicesRegistry _services;
 };
 
 /// Команда-шпион: запоминает контекст, с которым её вызвали.
@@ -158,18 +197,20 @@ private slots:
 	void nodePropertiesDocument();
 	void nodePropertiesAlwaysExpanded();
 	void nodePropertiesGlyph();
+	void nodePropertiesSuggestLanguageMimeTypes();
 	void glyphSaveKeepsPropertyEditors();
 	void codeEditorPropertyUsesButton();
 	void doubleClickEmitsNodeActivated();
-	void doubleClickWithoutCommandTogglesNode();
+	void doubleClickWithoutParametersOpensView();
 	void doubleClickWithParametersOpensView();
 	void doubleClickWithCommandOpensView();
 	void treeContextMenuOffersCommandRun();
-	void doubleClickWithHiddenParametersTogglesNode();
+	void doubleClickWithHiddenParametersOpensView();
 	void nodeViewDocumentShowsSortedParameters();
 	void nodeViewHeaderShowsIdOnNameLine();
 	void nodeViewCopyButtonsCopyNameAndValue();
 	void nodeViewButtonsAlignRightAndCollapse();
+	void nodeViewHonoursCollapsedAndExpanded();
 	void nodeViewRunButtons();
 	void nodeViewValueBlocksGrowAndUseHighlightedEditor();
 	void nodeViewKeepsRowsAtTopAndScrolls();
@@ -376,6 +417,61 @@ void TestSystemRouter::nodePropertiesGlyph() {
 	QVERIFY(!item->properties().contains(TreeNodeGlyph::propertyName()));
 }
 
+void TestSystemRouter::nodePropertiesSuggestLanguageMimeTypes() {
+	// Given: база подсветки с языками и контроллер, отдающий её сервис
+	TestLanguageDatabase languageDatabase;
+	QVERIFY2(languageDatabase.isValid(), qPrintable(languageDatabase.error()));
+
+	auto languages = std::make_unique<LanguageService>(languageDatabase.resourcesPtr());
+	languages->setDefinitionProvider(std::make_unique<LanguageDbProvider>(
+		languageDatabase.databasesService()));
+	QVERIFY(!languages->languages().isEmpty());
+
+	LanguagesCommandController controller;
+	controller.setLanguageService(std::move(languages));
+
+	auto item = _service->createItem(QVariant(), QStringLiteral("Узел"));
+	QVERIFY(item);
+
+	SystemRouterNodePropertiesDocument document(_service.get(), item->id());
+	document.setContext(controller.globalContext());
+	document.show();
+	QApplication::processEvents();
+
+	// When: открывается диалог mime-типов свойства
+	bool dialogSeen = false;
+	QStringList offered;
+	QTimer::singleShot(0, &document, [&]() {
+		auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+		if (!dialog) {
+			return;
+		}
+
+		dialogSeen = true;
+		if (auto* list = dialog->findChild<QListWidget*>(
+				QStringLiteral("PropertyDescriptorMimeList"))) {
+			for (int row = 0; row < list->count(); row++) {
+				offered.append(list->item(row)->text());
+			}
+		}
+		dialog->reject();
+	});
+
+	auto* addButton = document.findChild<QToolButton*>(
+		QStringLiteral("SystemRouterAddProperty"));
+	QVERIFY(addButton);
+	addButton->click();
+
+	// Then: в списке есть mime-типы языков из базы подсветки и новые пометки
+	QVERIFY(dialogSeen);
+	QVERIFY2(offered.contains(QStringLiteral("text/x-c++src")),
+		qPrintable(offered.join(QStringLiteral(", "))));
+	QVERIFY2(offered.contains(QStringLiteral("text/markdown")),
+		qPrintable(offered.join(QStringLiteral(", "))));
+	QVERIFY(offered.contains(QString::fromLatin1(SystemRouterMime::kCollapsed)));
+	QVERIFY(offered.contains(QString::fromLatin1(SystemRouterMime::kExpanded)));
+}
+
 void TestSystemRouter::codeEditorPropertyUsesButton() {
 	auto item = _service->createItem(QVariant(), QStringLiteral("Узел"));
 	QVERIFY(item);
@@ -452,18 +548,25 @@ void TestSystemRouter::doubleClickEmitsNodeActivated() {
 	QVERIFY(activatedNode == item);
 }
 
-void TestSystemRouter::doubleClickWithoutCommandTogglesNode() {
+void TestSystemRouter::doubleClickWithoutParametersOpensView() {
 	auto root = _service->createItem(QVariant(), QStringLiteral("Root"));
 	QVERIFY(root);
 	auto child = _service->createItem(root->id(), QStringLiteral("Child"));
 	QVERIFY(child);
 
-	// Узел должен быть ленивым, чтобы у него был дочерний элемент для
-	// разворачивания.
+	// Узел должен быть ленивым, чтобы у него был дочерний элемент.
 	root->setChildren(TreeNodeList());
 	_provider->setChildren(root->id(), { child });
+	_provider->setChildren(QVariant(), { root });
+
+	// Оболочка нужна документу: он создаёт просмотр через MainWindow.
+	TestCommandController controller;
+	MainWindow window(controller.globalContext(), nullptr, false);
 
 	SystemRouterTreeDocument document(_service.get());
+	document.setContext(controller.globalContext()->createScopedContext(
+		QStringLiteral("system-router-empty-view-test")));
+
 	auto* view = document.tree()->treeView();
 	auto* model = qobject_cast<QStandardItemModel*>(view->model());
 	QVERIFY(model);
@@ -473,9 +576,16 @@ void TestSystemRouter::doubleClickWithoutCommandTogglesNode() {
 	QVERIFY(!view->isExpanded(index));
 	QVERIFY(QMetaObject::invokeMethod(view, "activated", Qt::DirectConnection,
 		Q_ARG(QModelIndex, index)));
-	QVERIFY(view->isExpanded(index));
-	QVERIFY(QMetaObject::invokeMethod(view, "activated", Qt::DirectConnection,
-		Q_ARG(QModelIndex, index)));
+
+	// Просмотр открывается даже у узла без параметров: только заголовок.
+	const auto documentId = QStringLiteral("system-router-node-view-%1")
+		.arg(root->id().toString());
+	auto* viewDocument = qobject_cast<SystemRouterNodeViewDocument*>(window.document(documentId));
+	QVERIFY(viewDocument);
+	QCOMPARE(viewDocument->nodeId(), root->id());
+	QVERIFY(viewDocument->view());
+	QVERIFY(viewDocument->view()->propertyNames().isEmpty());
+	// Дерево при этом не разворачивается.
 	QVERIFY(!view->isExpanded(index));
 }
 
@@ -608,7 +718,7 @@ void TestSystemRouter::treeContextMenuOffersCommandRun() {
 	QVERIFY(runNode == item);
 }
 
-void TestSystemRouter::doubleClickWithHiddenParametersTogglesNode() {
+void TestSystemRouter::doubleClickWithHiddenParametersOpensView() {
 	auto root = _service->createItem(QVariant(), QStringLiteral("Root"));
 	QVERIFY(root);
 	QVERIFY(root->setProperty(QStringLiteral("internal"), QStringLiteral("служебное")));
@@ -619,12 +729,18 @@ void TestSystemRouter::doubleClickWithHiddenParametersTogglesNode() {
 	auto child = _service->createItem(root->id(), QStringLiteral("Child"));
 	QVERIFY(child);
 
-	// Узел ленивый: у него есть дочерний элемент для разворачивания.
+	// Узел ленивый: у него есть дочерний элемент.
 	root->setChildren(TreeNodeList());
 	_provider->setChildren(QVariant(), { root });
 	_provider->setChildren(root->id(), { child });
 
+	TestCommandController controller;
+	MainWindow window(controller.globalContext(), nullptr, false);
+
 	SystemRouterTreeDocument document(_service.get());
+	document.setContext(controller.globalContext()->createScopedContext(
+		QStringLiteral("system-router-hidden-view-test")));
+
 	auto* view = document.tree()->treeView();
 	auto* model = qobject_cast<QStandardItemModel*>(view->model());
 	QVERIFY(model);
@@ -634,7 +750,15 @@ void TestSystemRouter::doubleClickWithHiddenParametersTogglesNode() {
 	QVERIFY(!view->isExpanded(index));
 	QVERIFY(QMetaObject::invokeMethod(view, "activated", Qt::DirectConnection,
 		Q_ARG(QModelIndex, index)));
-	QVERIFY(view->isExpanded(index));
+
+	// Скрытые параметры не показываются, но просмотр всё равно открывается.
+	const auto documentId = QStringLiteral("system-router-node-view-%1")
+		.arg(root->id().toString());
+	auto* viewDocument = qobject_cast<SystemRouterNodeViewDocument*>(window.document(documentId));
+	QVERIFY(viewDocument);
+	QVERIFY(viewDocument->view());
+	QVERIFY(viewDocument->view()->propertyNames().isEmpty());
+	QVERIFY(!view->isExpanded(index));
 }
 
 void TestSystemRouter::nodeViewDocumentShowsSortedParameters() {
@@ -793,6 +917,79 @@ void TestSystemRouter::nodeViewButtonsAlignRightAndCollapse() {
 	collapse->click();
 	QVERIFY(editor->isVisible());
 	QCOMPARE(collapse->property("expanded").toBool(), true);
+}
+
+void TestSystemRouter::nodeViewHonoursCollapsedAndExpanded() {
+	auto item = _service->createItem(QVariant(), QStringLiteral("Узел"));
+	QVERIFY(item);
+
+	// `collapsed` — свёрнут, `expanded` — развёрнут явно, без пометок —
+	// развёрнут по умолчанию.
+	QVERIFY(item->setProperty(QStringLiteral("collapsed"), QStringLiteral("свёрнут")));
+	QVERIFY(item->setPropertyMimeTypes(QStringLiteral("collapsed"),
+		{ QString::fromLatin1(SystemRouterMime::kCollapsed), QStringLiteral("text/plain") }));
+	QVERIFY(item->setProperty(QStringLiteral("expanded"), QStringLiteral("развёрнут")));
+	QVERIFY(item->setPropertyMimeTypes(QStringLiteral("expanded"),
+		{ QString::fromLatin1(SystemRouterMime::kExpanded), QStringLiteral("text/plain") }));
+	QVERIFY(item->setProperty(QStringLiteral("plain"), QStringLiteral("по умолчанию")));
+	QVERIFY(item->setPropertyMimeTypes(QStringLiteral("plain"),
+		{ QStringLiteral("text/plain") }));
+	QVERIFY(_service->updateItem(item));
+
+	SystemRouterNodeViewDocument document(_service.get(), item->id());
+	document.resize(900, 500);
+	document.show();
+	QApplication::processEvents();
+	QApplication::processEvents();
+
+	auto* view = document.view();
+	QVERIFY(view);
+
+	const auto collapseButton = [view](const QString& propertyName) -> QToolButton* {
+		for (auto* button : view->findChildren<QToolButton*>(
+			QStringLiteral("SystemRouterNodeViewCollapse"))) {
+			if (button->property("propertyId").toString() == propertyName) {
+				return button;
+			}
+		}
+		return nullptr;
+	};
+
+	// Виджет значения — первый с этим objectName внутри блока параметра.
+	const auto valueEditor = [](QToolButton* button) -> QWidget* {
+		auto* block = button ? button->parentWidget() : nullptr;
+		return block
+			? block->findChild<QWidget*>(QStringLiteral("SystemRouterNodeViewValue"))
+			: nullptr;
+	};
+
+	auto* collapsed = collapseButton(QStringLiteral("collapsed"));
+	QVERIFY(collapsed);
+	QCOMPARE(collapsed->property("expanded").toBool(), false);
+	QCOMPARE(collapsed->text(), QString::fromUtf8("▸"));
+	auto* collapsedEditor = valueEditor(collapsed);
+	QVERIFY(collapsedEditor);
+	QVERIFY(!collapsedEditor->isVisible());
+
+	auto* expanded = collapseButton(QStringLiteral("expanded"));
+	QVERIFY(expanded);
+	QCOMPARE(expanded->property("expanded").toBool(), true);
+	QCOMPARE(expanded->text(), QString::fromUtf8("▾"));
+	auto* expandedEditor = valueEditor(expanded);
+	QVERIFY(expandedEditor);
+	QVERIFY(expandedEditor->isVisible());
+
+	auto* plain = collapseButton(QStringLiteral("plain"));
+	QVERIFY(plain);
+	QCOMPARE(plain->property("expanded").toBool(), true);
+	auto* plainEditor = valueEditor(plain);
+	QVERIFY(plainEditor);
+	QVERIFY(plainEditor->isVisible());
+
+	// Кнопка разворачивает свёрнутый параметр, как и раньше.
+	collapsed->click();
+	QCOMPARE(collapsed->property("expanded").toBool(), true);
+	QVERIFY(collapsedEditor->isVisible());
 }
 
 void TestSystemRouter::nodeViewRunButtons() {

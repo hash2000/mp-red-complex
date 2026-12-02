@@ -45,13 +45,8 @@ protected:
 
 private:
 	void onNodeActivated(const TreeNodePtr& node);
-	void toggleNodeExpansion(const TreeNodePtr& node);
 	/// Показать диалог выбора и запуска команд узла.
 	void launchNodeScripts(const TreeNodePtr& node);
-
-	/// Есть ли у узла параметры для просмотра: свойства узла без служебного
-	/// глифа и без mime-типа `application/x-mp-hidden`.
-	bool hasDisplayedParameters(const TreeNodePtr& node) const;
 
 	/// Создать документ узла заданного типа; ошибки печатаются в консоль.
 	void openNodeDocument(const TreeNodePtr& node, const QString& documentId,

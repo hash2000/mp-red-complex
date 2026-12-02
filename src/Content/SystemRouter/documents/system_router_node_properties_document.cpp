@@ -1,6 +1,8 @@
 #include "Content/SystemRouter/documents/system_router_node_properties_document.h"
 #include "Content/SystemRouter/models/system_router_mime.h"
 #include "Content/SystemRouter/services/system_router_service.h"
+#include "Libs/BaseWidgets/editor/highlights/highlight_language.h"
+#include "Libs/BaseWidgets/editor/languages/language_service.h"
 #include "Libs/BaseWidgets/properties/properties_list_widget.h"
 #include "Libs/BaseWidgets/properties/property_descriptor_dialog.h"
 #include "Libs/BaseWidgets/properties/property_mime.h"
@@ -8,6 +10,7 @@
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_controller.h"
 #include "Libs/Engine/scripting/command_processor.h"
+#include "Libs/Engine/services/services_registry.h"
 #include "Libs/Engine/ui/main_window.h"
 
 #include <QCheckBox>
@@ -42,17 +45,6 @@ QString primaryValueMimeType(const QStringList& mimeTypes) {
 /// Глиф узла редактируется отдельным полем, в общем списке свойств он не нужен.
 bool isGlyphProperty(const QString& name) {
 	return TreeNodeGlyph::isProperty(name);
-}
-
-/// Служебные mime-типы маршрутизатора, которые диалог свойства показывает
-/// помимо распространённых.
-QStringList additionalMimeTypes() {
-	return {
-		QString::fromLatin1(SystemRouterMime::kCommand),
-		QString::fromLatin1(SystemRouterMime::kCommandParameter),
-		QString::fromLatin1(SystemRouterMime::kSecret),
-		QString::fromLatin1(SystemRouterMime::kHidden)
-	};
 }
 
 } // namespace
@@ -91,6 +83,9 @@ public:
 	void reportWarning(const QString& message);
 	bool persist();
 	QString selectedProperty() const;
+	/// mime-типы, которые диалог свойства предлагает помимо распространённых:
+	/// служебные пометки маршрутизатора и mime-типы языков из базы подсветки.
+	QStringList suggestedMimeTypes() const;
 	PropertyData propertyData(const QString& name, const QVariant& value) const;
 	void onPropertyButtonClick(const QString& name);
 	void openCommandEditor(const QString& name);
@@ -176,7 +171,7 @@ void SystemRouterNodePropertiesDocument::Private::setupUi() {
 	QObject::connect(addButton, &QToolButton::clicked, q, [this]() {
 		const auto descriptor = PropertyDescriptorDialog::request(q,
 			SystemRouterNodePropertiesDocument::tr("Добавить свойство"), QString(), QStringList(),
-			/*nameEditable*/ true, additionalMimeTypes());
+			/*nameEditable*/ true, suggestedMimeTypes());
 		if (!descriptor) {
 			return;
 		}
@@ -206,7 +201,7 @@ void SystemRouterNodePropertiesDocument::Private::setupUi() {
 
 		const auto descriptor = PropertyDescriptorDialog::request(q,
 			SystemRouterNodePropertiesDocument::tr("Mime-типы свойства"), name,
-			node->propertyMimeTypes(name), /*nameEditable*/ false, additionalMimeTypes());
+			node->propertyMimeTypes(name), /*nameEditable*/ false, suggestedMimeTypes());
 		if (!descriptor) {
 			return;
 		}
@@ -515,6 +510,48 @@ void SystemRouterNodePropertiesDocument::Private::updateActions() {
 
 QString SystemRouterNodePropertiesDocument::Private::selectedProperty() const {
 	return selector ? selector->currentData().toString() : QString();
+}
+
+QStringList SystemRouterNodePropertiesDocument::Private::suggestedMimeTypes() const {
+	QStringList result = {
+		QString::fromLatin1(SystemRouterMime::kCommand),
+		QString::fromLatin1(SystemRouterMime::kCommandParameter),
+		QString::fromLatin1(SystemRouterMime::kSecret),
+		QString::fromLatin1(SystemRouterMime::kHidden),
+		QString::fromLatin1(SystemRouterMime::kCollapsed),
+		QString::fromLatin1(SystemRouterMime::kExpanded)
+	};
+
+	// mime-типы языков берутся из базы подсветки (`highlighting`): для них
+	// просмотр узла показывает значение в text-editor с подсветкой.
+	auto* controller = q->context() ? q->context()->commandController() : nullptr;
+	auto* services = controller ? controller->services() : nullptr;
+	auto* languages = services ? services->get<LanguageService>() : nullptr;
+	if (!languages) {
+		return result;
+	}
+
+	QStringList languageMimeTypes;
+	for (const auto* language : languages->languages()) {
+		if (!language) {
+			continue;
+		}
+
+		for (const auto& raw : language->info.mimeTypes) {
+			const auto mime = raw.trimmed();
+			if (!mime.isEmpty()
+				&& !languageMimeTypes.contains(mime, Qt::CaseInsensitive)) {
+				languageMimeTypes.append(mime);
+			}
+		}
+	}
+
+	std::sort(languageMimeTypes.begin(), languageMimeTypes.end(),
+		[](const QString& left, const QString& right) {
+			return QString::localeAwareCompare(left, right) < 0;
+		});
+	result.append(languageMimeTypes);
+	return result;
 }
 
 void SystemRouterNodePropertiesDocument::Private::setStatus(const QString& message, bool error) {

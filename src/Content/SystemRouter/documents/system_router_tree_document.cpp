@@ -8,8 +8,6 @@
 #include "Content/SystemRouter/services/system_router_service.h"
 #include "Content/SystemRouter/widgets/system_router_script_dialog.h"
 #include "Content/SystemRouter/widgets/system_router_tree_widget.h"
-#include "Libs/BaseWidgets/properties/property_mime.h"
-#include "Libs/BaseWidgets/tree_view/tree_node_glyph.h"
 #include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_view.h"
 #include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_widget.h"
 #include "Libs/Engine/scripting/command_context.h"
@@ -325,62 +323,15 @@ void SystemRouterTreeDocument::openNodeDocument(const TreeNodePtr& node,
 	}
 }
 
-bool SystemRouterTreeDocument::hasDisplayedParameters(const TreeNodePtr& node) const {
-	if (!node) {
-		return false;
-	}
-
-	const auto names = node->properties().keys();
-	for (const auto& name : names) {
-		// Глиф — оформление узла, а не его параметр.
-		if (TreeNodeGlyph::isProperty(name)) {
-			continue;
-		}
-
-		if (PropertyMime::isHidden(node->propertyMimeTypes(name))) {
-			continue;
-		}
-
-		return true;
-	}
-
-	return false;
-}
-
 void SystemRouterTreeDocument::onNodeActivated(const TreeNodePtr& node) {
 	if (!node) {
 		return;
 	}
 
-	// Двойной щелчок больше не запускает команды: для узла с параметрами
-	// открывается просмотр. Запуск команд — в контекстном меню узла.
-	if (hasDisplayedParameters(node)) {
-		openNodeView(node);
-		return;
-	}
-
-	// Без параметров узел ведёт себя как обычный элемент дерева:
-	// двойной щелчок разворачивает/сворачивает его.
-	toggleNodeExpansion(node);
-}
-
-void SystemRouterTreeDocument::toggleNodeExpansion(const TreeNodePtr& node) {
-	if (!d->tree || !node) {
-		return;
-	}
-
-	auto* view = d->tree->treeView();
-	if (!view) {
-		return;
-	}
-
-	auto* item = view->findNode(node->id());
-	if (!item || item->rowCount() == 0) {
-		return;
-	}
-
-	const QModelIndex index = item->index();
-	view->setExpanded(index, !view->isExpanded(index));
+	// Двойной щелчок открывает просмотр для любого узла: узел без параметров
+	// показывает хотя бы заголовок. Разворачивание дерева — стрелкой или
+	// клавиатурой; запуск команд — в контекстном меню узла.
+	openNodeView(node);
 }
 
 void SystemRouterTreeDocument::launchNodeScripts(const TreeNodePtr& node) {

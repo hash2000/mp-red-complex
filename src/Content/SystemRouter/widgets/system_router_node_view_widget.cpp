@@ -609,7 +609,6 @@ void SystemRouterNodeViewWidget::Private::addParameter(const QString& name,
 		SystemRouterNodeViewWidget::tr("Свернуть значение"), block);
 	collapse->setObjectName(QStringLiteral("SystemRouterNodeViewCollapse"));
 	collapse->setProperty("propertyId", name);
-	collapse->setProperty("expanded", true);
 	buttonRow->addWidget(collapse, 0, Qt::AlignVCenter);
 
 	if (hasMime(mimeTypes, SystemRouterMime::kCommand)) {
@@ -630,14 +629,25 @@ void SystemRouterNodeViewWidget::Private::addParameter(const QString& name,
 
 	auto* valueEditor = createValueEditor(name, mimeTypes);
 	valueEditor->setProperty("propertyId", name);
-	QObject::connect(collapse, &QToolButton::clicked, q, [collapse, valueEditor]() {
-		const bool expanded = !collapse->property("expanded").toBool();
+
+	// Состояние блока задаётся mime-типами параметра: по умолчанию параметр
+	// развёрнут, `application/x-mp-collapsed` его сворачивает, а
+	// `application/x-mp-expanded` разворачивает, даже если указаны оба.
+	const auto applyExpanded = [collapse, valueEditor](bool expanded) {
 		collapse->setProperty("expanded", expanded);
 		valueEditor->setVisible(expanded);
 		collapse->setText(QString::fromUtf8(expanded ? kCollapseGlyph : kExpandGlyph));
 		collapse->setToolTip(expanded
 			? SystemRouterNodeViewWidget::tr("Свернуть значение")
 			: SystemRouterNodeViewWidget::tr("Развернуть значение"));
+	};
+
+	const bool expanded = !hasMime(mimeTypes, SystemRouterMime::kCollapsed)
+		|| hasMime(mimeTypes, SystemRouterMime::kExpanded);
+	applyExpanded(expanded);
+
+	QObject::connect(collapse, &QToolButton::clicked, q, [collapse, applyExpanded]() {
+		applyExpanded(!collapse->property("expanded").toBool());
 	});
 	blockLayout->addWidget(valueEditor);
 
