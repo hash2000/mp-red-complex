@@ -668,14 +668,17 @@ void TestEngine::testContext_ReferenceBootstrap() {
 	// Тип базы подсветки: языки и простые правила, одна миграция с seed-данными.
 	const auto* highlighting = findStore(QStringLiteral("highlighting"));
 	QVERIFY(highlighting);
-	QCOMPARE(highlighting->migrations.size(), size_t(1));
+	QCOMPARE(highlighting->migrations.size(), size_t(2));
 	QVERIFY(highlighting->migrations.front().up.contains(
 		QStringLiteral("CREATE TABLE languages")));
 	QVERIFY(highlighting->migrations.front().up.contains(
 		QStringLiteral("INSERT INTO rules")));
+	QVERIFY(highlighting->migrations.back().up.contains(
+		QStringLiteral("'sql'")));
 
 	// Настройки вынесены в database_types/<имя>.yaml и читаются по списку database-types.items.
-	// У каждого хранилища одна миграция: она описывает актуальную схему.
+	// Схему каждого хранилища задаёт отдельная миграция; у highlighting их две:
+	// базовая схема с seed и добавление популярных форматов.
 	const auto* fetch = findStore(QStringLiteral("fetch_api"));
 	QVERIFY(fetch);
 	QCOMPARE(fetch->wal.checkInterval, 60000);

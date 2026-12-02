@@ -20,6 +20,7 @@
 #include "Libs/Engine/themes/reading_layout_theme.h"
 #include "Libs/Engine/ui/main_window.h"
 #include "Libs/Resources/resources.h"
+#include "basewidgets/test_language_database.h"
 #include "basewidgets/mock_lazy_tree_provider.h"
 
 #include <QApplication>
@@ -805,10 +806,9 @@ void TestSystemRouter::nodeViewRunButtons() {
 }
 
 void TestSystemRouter::nodeViewValueBlocksGrowAndUseHighlightedEditor() {
-	Resources resources;
-	resources.Directories.set(QStringLiteral("path.highlighting"),
-		QDir(QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR "/highlighting")).absolutePath());
-	LanguageService languages(&resources);
+	TestLanguageDatabase languageDatabase;
+	QVERIFY2(languageDatabase.isValid(), qPrintable(languageDatabase.error()));
+	LanguageService* languages = languageDatabase.service();
 
 	QStringList lines;
 	for (int i = 0; i < 30; i++) {
@@ -833,7 +833,7 @@ void TestSystemRouter::nodeViewValueBlocksGrowAndUseHighlightedEditor() {
 	SystemRouterNodeViewDocument document(_service.get(), item->id());
 	auto* view = document.view();
 	QVERIFY(view);
-	view->setLanguageService(&languages);
+	view->setLanguageService(languages);
 	document.resize(900, 400);
 	document.show();
 	QApplication::processEvents();

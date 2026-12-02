@@ -143,12 +143,10 @@ bool Resources::Private::loadDefaults() {
 
 	q->Directories.set("path.tools", resourcesPath.value().filePath("tools"));
 	q->Directories.set("path.databases", resourcesPath.value().filePath("data"));
-	// Правила подсветки лежат отдельно от темы: тема задаёт только цвета.
-	q->Directories.set("path.highlighting", resourcesPath.value().filePath("highlighting"));
 
 	// Рабочая копия профиля может быть от предыдущей версии приложения.
-	// Новые части эталонной конфигурации (например, правила подсветки)
-	// читаются из неё как запасной источник, пока профиль не обновлён.
+	// Новые части эталонной конфигурации (темы, типы баз) читаются из неё
+	// как запасной источник, пока профиль не обновлён.
 	const auto reference = findReferenceConfigurations();
 	if (!reference.isEmpty()) {
 		q->Directories.set("path.configurations", QDir(reference));

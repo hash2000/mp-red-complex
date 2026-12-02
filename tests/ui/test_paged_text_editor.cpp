@@ -18,6 +18,7 @@
 #include "Libs/Engine/scripting/system_options/system_option.h"
 #include "Libs/Engine/scripting/system_options/system_options_registry.h"
 #include "Libs/Resources/resources.h"
+#include "basewidgets/test_language_database.h"
 
 #include <QCheckBox>
 #include <QClipboard>
@@ -129,21 +130,20 @@ namespace {
 class TestLanguages {
 public:
 	TestLanguages() {
-		resources.Directories.set(QStringLiteral("path.theme"),
-			QDir(QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR)
-				+ QStringLiteral("/assets/themes/dark")));
-		resources.Directories.set(QStringLiteral("path.highlighting"),
-			QDir(QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR)
-				+ QStringLiteral("/highlighting")));
-		service = std::make_unique<LanguageService>(&resources);
+		database = std::make_unique<TestLanguageDatabase>();
+		service = database->service();
 	}
 
 	const HighlightLanguage* language(const QString& id) const {
 		return service ? service->language(id) : nullptr;
 	}
 
-	Resources resources;
-	std::unique_ptr<LanguageService> service;
+	Resources* resources() {
+		return database ? database->resourcesPtr() : nullptr;
+	}
+
+	std::unique_ptr<TestLanguageDatabase> database;
+	LanguageService* service = nullptr;
 };
 class TestFormatPlugin : public FormatterPlugin {
 public:
@@ -2214,7 +2214,7 @@ void TestPagedTextEditor::embeddedHighlightingMatchesCodeEditor() {
 	};
 
 	PagedTextHighlighter highlighter;
-	highlighter.setLanguageService(languages.service.get());
+	highlighter.setLanguageService(languages.service);
 	highlighter.setLineSource([&lines](int line) {
 		return line >= 0 && line < lines.size() ? lines.at(line) : QString();
 	});
@@ -2255,7 +2255,7 @@ void TestPagedTextEditor::htmlEmbeddedBlocks() {
 	QVERIFY(html != nullptr);
 
 	PagedTextHighlighter highlighter;
-	highlighter.setLanguageService(languages.service.get());
+	highlighter.setLanguageService(languages.service);
 	highlighter.setLanguage(html);
 
 	const QStringList lines = {

@@ -41,6 +41,7 @@ target_link_libraries(TestSystemRouter PRIVATE
 	Qt6::Test
 
 	RedComplexSystemRouterModule
+	RedComplexTextEditorModule
 	RedComplexEngine
 	RedComplexBase
 	RedComplexBaseWidgets

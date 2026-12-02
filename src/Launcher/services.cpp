@@ -113,8 +113,7 @@ public:
 
 		registerFactory<LanguageService>([this] {
 			auto service = std::make_unique<LanguageService>(resources);
-			// Правила языков хранятся в базе данных `highlighting`; при её
-			// отсутствии сервис сам вернётся к файлам конфигурации.
+			// Единственный источник правил языков — база данных `highlighting`.
 			service->setDefinitionProvider(
 				std::make_unique<LanguageDbProvider>(databasesService.get()));
 			return service;

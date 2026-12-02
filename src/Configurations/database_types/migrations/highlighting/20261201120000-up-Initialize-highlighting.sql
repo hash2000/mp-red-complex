@@ -1,5 +1,5 @@
 -- Schema and seed data for the highlighting database.
--- Generated from Configurations/highlighting/languages/*.yaml.
+-- Seed базовых языков и правил подсветки.
 
 CREATE TABLE languages (
   id TEXT NOT NULL PRIMARY KEY,

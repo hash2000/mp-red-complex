@@ -351,12 +351,12 @@ void WidgetsBuilder::Private::registerAll() {
 	registry->registerDocumentMetadata(QStringLiteral("Content.TextEditor.PagedText"),
 		std::make_unique<PagedTextDocumentMetadata>());
 
-	// Пользовательские варианты подсветки: документ правит файлы в профиле,
+	// Правила подсветки: документ добавляет, изменяет и удаляет языки в базе,
 	// эталонная конфигурация остаётся неизменной. Синглтон: одновременно
 	// открыт один редактор правил.
 	registry->registerFactory({ "Content.TextEditor.HighlightingRules",
 		"highlighting-rules", /*singletone*/ true,
-		QStringLiteral("Пользовательская подсветка") },
+		QStringLiteral("Подсветка") },
 		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
 			auto* service = requiredService<LanguageService>(servicesFor(type, handler), type,
 				"LanguageService");

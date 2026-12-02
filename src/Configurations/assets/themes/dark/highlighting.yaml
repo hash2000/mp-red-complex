@@ -1,8 +1,7 @@
 # Стили подсветки темы.
 #
 # Здесь только цвета и начертания: правила разбора (какие участки текста
-# к какому стилю относятся) лежат отдельно, в
-# `Configurations/highlighting/languages/*.yaml`.
+# к какому стилю относятся) хранятся в базе данных `highlighting` профиля.
 #
 # Группы общие: `comment`, `keyword`, `string` и т.д. задают оформление сразу
 # во всех языках. Язык переопределяет группу только там, где нужен свой
@@ -61,3 +60,9 @@ styles:
   # Препроцессор и служебные строки.
   preprocessor: { foreground: "#9B9B9B", bold: true }
   shebang: { foreground: "#9B9B9B", bold: true }
+
+  # Diff.
+  diff_added: { foreground: "#98C379" }
+  diff_removed: { foreground: "#E06C75" }
+  diff_header: { foreground: "#61AFEF", bold: true }
+  diff_hunk: { foreground: "#C678DD" }

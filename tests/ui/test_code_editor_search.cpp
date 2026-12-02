@@ -15,6 +15,7 @@
 #include "Libs/Engine/ui/main_window/new_document_dialog.h"
 #include "Libs/Engine/ui/properties_panel.h"
 #include "Libs/Resources/resources.h"
+#include "basewidgets/test_language_database.h"
 
 #include <QCheckBox>
 #include <QApplication>
@@ -86,16 +87,6 @@ bool propertyValue(QWidget* root, const QString& id) {
 	}
 
 	return false;
-}
-
-/// Каталог эталонной темы: из него загружаются цвета подсветки.
-QString themeDirectory() {
-	return QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR) + QStringLiteral("/assets/themes/dark");
-}
-
-/// Каталог эталонных правил подсветки.
-QString highlightingDirectory() {
-	return QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR) + QStringLiteral("/highlighting");
 }
 
 /// Сколько строк документа получили форматы подсветки.
@@ -931,11 +922,10 @@ void TestCodeEditorSearch::propertiesVisibleOnFirstShow() {
 }
 
 void TestCodeEditorSearch::smallDocumentHighlightsAllBlocks() {
-	Resources resources;
-	resources.Directories.set(QStringLiteral("path.theme"), QDir(themeDirectory()));
-	resources.Directories.set(QStringLiteral("path.highlighting"), QDir(highlightingDirectory()));
-	LanguageService highlighting(&resources);
-	FormatterPluginManager formatters(&resources);
+	TestLanguageDatabase languageDatabase;
+	QVERIFY2(languageDatabase.isValid(), qPrintable(languageDatabase.error()));
+	LanguageService& highlighting = *languageDatabase.service();
+	FormatterPluginManager formatters(languageDatabase.resourcesPtr());
 
 	CodeEditorDocument document(&highlighting, &formatters);
 	document.resize(700, 500);
@@ -956,11 +946,10 @@ void TestCodeEditorSearch::smallDocumentHighlightsAllBlocks() {
 }
 
 void TestCodeEditorSearch::largeDocumentHighlightsOnlyVisibleBlocks() {
-	Resources resources;
-	resources.Directories.set(QStringLiteral("path.theme"), QDir(themeDirectory()));
-	resources.Directories.set(QStringLiteral("path.highlighting"), QDir(highlightingDirectory()));
-	LanguageService highlighting(&resources);
-	FormatterPluginManager formatters(&resources);
+	TestLanguageDatabase languageDatabase;
+	QVERIFY2(languageDatabase.isValid(), qPrintable(languageDatabase.error()));
+	LanguageService& highlighting = *languageDatabase.service();
+	FormatterPluginManager formatters(languageDatabase.resourcesPtr());
 
 	CodeEditorDocument document(&highlighting, &formatters);
 	document.resize(800, 600);
@@ -994,11 +983,10 @@ void TestCodeEditorSearch::largeDocumentHighlightsOnlyVisibleBlocks() {
 }
 
 void TestCodeEditorSearch::longLineDisablesHighlighting() {
-	Resources resources;
-	resources.Directories.set(QStringLiteral("path.theme"), QDir(themeDirectory()));
-	resources.Directories.set(QStringLiteral("path.highlighting"), QDir(highlightingDirectory()));
-	LanguageService highlighting(&resources);
-	FormatterPluginManager formatters(&resources);
+	TestLanguageDatabase languageDatabase;
+	QVERIFY2(languageDatabase.isValid(), qPrintable(languageDatabase.error()));
+	LanguageService& highlighting = *languageDatabase.service();
+	FormatterPluginManager formatters(languageDatabase.resourcesPtr());
 
 	CodeEditorDocument document(&highlighting, &formatters);
 	document.resize(800, 600);
@@ -1039,11 +1027,10 @@ void TestCodeEditorSearch::longLineDisablesHighlighting() {
 }
 
 void TestCodeEditorSearch::longLineSuppressionIsReportedToConsole() {
-	Resources resources;
-	resources.Directories.set(QStringLiteral("path.theme"), QDir(themeDirectory()));
-	resources.Directories.set(QStringLiteral("path.highlighting"), QDir(highlightingDirectory()));
-	LanguageService highlighting(&resources);
-	FormatterPluginManager formatters(&resources);
+	TestLanguageDatabase languageDatabase;
+	QVERIFY2(languageDatabase.isValid(), qPrintable(languageDatabase.error()));
+	LanguageService& highlighting = *languageDatabase.service();
+	FormatterPluginManager formatters(languageDatabase.resourcesPtr());
 
 	TestCommandController controller;
 	CodeEditorDocument document(&highlighting, &formatters);
@@ -1088,11 +1075,10 @@ void TestCodeEditorSearch::longLineSuppressionIsReportedToConsole() {
 }
 
 void TestCodeEditorSearch::manualHighlightingOverridesLongLines() {
-	Resources resources;
-	resources.Directories.set(QStringLiteral("path.theme"), QDir(themeDirectory()));
-	resources.Directories.set(QStringLiteral("path.highlighting"), QDir(highlightingDirectory()));
-	LanguageService highlighting(&resources);
-	FormatterPluginManager formatters(&resources);
+	TestLanguageDatabase languageDatabase;
+	QVERIFY2(languageDatabase.isValid(), qPrintable(languageDatabase.error()));
+	LanguageService& highlighting = *languageDatabase.service();
+	FormatterPluginManager formatters(languageDatabase.resourcesPtr());
 
 	CodeEditorDocument document(&highlighting, &formatters);
 	document.resize(800, 600);
@@ -1131,11 +1117,10 @@ void TestCodeEditorSearch::manualHighlightingOverridesLongLines() {
 }
 
 void TestCodeEditorSearch::manualHighlightingIsReportedToConsole() {
-	Resources resources;
-	resources.Directories.set(QStringLiteral("path.theme"), QDir(themeDirectory()));
-	resources.Directories.set(QStringLiteral("path.highlighting"), QDir(highlightingDirectory()));
-	LanguageService highlighting(&resources);
-	FormatterPluginManager formatters(&resources);
+	TestLanguageDatabase languageDatabase;
+	QVERIFY2(languageDatabase.isValid(), qPrintable(languageDatabase.error()));
+	LanguageService& highlighting = *languageDatabase.service();
+	FormatterPluginManager formatters(languageDatabase.resourcesPtr());
 
 	TestCommandController controller;
 	CodeEditorDocument document(&highlighting, &formatters);
@@ -1166,11 +1151,10 @@ void TestCodeEditorSearch::manualHighlightingIsReportedToConsole() {
 }
 
 void TestCodeEditorSearch::ribbonHighlightButtonToggles() {
-	Resources resources;
-	resources.Directories.set(QStringLiteral("path.theme"), QDir(themeDirectory()));
-	resources.Directories.set(QStringLiteral("path.highlighting"), QDir(highlightingDirectory()));
-	LanguageService highlighting(&resources);
-	FormatterPluginManager formatters(&resources);
+	TestLanguageDatabase languageDatabase;
+	QVERIFY2(languageDatabase.isValid(), qPrintable(languageDatabase.error()));
+	LanguageService& highlighting = *languageDatabase.service();
+	FormatterPluginManager formatters(languageDatabase.resourcesPtr());
 
 	CodeEditorDocument document(&highlighting, &formatters);
 	document.resize(800, 600);
@@ -1205,11 +1189,10 @@ void TestCodeEditorSearch::ribbonHighlightButtonToggles() {
 }
 
 void TestCodeEditorSearch::newTextResetsHighlightingPolicy() {
-	Resources resources;
-	resources.Directories.set(QStringLiteral("path.theme"), QDir(themeDirectory()));
-	resources.Directories.set(QStringLiteral("path.highlighting"), QDir(highlightingDirectory()));
-	LanguageService highlighting(&resources);
-	FormatterPluginManager formatters(&resources);
+	TestLanguageDatabase languageDatabase;
+	QVERIFY2(languageDatabase.isValid(), qPrintable(languageDatabase.error()));
+	LanguageService& highlighting = *languageDatabase.service();
+	FormatterPluginManager formatters(languageDatabase.resourcesPtr());
 
 	CodeEditorDocument document(&highlighting, &formatters);
 	auto* editor = document.editor();
@@ -1307,11 +1290,10 @@ void TestCodeEditorSearch::lineWrapComboControlsWrap() {
 }
 
 void TestCodeEditorSearch::formatAppliesResultAndKeepsCursor() {
-	Resources resources;
-	resources.Directories.set(QStringLiteral("path.theme"), QDir(themeDirectory()));
-	resources.Directories.set(QStringLiteral("path.highlighting"), QDir(highlightingDirectory()));
-	LanguageService highlighting(&resources);
-	FormatterPluginManager formatters(&resources);
+	TestLanguageDatabase languageDatabase;
+	QVERIFY2(languageDatabase.isValid(), qPrintable(languageDatabase.error()));
+	LanguageService& highlighting = *languageDatabase.service();
+	FormatterPluginManager formatters(languageDatabase.resourcesPtr());
 	formatters.registerPlugin(std::make_unique<TestFormatter>(TestFormatter::Mode::Success));
 
 	CodeEditorDocument document(&highlighting, &formatters);
@@ -1340,11 +1322,10 @@ void TestCodeEditorSearch::formatAppliesResultAndKeepsCursor() {
 }
 
 void TestCodeEditorSearch::formatFailureIsReported() {
-	Resources resources;
-	resources.Directories.set(QStringLiteral("path.theme"), QDir(themeDirectory()));
-	resources.Directories.set(QStringLiteral("path.highlighting"), QDir(highlightingDirectory()));
-	LanguageService highlighting(&resources);
-	FormatterPluginManager formatters(&resources);
+	TestLanguageDatabase languageDatabase;
+	QVERIFY2(languageDatabase.isValid(), qPrintable(languageDatabase.error()));
+	LanguageService& highlighting = *languageDatabase.service();
+	FormatterPluginManager formatters(languageDatabase.resourcesPtr());
 	formatters.registerPlugin(std::make_unique<TestFormatter>(TestFormatter::Mode::Failure));
 
 	CodeEditorDocument document(&highlighting, &formatters);
