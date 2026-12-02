@@ -40,6 +40,7 @@ constexpr const char* kCopyNameGlyph = "⧉";
 constexpr const char* kCopyValueGlyph = "📋";
 constexpr const char* kCollapseGlyph = "▾";
 constexpr const char* kExpandGlyph = "▸";
+constexpr const char* kRunGlyph = "▶";
 /// Предел текста для показа в однострочном редакторе: полное значение
 /// остаётся в параметре и копируется кнопкой. Многострочные блоки
 /// показываются целиком.
@@ -327,6 +328,7 @@ public:
 	QLabel* glyphLabel = nullptr;
 	QLabel* nodeNameLabel = nullptr;
 	QLabel* nodeIdLabel = nullptr;
+	QToolButton* runCommandsButton = nullptr;
 	QLabel* empty = nullptr;
 	QLabel* status = nullptr;
 	QTimer* statusTimer = nullptr;
@@ -354,6 +356,7 @@ public:
 	QWidget* createHighlightedEditor(const QString& text, const QString& mimeType);
 	const HighlightLanguage* languageForMimeType(const QString& mimeType) const;
 	bool canUseHighlightedEditor(const QString& text, const QString& mimeType) const;
+	bool hasCommandProperties(const TreeNodePtr& node) const;
 	QString propertyTooltip(const QStringList& mimeTypes) const;
 	QString propertyClipboardText(const QString& name, const QStringList& mimeTypes) const;
 	void copyToClipboard(const QString& text, const QString& message);
@@ -410,6 +413,19 @@ void SystemRouterNodeViewWidget::Private::setupUi() {
 	nodeIdLabel->setWordWrap(false);
 	titleRow->addWidget(nodeIdLabel, 0, Qt::AlignVCenter);
 	titleRow->addStretch(1);
+
+	// Запуск команд узла: открывает тот же диалог, что раньше показывался
+	// по двойному щелчку в дереве. Кнопка видна только у узлов с командами.
+	runCommandsButton = new GlyphToolButton(QString::fromUtf8(kRunGlyph),
+		SystemRouterNodeViewWidget::tr("Запустить команду…"), header);
+	runCommandsButton->setObjectName(QStringLiteral("SystemRouterNodeViewRunCommands"));
+	runCommandsButton->setVisible(false);
+	QObject::connect(runCommandsButton, &QToolButton::clicked, q, [this]() {
+		if (node) {
+			emit q->runCommandsRequested(node);
+		}
+	});
+	titleRow->addWidget(runCommandsButton, 0, Qt::AlignVCenter);
 
 	headerLayout->addLayout(titleRow);
 	contentLayout->addWidget(header);
@@ -488,11 +504,13 @@ void SystemRouterNodeViewWidget::Private::updateHeader() {
 		nodeIdLabel->setText(SystemRouterNodeViewWidget::tr("id: %1")
 			.arg(node->id().toString()));
 		nodeIdLabel->setVisible(true);
+		runCommandsButton->setVisible(hasCommandProperties(node));
 		return;
 	}
 
 	glyphLabel->clear();
 	glyphLabel->setVisible(false);
+	runCommandsButton->setVisible(false);
 	nodeNameLabel->setText(nodeId.isValid() && !nodeId.isNull()
 		? SystemRouterNodeViewWidget::tr("Узел не найден")
 		: SystemRouterNodeViewWidget::tr("Узел не выбран"));
@@ -593,6 +611,19 @@ void SystemRouterNodeViewWidget::Private::addParameter(const QString& name,
 	collapse->setProperty("propertyId", name);
 	collapse->setProperty("expanded", true);
 	buttonRow->addWidget(collapse, 0, Qt::AlignVCenter);
+
+	if (hasMime(mimeTypes, SystemRouterMime::kCommand)) {
+		auto* run = new GlyphToolButton(QString::fromUtf8(kRunGlyph),
+			SystemRouterNodeViewWidget::tr("Запустить команду"), block);
+		run->setObjectName(QStringLiteral("SystemRouterNodeViewRunCommand"));
+		run->setProperty("propertyId", name);
+		QObject::connect(run, &QToolButton::clicked, q, [this, name]() {
+			if (node) {
+				emit q->runCommandRequested(node, name);
+			}
+		});
+		buttonRow->addWidget(run, 0, Qt::AlignVCenter);
+	}
 
 	titleRow->addLayout(buttonRow);
 	blockLayout->addLayout(titleRow);
@@ -809,6 +840,21 @@ bool SystemRouterNodeViewWidget::Private::canUseHighlightedEditor(const QString&
 	// Для обычного текста без переносов хватает QLineEdit: он не занимает
 	// лишнюю высоту, а длинная строка прокручивается внутри него.
 	return language->id() != QLatin1String("plain-text") || text.contains(QLatin1Char('\n'));
+}
+
+bool SystemRouterNodeViewWidget::Private::hasCommandProperties(const TreeNodePtr& node) const {
+	if (!node) {
+		return false;
+	}
+
+	const auto properties = node->properties();
+	for (auto it = properties.constBegin(); it != properties.constEnd(); it++) {
+		if (hasMime(node->propertyMimeTypes(it.key()), SystemRouterMime::kCommand)) {
+			return true;
+		}
+	}
+
+	return false;
 }
 
 QString SystemRouterNodeViewWidget::Private::propertyTooltip(const QStringList& mimeTypes) const {

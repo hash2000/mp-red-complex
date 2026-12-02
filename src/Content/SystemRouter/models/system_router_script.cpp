@@ -2,6 +2,8 @@
 #include "Content/SystemRouter/models/system_router_mime.h"
 #include "Libs/BaseWidgets/properties/property_mime.h"
 #include "Libs/Engine/scripting/command_context.h"
+#include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/Engine/scripting/command_processor.h"
 #include "Libs/Engine/scripting/documents_active_context.h"
 
 #include <QColor>
@@ -11,6 +13,7 @@
 #include <QJsonValue>
 #include <QRegularExpression>
 #include <QSet>
+#include <QUuid>
 
 #include <optional>
 
@@ -264,6 +267,60 @@ QString formatParameterValue(const QStringList& mimeTypes, const QVariant& value
 	}
 
 	return quotedValue(textValue(value));
+}
+
+bool execute(const TreeNodePtr& node, const SystemRouterScriptPreview& preview,
+	const std::shared_ptr<CommandContext>& context, CommandController* controller) {
+	if (!controller) {
+		return false;
+	}
+
+	if (!context) {
+		controller->printError(QStringLiteral("Не удалось выполнить скрипт: контекст недоступен"));
+		return false;
+	}
+
+	if (!preview.error.isEmpty()) {
+		controller->printError(preview.error);
+		return false;
+	}
+
+	auto* processor = controller->commandProcessor();
+	if (!processor) {
+		controller->printError(QStringLiteral("Процессор команд недоступен"));
+		return false;
+	}
+
+	// Параметры с application/x-mp-context-variable передаются в контекст
+	// команды как переменные, а не подставляются в текст скрипта.
+	auto executionContext = context->createScopedContext(
+		QStringLiteral("system-router-command-%1")
+			.arg(QUuid::createUuid().toString(QUuid::WithoutBraces)));
+	if (node) {
+		const auto properties = node->properties();
+		for (auto it = properties.constBegin(); it != properties.constEnd(); it++) {
+			const auto mimeTypes = node->propertyMimeTypes(it.key());
+			if (!hasMimeType(mimeTypes, SystemRouterMime::kContextVariable)) {
+				continue;
+			}
+
+			executionContext->setVariable(it.key(), it.value());
+			executionContext->setVariableMimeTypes(it.key(), mimeTypes);
+		}
+	}
+
+	if (!preview.missingParameters.isEmpty()) {
+		controller->printWarning(QStringLiteral("Не найдены параметры: %1")
+			.arg(preview.missingParameters.join(QStringLiteral(", "))));
+	}
+
+	if (!processor->execute(preview.renderedScript, executionContext)) {
+		controller->printError(QStringLiteral("Не удалось выполнить скрипт «%1»")
+			.arg(preview.propertyName));
+		return false;
+	}
+
+	return true;
 }
 
 } // namespace SystemRouterScript

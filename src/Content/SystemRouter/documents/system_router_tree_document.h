@@ -7,14 +7,12 @@
 
 class LazyTreeWidget;
 class SystemRouterService;
-struct SystemRouterScriptPreview;
-
 /// Документ «Системный маршрутизатор».
 ///
 /// Основной виджет — LazyTreeWidget: дерево узлов с поиском и управляющими
 /// кнопками. Документ владеет виджетом, хранит выбранный узел в переменной
-/// контекста `selectedNodeId`, выполняет скрипты по двойному щелчку и отдаёт
-/// операции панели свойств.
+/// контекста `selectedNodeId`, запускает команды узла из контекстного меню и
+/// отдаёт операции панели свойств.
 class SystemRouterTreeDocument final : public DocumentWidget {
 	Q_OBJECT
 public:
@@ -48,8 +46,8 @@ protected:
 private:
 	void onNodeActivated(const TreeNodePtr& node);
 	void toggleNodeExpansion(const TreeNodePtr& node);
-	void executePreview(const TreeNodePtr& node,
-		const SystemRouterScriptPreview& preview);
+	/// Показать диалог выбора и запуска команд узла.
+	void launchNodeScripts(const TreeNodePtr& node);
 
 	/// Есть ли у узла параметры для просмотра: свойства узла без служебного
 	/// глифа и без mime-типа `application/x-mp-hidden`.

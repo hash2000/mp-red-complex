@@ -29,12 +29,14 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMenu>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QStandardItemModel>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <QtTest/QtTest>
@@ -100,11 +102,14 @@ private slots:
 	void doubleClickEmitsNodeActivated();
 	void doubleClickWithoutCommandTogglesNode();
 	void doubleClickWithParametersOpensView();
+	void doubleClickWithCommandOpensView();
+	void treeContextMenuOffersCommandRun();
 	void doubleClickWithHiddenParametersTogglesNode();
 	void nodeViewDocumentShowsSortedParameters();
 	void nodeViewHeaderShowsIdOnNameLine();
 	void nodeViewCopyButtonsCopyNameAndValue();
 	void nodeViewButtonsAlignRightAndCollapse();
+	void nodeViewRunButtons();
 	void nodeViewValueBlocksGrowAndUseHighlightedEditor();
 	void nodeViewKeepsRowsAtTopAndScrolls();
 	void nodeViewReadingInsetsComeFromTheme();
@@ -448,6 +453,98 @@ void TestSystemRouter::doubleClickWithParametersOpensView() {
 	QCOMPARE(viewDocument->title(), QStringLiteral("Просмотр: Root"));
 }
 
+void TestSystemRouter::doubleClickWithCommandOpensView() {
+	auto root = _service->createItem(QVariant(), QStringLiteral("Root"));
+	QVERIFY(root);
+	QVERIFY(root->setProperty(QStringLiteral("script"), kScript));
+	QVERIFY(root->setPropertyMimeTypes(QStringLiteral("script"),
+		{ QString::fromLatin1(SystemRouterMime::kCommand) }));
+	QVERIFY(_service->updateItem(root));
+	_provider->setChildren(QVariant(), { root });
+
+	TestCommandController controller;
+	MainWindow window(controller.globalContext(), nullptr, false);
+
+	SystemRouterTreeDocument document(_service.get());
+	document.setContext(controller.globalContext()->createScopedContext(
+		QStringLiteral("system-router-command-view-test")));
+
+	auto* view = document.tree()->treeView();
+	auto* model = qobject_cast<QStandardItemModel*>(view->model());
+	QVERIFY(model);
+	const QModelIndex index = model->index(0, 0);
+	QVERIFY(index.isValid());
+
+	// Диалог запуска по двойному щелчку больше не показывается: узел просто
+	// открывается в просмотрщике.
+	QVERIFY(QMetaObject::invokeMethod(view, "activated", Qt::DirectConnection,
+		Q_ARG(QModelIndex, index)));
+
+	const auto documentId = QStringLiteral("system-router-node-view-%1")
+		.arg(root->id().toString());
+	auto* viewDocument = qobject_cast<SystemRouterNodeViewDocument*>(window.document(documentId));
+	QVERIFY(viewDocument);
+	QCOMPARE(viewDocument->view()->propertyNames(),
+		QStringList({ QStringLiteral("script") }));
+}
+
+void TestSystemRouter::treeContextMenuOffersCommandRun() {
+	auto item = _service->createItem(QVariant(), QStringLiteral("Узел"));
+	QVERIFY(item);
+	QVERIFY(item->setProperty(QStringLiteral("script"), kScript));
+	QVERIFY(item->setPropertyMimeTypes(QStringLiteral("script"),
+		{ QString::fromLatin1(SystemRouterMime::kCommand) }));
+	QVERIFY(_service->updateItem(item));
+	_provider->setChildren(QVariant(), { item });
+
+	SystemRouterTreeWidget widget(_service.get());
+	widget.resize(600, 400);
+	widget.show();
+	QApplication::processEvents();
+
+	auto* view = widget.treeView();
+	auto* model = qobject_cast<QStandardItemModel*>(view->model());
+	QVERIFY(model);
+	const QModelIndex index = model->index(0, 0);
+	QVERIFY(index.isValid());
+
+	int runs = 0;
+	TreeNodePtr runNode;
+	connect(&widget, &SystemRouterTreeWidget::runRequested, &widget,
+		[&runs, &runNode](const TreeNodePtr& node) {
+			runs++;
+			runNode = node;
+		});
+
+	bool menuFound = false;
+	bool actionFound = false;
+	QTimer::singleShot(0, &widget, [&] {
+		auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+		if (!menu) {
+			return;
+		}
+
+		menuFound = true;
+		for (auto* action : menu->actions()) {
+			if (!action->text().startsWith(QStringLiteral("Запустить"))) {
+				continue;
+			}
+
+			actionFound = true;
+			action->trigger();
+			break;
+		}
+		menu->close();
+	});
+
+	QVERIFY(QMetaObject::invokeMethod(&widget, "onContextMenu", Qt::DirectConnection,
+		Q_ARG(QPoint, view->visualRect(index).center())));
+	QVERIFY2(menuFound, "контекстное меню не появилось");
+	QVERIFY2(actionFound, "в контекстном меню нет пункта запуска");
+	QCOMPARE(runs, 1);
+	QVERIFY(runNode == item);
+}
+
 void TestSystemRouter::doubleClickWithHiddenParametersTogglesNode() {
 	auto root = _service->createItem(QVariant(), QStringLiteral("Root"));
 	QVERIFY(root);
@@ -570,6 +667,12 @@ void TestSystemRouter::nodeViewHeaderShowsIdOnNameLine() {
 	QVERIFY2(idGeometry.top() < nameGeometry.bottom()
 			&& idGeometry.bottom() > nameGeometry.top(),
 		"идентификатор узла не находится в одной строке с названием");
+
+	// У узла без команд кнопки запуска в заголовке нет.
+	auto* headerRun = view->findChild<QToolButton*>(
+		QStringLiteral("SystemRouterNodeViewRunCommands"));
+	QVERIFY(headerRun);
+	QVERIFY(!headerRun->isVisible());
 }
 
 void TestSystemRouter::nodeViewButtonsAlignRightAndCollapse() {
@@ -627,6 +730,78 @@ void TestSystemRouter::nodeViewButtonsAlignRightAndCollapse() {
 	collapse->click();
 	QVERIFY(editor->isVisible());
 	QCOMPARE(collapse->property("expanded").toBool(), true);
+}
+
+void TestSystemRouter::nodeViewRunButtons() {
+	auto item = _service->createItem(QVariant(), QStringLiteral("Узел"));
+	QVERIFY(item);
+	QVERIFY(item->setProperty(QStringLiteral("script"), kScript));
+	QVERIFY(item->setPropertyMimeTypes(QStringLiteral("script"),
+		{ QString::fromLatin1(SystemRouterMime::kCommand) }));
+	QVERIFY(item->setProperty(QStringLiteral("title"), QStringLiteral("Текст")));
+	QVERIFY(item->setPropertyMimeTypes(QStringLiteral("title"),
+		{ QStringLiteral("text/plain") }));
+	QVERIFY(_service->updateItem(item));
+
+	SystemRouterNodeViewWidget widget(_service.get());
+	widget.setNodeId(item->id());
+	widget.resize(900, 500);
+	widget.show();
+	QApplication::processEvents();
+	QApplication::processEvents();
+
+	auto* headerRun = widget.findChild<QToolButton*>(
+		QStringLiteral("SystemRouterNodeViewRunCommands"));
+	QVERIFY(headerRun);
+	QVERIFY(headerRun->isVisible());
+
+	int headerRuns = 0;
+	TreeNodePtr headerNode;
+	connect(&widget, &SystemRouterNodeViewWidget::runCommandsRequested, &widget,
+		[&headerRuns, &headerNode](const TreeNodePtr& node) {
+			headerRuns++;
+			headerNode = node;
+		});
+	headerRun->click();
+	QCOMPARE(headerRuns, 1);
+	QVERIFY(headerNode == item);
+
+	const auto findRunButton = [&widget](const QString& propertyName) -> QToolButton* {
+		for (auto* button : widget.findChildren<QToolButton*>(
+			QStringLiteral("SystemRouterNodeViewRunCommand"))) {
+			if (button->property("propertyId").toString() == propertyName) {
+				return button;
+			}
+		}
+		return nullptr;
+	};
+
+	auto* scriptRun = findRunButton(QStringLiteral("script"));
+	QVERIFY(scriptRun);
+	QVERIFY(scriptRun->isVisible());
+	QVERIFY(findRunButton(QStringLiteral("title")) == nullptr);
+
+	int commandRuns = 0;
+	QString commandName;
+	connect(&widget, &SystemRouterNodeViewWidget::runCommandRequested, &widget,
+		[&commandRuns, &commandName](const TreeNodePtr&, const QString& propertyName) {
+			commandRuns++;
+			commandName = propertyName;
+		});
+	scriptRun->click();
+	QCOMPARE(commandRuns, 1);
+	QCOMPARE(commandName, QStringLiteral("script"));
+
+	// Кнопка запуска команды — крайняя справа в строке кнопок.
+	auto* block = scriptRun->parentWidget();
+	QVERIFY(block);
+	auto* collapse = block->findChild<QToolButton*>(
+		QStringLiteral("SystemRouterNodeViewCollapse"));
+	QVERIFY(collapse);
+	QVERIFY(collapse->property("propertyId").toString() == QStringLiteral("script"));
+	QVERIFY(scriptRun->x() > collapse->x());
+	QVERIFY2(block->width() - scriptRun->geometry().right() <= 4,
+		"кнопка запуска команды не прижата к правому краю блока");
 }
 
 void TestSystemRouter::nodeViewValueBlocksGrowAndUseHighlightedEditor() {

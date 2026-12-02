@@ -23,6 +23,8 @@ signals:
 	void propertiesRequested(const TreeNodePtr& node);
 	/// Открыть просмотр параметров узла из контекстного меню.
 	void viewRequested(const TreeNodePtr& node);
+	/// Запустить команды узла (диалог выбора и предпросмотра скрипта).
+	void runRequested(const TreeNodePtr& node);
 
 protected:
 	void extendContextMenu(QMenu& menu, const TreeNodePtr& node) override;

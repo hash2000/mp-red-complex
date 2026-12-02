@@ -9,6 +9,7 @@
 #include <memory>
 
 class CommandContext;
+class CommandController;
 
 /// Скрипт узла, подготовленный к выполнению.
 ///
@@ -50,5 +51,14 @@ QString render(const QString& script, const TreeNodePtr& node,
 
 /// Форматирует значение параметра в синтаксис ParserValue по его mime-типам.
 QString formatParameterValue(const QStringList& mimeTypes, const QVariant& value);
+
+/// Выполнить подготовленный скрипт узла.
+///
+/// Создаёт дочерний контекст, переносит в него переменные узла
+/// (`application/x-mp-context-variable`) и выполняет `preview.renderedScript`.
+/// Сообщения об ошибках и предупреждения печатаются через контроллер.
+/// @return true — команда выполнена.
+bool execute(const TreeNodePtr& node, const SystemRouterScriptPreview& preview,
+	const std::shared_ptr<CommandContext>& context, CommandController* controller);
 
 } // namespace SystemRouterScript

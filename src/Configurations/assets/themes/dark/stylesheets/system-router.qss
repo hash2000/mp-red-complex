@@ -7,8 +7,8 @@
      - SystemRouterNodeViewNodeId   — идентификатор узла (h4).
 
    Каждый параметр — блок SystemRouterNodeViewParameter: название (h3)
-   слева, справа кнопки копирования и сворачивания, под ним виджет
-   значения (h4).
+   слева, справа кнопки копирования, сворачивания и (для команд) запуска,
+   под ним виджет значения (h4).
 
    h3 — 15px, h4 — 12px: размеры и цвета меняются только здесь, код
    виджета задаёт лишь objectName.
@@ -53,16 +53,30 @@ QToolButton#SystemRouterNodeViewCollapse {
   min-height: 16px;
 }
 
+/* Запуск команд узла и отдельной команды-параметра. */
+QToolButton#SystemRouterNodeViewRunCommands,
+QToolButton#SystemRouterNodeViewRunCommand {
+  color: #98c379;
+  font-size: 10px;
+  padding: 0px 2px;
+  min-width: 16px;
+  min-height: 16px;
+}
+
 QToolButton#SystemRouterNodeViewCopyName:hover,
 QToolButton#SystemRouterNodeViewCopyValue:hover,
-QToolButton#SystemRouterNodeViewCollapse:hover {
+QToolButton#SystemRouterNodeViewCollapse:hover,
+QToolButton#SystemRouterNodeViewRunCommands:hover,
+QToolButton#SystemRouterNodeViewRunCommand:hover {
   color: #ffffff;
   background: #3c3c3c;
 }
 
 QToolButton#SystemRouterNodeViewCopyName:disabled,
 QToolButton#SystemRouterNodeViewCopyValue:disabled,
-QToolButton#SystemRouterNodeViewCollapse:disabled {
+QToolButton#SystemRouterNodeViewCollapse:disabled,
+QToolButton#SystemRouterNodeViewRunCommands:disabled,
+QToolButton#SystemRouterNodeViewRunCommand:disabled {
   color: #4a4a4a;
   background: transparent;
 }
