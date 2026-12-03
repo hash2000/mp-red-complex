@@ -233,18 +233,18 @@ bool DirectoryExplorerCommand::Private::open(
 	}
 	if (single) {
 		if (!leftText.isEmpty()) {
-			arguments.insert(QStringLiteral("address"), leftText);
+			arguments.insert(QStringLiteral("location"), leftText);
 		}
 	}
 	else {
 		if (!leftText.isEmpty()) {
-			arguments.insert(QStringLiteral("leftAddress"), leftText);
+			arguments.insert(QStringLiteral("location.left"), leftText);
 		}
 		if (!rightText.isEmpty()) {
-			arguments.insert(QStringLiteral("rightAddress"), rightText);
+			arguments.insert(QStringLiteral("location.right"), rightText);
 		}
 		if (active == QLatin1String("left") || active == QLatin1String("right")) {
-			arguments.insert(QStringLiteral("activePanel"), active);
+			arguments.insert(QStringLiteral("panel.active"), active);
 		}
 	}
 
@@ -531,7 +531,7 @@ bool DirectoryExplorerCommand::Private::navigate(
 
 	auto panel = context->variable(QStringLiteral("panel")).toString().trimmed().toLower();
 	if (panel.isEmpty() || panel == QLatin1String("active")) {
-		panel = documentContext->variable(QStringLiteral("activePanel")).toString()
+		panel = documentContext->variable(QStringLiteral("panel.active")).toString()
 			.trimmed().toLower();
 		if (panel.isEmpty()) {
 			panel = QStringLiteral("left");
@@ -540,13 +540,13 @@ bool DirectoryExplorerCommand::Private::navigate(
 
 	QString addressVariable;
 	if (panel == QLatin1String("left")) {
-		addressVariable = QStringLiteral("leftAddress");
+		addressVariable = QStringLiteral("location.left");
 	}
 	else if (panel == QLatin1String("right")) {
-		addressVariable = QStringLiteral("rightAddress");
+		addressVariable = QStringLiteral("location.right");
 	}
 	else if (panel == QLatin1String("main")) {
-		addressVariable = QStringLiteral("address");
+		addressVariable = QStringLiteral("location");
 	}
 	else {
 		controller->printError(QStringLiteral(

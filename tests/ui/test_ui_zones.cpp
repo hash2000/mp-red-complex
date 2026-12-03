@@ -26,6 +26,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMouseEvent>
 #include <QSpinBox>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -148,6 +149,7 @@ private slots:
 	void openFileUsesDocumentPathVariable();
 	void openFileCreatesDocumentWithPathVariable();
 	void newDocumentDialogSortsByClass();
+	void newDocumentDialogAcceptsOnDoubleClick();
 	void propertiesListWidgetAddsAndRemoves();
 	void registryBuildWrapsWidgetIntoDocument();
 	void documentContentDoesNotStretchWindow();
@@ -482,6 +484,17 @@ void TestUiZones::activeDocumentContextIsPublished() {
 		MainWindow::WidgetKind::SidePanel, QStringLiteral("Панель"), QString(),
 		[&fixture] { return fixture.built++, new QLabel; }));
 	QCOMPARE(DocumentsActiveContext::nameSpace(controller.globalContext()),
+		QStringLiteral(".documents.one"));
+
+	// Посторонняя запись (скрипт узла через `variable action=set-many` может
+	// записать в переменную строку) не ломает систему: значение чинится и
+	// снова описывает активный документ.
+	controller.globalContext()->setVariable(DocumentsActiveContext::variableName(),
+		QStringLiteral("/tmp/location"));
+	QCOMPARE(DocumentsActiveContext::nameSpace(controller.globalContext()),
+		QStringLiteral(".documents.one"));
+	QCOMPARE(controller.globalContext()->variable(DocumentsActiveContext::variableName())
+		.toMap().value(DocumentsActiveContext::namespaceKey()).toString(),
 		QStringLiteral(".documents.one"));
 }
 
@@ -1163,6 +1176,50 @@ void TestUiZones::newDocumentDialogUsesDocumentMetadata() {
 	QVERIFY(!dialog.variables().contains(QStringLiteral("extra")));
 	QVERIFY(selector->findData(QStringLiteral("extra")) < 0);
 	QVERIFY(!findPropertyEditor<QSpinBox>(properties, QStringLiteral("extra")));
+}
+
+void TestUiZones::newDocumentDialogAcceptsOnDoubleClick() {
+	TestCommandController controller;
+	controller.widgets()->registerFactory({ "Aaa.Class", "aaa-xtype", false,
+		QStringLiteral("Aaa") },
+		[](const QString&, const WidgetBuildHandler&) -> QWidget* {
+			return new QLabel(QStringLiteral("a"));
+		});
+	controller.widgets()->registerFactory({ "Bbb.Class", "bbb-xtype", false,
+		QStringLiteral("Bbb") },
+		[](const QString&, const WidgetBuildHandler&) -> QWidget* {
+			return new QLabel(QStringLiteral("b"));
+		});
+
+	NewDocumentDialog dialog(controller.widgets(), controller.globalContext());
+	auto* list = dialog.findChild<QListWidget*>(QStringLiteral("NewDocumentDialogTypes"));
+	QVERIFY(list);
+	QVERIFY(list->count() >= 2);
+
+	// Первый по классу — "Aaa.Class"; двойной щелчок по второй строке должен
+	// и выбрать тип, и подтвердить диалог.
+	auto* target = list->item(1);
+	QVERIFY(target->text().contains(QStringLiteral("bbb-xtype")));
+
+	dialog.resize(900, 600);
+	dialog.show();
+	QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+	QVERIFY(dialog.result() != QDialog::Accepted);
+
+	const QPoint center = list->visualItemRect(target).center();
+	// Настоящий двойной щелчок приходит как отдельное событие MouseButtonDblClick
+	// в ту же точку; QTest::mouseDClick в этом окружении его не порождает
+	// (нажатия расходятся по времени), поэтому отправляем событие явно.
+	QTest::mousePress(list->viewport(), Qt::LeftButton, Qt::NoModifier, center);
+	QMouseEvent doubleClick(QEvent::MouseButtonDblClick, QPointF(center),
+		QPointF(list->viewport()->mapToGlobal(center)), Qt::LeftButton,
+		Qt::LeftButton, Qt::NoModifier);
+	QApplication::sendEvent(list->viewport(), &doubleClick);
+	QTest::mouseRelease(list->viewport(), Qt::LeftButton, Qt::NoModifier, center);
+
+	QCOMPARE(dialog.result(), int(QDialog::Accepted));
+	QCOMPARE(dialog.documentType(), QStringLiteral("bbb-xtype"));
+	QVERIFY(!dialog.documentName().isEmpty());
 }
 
 void TestUiZones::propertiesListWidgetAddsAndRemoves() {

@@ -11,6 +11,7 @@
 #include "Content/DirectoryExplorerModule/widgets/explorer_columns_editor.h"
 #include "Libs/BaseWidgets/properties/properties_list_widget.h"
 #include "Libs/BaseWidgets/ribbon/document_ribbon.h"
+#include "Libs/Engine/scripting/command_context.h"
 #include "Libs/BaseWidgets/ribbon/ribbon_button.h"
 #include "Libs/BaseWidgets/tree_view/drill_down/drill_down_tree.h"
 #include "Libs/BaseWidgets/tree_view/drill_down/drill_down_tree_model.h"
@@ -159,6 +160,7 @@ private slots:
 	void testBreadCrumbsCollapseOnResize();
 	void testExplorerHistory();
 	void testDualExplorerDocument();
+	void testExplorerDocumentContextVariables();
 	void testExplorerColumnsSettings();
 	void testSingleExplorerDocument();
 	void testDocumentTabSwitching();
@@ -1056,7 +1058,7 @@ void TestDirectoryExplorer::testDocumentTabSwitching() {
 	auto* properties = qobject_cast<PropertiesListWidget*>(groups.at(0).editor);
 	QVERIFY(properties);
 	QVERIFY(properties->propertyIds().contains(QStringLiteral("showHidden")));
-	QVERIFY(properties->propertyIds().contains(QStringLiteral("historyDepth")));
+	QVERIFY(properties->propertyIds().contains(QStringLiteral("history.depth")));
 	QCOMPARE(groups.at(1).id, QStringLiteral("columns"));
 	auto* columnsEditor = qobject_cast<ExplorerColumnsEditor*>(groups.at(1).editor);
 	QVERIFY(columnsEditor);
@@ -1206,3 +1208,54 @@ void TestDirectoryExplorer::testRibbonOverflow() {
 
 QTEST_MAIN(TestDirectoryExplorer)
 #include "test_directory_explorer.moc"
+
+void TestDirectoryExplorer::testExplorerDocumentContextVariables() {
+	QTemporaryDir temporary;
+	QVERIFY(temporary.isValid());
+
+	QDir root(temporary.path());
+	QVERIFY(root.mkdir(QStringLiteral("one")));
+	QVERIFY(root.mkdir(QStringLiteral("two")));
+
+	DirectoryExplorerService service;
+	DualExplorerDocument document(&service);
+	auto global = std::make_shared<CommandContext>(nullptr, nullptr, QStringLiteral("."));
+	auto context = std::make_shared<CommandContext>(nullptr, global, QStringLiteral("doc"));
+
+	const auto one = DirectoryAddress::fromLocalPath(root.filePath(QStringLiteral("one")));
+	const auto two = DirectoryAddress::fromLocalPath(root.filePath(QStringLiteral("two")));
+	QVERIFY(context->setVariable(QStringLiteral("location.left"), one.toString()));
+	context->setVariable(QStringLiteral("location.right"), two.toString());
+	document.setContext(context);
+
+	// Стандартные имена: location — активная панель, у панелей свои адреса.
+	QCOMPARE(context->variable(QStringLiteral("location")).toString(), one.toString());
+	QCOMPARE(context->variable(QStringLiteral("location.left")).toString(),
+		one.toString());
+	QCOMPARE(context->variable(QStringLiteral("location.right")).toString(),
+		two.toString());
+	QCOMPARE(context->variable(QStringLiteral("panel.active")).toString(),
+		QStringLiteral("left"));
+	// `path` — второе имя location: значение одно, имён два, и оба видны в
+	// перечислении переменных документа.
+	QVERIFY(context->variableNames().contains(QStringLiteral("path")));
+	QVERIFY(context->variableNames().contains(QStringLiteral("location")));
+	QCOMPARE(context->variable(QStringLiteral("path")).toString(), one.toString());
+	// Имя вкладки — последний каталог пути.
+	QCOMPARE(document.title(), QStringLiteral("one"));
+	QCOMPARE(document.tabToolTip(), one.toString());
+
+	// Активная панель переезжает — location и title следуют за ней.
+	document.setActivePanel(1, false);
+	QCOMPARE(context->variable(QStringLiteral("location")).toString(),
+		two.toString());
+	QCOMPARE(context->variable(QStringLiteral("panel.active")).toString(),
+		QStringLiteral("right"));
+	QCOMPARE(document.title(), QStringLiteral("two"));
+
+	// Запись по алиасу навигирует активную панель и обновляет location.
+	context->setVariable(QStringLiteral("path"), one.toString());
+	QCOMPARE(document.rightPanel()->currentAddress().toString(), one.toString());
+	QCOMPARE(context->variable(QStringLiteral("location")).toString(),
+		one.toString());
+}

@@ -7,5 +7,4 @@ class DatabaseBackupDocumentMetadata final : public IDocumentMetadata {
 public:
 	QList<DocumentVariable> variables() const override;
 	/// Подсказка вкладки — имя выбранной базы.
-	QString tooltipVariable() const override;
 };

@@ -6,6 +6,7 @@
 #include "Libs/Engine/scripting/command_context/i_context_interceptor.h"
 #include "Libs/Engine/scripting/command_controller.h"
 #include "Libs/Engine/scripting/command_context.h"
+#include "Libs/Engine/scripting/command_context/context_buffer.h"
 #include "Libs/Engine/scripting/system_options/system_option.h"
 #include "Libs/Engine/scripting/system_options/system_options_registry.h"
 #include "Libs/Resources/resources.h"
@@ -867,4 +868,108 @@ void TestEngine::testContext_SystemOptionsDescription() {
 	QCOMPARE(ctl->systemOptions()->applyDefaults(*ctl->globalContext()), 0);
 	QCOMPARE(ctl->globalContext()->variable(SystemOptions::kDocumentsTabsOrder).toString(),
 		QString("xtype"));
+}
+
+void TestEngine::testContext_VariableAliases() {
+	// Given: документ называет переменную `path`, а второе имя `location`
+	// указывает на ту же запись — значение одно, имён два.
+	auto ctl = std::make_unique<TestCommandController>();
+	auto document = ctl->globalContext()->createDocumentContext("notes");
+	QVERIFY(document->setVariableAlias(QStringLiteral("location"),
+		QStringLiteral("path")));
+
+	// Запись под любым именем видна под обоими: имя — только ключ записи.
+	QVERIFY(document->setVariable(QStringLiteral("path"),
+		QStringLiteral("/tmp/a.txt")));
+	QCOMPARE(document->variable(QStringLiteral("location")).toString(),
+		QStringLiteral("/tmp/a.txt"));
+	QVERIFY(document->hasVariable(QStringLiteral("location")));
+	QVERIFY(document->hasVariable(QStringLiteral("path")));
+
+	// Перечисление показывает оба имени — алиас не пропадает из списка.
+	QCOMPARE(document->variableNames(),
+		QStringList({ QStringLiteral("location"), QStringLiteral("path") }));
+	QCOMPARE(document->ownVariables().keys(),
+		QStringList({ QStringLiteral("location"), QStringLiteral("path") }));
+	QCOMPARE(document->ownVariables().value(QStringLiteral("location")).toString(),
+		QStringLiteral("/tmp/a.txt"));
+
+	QSignalSpy changed(document.get(), &CommandContext::variableChanged);
+	QVERIFY(document->setVariable(QStringLiteral("location"),
+		QStringLiteral("/tmp/b.txt")));
+	// Значение общее, и подписчики получают сигнал по каждому имени.
+	QCOMPARE(document->variable(QStringLiteral("path")).toString(),
+		QStringLiteral("/tmp/b.txt"));
+	QCOMPARE(changed.count(), 2);
+	QStringList changedNames;
+	for (const auto& arguments : changed) {
+		changedNames.append(arguments.at(1).toString());
+	}
+	changedNames.sort();
+	QCOMPARE(changedNames,
+		QStringList({ QStringLiteral("location"), QStringLiteral("path") }));
+
+	// Mime-типы у имён записи тоже общие.
+	document->setVariableMimeTypes(QStringLiteral("path"),
+		{ QStringLiteral("text/plain") });
+	QCOMPARE(document->variableMimeTypes(QStringLiteral("location")),
+		QStringList({ QStringLiteral("text/plain") }));
+
+	// Дочерний контекст (контекст команды) видит оба имени документа.
+	auto command = document->createScopedContext("command", false);
+	QCOMPARE(command->variable(QStringLiteral("location")).toString(),
+		QStringLiteral("/tmp/b.txt"));
+	QCOMPARE(command->variable(QStringLiteral("path")).toString(),
+		QStringLiteral("/tmp/b.txt"));
+
+	// Алиас можно объявить и до появления значения: запись создаётся пустой,
+	// а значение появляется под обоими именами.
+	QVERIFY(document->setVariableAlias(QStringLiteral("v1"), QStringLiteral("v2")));
+	QVERIFY(document->setVariable(QStringLiteral("v2"), 7));
+	QCOMPARE(document->variable(QStringLiteral("v1")).toInt(), 7);
+	QVERIFY(!document->setVariableAlias(QStringLiteral("v4"), QStringLiteral("v4")));
+
+	// Удаление одного имени не трогает значение у остальных.
+	QVERIFY(document->removeVariable(QStringLiteral("location")));
+	QVERIFY(!document->hasVariable(QStringLiteral("location")));
+	QVERIFY(document->hasVariable(QStringLiteral("path")));
+	QCOMPARE(document->variable(QStringLiteral("path")).toString(),
+		QStringLiteral("/tmp/b.txt"));
+}
+
+void TestEngine::testContext_BufferAliases() {
+	// Given: буфер документа назван `path`, второе имя `location` указывает на
+	// тот же буфер.
+	auto ctl = std::make_unique<TestCommandController>();
+	auto document = ctl->globalContext()->createDocumentContext("notes");
+	auto buffer = std::make_shared<ContextBuffer>(QStringLiteral("data"));
+	QVERIFY(document->setBuffer(QStringLiteral("path"), buffer));
+	QVERIFY(document->setBufferAlias(QStringLiteral("location"),
+		QStringLiteral("path")));
+
+	QCOMPARE(document->buffer(QStringLiteral("location")).get(), buffer.get());
+	QVERIFY(document->hasBuffer(QStringLiteral("location")));
+	QCOMPARE(document->bufferNames(),
+		QStringList({ QStringLiteral("location"), QStringLiteral("path") }));
+	QCOMPARE(document->ownBufferNames(),
+		QStringList({ QStringLiteral("location"), QStringLiteral("path") }));
+
+	// Запись через любое имя — та же запись буфера.
+	auto other = std::make_shared<ContextBuffer>(QStringLiteral("other"));
+	QVERIFY(document->setBuffer(QStringLiteral("location"), other));
+	QCOMPARE(document->buffer(QStringLiteral("path")).get(), other.get());
+
+	// Дочерний контекст видит оба имени документа.
+	auto child = document->createScopedContext("child", false);
+	QCOMPARE(child->buffer(QStringLiteral("location")).get(), other.get());
+	QCOMPARE(child->buffer(QStringLiteral("path")).get(), other.get());
+
+	// Алиас можно объявить только для существующего буфера.
+	QVERIFY(!document->setBufferAlias(QStringLiteral("missing"),
+		QStringLiteral("absent")));
+
+	// Удаление одного имени оставляет буфер у остальных.
+	QVERIFY(document->removeBuffer(QStringLiteral("location")));
+	QVERIFY(!document->hasBuffer(QStringLiteral("location")));
+	QVERIFY(document->hasBuffer(QStringLiteral("path")));
 }

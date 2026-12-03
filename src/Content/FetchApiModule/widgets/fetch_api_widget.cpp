@@ -1,4 +1,5 @@
 #include "Content/FetchApiModule/widgets/fetch_api_widget.h"
+#include <QNetworkRequest>
 #include "Content/FetchApiModule/models/fetch_opt.h"
 #include "Content/FetchApiModule/services/fetch_api_headers_service.h"
 #include "Content/FetchApiModule/services/fetch_service.h"
@@ -630,6 +631,10 @@ QString FetchApiWidget::requestJson() const {
 
 QString FetchApiWidget::location() const {
 	return d->urlEdit->text().trimmed();
+}
+
+QString FetchApiWidget::requestUrl() const {
+	return d->baseOptions().request().url().toString();
 }
 
 void FetchApiWidget::setLocation(const QString& location) {

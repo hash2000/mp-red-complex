@@ -22,7 +22,7 @@ class QPoint;
 /// переключение панелей. Все команды продублированы кнопками ленты.
 ///
 /// Состояние хранится в переменных контекста документа: `leftAddress`,
-/// `rightAddress`, `activePanel` ("left"/"right") и `activeAddress`
+/// `location.left`, `location.right`, `panel.active` и `location` (активная
 /// (адрес активной панели для подсказки вкладки).
 class DualExplorerDocument : public DocumentWidget {
 	Q_OBJECT

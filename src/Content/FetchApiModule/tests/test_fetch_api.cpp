@@ -230,7 +230,7 @@ private slots:
 	void documentRequestPropertiesChangeWidget();
 	void documentRequestPropertiesWriteContext();
 	void documentHeadersBidirectional();
-	void documentLocationStaysUserInput();
+	void documentTitleIsAddressAndLocationIsAssembledUrl();
 	void metadataContainsHeaders();
 	void documentRibbonSendsRequest();
 };
@@ -807,11 +807,12 @@ void TestFetchApi::metadataContainsHeaders() {
 
 	QVERIFY(names.contains(QStringLiteral("headers")));
 	QVERIFY(names.contains(QStringLiteral("body")));
-	QVERIFY(names.contains(QStringLiteral("location")));
+	QVERIFY(names.contains(QStringLiteral("title")));
 	QVERIFY(names.contains(QStringLiteral("timeout-ms")));
 	QVERIFY(names.contains(QStringLiteral("connection-timeout-ms")));
 	QVERIFY(names.contains(QStringLiteral("verbose")));
-	QCOMPARE(metadata.tooltipVariable(), QStringLiteral("location"));
+	// `location` — собранный адрес: документ находится и по нему.
+	QVERIFY(names.contains(QStringLiteral("location")));
 }
 
 void TestFetchApi::keyValuesTextFormat() {
@@ -972,18 +973,31 @@ void TestFetchApi::headersServiceReadsAndWritesDatabase() {
 	QCOMPARE(dialog.selectedHeaders().size(), 1);
 }
 
-void TestFetchApi::documentLocationStaysUserInput() {
+void TestFetchApi::documentTitleIsAddressAndLocationIsAssembledUrl() {
 	auto global = makeGlobalContext();
 	auto context = std::make_shared<CommandContext>(nullptr, global, QStringLiteral("doc"));
 
 	FetchApiDocument document(nullptr);
 	document.setContext(context);
 
+	// После привязки контекста видны все имена документа, а не только
+	// переданные при создании: `title`, `location` и второе имя адреса ответа.
+	const auto contextNames = context->variableNames();
+	QVERIFY(contextNames.contains(QStringLiteral("title")));
+	QVERIFY(contextNames.contains(QStringLiteral("location")));
+	QVERIFY(contextNames.contains(QStringLiteral("url")));
+	QVERIFY(contextNames.contains(QStringLiteral("response-url")));
+
+	// Введённый адрес — стандартная переменная `title` (имя вкладки),
+	// собранный адрес запроса — `location` (подсказка вкладки).
 	document.widget()->setLocation(QStringLiteral("https://api.example.com/items"));
+	QCOMPARE(context->variable(QStringLiteral("title")).toString(),
+		QStringLiteral("https://api.example.com/items"));
 	QCOMPARE(context->variable(QStringLiteral("location")).toString(),
 		QStringLiteral("https://api.example.com/items"));
+	QCOMPARE(document.tabToolTip(), QStringLiteral("https://api.example.com/items"));
 
-	// Ответ с другим адресом не меняет поле location: адрес ответа лежит в
+	// Ответ с другим адресом не меняет введённый адрес: адрес ответа лежит в
 	// response-url.
 	FetchApiResult result;
 	result.location = QStringLiteral("https://api.example.com/items");
@@ -994,13 +1008,15 @@ void TestFetchApi::documentLocationStaysUserInput() {
 
 	QCOMPARE(document.widget()->location(),
 		QStringLiteral("https://api.example.com/items"));
+	QCOMPARE(context->variable(QStringLiteral("title")).toString(),
+		QStringLiteral("https://api.example.com/items"));
 	QCOMPARE(context->variable(QStringLiteral("location")).toString(),
 		QStringLiteral("https://api.example.com/items"));
 	QCOMPARE(context->variable(QStringLiteral("response-url")).toString(),
 		QStringLiteral("https://cdn.example.com/redirected?page=2"));
 
-	// Собранный запрос — отдельная переменная: параметры видны в ней, а
-	// location остаётся введённым адресом. Правка параметров — как у
+	// Параметр запроса: строка адреса (`title`) не меняется, а собранный
+	// адрес (`location`) получает query. Правка параметров — как у
 	// пользователя: через ячейку таблицы.
 	auto* paramsEditor = document.widget()->findChild<KeyValueEditorWidget*>(
 		QStringLiteral("FetchRequestParams"));
@@ -1015,8 +1031,12 @@ void TestFetchApi::documentLocationStaysUserInput() {
 
 	const auto request = context->variable(QStringLiteral("request")).toString();
 	QVERIFY2(request.contains(QStringLiteral("page=2")), qPrintable(request));
-	QCOMPARE(context->variable(QStringLiteral("location")).toString(),
+	QCOMPARE(context->variable(QStringLiteral("title")).toString(),
 		QStringLiteral("https://api.example.com/items"));
+	QCOMPARE(context->variable(QStringLiteral("location")).toString(),
+		QStringLiteral("https://api.example.com/items?page=2"));
+	QCOMPARE(document.tabToolTip(),
+		QStringLiteral("https://api.example.com/items?page=2"));
 }
 void TestFetchApi::documentRibbonSendsRequest() {
 	FetchApiDocument document(nullptr);

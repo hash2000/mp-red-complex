@@ -44,14 +44,19 @@
 
 namespace {
 
-const QString kLeftAddress = QStringLiteral("leftAddress");
-const QString kRightAddress = QStringLiteral("rightAddress");
-const QString kActivePanel = QStringLiteral("activePanel");
-const QString kActiveAddress = QStringLiteral("activeAddress");
+/// Стандартные имена переменных документа: через точку, с маленькой буквы.
+/// `location` — каталог активной панели (он же подсказка вкладки), у двойного
+/// проводника есть ещё адреса панелей.
+const QString kLocation = QStringLiteral("location");
+const QString kLeftLocation = QStringLiteral("location.left");
+const QString kRightLocation = QStringLiteral("location.right");
+const QString kActivePanel = QStringLiteral("panel.active");
 const QString kColumns = QStringLiteral("columns");
-const QString kPanelAliases = QStringLiteral("panelAliases");
-const QString kPanelAlias = QStringLiteral("panelAlias");
-const QString kHistoryDepth = QStringLiteral("historyDepth");
+const QString kPanelAliases = QStringLiteral("panel.aliases");
+const QString kPanelAlias = QStringLiteral("panel.alias");
+const QString kHistoryDepth = QStringLiteral("history.depth");
+/// Второе имя `location`: документ находится и по `path`.
+const QString kPathAlias = QStringLiteral("path");
 
 QList<DrillDownColumn> defaultExplorerColumns() {
 	const auto text = [](const char* value) {
@@ -1039,7 +1044,7 @@ QList<DocumentPropertyGroup> DualExplorerDocument::createPropertyGroups(QWidget*
 	hidden.tooltip = tr("Показывать скрытые файлы и каталоги в активной панели (Ctrl+H)");
 
 	PropertyData history;
-	history.id = QStringLiteral("historyDepth");
+	history.id = QStringLiteral("history.depth");
 	history.label = tr("Глубина истории");
 	history.type = PropertyType::Number;
 	history.value = d->historyDepth;
@@ -1052,7 +1057,7 @@ QList<DocumentPropertyGroup> DualExplorerDocument::createPropertyGroups(QWidget*
 
 	connect(properties, &PropertiesListWidget::propertyChanged, this,
 		[this](const QString& id, const QVariant& value) {
-			if (id == QLatin1String("historyDepth")) {
+			if (id == QLatin1String("history.depth")) {
 				setHistoryDepth(value.toInt());
 				return;
 			}
@@ -1388,7 +1393,7 @@ void DualExplorerDocument::showNodeProperties(const TreeNodePtr& node) {
 		DrillDownNodeProperty::type(), DrillDownNodeProperty::attributes(),
 		DrillDownNodeProperty::isDirectory(), QStringLiteral("isHidden"),
 		QStringLiteral("isReadOnly"), QStringLiteral("isSymLink"),
-		QStringLiteral("address"), QStringLiteral("glyph"),
+		kLocation, QStringLiteral("glyph"),
 		QStringLiteral("icon"),
 	};
 	for (auto it = properties.constBegin(); it != properties.constEnd(); it++) {
@@ -1420,16 +1425,21 @@ void DualExplorerDocument::showNodeProperties(const TreeNodePtr& node) {
 }
 
 void DualExplorerDocument::onContextAttached() {
+	// `path` — второе имя `location`: документ находится по обоим именам.
+	if (const auto ctx = context()) {
+		ctx->setVariableAlias(kPathAlias, kLocation);
+	}
+
 	if (!d->service) {
 		return;
 	}
 
 	const bool single = d->panelCount == 1;
-	const QString leftName = single ? QStringLiteral("address") : kLeftAddress;
+	const QString leftName = single ? kLocation : kLeftLocation;
 	const auto leftText = hasVariable(leftName)
 		? variable(leftName).toString() : QString();
-	const auto rightText = !single && hasVariable(kRightAddress)
-		? variable(kRightAddress).toString() : QString();
+	const auto rightText = !single && hasVariable(kRightLocation)
+		? variable(kRightLocation).toString() : QString();
 	const bool rightActive = !single && hasVariable(kActivePanel)
 		&& variable(kActivePanel).toString().compare(QLatin1String("right"),
 			Qt::CaseInsensitive) == 0;
@@ -1470,9 +1480,9 @@ void DualExplorerDocument::applyDocumentVariable(const QString& name,
 		return;
 	}
 
-	if (name == kLeftAddress || name == kRightAddress
-		|| (d->panelCount == 1 && name == QLatin1String("address"))) {
-		const int index = name == kRightAddress ? 1 : 0;
+	if (name == kLeftLocation || name == kRightLocation || name == kLocation) {
+		const int index = name == kRightLocation ? 1
+			: (name == kLeftLocation ? 0 : d->active);
 		auto* target = d->panel(index);
 		const auto text = value.toString().trimmed();
 		if (!target || text.isEmpty()) {
@@ -1491,7 +1501,7 @@ void DualExplorerDocument::applyDocumentVariable(const QString& name,
 		}
 
 		if (index == d->active) {
-			setDocumentVariable(kActiveAddress, canonical);
+			setDocumentVariable(kLocation, canonical);
 		}
 		return;
 	}
@@ -1529,14 +1539,13 @@ void DualExplorerDocument::updateContextVariables() {
 
 	const auto* left = d->panel(0);
 	if (left && left->currentAddress().isValid()) {
-		setDocumentVariable(d->panelCount == 1
-			? QStringLiteral("address") : kLeftAddress,
+		setDocumentVariable(d->panelCount == 1 ? kLocation : kLeftLocation,
 			left->currentAddress().toString());
 	}
 	if (d->panelCount > 1) {
 		const auto* right = d->panel(1);
 		if (right && right->currentAddress().isValid()) {
-			setDocumentVariable(kRightAddress, right->currentAddress().toString());
+			setDocumentVariable(kRightLocation, right->currentAddress().toString());
 		}
 	}
 
@@ -1544,9 +1553,14 @@ void DualExplorerDocument::updateContextVariables() {
 		? QStringLiteral("main")
 		: (d->active == 0 ? QStringLiteral("left") : QStringLiteral("right")));
 
+	// `location` — каталог активной панели: он же подсказка вкладки. Имя
+	// вкладки — последний каталог пути (корень подписывается своим путём).
 	const auto* active = activePanel();
 	if (active && active->currentAddress().isValid()) {
-		setDocumentVariable(kActiveAddress, active->currentAddress().toString());
+		const auto address = active->currentAddress();
+		setDocumentVariable(kLocation, address.toString());
+		const auto name = address.fileName();
+		setTitle(name.isEmpty() ? address.displayPath() : name);
 	}
 	if (active) {
 		setDocumentVariable(kPanelAlias, active->alias());

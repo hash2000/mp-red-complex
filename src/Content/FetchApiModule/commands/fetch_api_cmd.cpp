@@ -290,10 +290,15 @@ bool FetchApiCommand::execute(std::shared_ptr<CommandContext> context) {
 
 	FetchApiOpt options;
 
-	// location — адрес, введённый пользователем. Адрес ответа (`response-url`)
-	// и собранный запрос (`request`) сюда не подмешиваются.
-	const auto location = context->variable(
-		QString::fromLatin1(FetchApiVariables::kLocation)).toString().trimmed();
+	// Адрес строки ввода — стандартная переменная `title`; `location` —
+	// собранный адрес с параметрами, поэтому он используется только если
+	// адреса ввода нет (документ создан с одним `location`).
+	auto location = context->variable(
+		QString::fromLatin1(FetchApiVariables::kTitle)).toString().trimmed();
+	if (location.isEmpty()) {
+		location = context->variable(
+			QString::fromLatin1(FetchApiVariables::kLocation)).toString().trimmed();
+	}
 	options.setLocation(location);
 
 	if (!options.setMethod(methodText)) {

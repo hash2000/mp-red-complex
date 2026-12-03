@@ -629,6 +629,28 @@ MainWindow::MainWindow(std::shared_ptr<CommandContext> context, QWidget* parent,
 		d->controller->setMainWindow(this);
 	}
 
+	// `documents.active.context` — системная переменная (объект с полем
+	// `namespace`). Скрипты (`variable action=set-many` из узла роутера,
+	// восстановление состояния) могут записать в неё постороннее значение —
+	// тогда переменная перестаёт меняться при переключении документов.
+	// Возвращаем инвариант: значение всегда описывает активный документ.
+	if (context) {
+		QObject::connect(context.get(), &CommandContext::variableChanged, this,
+			[this](const QString&, const QString& name, const QVariant&,
+				const QVariant& newValue) {
+				if (name != DocumentsActiveContext::variableName()) {
+					return;
+				}
+
+				if (newValue.metaType().id() == QMetaType::QVariantMap
+					&& !newValue.toMap().isEmpty()) {
+					return;
+				}
+
+				d->publishActiveDocumentContext(d->area->currentDocument());
+			});
+	}
+
 	log(tr("Приложение запущено"));
 }
 
@@ -669,7 +691,6 @@ QWidget* MainWindow::createWidget(const QString& id, WidgetKind kind, const QStr
 	DocumentRule rule = DocumentRule::Document;
 	QString widgetXtype = type;
 	QString widgetClass = type;
-	QString tabToolTipVariable;
 	if (d->controller && d->controller->widgets()) {
 		auto* registry = d->controller->widgets();
 		documentId = registry->documentId(type, id);
@@ -681,11 +702,6 @@ QWidget* MainWindow::createWidget(const QString& id, WidgetKind kind, const QStr
 			rule = info->rule;
 			widgetXtype = info->xtype;
 			widgetClass = info->className;
-		}
-
-		// Подсказка вкладки — значение переменной из метаданных типа документа.
-		if (const auto* metadata = registry->documentMetadata(type)) {
-			tabToolTipVariable = metadata->tooltipVariable();
 		}
 	}
 
@@ -775,9 +791,9 @@ QWidget* MainWindow::createWidget(const QString& id, WidgetKind kind, const QStr
 		document->setGlyph(glyph);
 	}
 
-	// Подсказка документа — только у вкладки. На самом документе (рабочая
-	// область, лента) tooltip не выставляется.
-	document->setTabToolTipVariable(tabToolTipVariable);
+	// Подсказка документа — только у вкладки; на самом документе (рабочая
+	// область, лента) tooltip не выставляется. Источник подсказки — переменная
+	// контекста `location`, которую документ заполняет сам.
 
 	if (kind == WidgetKind::Document) {
 		d->track(documentId, kind, document, title, type, document);

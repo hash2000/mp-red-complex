@@ -390,6 +390,16 @@ void NewDocumentDialog::Private::setupUi(NewDocumentDialog* q) {
 		[this](QListWidgetItem* current, QListWidgetItem*) {
 			selectType(current);
 		});
+	// Двойной щелчок по типу — то же, что кнопка «ОК»: документ выбирается
+	// сразу, без перехода к кнопке.
+	QObject::connect(typeList, &QListWidget::itemDoubleClicked, q,
+		[this, q](QListWidgetItem* item) {
+			if (!item) {
+				return;
+			}
+			typeList->setCurrentItem(item);
+			acceptDialog(q);
+		});
 	QObject::connect(nameEdit, &QLineEdit::textChanged, q, [this](const QString&) {
 		updateAcceptState();
 	});

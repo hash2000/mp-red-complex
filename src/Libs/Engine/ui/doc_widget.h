@@ -26,9 +26,10 @@ struct DocumentPropertyGroup {
 /// Документ связан с остальными документами через свой CommandContext
 /// (`.documents.{id}`), поэтому изменение свойств и вызовы видны соседям.
 ///
-/// Состояние документа хранится в переменных его контекста: `title`, `glyph`,
-/// `modified`, `color`, `xtype`, `className` и переменные конкретного документа
-/// (например, `path`).
+/// Состояние документа хранится в переменных его контекста: стандартные
+/// `location`, `title`, `glyph`, `modified`, `color`, `xtype`, `class.name`
+/// и переменные конкретного документа (например, `path`). `location` —
+/// адрес или путь, в котором работает документ; он же подсказка вкладки.
 class DocumentWidget : public QWidget {
 	Q_OBJECT
 public:
@@ -68,13 +69,8 @@ public:
 	QString className() const;
 	void setClassName(const QString& className);
 
-	/// Имя переменной контекста, значение которой показывается подсказкой
-	/// вкладки (из метаданных типа документа). Пустая строка — подсказки нет.
-	QString tabToolTipVariable() const;
-	void setTabToolTipVariable(const QString& variable);
-
-	/// Подсказка вкладки: значение переменной tabToolTipVariable().
-	/// Пустая строка — переменная не задана или её значение пусто.
+	/// Подсказка вкладки — значение стандартной переменной `location` (адрес
+	/// или путь, в котором работает документ). Пустая строка — значения нет.
 	QString tabToolTip() const;
 
 	/// Контекст документа. Может быть nullptr у документов, созданных

@@ -2,25 +2,24 @@
 
 QList<DocumentVariable> DualExplorerDocumentMetadata::variables() const {
 	return {
-		{ QStringLiteral("leftAddress"),
+		{ QStringLiteral("location"),
 			{ QString::fromLatin1(DocumentVariableMime::kText) } },
-		{ QStringLiteral("rightAddress"),
+		// `path` — второе имя `location`: документ находится по обоим именам.
+		{ QStringLiteral("path"),
 			{ QString::fromLatin1(DocumentVariableMime::kText) } },
-		{ QStringLiteral("activePanel"),
+		{ QStringLiteral("location.left"),
 			{ QString::fromLatin1(DocumentVariableMime::kText) } },
-		{ QStringLiteral("activeAddress"),
+		{ QStringLiteral("location.right"),
+			{ QString::fromLatin1(DocumentVariableMime::kText) } },
+		{ QStringLiteral("panel.active"),
 			{ QString::fromLatin1(DocumentVariableMime::kText) } },
 		{ QStringLiteral("columns"),
 			{ QString::fromLatin1(DocumentVariableMime::kText) } },
-		{ QStringLiteral("panelAlias"),
+		{ QStringLiteral("panel.alias"),
 			{ QString::fromLatin1(DocumentVariableMime::kText) } },
-		{ QStringLiteral("panelAliases"),
+		{ QStringLiteral("panel.aliases"),
 			{ QString::fromLatin1(DocumentVariableMime::kText) } },
-		{ QStringLiteral("historyDepth"),
+		{ QStringLiteral("history.depth"),
 			{ QString::fromLatin1(DocumentVariableMime::kInteger) } },
 	};
-}
-
-QString DualExplorerDocumentMetadata::tooltipVariable() const {
-	return QStringLiteral("activeAddress");
 }

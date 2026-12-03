@@ -52,5 +52,4 @@ private:
 class PagedTextDocumentMetadata final : public IDocumentMetadata {
 public:
 	QList<DocumentVariable> variables() const override;
-	QString tooltipVariable() const override;
 };

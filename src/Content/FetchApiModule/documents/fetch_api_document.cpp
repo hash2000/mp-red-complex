@@ -390,9 +390,13 @@ void FetchApiDocument::applyContextToWidget() {
 		}
 	}
 
-	// location — только ввод пользователя: адрес ответа (`response-url`/`url`)
-	// поле не меняет, иначе собранные параметры «залипают» в строке адреса.
-	if (hasVariable(FetchApiVariables::kLocation)) {
+	// Адрес строки ввода — стандартная переменная `title`: по ней называется
+	// вкладка, и она не меняется от добавленных параметров. Документ,
+	// созданный с одним `location`, берёт его как адрес строки ввода.
+	if (hasVariable(FetchApiVariables::kTitle)) {
+		d->widget->setLocation(variable(FetchApiVariables::kTitle).toString());
+	}
+	else if (hasVariable(FetchApiVariables::kLocation)) {
 		d->widget->setLocation(variable(FetchApiVariables::kLocation).toString());
 	}
 
@@ -458,7 +462,10 @@ void FetchApiDocument::writeRequestToContext() {
 
 	// setDocumentVariable() поднимает защиту от обратной связи: применение
 	// этих же значений к полям не вызовет повторную запись.
-	setDocumentVariable(FetchApiVariables::kLocation, d->widget->location());
+	// `title` — введённый адрес (он же имя вкладки), `location` — собранный
+	// адрес запроса с query-параметрами (он же подсказка вкладки).
+	setDocumentVariable(FetchApiVariables::kTitle, d->widget->location());
+	setDocumentVariable(FetchApiVariables::kLocation, d->widget->requestUrl());
 	setDocumentVariable(FetchApiVariables::kMethod,
 		Format<FetchApiMethod>::format(d->widget->method()));
 	setDocumentVariable(FetchApiVariables::kBody, d->widget->bodyText());
@@ -492,8 +499,8 @@ void FetchApiDocument::onRequestFinished(const FetchApiResult& result) {
 		result.applyToContext(*context);
 	}
 
-	// Подсказка вкладки — переменная `url` из метаданных типа документа;
-	// на самом документе tooltip не выставляется.
+	// Подсказка вкладки — стандартная переменная `location` (собранный адрес
+	// запроса); на самом документе tooltip не выставляется.
 
 	emit requestCompleted(result);
 	emit propertiesChanged();
@@ -509,7 +516,21 @@ void FetchApiDocument::printError(const QString& message) {
 
 void FetchApiDocument::onContextAttached() {
 	d->applyServices();
+
+	// Стандартные имена запроса: `title` — введённый адрес, `location` —
+	// собранный адрес с query. `url` — второе имя адреса ответа, поэтому оно
+	// тоже видно в списке переменных документа с самого начала.
+	if (const auto ctx = context()) {
+		ctx->setVariableAlias(FetchApiVariables::kUrlLegacy,
+			FetchApiVariables::kResponseUrl);
+	}
+
 	applyContextToWidget();
+
+	// Состояние запроса записывается сразу: у только что созданного документа
+	// в контексте уже есть `title`, `location` и остальные переменные, а не
+	// только те, что передал диалог создания.
+	writeRequestToContext();
 }
 
 void FetchApiDocument::applyDocumentVariable(const QString& name, const QVariant& value) {
@@ -528,7 +549,7 @@ void FetchApiDocument::applyDocumentVariable(const QString& name, const QVariant
 		}
 	} guard{ d->applying };
 
-	if (name == QLatin1String(FetchApiVariables::kLocation)) {
+	if (name == QLatin1String(FetchApiVariables::kTitle)) {
 		d->widget->setLocation(value.toString());
 		return;
 	}

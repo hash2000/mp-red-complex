@@ -1377,6 +1377,12 @@ void PagedTextDocument::refresh() {
 }
 
 void PagedTextDocument::onContextAttached() {
+	// Стандартное имя `location` — алиас собственного `path`: документ
+	// находится по стандартному имени, значение при этом одно.
+	if (const auto ctx = context()) {
+		ctx->setVariableAlias(QStringLiteral("location"), QStringLiteral("path"));
+	}
+
 	// Фоновые задачи редактора (индексация, поиск, форматирование)
 	// регистрируются в реестре контроллера: документ берёт его из своего
 	// контекста, как и остальные общие инстансы (WidgetRegistry, сервисы).
@@ -1531,10 +1537,10 @@ void PagedTextDocument::onContextVariableChanged(const QString& name, const QVar
 
 QList<DocumentVariable> PagedTextDocumentMetadata::variables() const {
 	return {
-		{ QStringLiteral("path"), { QString::fromLatin1(DocumentVariableMime::kFilePath) } }
+		{ QStringLiteral("path"), { QString::fromLatin1(DocumentVariableMime::kFilePath) } },
+		// `location` — второе имя пути: документ находится по обоим именам.
+		{ QStringLiteral("location"),
+			{ QString::fromLatin1(DocumentVariableMime::kFilePath) } }
 	};
 }
 
-QString PagedTextDocumentMetadata::tooltipVariable() const {
-	return QStringLiteral("path");
-}

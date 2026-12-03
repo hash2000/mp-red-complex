@@ -37,9 +37,11 @@ public:
 	QString requestJson() const;
 
 	// -------------------------------------------------------- параметры запроса
+	/// Адрес, введённый пользователем (строка адреса, без параметров).
 	QString location() const;
 	void setLocation(const QString& location);
-
+	/// Собранный адрес запроса: введённый адрес с query-параметрами.
+	QString requestUrl() const;
 	FetchApiMethod method() const;
 	void setMethod(FetchApiMethod method);
 

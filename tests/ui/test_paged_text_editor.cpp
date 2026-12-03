@@ -122,6 +122,7 @@ private slots:
 	void gutterSelectionByDrag();
 	void embeddedTextViewApi();
 	void documentDataModeSavesToContext();
+	void documentPathHasLocationAliasAndTitle();
 
 private:
 	/// Невидимое окно-владелец: без видимого top-level окна OLE-буфер обмена
@@ -2954,5 +2955,75 @@ void TestPagedTextEditor::documentDataModeSavesToContext() {
 	QVERIFY(!late.isModified());
 }
 
+
+void TestPagedTextEditor::documentPathHasLocationAliasAndTitle() {
+	QTemporaryDir dir;
+	QVERIFY(dir.isValid());
+	const auto path = dir.filePath(QStringLiteral("note.txt"));
+
+	QFile file(path);
+	QVERIFY(file.open(QIODevice::WriteOnly));
+	QVERIFY(file.write("hello") == 5);
+	file.close();
+
+	TestCommandController controller;
+	controller.initSystemContexts();
+
+	PagedTextDocument document;
+	auto context = controller.globalContext()->createDocumentContext(
+		QStringLiteral("editor"));
+	QVERIFY(context->setVariable(QStringLiteral("path"), path));
+	document.setContext(context);
+
+	// `path` — имя переменной, `location` — её второе имя (алиас): значение
+	// одно, документ находится по обоим именам, и оба видны в перечислении.
+	QVERIFY(context->variableNames().contains(QStringLiteral("location")));
+	QVERIFY(context->variableNames().contains(QStringLiteral("path")));
+	QCOMPARE(context->variable(QStringLiteral("location")).toString(), path);
+	QCOMPARE(document.title(), QStringLiteral("note.txt"));
+	QCOMPARE(document.tabToolTip(), path);
+
+	// Запись по алиасу — та же переменная пути: файл переоткрывается.
+	const auto other = dir.filePath(QStringLiteral("other.txt"));
+	QFile second(other);
+	QVERIFY(second.open(QIODevice::WriteOnly));
+	QVERIFY(second.write("world") == 5);
+	second.close();
+	QVERIFY(context->setVariable(QStringLiteral("location"), other));
+	QCOMPARE(context->variable(QStringLiteral("path")).toString(), other);
+	QCOMPARE(document.title(), QStringLiteral("other.txt"));
+	QTRY_COMPARE_WITH_TIMEOUT(document.editor()->text(), QStringLiteral("world"), 5000);
+
+	// В метаданных типа объявлены оба имени: документ находят и по `path`,
+	// и по `location` (список переменных в диалоге создания документа).
+	PagedTextDocumentMetadata metadata;
+	QStringList declared;
+	for (const auto& variable : metadata.variables()) {
+		declared << variable.name;
+	}
+	QCOMPARE(declared,
+		QStringList({ QStringLiteral("path"), QStringLiteral("location") }));
+
+	// Документ без файла: оба имени всё равно есть в контексте и видны в
+	// списке переменных.
+	PagedTextDocument empty;
+	auto emptyContext = controller.globalContext()->createDocumentContext(
+		QStringLiteral("empty"));
+	empty.setContext(emptyContext);
+	QVERIFY(emptyContext->variableNames().contains(QStringLiteral("path")));
+	QVERIFY(emptyContext->variableNames().contains(QStringLiteral("location")));
+
+	// Адрес, переданный до привязки контекста под именем алиаса (диалог
+	// создания пишет переменные раньше setContext), не теряется: он становится
+	// значением общей записи `path`.
+	PagedTextDocument preset;
+	auto presetContext = controller.globalContext()->createDocumentContext(
+		QStringLiteral("preset"));
+	QVERIFY(presetContext->setVariable(QStringLiteral("location"), other));
+	preset.setContext(presetContext);
+	QCOMPARE(presetContext->variable(QStringLiteral("path")).toString(), other);
+	QCOMPARE(presetContext->variable(QStringLiteral("location")).toString(), other);
+	QCOMPARE(preset.title(), QStringLiteral("other.txt"));
+}
 QTEST_MAIN(TestPagedTextEditor)
 #include "test_paged_text_editor.moc"

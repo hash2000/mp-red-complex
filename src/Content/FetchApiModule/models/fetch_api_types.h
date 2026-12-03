@@ -121,6 +121,11 @@ using FetchApiKeyValues = std::map<QString, QString>;
 /// результат пишут/читают только эти имена.
 namespace FetchApiVariables {
 	/// Входные параметры запроса.
+	/// Введённый пользователем адрес — стандартная переменная документа
+	/// `title` (по ней же называется вкладка).
+	inline constexpr const char* kTitle = "title";
+	/// Собранный адрес запроса: базовый адрес с query-параметрами из `params`.
+	/// Это стандартная переменная `location` — подсказка вкладки.
 	inline constexpr const char* kLocation = "location";
 	inline constexpr const char* kMethod = "method";
 	inline constexpr const char* kBody = "body";

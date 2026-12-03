@@ -37,10 +37,25 @@ public:
 	/// Кэш корневого контекста системных настроек `.options`.
 	std::weak_ptr<CommandContext> optionsContext;
 
-	QMap<QString, QVariant> variables;
-	QMap<QString, QString> variableMimeTypes;
-	/// Именованные буферы: передаются по ссылке, поэтому значения — shared_ptr.
-	QMap<QString, std::shared_ptr<ContextBuffer>> buffers;
+	/// Запись значения переменной. Имён у записи может быть несколько
+	/// (алиас и оригинал равноправны): они хранят один и тот же
+	/// `std::shared_ptr`, поэтому значение общее, а перечисление показывает
+	/// все имена.
+	struct Variable {
+		QVariant value;
+		/// Mime-типы значения строкой через запятую (пусто — не заданы).
+		QString mimeTypes;
+	};
+
+	/// Запись буфера. Имён у записи может быть несколько (алиас и оригинал
+	/// равноправны): они хранят один `std::shared_ptr`, поэтому замена буфера
+	/// под любым именем видна под всеми.
+	struct BufferSlot {
+		std::shared_ptr<ContextBuffer> buffer;
+	};
+
+	QMap<QString, std::shared_ptr<Variable>> variables;
+	QMap<QString, std::shared_ptr<BufferSlot>> buffers;
 	CommandContext::VariablesMode variablesMode = CommandContext::VariablesMode::Lazy;
 
 	/// Правила контекста; по умолчанию — стандартное поведение системы.
@@ -53,6 +68,13 @@ public:
 	QStringList batchChangedVariables;
 
 	void rememberChangedVariable(const QString& name);
+
+	/// Имена этого контекста, значения которых — та же запись.
+	QStringList namesOf(const std::shared_ptr<Variable>& entry) const;
+	/// Имена этого контекста, указывающие на ту же запись буфера.
+	QStringList namesOf(const std::shared_ptr<BufferSlot>& entry) const;
+	/// Запись буфера по имени: своя или унаследованная (с учётом режима).
+	std::shared_ptr<BufferSlot> findBufferSlot(const QString& name) const;
 
 	void snapshotParentVariables();
 	void snapshotParentBuffers();
@@ -67,6 +89,88 @@ void CommandContext::Private::rememberChangedVariable(const QString& name) {
 	batchChangedVariables.append(name);
 }
 
+QStringList CommandContext::Private::namesOf(
+	const std::shared_ptr<Variable>& entry) const {
+	QStringList names;
+	if (!entry) {
+		return names;
+	}
+
+	for (auto it = variables.cbegin(); it != variables.cend(); ++it) {
+		if (it.value() == entry) {
+			names.append(it.key());
+		}
+	}
+
+	names.sort();
+	return names;
+}
+
+bool CommandContext::setVariableAlias(const QString& alias, const QString& target) {
+	if (alias.isEmpty() || target.isEmpty() || alias == target) {
+		return false;
+	}
+
+	// Целевая запись создаётся пустой, если её ещё нет: документ объявляет
+	// второе имя при привязке контекста, а значение появляется позже. Если
+	// значение уже записано под именем алиаса (его передал диалог создания),
+	// оно становится значением общей записи.
+	auto entry = d->variables.find(target);
+	if (entry == d->variables.end()) {
+		const auto aliasEntry = d->variables.find(alias);
+		if (aliasEntry != d->variables.end()) {
+			d->variables.insert(target, aliasEntry.value());
+			return true;
+		}
+
+		entry = d->variables.insert(target, std::make_shared<Private::Variable>());
+	}
+
+	d->variables.insert(alias, entry.value());
+	return true;
+}
+
+void CommandContext::removeVariableAlias(const QString& alias) {
+	// Второе имя — обычный ключ: убирается только оно, значение остаётся у
+	// остальных имён записи.
+	d->variables.remove(alias);
+}
+
+QStringList CommandContext::Private::namesOf(
+	const std::shared_ptr<BufferSlot>& entry) const {
+	QStringList names;
+	if (!entry) {
+		return names;
+	}
+
+	for (auto it = buffers.cbegin(); it != buffers.cend(); ++it) {
+		if (it.value() == entry) {
+			names.append(it.key());
+		}
+	}
+
+	names.sort();
+	return names;
+}
+
+bool CommandContext::setBufferAlias(const QString& alias, const QString& target) {
+	if (alias.isEmpty() || target.isEmpty() || alias == target) {
+		return false;
+	}
+
+	const auto entry = d->buffers.constFind(target);
+	if (entry == d->buffers.constEnd() || !entry.value()->buffer) {
+		return false;
+	}
+
+	d->buffers.insert(alias, entry.value());
+	return true;
+}
+
+void CommandContext::removeBufferAlias(const QString& alias) {
+	d->buffers.remove(alias);
+}
+
 
 void CommandContext::Private::snapshotParentVariables() {
 	if (!parentContext) {
@@ -74,18 +178,40 @@ void CommandContext::Private::snapshotParentVariables() {
 	}
 
 	const auto inherited = parentContext->variables();
+	auto mimeTypes = QMap<QString, QString>();
 	for (auto it = inherited.cbegin(); it != inherited.cend(); ++it) {
-		if (!variables.contains(it.key())) {
-			variables.insert(it.key(), it.value());
-		}
-
-		if (variableMimeTypes.contains(it.key())) {
+		if (variables.contains(it.key())) {
 			continue;
 		}
 
-		const auto mimeType = parentContext->variableMimeType(it.key());
-		if (!mimeType.isEmpty()) {
-			variableMimeTypes.insert(it.key(), mimeType);
+		auto entry = std::make_shared<Variable>();
+		entry->value = it.value();
+		entry->mimeTypes = parentContext->variableMimeType(it.key());
+		variables.insert(it.key(), entry);
+	}
+
+	// Имена, которые в базовом контексте делят одно значение, в снимке тоже
+	// делят одну запись. Снимок независим: правки копии не видны оригиналу.
+	QHash<const Variable*, QString> representatives;
+	for (auto* level = parentContext.get(); level != nullptr;
+		level = level->d->parentContext.get()) {
+		for (auto it = level->d->variables.cbegin();
+			it != level->d->variables.cend(); ++it) {
+			const auto found = representatives.constFind(it.value().get());
+			if (found == representatives.constEnd()) {
+				representatives.insert(it.value().get(), it.key());
+				continue;
+			}
+
+			auto target = variables.find(it.key());
+			auto source = variables.find(*found);
+			if (target != variables.end() && source != variables.end()) {
+				target.value() = source.value();
+			}
+		}
+
+		if (level->d->variablesMode == VariablesMode::Atomic) {
+			break;
 		}
 	}
 }
@@ -97,16 +223,39 @@ void CommandContext::Private::snapshotParentBuffers() {
 
 	// Atomic-контекст живёт отдельно: каждый видимый буфер получает
 	// независимую копию, и дальнейшие правки базового буфера не видны.
+	// Имена, делящие буфер в базовом контексте, делят и его копию.
+	QHash<const BufferSlot*, std::shared_ptr<BufferSlot>> copies;
 	for (const auto& name : parentContext->bufferNames()) {
 		if (buffers.contains(name)) {
 			continue;
 		}
 
-		const auto inherited = parentContext->buffer(name);
-		if (inherited) {
-			buffers.insert(name, inherited->clone());
+		const auto source = parentContext->d->findBufferSlot(name);
+		if (!source || !source->buffer) {
+			continue;
 		}
+
+		auto& copy = copies[source.get()];
+		if (!copy) {
+			copy = std::make_shared<BufferSlot>();
+			copy->buffer = source->buffer->clone();
+		}
+		buffers.insert(name, copy);
 	}
+}
+
+std::shared_ptr<CommandContext::Private::BufferSlot>
+CommandContext::Private::findBufferSlot(const QString& name) const {
+	const auto it = buffers.constFind(name);
+	if (it != buffers.constEnd()) {
+		return it.value();
+	}
+
+	if (variablesMode == CommandContext::VariablesMode::Atomic || !parentContext) {
+		return nullptr;
+	}
+
+	return parentContext->d->findBufferSlot(name);
 }
 
 CommandContext::CommandContext(CommandController* commandController, std::shared_ptr<CommandContext> parentContext, const QString& name, QObject* parent)
@@ -261,6 +410,10 @@ CommandContext::VariablesMode CommandContext::variablesMode() const {
 }
 
 bool CommandContext::setVariable(const QString& name, const QVariant& value) {
+	if (name.isEmpty()) {
+		return false;
+	}
+
 	// Правила роли документа приоритетнее режима переменных.
 	if (d->interceptor && !d->interceptor->canSetVariable(*this, name, value)) {
 		qWarning() << "CommandContext::setVariable: variable" << name
@@ -282,18 +435,30 @@ bool CommandContext::setVariable(const QString& name, const QVariant& value) {
 		return d->parentContext->setVariable(name, value);
 	}
 
-	const bool hadValue = d->variables.contains(name);
-	const QVariant oldValue = hadValue ? d->variables.value(name) : QVariant();
-	d->variables.insert(name, value);
+	auto it = d->variables.find(name);
+	if (it == d->variables.end()) {
+		it = d->variables.insert(name, std::make_shared<Private::Variable>());
+	}
 
-	if (!hadValue || oldValue != value) {
-		// В пакетном режиме сигналы отдельных переменных не рассылаются:
-		// документы получат одно событие по завершении пакета.
+	// Запись одна на все имена (алиасы): значение меняется сразу у всех.
+	const auto entry = it.value();
+	const bool hadValue = entry->value.isValid();
+	const QVariant oldValue = entry->value;
+	entry->value = value;
+
+	if (hadValue && oldValue == value) {
+		return true;
+	}
+
+	// Подписчики получают сигнал по каждому имени записи: документ, который
+	// работает с `path`, узнаёт и об изменении через алиас `location`.
+	const auto names = d->namesOf(entry);
+	for (const auto& alias : names) {
 		if (d->variablesBatchActive) {
-			d->rememberChangedVariable(name);
+			d->rememberChangedVariable(alias);
 		}
 		else {
-			emit variableChanged(d->nameSpace, name, oldValue, value);
+			emit variableChanged(d->nameSpace, alias, oldValue, value);
 		}
 	}
 
@@ -313,16 +478,16 @@ bool CommandContext::removeVariable(const QString& name) {
 		return false;
 	}
 
-	// Удаляются только собственные переменные: унаследованные принадлежат
-	// базовому контексту и не могут быть удалены отсюда.
+	// Удаляются только собственные имена: унаследованные принадлежат базовому
+	// контексту и не могут быть удалены отсюда. Если на запись ссылаются
+	// другие имена (алиасы), значение остаётся у них.
 	const auto it = d->variables.find(name);
 	if (it == d->variables.end()) {
 		return false;
 	}
 
-	const auto oldValue = it.value();
+	const auto oldValue = it.value()->value;
 	d->variables.erase(it);
-	d->variableMimeTypes.remove(name);
 
 	if (d->variablesBatchActive) {
 		d->rememberChangedVariable(name);
@@ -408,7 +573,7 @@ bool CommandContext::hasVariable(const QString& name) const {
 QVariant CommandContext::variable(const QString& name, const QVariant& defaultValue) const {
 	const auto it = d->variables.constFind(name);
 	if (it != d->variables.constEnd()) {
-		return it.value();
+		return it.value()->value;
 	}
 
 	if (d->variablesMode == VariablesMode::Atomic || !d->parentContext) {
@@ -425,8 +590,10 @@ QVariantMap CommandContext::variables() const {
 		result = d->parentContext->variables();
 	}
 
+	// Имена (вместе с алиасами) — ключи одной записи, поэтому в списке видны
+	// все, а значение у них общее.
 	for (auto it = d->variables.cbegin(); it != d->variables.cend(); ++it) {
-		result.insert(it.key(), it.value());
+		result.insert(it.key(), it.value()->value);
 	}
 
 	return result;
@@ -437,22 +604,30 @@ QStringList CommandContext::variableNames() const {
 }
 
 QVariantMap CommandContext::ownVariables() const {
-	return d->variables;
+	QVariantMap result;
+	for (auto it = d->variables.cbegin(); it != d->variables.cend(); ++it) {
+		result.insert(it.key(), it.value()->value);
+	}
+
+	return result;
 }
 
 void CommandContext::setVariableMimeType(const QString& name, const QString& mimeType) {
-	if (mimeType.isEmpty()) {
-		d->variableMimeTypes.remove(name);
-		return;
+	auto entry = d->variables.find(name);
+	if (entry == d->variables.end()) {
+		if (mimeType.isEmpty()) {
+			return;
+		}
+		entry = d->variables.insert(name, std::make_shared<Private::Variable>());
 	}
 
-	d->variableMimeTypes.insert(name, mimeType);
+	entry.value()->mimeTypes = mimeType;
 }
 
 QString CommandContext::variableMimeType(const QString& name, const QString& defaultValue) const {
-	const auto it = d->variableMimeTypes.constFind(name);
-	if (it != d->variableMimeTypes.constEnd()) {
-		return it.value();
+	const auto it = d->variables.constFind(name);
+	if (it != d->variables.constEnd()) {
+		return it.value()->mimeTypes.isEmpty() ? defaultValue : it.value()->mimeTypes;
 	}
 
 	if (d->variablesMode == VariablesMode::Atomic || !d->parentContext) {
@@ -497,6 +672,7 @@ bool CommandContext::setBuffer(const QString& name, const std::shared_ptr<Contex
 		return false;
 	}
 
+
 	// Правила роли документа приоритетнее режима контекста.
 	if (d->interceptor && !d->interceptor->canSetBuffer(*this, name, buffer.get())) {
 		qWarning() << "CommandContext::setBuffer: buffer" << name
@@ -518,8 +694,16 @@ bool CommandContext::setBuffer(const QString& name, const std::shared_ptr<Contex
 		return d->parentContext->setBuffer(name, buffer);
 	}
 
-	d->buffers.insert(name, buffer);
-	emit bufferChanged(d->nameSpace, name);
+	// Одна запись на все имена: замена буфера видна под каждым именем.
+	auto slotIt = d->buffers.find(name);
+	if (slotIt == d->buffers.end()) {
+		slotIt = d->buffers.insert(name, std::make_shared<Private::BufferSlot>());
+	}
+	const auto slot = slotIt.value();
+	slot->buffer = buffer;
+	for (const auto& alias : d->namesOf(slot)) {
+		emit bufferChanged(d->nameSpace, alias);
+	}
 	return true;
 }
 
@@ -563,7 +747,7 @@ bool CommandContext::hasBuffer(const QString& name) const {
 std::shared_ptr<ContextBuffer> CommandContext::buffer(const QString& name) const {
 	const auto it = d->buffers.constFind(name);
 	if (it != d->buffers.constEnd()) {
-		return it.value();
+		return it.value()->buffer;
 	}
 
 	if (d->variablesMode == VariablesMode::Atomic || !d->parentContext) {
@@ -579,6 +763,8 @@ QStringList CommandContext::bufferNames() const {
 		result = d->parentContext->bufferNames();
 	}
 
+	// Имена буферов (вместе с алиасами) — ключи одной записи: в списке видны
+	// все, а буфер у них общий.
 	for (auto it = d->buffers.cbegin(); it != d->buffers.cend(); ++it) {
 		if (!result.contains(it.key())) {
 			result.append(it.key());
@@ -619,25 +805,33 @@ bool CommandContext::copyBuffer(const QString& fromName, const QString& toName) 
 
 	// Копия всегда становится собственной записью контекста: именно так
 	// изменения копии не влияют ни на источник, ни на базовый контекст.
-	// Если получатель уже есть в этом контексте, обновляем его на месте —
-	// так редакторы, подключённые к буферу, не теряют связь с ним.
-	const auto existing = d->buffers.find(toName);
-	if (existing != d->buffers.end() && existing.value()) {
-		if (existing.value() == source) {
+	// Если у записи уже есть буфер, обновляем его на месте — так редакторы,
+	// подключённые к буферу, не теряют связь с ним.
+	auto existing = d->buffers.find(toName);
+	if (existing == d->buffers.end()) {
+		existing = d->buffers.insert(toName, std::make_shared<Private::BufferSlot>());
+	}
+
+	const auto slot = existing.value();
+	if (slot->buffer) {
+		if (slot->buffer == source) {
 			return true;
 		}
 
-		if (!existing.value()->assignFrom(*source)) {
+		if (!slot->buffer->assignFrom(*source)) {
 			return false;
 		}
 
-		emit bufferChanged(d->nameSpace, toName);
+		for (const auto& alias : d->namesOf(slot)) {
+			emit bufferChanged(d->nameSpace, alias);
+		}
 		return true;
 	}
 
-	auto copy = source->clone();
-	d->buffers.insert(toName, copy);
-	emit bufferChanged(d->nameSpace, toName);
+	slot->buffer = source->clone();
+	for (const auto& alias : d->namesOf(slot)) {
+		emit bufferChanged(d->nameSpace, alias);
+	}
 	return true;
 }
 
@@ -653,7 +847,17 @@ bool CommandContext::setBufferMimeTypes(const QString& name,
 	// Набор хранится в самом буфере и общий для всех его владельцев:
 	// дочерний контекст меняет его для всех, как и требует ссылочная модель.
 	target->setMimeTypes(mimeTypes);
-	emit bufferChanged(d->nameSpace, name);
+	const auto slot = d->findBufferSlot(name);
+	// Буфер может быть унаследованным: тогда имён в этом контексте нет и
+	// подписчики получают имя, под которым к нему обратились.
+	QStringList names = d->namesOf(slot);
+	if (names.isEmpty()) {
+		names.append(name);
+	}
+
+	for (const auto& alias : names) {
+		emit bufferChanged(d->nameSpace, alias);
+	}
 	return true;
 }
 

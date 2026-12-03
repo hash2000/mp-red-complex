@@ -69,6 +69,8 @@ private slots:
 	void testContext_BuffersAtomicMode();
 	void testContext_BuffersCopy();
 	void testContext_BuffersMimeTypesAndRemove();
+	void testContext_VariableAliases();
+	void testContext_BufferAliases();
 	void testContext_BuffersEventFired();
 	void testContextBuffer_WriteAccessSingleWriter();
 	void testContextBuffer_ObserversSeeChanges();

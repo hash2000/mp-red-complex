@@ -417,6 +417,15 @@ void TestPropertiesPanel::showsContextVariables() {
 		QVERIFY(index < inherited);
 	}
 
+	// Второе имя переменной (алиас) — отдельная строка списка: значение одно,
+	// но в перечислении видны оба имени. Панель перестраивается по сигналу
+	// об изменении переменной.
+	QVERIFY(context->setVariableAlias(QStringLiteral("location"),
+		QStringLiteral("path")));
+	QVERIFY(document.setVariable(QStringLiteral("zoom"), 4));
+	QVERIFY2(variables->propertyIds().contains(QStringLiteral("location")),
+		"алиас не появился в списке переменных контекста");
+
 	auto* pathEditor = findPropertyEditor<QLineEdit>(variables, QStringLiteral("path"));
 	QVERIFY(pathEditor);
 	QCOMPARE(pathEditor->text(), QStringLiteral("C:/tmp/notes.txt"));

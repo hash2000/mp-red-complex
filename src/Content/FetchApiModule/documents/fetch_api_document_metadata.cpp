@@ -2,6 +2,10 @@
 
 QList<DocumentVariable> FetchApiDocumentMetadata::variables() const {
 	return {
+		// Введённый адрес — стандартная переменная документа `title`.
+		// `location` — его собранный вид с параметрами; документ пишет её сам,
+		// но имя объявлено и в метаданных: по нему документ можно найти.
+		{ QStringLiteral("title"), { QString::fromLatin1(DocumentVariableMime::kText) } },
 		{ QStringLiteral("location"), { QString::fromLatin1(DocumentVariableMime::kText) } },
 		{ QStringLiteral("method"), { QString::fromLatin1(DocumentVariableMime::kText) } },
 		{ QStringLiteral("body"), { QString::fromLatin1(DocumentVariableMime::kMultiline) } },
@@ -18,8 +22,3 @@ QList<DocumentVariable> FetchApiDocumentMetadata::variables() const {
 	};
 }
 
-QString FetchApiDocumentMetadata::tooltipVariable() const {
-	// Подсказка вкладки — адрес, введённый пользователем; адрес ответа
-	// (`response-url`) на вкладку не влияет.
-	return QStringLiteral("location");
-}

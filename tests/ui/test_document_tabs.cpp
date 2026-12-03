@@ -378,9 +378,11 @@ void TestDocumentTabs::panelTabToolTipFromContextVariable() {
 	auto context = controller.globalContext()->createDocumentContext(
 		QStringLiteral("editor"));
 	QVERIFY(context);
+	// Документ хранит путь в `path`, а наружу отдаёт стандартное `location`.
+	QVERIFY(context->setVariableAlias(QStringLiteral("location"),
+		QStringLiteral("path")));
 	document.setContext(context);
 	document.setTitle(QStringLiteral("Файл"));
-	document.setTabToolTipVariable(QStringLiteral("path"));
 	context->setVariable(QStringLiteral("path"), QStringLiteral("/tmp/file.txt"));
 
 	panel.addDocument(&document);
@@ -395,8 +397,15 @@ void TestDocumentTabs::panelTabToolTipFromContextVariable() {
 	context->setVariable(QStringLiteral("path"), QStringLiteral("/tmp/other.txt"));
 	QCOMPARE(tabItems(panel).first()->toolTip(), QStringLiteral("/tmp/other.txt"));
 
-	// Переменная не задана — подсказкой служит заголовок.
-	document.setTabToolTipVariable(QString());
+	// Запись по алиасу — та же переменная, и подсказка тоже обновляется.
+	context->setVariable(QStringLiteral("location"),
+		QStringLiteral("/tmp/third.txt"));
+	QCOMPARE(context->variable(QStringLiteral("path")).toString(),
+		QStringLiteral("/tmp/third.txt"));
+	QCOMPARE(tabItems(panel).first()->toolTip(), QStringLiteral("/tmp/third.txt"));
+
+	// Пустой адрес — подсказкой служит заголовок.
+	context->setVariable(QStringLiteral("location"), QString());
 	QCOMPARE(tabItems(panel).first()->toolTip(), document.title());
 
 	// Сам документ (рабочая область) подсказку не получает.
@@ -783,7 +792,7 @@ void TestDocumentTabs::panelLoadsThemeFromResources() {
 	QVERIFY(document);
 	QCOMPARE(document->xtype(), QStringLiteral("text-editor"));
 	QCOMPARE(document->className(), QStringLiteral("App.Documents.EditorDocument"));
-	QCOMPARE(document->context()->variable(QStringLiteral("className")).toString(),
+	QCOMPARE(document->context()->variable(QStringLiteral("class.name")).toString(),
 		QStringLiteral("App.Documents.EditorDocument"));
 
 	// Панель окна загрузила ту же тему, нашла цвет и глиф для документа.
@@ -908,7 +917,7 @@ void TestDocumentTabs::documentColorIsStoredInContext() {
 	document.setClassName("Test.Widget");
 	QCOMPARE(context->variable("color").value<QColor>(), QColor("#123456"));
 	QCOMPARE(context->variable("xtype").toString(), QString("test-widget"));
-	QCOMPARE(context->variable("className").toString(), QString("Test.Widget"));
+	QCOMPARE(context->variable("class.name").toString(), QString("Test.Widget"));
 
 	// Изменение переменной извне обновляет документ.
 	context->setVariable("color", QColor("#654321"));

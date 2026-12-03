@@ -2,23 +2,20 @@
 
 QList<DocumentVariable> SingleExplorerDocumentMetadata::variables() const {
 	return {
-		{ QStringLiteral("address"),
+		{ QStringLiteral("location"),
 			{ QString::fromLatin1(DocumentVariableMime::kText) } },
-		{ QStringLiteral("activePanel"),
+		// `path` — второе имя `location`: документ находится по обоим именам.
+		{ QStringLiteral("path"),
 			{ QString::fromLatin1(DocumentVariableMime::kText) } },
-		{ QStringLiteral("activeAddress"),
+		{ QStringLiteral("panel.active"),
 			{ QString::fromLatin1(DocumentVariableMime::kText) } },
 		{ QStringLiteral("columns"),
 			{ QString::fromLatin1(DocumentVariableMime::kText) } },
-		{ QStringLiteral("panelAlias"),
+		{ QStringLiteral("panel.alias"),
 			{ QString::fromLatin1(DocumentVariableMime::kText) } },
-		{ QStringLiteral("panelAliases"),
+		{ QStringLiteral("panel.aliases"),
 			{ QString::fromLatin1(DocumentVariableMime::kText) } },
-		{ QStringLiteral("historyDepth"),
+		{ QStringLiteral("history.depth"),
 			{ QString::fromLatin1(DocumentVariableMime::kInteger) } },
 	};
-}
-
-QString SingleExplorerDocumentMetadata::tooltipVariable() const {
-	return QStringLiteral("activeAddress");
 }

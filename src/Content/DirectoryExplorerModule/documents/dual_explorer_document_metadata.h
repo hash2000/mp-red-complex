@@ -9,5 +9,4 @@ class DualExplorerDocumentMetadata final : public IDocumentMetadata {
 public:
 	QList<DocumentVariable> variables() const override;
 	/// Подсказка вкладки — адрес активной панели.
-	QString tooltipVariable() const override;
 };
