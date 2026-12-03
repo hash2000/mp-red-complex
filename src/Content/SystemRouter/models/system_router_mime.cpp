@@ -17,7 +17,7 @@ bool hasMime(const QStringList& mimeTypes, const char* mimeType) {
 namespace SystemRouterMime {
 
 bool isCommandProperty(const QStringList& mimeTypes) {
-	// В code-editor открывается только скрипт команды: значение такого
+	// В text-editor открывается только скрипт команды: значение такого
 	// свойства — GUID записи commands. Значения параметров и контекстных
 	// переменных хранятся в свойстве как есть и редактируются обычным
 	// редактором значения.

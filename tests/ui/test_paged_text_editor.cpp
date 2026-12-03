@@ -1,4 +1,3 @@
-#include "Content/TextEditorModule/documents/code_editor_document.h"
 #include "Content/TextEditorModule/documents/paged_text_document.h"
 #include "Libs/Base/background_task_registry.h"
 #include "Libs/BaseWidgets/editor/formatters/formatter_plugin.h"
@@ -8,7 +7,6 @@
 #include "Libs/BaseWidgets/editor/languages/language_service.h"
 #include "Libs/DataStream/paged_text/text_layout.h"
 #include "Libs/BaseWidgets/editor/navigation/text_navigation.h"
-#include "Libs/BaseWidgets/editor/widgets/code_editor_widget.h"
 #include "Libs/BaseWidgets/editor/widgets/paged_text_editor.h"
 #include "Libs/BaseWidgets/editor/widgets/paged_text_editor/paged_text_highlighter.h"
 #include "Libs/BaseWidgets/editor/widgets/paged_text_editor/paged_text_renderer.h"
@@ -105,10 +103,9 @@ private slots:
 	void ctrlBackspaceDeleteByTokens();
 	void blockSelectionSkipsShortLines();
 	void tabKeepsFocusAndIndents();
-	void codeEditorNavigationAndTabs();
 	void editorMouseDetails();
 	void selectionStaysVisibleOverHighlight();
-	void embeddedHighlightingMatchesCodeEditor();
+	void embeddedHighlightingMatchesLanguageRules();
 	void htmlEmbeddedBlocks();
 	void documentsReactToModifications();
 	void multiCursorManagement();
@@ -116,6 +113,14 @@ private slots:
 	void copyAndCutWholeLine();
 	void blockSelectionWithShiftAlt();
 	void multiCursorPasteDistributesLines();
+	void tabIndentsFullySelectedLines();
+	void shiftTabRemovesLeadingTab();
+	void altUpDownMovesLinesKeepSelection();
+	void altShiftVerticalLinePlacesCursors();
+	void ctrlDDuplicatesSelectionAndLines();
+	void ctrlLDeletesLineWithoutClipboard();
+	void embeddedTextViewApi();
+	void documentDataModeSavesToContext();
 
 private:
 	/// Невидимое окно-владелец: без видимого top-level окна OLE-буфер обмена
@@ -1829,17 +1834,6 @@ void TestPagedTextEditor::globalTextOptionsApply() {
 	QCOMPARE(paged.editor()->saveTabMode(), Extensions::TextEdit::TabMode::Spaces);
 	QVERIFY(paged.editor()->navigationStrategy() != nullptr);
 	QCOMPARE(paged.editor()->navigationStrategy()->id(), QStringLiteral("words"));
-
-	CodeEditorDocument code(nullptr, nullptr);
-	code.setContext(global->createDocumentContext(QStringLiteral("code-options")));
-	QCOMPARE(code.editor()->font().pointSize(), 17);
-	QCOMPARE(code.editor()->font().family(), QStringLiteral("Courier New"));
-	QCOMPARE(code.editor()->lineWrapPolicy(),
-		CodeEditorWidget::LineWrapPolicy::On);
-	QCOMPARE(code.editor()->encoding(), QStringLiteral("Windows-1251"));
-	QCOMPARE(code.editor()->tabWidth(), 6);
-	QCOMPARE(code.editor()->tabMode(), Extensions::TextEdit::TabMode::Tabs);
-	QCOMPARE(code.editor()->navigationStrategy()->id(), QStringLiteral("words"));
 }
 
 void TestPagedTextEditor::tabSettingsAndSaveConversion() {
@@ -2058,64 +2052,6 @@ void TestPagedTextEditor::tabKeepsFocusAndIndents() {
 	QTest::keyClick(host.windowHandle(), Qt::Key_Tab);
 	QCOMPARE(QApplication::focusWidget(), &editor);
 	QCOMPARE(editor.lineText(0), QStringLiteral("    "));
-
-	// То же для редактора кода: Tab вставляет отступ, а не меняет фокус.
-	CodeEditorWidget codeEditor(nullptr, nullptr, &host);
-	layout->addWidget(&codeEditor);
-	codeEditor.setTabWidth(4);
-	codeEditor.setTabMode(Extensions::TextEdit::TabMode::Spaces);
-	codeEditor.setFocus();
-	QTRY_COMPARE(QApplication::focusWidget(), &codeEditor);
-	QTest::keyClick(host.windowHandle(), Qt::Key_Tab);
-	QCOMPARE(QApplication::focusWidget(), &codeEditor);
-	QVERIFY(codeEditor.toPlainText().startsWith(QStringLiteral("    ")));
-}
-
-void TestPagedTextEditor::codeEditorNavigationAndTabs() {
-	CodeEditorWidget editor(nullptr, nullptr);
-	editor.resize(500, 300);
-	editor.setTabWidth(4);
-	editor.setTabMode(Extensions::TextEdit::TabMode::Spaces);
-	editor.setText(QStringLiteral("foo bar  baz\nsecond line"));
-
-	QTextCursor cursor = editor.textCursor();
-	cursor.setPosition(12);
-	editor.setTextCursor(cursor);
-	QTest::keyClick(&editor, Qt::Key_Left, Qt::ControlModifier);
-	QCOMPARE(editor.textCursor().positionInBlock(), 9);
-	QTest::keyClick(&editor, Qt::Key_Left, Qt::ControlModifier);
-	QCOMPARE(editor.textCursor().positionInBlock(), 7);
-	QTest::keyClick(&editor, Qt::Key_Right, Qt::ControlModifier);
-	QCOMPARE(editor.textCursor().positionInBlock(), 9);
-
-	// Ctrl+Backspace/Delete удаляют по токенам, как и перемещение.
-	CodeEditorWidget deleteEditor(nullptr, nullptr);
-	deleteEditor.setText(QStringLiteral("one two"));
-	QTextCursor deleteCursor = deleteEditor.textCursor();
-	deleteCursor.movePosition(QTextCursor::End);
-	deleteEditor.setTextCursor(deleteCursor);
-	QTest::keyClick(&deleteEditor, Qt::Key_Backspace, Qt::ControlModifier);
-	QCOMPARE(deleteEditor.toPlainText(), QStringLiteral("one "));
-	QCOMPARE(deleteEditor.textCursor().positionInBlock(), 4);
-
-	// Tab вставляет выбранную стратегию отступа.
-	cursor = editor.textCursor();
-	cursor.setPosition(0);
-	editor.setTextCursor(cursor);
-	QTest::keyClick(&editor, Qt::Key_Tab);
-	QVERIFY(editor.toPlainText().startsWith(QStringLiteral("    foo")));
-
-	// Ctrl+Left/Right идут по токенам, Ctrl+Enter добавляет строку выше.
-	cursor = editor.textCursor();
-	const int secondLineStart = editor.document()->findBlockByNumber(1).position();
-	cursor.setPosition(secondLineStart + 2);
-	editor.setTextCursor(cursor);
-	QTest::keyClick(&editor, Qt::Key_Return, Qt::ControlModifier);
-	const QStringList lines = editor.toPlainText().split(QLatin1Char('\n'));
-	QCOMPARE(lines.size(), 3);
-	QCOMPARE(lines.at(1), QString());
-	QCOMPARE(lines.at(2), QStringLiteral("second line"));
-	QCOMPARE(editor.textCursor().blockNumber(), 2);
 }
 
 void TestPagedTextEditor::editorMouseDetails() {
@@ -2200,7 +2136,7 @@ void TestPagedTextEditor::selectionStaysVisibleOverHighlight() {
 			.arg(selected.name())));
 }
 
-void TestPagedTextEditor::embeddedHighlightingMatchesCodeEditor() {
+void TestPagedTextEditor::embeddedHighlightingMatchesLanguageRules() {
 	TestLanguages languages;
 	const auto* markdown = languages.language(QStringLiteral("markdown"));
 	QVERIFY(markdown != nullptr);
@@ -2323,23 +2259,6 @@ void TestPagedTextEditor::documentsReactToModifications() {
 	QCOMPARE(pagedContext->variable(QStringLiteral("modified")).toBool(), true);
 	QVERIFY(pagedModifiedCheck->isChecked());
 	delete pagedTabEditor;
-
-	CodeEditorDocument code(nullptr, nullptr);
-	auto codeContext = controller.globalContext()->createDocumentContext(
-		QStringLiteral("modified-code"));
-	code.setContext(codeContext);
-	QVERIFY(!code.isModified());
-
-	QWidget* codeTabEditor = code.createTabPropertiesEditor(nullptr);
-	auto* codeModifiedCheck = codeTabEditor->findChild<QCheckBox*>();
-	QVERIFY(codeModifiedCheck);
-	QVERIFY(!codeModifiedCheck->isChecked());
-
-	code.editor()->insertPlainText(QStringLiteral("text"));
-	QVERIFY(code.isModified());
-	QCOMPARE(codeContext->variable(QStringLiteral("modified")).toBool(), true);
-	QVERIFY(codeModifiedCheck->isChecked());
-	delete codeTabEditor;
 }
 
 void TestPagedTextEditor::multiCursorManagement() {
@@ -2405,6 +2324,10 @@ void TestPagedTextEditor::ctrlDDuplicatesLine() {
 	QCOMPARE(editor.lineText(1), QStringLiteral("one"));
 	QCOMPARE(editor.lineText(2), QStringLiteral("two"));
 	QCOMPARE(editor.cursorLine(), 1);
+
+	// Копия выделена целиком: ввод заменит именно её.
+	QVERIFY(editor.hasSelection());
+	QCOMPARE(editor.selectedText(), QStringLiteral("one"));
 
 	QVERIFY(editor.undo());
 	QCOMPARE(editor.lineCount(), 3);
@@ -2566,6 +2489,277 @@ void TestPagedTextEditor::multiCursorPasteDistributesLines() {
 	QCOMPARE(editor.lineText(0), QStringLiteral("Xone"));
 	QCOMPARE(editor.lineText(1), QStringLiteral("Ytwo"));
 	QCOMPARE(editor.lineText(2), QStringLiteral("Xthree"));
+}
+
+void TestPagedTextEditor::tabIndentsFullySelectedLines() {
+	PagedTextEditor editor;
+	editor.resize(600, 400);
+	editor.newDocument();
+	QVERIFY(editor.setText(QStringLiteral("one\ntwo\nthree")));
+	editor.setTabWidth(4);
+	editor.setTabMode(Extensions::TextEdit::TabMode::Spaces);
+
+	// Выделены две строки целиком: Tab добавляет ведущий '\t' в обе.
+	editor.setCursorPosition(0, 0);
+	editor.setCursorPosition(1, 3, /*keepAnchor*/ true);
+	QVERIFY(editor.hasSelection());
+	QTest::keyClick(&editor, Qt::Key_Tab);
+
+	QCOMPARE(editor.lineText(0), QStringLiteral("\tone"));
+	QCOMPARE(editor.lineText(1), QStringLiteral("\ttwo"));
+	QCOMPARE(editor.lineText(2), QStringLiteral("three"));
+	// Выделение не снято: оно сдвинулось вместе со своими символами.
+	QVERIFY(editor.hasSelection());
+	QCOMPARE(editor.cursorLine(), 1);
+	QCOMPARE(editor.cursorColumn(), 4);
+	QCOMPARE(editor.selectedText(), QStringLiteral("\tone\n\ttwo"));
+
+	// Одна отмена возвращает и текст, и выделение.
+	QVERIFY(editor.undo());
+	QCOMPARE(editor.lineText(0), QStringLiteral("one"));
+	QCOMPARE(editor.lineText(1), QStringLiteral("two"));
+	QCOMPARE(editor.cursorColumn(), 3);
+	QCOMPARE(editor.selectedText(), QStringLiteral("one\ntwo"));
+}
+
+void TestPagedTextEditor::shiftTabRemovesLeadingTab() {
+	PagedTextEditor editor;
+	editor.resize(600, 400);
+	editor.newDocument();
+	QVERIFY(editor.setText(QStringLiteral("\tone\n\ttwo\n\tthree")));
+
+	editor.setCursorPosition(0, 0);
+	editor.setCursorPosition(1, 4, /*keepAnchor*/ true);
+	QTest::keyClick(&editor, Qt::Key_Tab, Qt::ShiftModifier);
+
+	QCOMPARE(editor.lineText(0), QStringLiteral("one"));
+	QCOMPARE(editor.lineText(1), QStringLiteral("two"));
+	// Строка без выделения не тронута.
+	QCOMPARE(editor.lineText(2), QStringLiteral("\tthree"));
+	QVERIFY(editor.hasSelection());
+	QCOMPARE(editor.cursorColumn(), 3);
+	QCOMPARE(editor.selectedText(), QStringLiteral("one\ntwo"));
+
+	// Без выделения Shift+Tab ничего не добавляет и не убирает.
+	editor.setCursorPosition(2, 1);
+	QTest::keyClick(&editor, Qt::Key_Tab, Qt::ShiftModifier);
+	QCOMPARE(editor.lineText(2), QStringLiteral("\tthree"));
+}
+
+void TestPagedTextEditor::altUpDownMovesLinesKeepSelection() {
+	PagedTextEditor editor;
+	editor.resize(600, 400);
+	editor.newDocument();
+	QVERIFY(editor.setText(QStringLiteral("one\ntwo\nthree")));
+
+	// Выделение внутри второй строки едет вместе со строкой.
+	editor.setCursorPosition(1, 1);
+	editor.setCursorPosition(1, 3, /*keepAnchor*/ true);
+	QTest::keyClick(&editor, Qt::Key_Up, Qt::AltModifier);
+	QCOMPARE(editor.lineText(0), QStringLiteral("two"));
+	QCOMPARE(editor.lineText(1), QStringLiteral("one"));
+	QCOMPARE(editor.lineText(2), QStringLiteral("three"));
+	QCOMPARE(editor.cursorLine(), 0);
+	QCOMPARE(editor.cursorColumn(), 3);
+	QCOMPARE(editor.selectedText(), QStringLiteral("wo"));
+
+	QTest::keyClick(&editor, Qt::Key_Down, Qt::AltModifier);
+	QCOMPARE(editor.lineText(0), QStringLiteral("one"));
+	QCOMPARE(editor.lineText(1), QStringLiteral("two"));
+	QCOMPARE(editor.selectedText(), QStringLiteral("wo"));
+
+	// Первая строка выше не уходит: Alt+Up ничего не делает.
+	editor.setCursorPosition(0, 1);
+	QTest::keyClick(&editor, Qt::Key_Up, Qt::AltModifier);
+	QCOMPARE(editor.lineText(0), QStringLiteral("one"));
+	QCOMPARE(editor.cursorLine(), 0);
+
+	// Блок из двух выделенных строк переезжает ниже соседней.
+	editor.setCursorPosition(0, 0);
+	editor.setCursorPosition(1, 3, /*keepAnchor*/ true);
+	QTest::keyClick(&editor, Qt::Key_Down, Qt::AltModifier);
+	QCOMPARE(editor.lineText(0), QStringLiteral("three"));
+	QCOMPARE(editor.lineText(1), QStringLiteral("one"));
+	QCOMPARE(editor.lineText(2), QStringLiteral("two"));
+	QCOMPARE(editor.selectedText(), QStringLiteral("one\ntwo"));
+	QVERIFY(editor.hasSelection());
+}
+
+void TestPagedTextEditor::altShiftVerticalLinePlacesCursors() {
+	PagedTextEditor editor;
+	editor.resize(600, 400);
+	editor.newDocument();
+	QVERIFY(editor.setText(QStringLiteral("abcdef\nab\nfghij")));
+
+	// Shift+Alt+Down без горизонтального сдвига — вертикальная линия:
+	// курсоры встают на каждой строке, которая до неё дотягивается.
+	editor.setCursorPosition(0, 3);
+	QTest::keyClick(&editor, Qt::Key_Down, Qt::ShiftModifier | Qt::AltModifier);
+	QTest::keyClick(&editor, Qt::Key_Down, Qt::ShiftModifier | Qt::AltModifier);
+
+	QCOMPARE(editor.cursorCount(), 2);
+	const QList<QPoint> positions = editor.cursorPositions();
+	QCOMPARE(positions.at(0), QPoint(0, 3));
+	QCOMPARE(positions.at(1), QPoint(2, 3));
+	QVERIFY(!editor.hasSelection());
+
+	// Линия выделения не превращается в прямоугольник: ввод ставит символ
+	// в каждую позицию курсора.
+	QTest::keyClicks(&editor, QStringLiteral("X"));
+	QCOMPARE(editor.lineText(0), QStringLiteral("abcXdef"));
+	QCOMPARE(editor.lineText(1), QStringLiteral("ab"));
+	QCOMPARE(editor.lineText(2), QStringLiteral("fghXij"));
+}
+
+void TestPagedTextEditor::ctrlDDuplicatesSelectionAndLines() {
+	PagedTextEditor editor;
+	editor.resize(600, 400);
+	editor.newDocument();
+	QVERIFY(editor.setText(QStringLiteral("one\ntwo\nthree")));
+
+	// Один курсор, выделены целые строки: копия строк ниже выделения.
+	editor.setCursorPosition(0, 0);
+	editor.setCursorPosition(0, 3, /*keepAnchor*/ true);
+	QTest::keyClick(&editor, Qt::Key_D, Qt::ControlModifier);
+	QCOMPARE(editor.lineCount(), 4);
+	QCOMPARE(editor.lineText(0), QStringLiteral("one"));
+	QCOMPARE(editor.lineText(1), QStringLiteral("one"));
+	QCOMPARE(editor.lineText(2), QStringLiteral("two"));
+	QCOMPARE(editor.cursorLine(), 1);
+	// Выделена вся копия, а не схлопнутая каретка.
+	QVERIFY(editor.hasSelection());
+	QCOMPARE(editor.selectedText(), QStringLiteral("one"));
+
+	QVERIFY(editor.undo());
+	QCOMPARE(editor.lineCount(), 3);
+
+	// Блок из двух строк: копия ниже, выделение — на всей копии.
+	QVERIFY(editor.setText(QStringLiteral("one\ntwo\nthree")));
+	editor.setCursorPosition(0, 0);
+	editor.setCursorPosition(1, 3, /*keepAnchor*/ true);
+	QTest::keyClick(&editor, Qt::Key_D, Qt::ControlModifier);
+	QCOMPARE(editor.lineCount(), 5);
+	QCOMPARE(editor.lineText(2), QStringLiteral("one"));
+	QCOMPARE(editor.lineText(3), QStringLiteral("two"));
+	QVERIFY(editor.hasSelection());
+	QCOMPARE(editor.selectedText(), QStringLiteral("one\ntwo"));
+	QCOMPARE(editor.cursorLine(), 3);
+
+	// Иначе копия встаёт справа от выделения.
+	QVERIFY(editor.setText(QStringLiteral("abc")));
+	editor.setCursorPosition(0, 1);
+	editor.setCursorPosition(0, 2, /*keepAnchor*/ true);
+	QTest::keyClick(&editor, Qt::Key_D, Qt::ControlModifier);
+	QCOMPARE(editor.lineText(0), QStringLiteral("abbc"));
+	QCOMPARE(editor.cursorLine(), 0);
+	QCOMPARE(editor.cursorColumn(), 3);
+	QVERIFY(editor.hasSelection());
+	QCOMPARE(editor.selectedText(), QStringLiteral("b"));
+
+	// Курсор без выделения по-прежнему дублирует строку ниже.
+	QVERIFY(editor.setText(QStringLiteral("one\ntwo")));
+	editor.setCursorPosition(0, 1);
+	QTest::keyClick(&editor, Qt::Key_D, Qt::ControlModifier);
+	QCOMPARE(editor.lineCount(), 3);
+	QCOMPARE(editor.lineText(1), QStringLiteral("one"));
+	QVERIFY(editor.hasSelection());
+	QCOMPARE(editor.selectedText(), QStringLiteral("one"));
+}
+
+void TestPagedTextEditor::ctrlLDeletesLineWithoutClipboard() {
+	PagedTextEditor editor;
+	editor.resize(600, 400);
+	editor.newDocument();
+	QVERIFY(editor.setText(QStringLiteral("one\ntwo\nthree")));
+
+	QGuiApplication::clipboard()->setText(QStringLiteral("keep"));
+	QTest::qWait(50);
+
+	// Строка под курсором удаляется целиком, буфер обмена не меняется.
+	editor.setCursorPosition(1, 1);
+	QTest::keyClick(&editor, Qt::Key_L, Qt::ControlModifier);
+	QCOMPARE(editor.lineCount(), 2);
+	QCOMPARE(editor.lineText(0), QStringLiteral("one"));
+	QCOMPARE(editor.lineText(1), QStringLiteral("three"));
+	QCOMPARE(editor.cursorLine(), 1);
+	QCOMPARE(editor.cursorColumn(), 0);
+	QCOMPARE(QGuiApplication::clipboard()->text(), QStringLiteral("keep"));
+	QVERIFY(editor.isModified());
+
+	// Выделение из двух строк удаляется обеими строками.
+	QVERIFY(editor.undo());
+	editor.setCursorPosition(0, 0);
+	editor.setCursorPosition(1, 3, /*keepAnchor*/ true);
+	QTest::keyClick(&editor, Qt::Key_L, Qt::ControlModifier);
+	QCOMPARE(editor.lineCount(), 1);
+	QCOMPARE(editor.lineText(0), QStringLiteral("three"));
+	QCOMPARE(QGuiApplication::clipboard()->text(), QStringLiteral("keep"));
+}
+
+void TestPagedTextEditor::embeddedTextViewApi() {
+	PagedTextEditor editor;
+	editor.resize(400, 300);
+
+	// Встроенному редактору документ не открывают: текст ставится напрямую.
+	QCOMPARE(editor.text(), QString());
+	QVERIFY(editor.setText(QStringLiteral("a\nb")));
+	QCOMPARE(editor.text(), QStringLiteral("a\nb"));
+	QCOMPARE(editor.lineCount(), 2);
+	QVERIFY(!editor.isModified());
+
+	editor.setPlaceholderText(QStringLiteral("пусто"));
+	QCOMPARE(editor.placeholderText(), QStringLiteral("пусто"));
+
+	// Правка делает документ изменённым, markContentSaved фиксирует точку.
+	QVERIFY(editor.insertText(QStringLiteral("x")));
+	QVERIFY(editor.isModified());
+	editor.markContentSaved();
+	QVERIFY(!editor.isModified());
+}
+
+void TestPagedTextEditor::documentDataModeSavesToContext() {
+	TestCommandController controller;
+	controller.initSystemContexts();
+
+	PagedTextDocument document;
+	auto context = controller.globalContext()->createDocumentContext(
+		QStringLiteral("data-mode"));
+	context->setVariable(QStringLiteral("data"), QStringLiteral("script line"));
+	document.setContext(context);
+
+	// Текст из data показан как исходное содержимое, правок ещё нет.
+	QCOMPARE(document.editor()->text(), QStringLiteral("script line"));
+	QVERIFY(!document.isModified());
+	QCOMPARE(document.title(), QStringLiteral("Данные"));
+
+	QSignalSpy saveEvents(context.get(), &CommandContext::eventFired);
+	QVERIFY(document.editor()->insertText(QStringLiteral("new ")));
+	QVERIFY(document.isModified());
+	QVERIFY(document.save());
+	QCOMPARE(context->variable(QStringLiteral("data")).toString(),
+		QStringLiteral("new script line"));
+	QVERIFY(!document.isModified());
+
+	// Документ сообщает о сохранении: на это событие подписан SystemRouter.
+	bool saveCompleted = false;
+	for (const auto& arguments : saveEvents) {
+		if (arguments.at(0).toString() == CommandContext::documentSaveCompleteEvent()) {
+			saveCompleted = true;
+		}
+	}
+	QVERIFY(saveCompleted);
+
+	// `data` может появиться и после создания документа — так SystemRouter
+	// отдаёт скрипт уже открытому text-editor.
+	PagedTextDocument late;
+	late.setContext(controller.globalContext()->createDocumentContext(
+		QStringLiteral("data-late")));
+	QCOMPARE(late.editor()->text(), QString());
+	QVERIFY(!late.isModified());
+	late.context()->setVariable(QStringLiteral("data"),
+		QStringLiteral("late script"));
+	QCOMPARE(late.editor()->text(), QStringLiteral("late script"));
+	QVERIFY(!late.isModified());
 }
 
 QTEST_MAIN(TestPagedTextEditor)

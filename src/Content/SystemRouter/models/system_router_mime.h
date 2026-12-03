@@ -19,7 +19,7 @@ inline constexpr const char* kCollapsed = PropertyMimeType::kCollapsed;
 /// Параметр развёрнут в просмотре узла (по умолчанию параметр развёрнут).
 inline constexpr const char* kExpanded = PropertyMimeType::kExpanded;
 
-/// Свойство — ссылка на команду: значение открывается в code-editor как
+/// Свойство — ссылка на команду: значение открывается в text-editor как
 /// скрипт команды. Значения остальных свойств редактируются по mime-типам.
 bool isCommandProperty(const QStringList& mimeTypes);
 } // namespace SystemRouterMime

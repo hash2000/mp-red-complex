@@ -9,7 +9,7 @@
 #include "Libs/BaseWidgets/editor/widgets/paged_text_editor/paged_text_highlighter.h"
 #include "Content/TextEditorModule/data_providers/language_db_provider.h"
 #include "Content/DatabaseModule/services/databases_service.h"
-#include "Content/TextEditorModule/documents/code_editor_document.h"
+#include "Content/TextEditorModule/documents/paged_text_document.h"
 #include "Content/TextEditorModule/documents/paged_text_document.h"
 #include "Content/TextEditorModule/widgets/highlighting_rules_widget.h"
 #include "basewidgets/test_language_database.h"
@@ -698,15 +698,7 @@ void TestHighlighters::editorLanguageCombosAreFilled() {
 	LanguageService& service = *database.service();
 	FormatterPluginManager formatters(database.resourcesPtr());
 
-	// Редактор кода: язык можно выбрать в свойствах документа.
-	CodeEditorDocument editor(&service, &formatters);
-	auto* editorProperties = editor.createPropertiesEditor(nullptr);
-	auto* codeCombo = editorProperties->findChild<QComboBox*>(
-		QStringLiteral("CodeEditorLanguageCombo"));
-	QVERIFY(codeCombo);
-	QVERIFY2(codeCombo->count() >= 7, "в списке языков нет загруженных языков");
-
-	// Виртуальный редактор больших файлов: тот же список языков.
+	// Виртуальный редактор больших файлов: язык выбирается в свойствах.
 	PagedTextDocument paged(&service, &formatters);
 	auto* pagedProperties = paged.createPropertiesEditor(nullptr);
 	auto* pagedCombo = pagedProperties->findChild<QComboBox*>(

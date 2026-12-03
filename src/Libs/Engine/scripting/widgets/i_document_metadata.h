@@ -29,7 +29,7 @@ struct DocumentVariable {
 
 /// Метаданные типа документа: перечень обязательных переменных контекста.
 /// Интерфейс (все методы виртуальные): реализация живёт рядом с документом
-/// модуля (например, CodeEditorDocumentMetadata) и регистрируется в
+/// модуля (например, PagedTextDocumentMetadata) и регистрируется в
 /// WidgetRegistry по полному имени класса документа.
 class IDocumentMetadata {
 public:

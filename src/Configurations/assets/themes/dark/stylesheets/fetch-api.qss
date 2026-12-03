@@ -39,9 +39,9 @@ QPlainTextEdit#FetchBodyEdit {
   border: 1px solid #444;
 }
 
-/* Ответ отображается в простом текстовом поле (QPlainTextEdit):
-   подсветка синтаксиса модулю не нужна. */
-QPlainTextEdit#FetchResponseBody {
+/* Ответ отображается в общем текстовом редакторе (PagedTextEditor):
+   подсветка синтаксиса — по mime-типу ответа. */
+PagedTextEditor#FetchResponseBody {
   background-color: #2D2D2D;
   color: #F8F8F2;
   border: 1px solid #444;

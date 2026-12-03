@@ -8,7 +8,7 @@
 #include "Content/FetchApiModule/widgets/fetch_api_widget.h"
 #include "Content/FetchApiModule/widgets/fetch_header_dialog.h"
 #include "Content/DatabaseModule/services/databases_service.h"
-#include "Libs/BaseWidgets/editor/widgets/code_editor_widget.h"
+#include "Libs/BaseWidgets/editor/widgets/paged_text_editor.h"
 #include "Libs/BaseWidgets/key_value/key_value_editor_widget.h"
 #include "Libs/BaseWidgets/properties/properties_list_widget.h"
 #include "Libs/BaseWidgets/ribbon/ribbon_button.h"
@@ -832,10 +832,10 @@ void TestFetchApi::keyValuesTextFormat() {
 	QVERIFY(convert);
 	convert->click();
 
-	auto* textEditor = editor.findChild<CodeEditorWidget*>(
+	auto* textEditor = editor.findChild<PagedTextEditor*>(
 		QStringLiteral("KeyValueTextEditor"));
 	QVERIFY(textEditor);
-	const auto text = textEditor->toPlainText();
+	const auto text = textEditor->text();
 	QVERIFY2(text.contains(QStringLiteral("webparameter: webvalue")), qPrintable(text));
 	QVERIFY2(text.contains(QStringLiteral("webarray[0].webvalue: value")),
 		qPrintable(text));
@@ -845,11 +845,11 @@ void TestFetchApi::keyValuesTextFormat() {
 	// В текстовом виде «+» дописывает строку формата, а не открывает диалог.
 	auto* add = editor.findChild<QToolButton*>(QStringLiteral("KeyValueAdd"));
 	QVERIFY(add);
-	const auto linesBefore = textEditor->toPlainText().count(QLatin1Char('\n'));
+	const auto linesBefore = textEditor->text().count(QLatin1Char('\n'));
 	add->click();
-	QCOMPARE(textEditor->toPlainText().count(QLatin1Char('\n')), linesBefore + 1);
-	textEditor->setPlainText(textEditor->toPlainText()
-		+ QStringLiteral("\nadded: 3"));
+	QCOMPARE(textEditor->text().count(QLatin1Char('\n')), linesBefore + 1);
+	QVERIFY(textEditor->setText(textEditor->text()
+		+ QStringLiteral("\nadded: 3")));
 
 	// Обратный перевод сохраняет пары и выключенность.
 	convert->click();
@@ -1043,11 +1043,11 @@ void TestFetchApi::widgetShowsResponseInTextEditor() {
 	FetchApiWidget widget(nullptr);
 
 	// Ответ — text-editor, а не простое текстовое поле.
-	auto* body = widget.findChild<CodeEditorWidget*>(QStringLiteral("FetchResponseBody"));
+	auto* body = widget.findChild<PagedTextEditor*>(QStringLiteral("FetchResponseBody"));
 	QVERIFY(body);
 	QVERIFY(body->isReadOnly());
 	QCOMPARE(QString::fromLatin1(body->metaObject()->className()),
-		QStringLiteral("CodeEditorWidget"));
+		QStringLiteral("PagedTextEditor"));
 
 	FetchApiResult result;
 	result.statusCode = 200;
@@ -1057,7 +1057,7 @@ void TestFetchApi::widgetShowsResponseInTextEditor() {
 	result.failed = false;
 
 	widget.showResult(result);
-	QCOMPARE(body->toPlainText(), QStringLiteral("plain response"));
+	QCOMPARE(body->text(), QStringLiteral("plain response"));
 
 	// Кодировка берётся из charset заголовка Content-Type.
 	FetchApiResult encoded;
@@ -1071,7 +1071,7 @@ void TestFetchApi::widgetShowsResponseInTextEditor() {
 	encoded.failed = false;
 
 	widget.showResult(encoded);
-	QCOMPARE(body->toPlainText(), text);
+	QCOMPARE(body->text(), text);
 }
 
 QTEST_MAIN(TestFetchApi)

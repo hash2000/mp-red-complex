@@ -1,5 +1,5 @@
 #include "Libs/BaseWidgets/editor/widgets/encoding_dialog.h"
-#include "Libs/BaseWidgets/editor/widgets/code_editor_widget.h"
+#include "Libs/BaseWidgets/editor/widgets/editor_encodings.h"
 
 #include <QComboBox>
 #include <QCompleter>
@@ -20,7 +20,7 @@ EncodingDialog::EncodingDialog(const QString& currentEncoding, const QString& hi
 
 	combo = new QComboBox(this);
 	combo->setObjectName(QStringLiteral("TextEditorEncodingCombo"));
-	for (const auto& info : CodeEditorWidget::availableEncodings()) {
+	for (const auto& info : availableEditorEncodings()) {
 		combo->addItem(info.title, info.name);
 	}
 	// Поиск по названию: поле редактируемое, фильтр — «содержит».

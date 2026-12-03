@@ -322,9 +322,9 @@ PropertyData SystemRouterNodePropertiesDocument::Private::propertyData(const QSt
 
 	if (SystemRouterMime::isCommandProperty(mimeTypes)) {
 		// Значение свойства-команды — сам текст скрипта; кнопка открывает
-		// его в code-editor.
+		// его в text-editor.
 		data.type = PropertyType::Button;
-		data.tooltip += SystemRouterNodePropertiesDocument::tr("\nОткрыть в редакторе кода");
+		data.tooltip += SystemRouterNodePropertiesDocument::tr("\nОткрыть в редакторе");
 		return data;
 	}
 
@@ -442,11 +442,11 @@ void SystemRouterNodePropertiesDocument::Private::openCommandEditor(const QStrin
 	commandContext->setVariableMimeType(QStringLiteral("data"),
 		QString::fromLatin1(PropertyMimeType::kShared));
 
-	const auto commandLine = QStringLiteral("documents action=create, target=code-editor, id=%1")
+	const auto commandLine = QStringLiteral("documents action=create, target=text-editor, id=%1")
 		.arg(editorId);
 	if (!processor->execute(commandLine, commandContext)) {
 		reportError(SystemRouterNodePropertiesDocument::tr(
-			"Не удалось открыть редактор кода"));
+			"Не удалось открыть редактор"));
 		return;
 	}
 

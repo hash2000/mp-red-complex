@@ -1,5 +1,6 @@
 #include "Libs/BaseWidgets/key_value/key_value_editor_widget.h"
-#include "Libs/BaseWidgets/editor/widgets/code_editor_widget.h"
+#include "Libs/BaseWidgets/editor/languages/language_service.h"
+#include "Libs/BaseWidgets/editor/widgets/paged_text_editor.h"
 
 #include <QHBoxLayout>
 #include <QVBoxLayout>
@@ -9,7 +10,6 @@
 #include <QHeaderView>
 #include <QStackedWidget>
 #include <QStringList>
-#include <QTextCursor>
 
 #include <utility>
 
@@ -105,7 +105,7 @@ public:
 
 	QStackedWidget* stackedWidget = nullptr;
 	QTableWidget* table = nullptr;
-	CodeEditorWidget* textEdit = nullptr;
+	PagedTextEditor* textEdit = nullptr;
 	QToolButton* btnToggleAll = nullptr;
 	QToolButton* btnConvert = nullptr;
 	QToolButton* btnRemoveRow = nullptr;
@@ -173,7 +173,7 @@ void KeyValueEditorWidget::onConvert() {
 		d->btnConvert->setText(QStringLiteral("⌗"));
 	}
 	else {
-		const auto parameters = parseParametersText(d->textEdit->toPlainText());
+		const auto parameters = parseParametersText(d->textEdit->text());
 		d->table->setRowCount(0);
 		for (const auto& parameter : parameters) {
 			d->addRow(parameter.name, parameter.value, parameter.description,
@@ -204,11 +204,15 @@ void KeyValueEditorWidget::onAddRow() {
 		// В текстовом виде «+» — обычная правка: новая строка формата.
 		const bool previousUpdating = d->updating;
 		d->updating = true;
-		const auto text = d->textEdit->toPlainText();
-		d->textEdit->setPlainText(text.isEmpty()
+		const auto text = d->textEdit->text();
+		d->textEdit->setText(text.isEmpty()
 			? QString()
 			: text + QLatin1Char('\n'));
-		d->textEdit->moveCursor(QTextCursor::End);
+		// Курсор — в конец последней строки, сразу после добавленного
+		// перевода строки.
+		const int lastLine = qMax(0, d->textEdit->lineCount() - 1);
+		d->textEdit->setCursorPosition(lastLine,
+			static_cast<int>(d->textEdit->lineText(lastLine).size()));
 		d->updating = previousUpdating;
 		d->textEdit->setFocus();
 		emit changed();
@@ -303,14 +307,23 @@ void KeyValueEditorWidget::Private::setupUi() {
 void KeyValueEditorWidget::Private::createTextEditor() {
 	QString text;
 	if (textEdit) {
-		text = textEdit->toPlainText();
+		text = textEdit->text();
 		stackedWidget->removeWidget(textEdit);
 		textEdit->deleteLater();
 	}
 
-	textEdit = new CodeEditorWidget(languages, nullptr);
+	// Текстовый вид — тот же редактор, что и документы text-editor, но
+	// компактный: без номеров строк, с переносом строк.
+	textEdit = new PagedTextEditor();
 	textEdit->setObjectName(QStringLiteral("KeyValueTextEditor"));
-	textEdit->setLineWrapPolicy(CodeEditorWidget::LineWrapPolicy::Auto);
+	textEdit->setWordWrap(true);
+	textEdit->setLineNumbersVisible(false);
+	textEdit->setLanguageService(languages);
+	if (languages) {
+		// Обычный текст: подсвечиваются числа и строки, как раньше.
+		textEdit->setHighlightingLanguage(languages->language(QStringLiteral("txt")));
+	}
+
 	const bool previousUpdating = updating;
 	updating = true;
 	textEdit->setText(text);
@@ -322,7 +335,7 @@ void KeyValueEditorWidget::Private::createTextEditor() {
 		stackedWidget->setCurrentIndex(0);
 	}
 
-	QObject::connect(textEdit, &QPlainTextEdit::textChanged, q,
+	QObject::connect(textEdit, &PagedTextEditor::contentChanged, q,
 		[this]() {
 			if (!updating) {
 				emit q->changed();

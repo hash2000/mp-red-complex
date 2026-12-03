@@ -58,7 +58,7 @@ fetch-api action=get, location="https://example.com", show-editor=true
 ```text
 echo test={{any.context.variable}}
 variable action=set-many, context={{documents.active.context}}
-documents action=create, target=code-editor, id=notes-{{editor.counter}}
+documents action=create, target=text-editor, id=notes-{{editor.counter}}
 ```
 
 - имя переменной произвольное, точки допустимы (`wal.checkInterval`); можно

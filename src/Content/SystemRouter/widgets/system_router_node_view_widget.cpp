@@ -1,9 +1,9 @@
 #include "Content/SystemRouter/widgets/system_router_node_view_widget.h"
 #include "Content/SystemRouter/models/system_router_mime.h"
 #include "Content/SystemRouter/services/system_router_service.h"
-#include "Libs/BaseWidgets/editor/languages/language_service.h"
+#include "Libs/BaseWidgets/editor/highlights/highlighter.h"
 #include "Libs/BaseWidgets/editor/highlights/highlight_language.h"
-#include "Libs/BaseWidgets/editor/widgets/code_editor_widget.h"
+#include "Libs/BaseWidgets/editor/languages/language_service.h"
 #include "Libs/BaseWidgets/properties/property_mime.h"
 #include "Libs/BaseWidgets/tree_view/tree_node_glyph.h"
 #include "Libs/Engine/themes/reading_layout_theme.h"
@@ -810,13 +810,19 @@ QWidget* SystemRouterNodeViewWidget::Private::createMultilineEditor(const QStrin
 
 QWidget* SystemRouterNodeViewWidget::Private::createHighlightedEditor(const QString& text,
 	const QString& mimeType) {
-	auto* editor = new CodeEditorWidget(languages, nullptr, content);
+	// Просмотр значения: обычное текстовое поле с подсветкой по правилам
+	// языка. Редактор с собственной логикой правки здесь не нужен, поэтому
+	// используется тот же вид, что и для текста без подсветки.
+	auto* editor = new QPlainTextEdit(content);
 	editor->setObjectName(QStringLiteral("SystemRouterNodeViewValue"));
 	editor->setReadOnly(true);
-	editor->setLineWrapPolicy(CodeEditorWidget::LineWrapPolicy::Off);
-	editor->setText(text);
-	if (const auto* language = languageForMimeType(mimeType)) {
-		editor->setLanguage(language->id());
+	editor->setPlainText(text);
+
+	if (languages) {
+		auto* highlighter = new Highlighter(languages, editor->document());
+		if (const auto* language = languageForMimeType(mimeType)) {
+			highlighter->setLanguage(language->id());
+		}
 	}
 
 	new AutoHeightTextEditController(editor);

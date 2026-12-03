@@ -96,7 +96,7 @@ buffers context=.documents.editor
 
 ```text
 documents action=create, target=system-router, id=router
-documents action=create, target=code-editor, id=notes, path="C:/data/notes.txt"
+documents action=create, target=text-editor, id=notes, path="C:/data/notes.txt"
 documents action=show, id=router
 documents action=close, id=notes
 documents action=list
@@ -170,7 +170,7 @@ fetch-api action=send, location="https://example.com/api",
 | `connection-timeout-ms` | ожидание подключения, мс; настраивается отдельно |
 | `verbose` | `true` — печатать в консоль собранный запрос |
 | `content-type` | `Content-Type` запроса, если его нет в `headers` |
-| `show-editor` | `true` — открыть тело ответа в code-editor |
+| `show-editor` | `true` — открыть тело ответа в text-editor |
 
 Результат запроса пишется в контекст: `data`, `content-type`, `response-headers`,
 `status-code`, `status-text`, `error`, `error-code`, `elapsed-ms`, `size`,

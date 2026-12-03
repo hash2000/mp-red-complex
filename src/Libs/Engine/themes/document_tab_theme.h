@@ -13,11 +13,11 @@
 ///   default: "#3c3c3c"         # необязательный цвет для всех вкладок
 ///   defaultGlyph: "📄"          # необязательный глиф для всех вкладок
 ///   colors:
-///     Content.TextEditor.CodeEditor: "#61afef"  # полное имя класса
-///     code-editor: "#61afef"                            # xtype
+///     Content.TextEditor.PagedText: "#61afef"   # полное имя класса
+///     text-editor: "#61afef"                             # xtype
 ///   glyphs:
-///     Content.TextEditor.CodeEditor: "📝"
-///     code-editor: "📝"
+///     Content.TextEditor.PagedText: "📝"
+///     text-editor: "📝"
 /// ```
 ///
 /// Ключ — полное имя класса (`WidgetTypeHandler::className`) или `xtype`.

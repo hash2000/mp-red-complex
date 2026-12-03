@@ -104,6 +104,25 @@ public:
 	/// Текст строки (читается из страницы; для тестов и копирования).
 	QString lineText(int line) const;
 
+	/// Заменить всё содержимое документа.
+	///
+	/// Годится и для встроенного редактора, которому документ не открывали:
+	/// пустой документ создаётся сам (как кнопкой «Новый файл»). После
+	/// замены история правок начинается заново, а содержимое становится
+	/// точкой отсчёта для отмены. false — содержимое принадлежит общему
+	/// буферу, занятому другим писателем.
+	bool setText(const QString& text);
+	/// Всё содержимое одной строкой; строки разделены '\n'.
+	QString text() const;
+	/// Подсказка, которая рисуется в пустом документе (без файла и без
+	/// введённого текста). Пустая строка — подсказки нет.
+	void setPlaceholderText(const QString& text);
+	QString placeholderText() const;
+	/// Выбрать язык подсветки по mime-типу содержимого (`text/html`,
+	/// `application/json; charset=utf-8`). false — язык не распознан или
+	/// сервис подсветки не подключён.
+	bool setContentType(const QString& contentType);
+
 	/// Позиция курсора: строка и колонка (в символах, с нуля).
 	int cursorLine() const;
 	int cursorColumn() const;
@@ -149,9 +168,10 @@ public:
 
 	/// Есть ли несохранённые изменения (изменённые страницы в памяти).
 	bool isModified() const;
-	/// Зафиксировать общий буфер как сохранённый без записи файла
-	/// («сохранить в буфер»): следующие правки снова дают modified.
-	void markBufferSaved();
+	/// Зафиксировать текущее содержимое как сохранённое без записи файла:
+	/// следующие правки снова дают modified. Нужен документам, которые
+	/// держат текст в контексте (`data`) или в общем буфере, а не в файле.
+	void markContentSaved();
 	/// Сколько страниц изменено в памяти — карта «страница → буфер».
 	int modifiedPageCount() const;
 
@@ -255,6 +275,9 @@ signals:
 	void indexingFinished(bool success, const QString& errorMessage);
 	void lineCountChanged(int lines);
 	void cursorPositionChanged(int line, int column);
+	/// Содержимое изменилось правкой пользователя или отменой/повтором.
+	/// Программная замена (`setText`) сигнал не отправляет.
+	void contentChanged();
 	void searchCountChanged(int matches);
 	/// Промежуточное количество найденных совпадений во время фонового поиска.
 	void searchProgressChanged(int matches);

@@ -168,7 +168,7 @@ bool WidgetZoneCommand::executeCreate(const std::shared_ptr<CommandContext>& con
 	}
 
 	// Переменные, помеченные application/x-mp-shared, передаются в контекст
-	// создателя документа. Так code-editor и другие документы видят данные,
+	// создателя документа. Так text-editor и другие документы видят данные,
 	// которые не должны попадать в JSON/командную строку.
 	if (creator) {
 		const auto visibleVariables = context->variables();

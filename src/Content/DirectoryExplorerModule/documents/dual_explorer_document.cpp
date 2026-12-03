@@ -934,7 +934,7 @@ void DualExplorerDocument::openContentInEditor(const TreeNodePtr& node) {
 	const QString documentId = QUuid::createUuid().toString(QUuid::WithoutBraces);
 	const QMap<QString, QString> arguments = {
 		{ QStringLiteral("action"), QStringLiteral("create") },
-		{ QStringLiteral("target"), QStringLiteral("code-editor") },
+		{ QStringLiteral("target"), QStringLiteral("text-editor") },
 		{ QStringLiteral("id"), documentId },
 		{ QStringLiteral("title"), node->name() },
 		{ QStringLiteral("data"), QString::fromUtf8(data) },

@@ -77,6 +77,8 @@ struct PagedTextEditor::Private {
 	QString path;
 	QString encodingName = QStringLiteral("UTF-8");
 	QTextCodec* codec = nullptr;
+	/// Подсказка пустого документа (встроенный редактор без файла).
+	QString placeholder;
 
 	bool indexing = false;
 	bool ready = false;
@@ -127,6 +129,9 @@ struct PagedTextEditor::Private {
 	const ITextNavigationStrategy* navigation = nullptr;
 
 	bool modified = false;
+	/// Содержимое страниц — исходный текст документа: правок пользователя
+	/// ещё нет. Выставляется `setText()` и `markContentSaved()`.
+	bool contentSaved = false;
 	bool undoAvailable = false;
 	bool redoAvailable = false;
 	/// Последнее известное состояние доступа к общему буферу (для сигнала).
@@ -257,15 +262,45 @@ struct PagedTextEditor::Private {
 		int& startColumn, int& endLine, int& endColumn) const;
 	void mapCaretAfterEdit(const QVector<EditRange>& edits, int index,
 		int& line, int& column) const;
+	/// Сдвиг строки от правок, которые начинаются выше `index`.
+	int lineDeltaAbove(const QVector<EditRange>& edits, int index) const;
 	bool applyEdits(const QVector<EditRange>& edits,
 		const QVector<PagedCursorState>& caretsAfter, int mergeKind);
 	bool applyInsertionText(const QString& text, int mergeKind);
 	void applyInsertionForCursors(const QVector<QString>& texts);
 	QVector<PagedCursorState> caretSetForEdits(const QVector<EditRange>& edits) const;
+	/// Курсоры, у которых выделена вставленная правкой копия: каретка — в
+	/// конце вставки, якорь — в заданном начале копии (`selectionStarts[i]`
+	/// в координатах до правки).
+	QVector<PagedCursorState> selectionSetForEdits(
+		const QVector<EditRange>& edits,
+		const QVector<QPair<int, int>>& selectionStarts) const;
 	bool lineDeleteRange(int line, int& startLine, int& startColumn,
 		int& endLine, int& endColumn) const;
 	void cutContent();
-	void duplicateCurrentLines();
+	/// Строки, на которые действуют курсоры: от начала выделения до его
+	/// конца, без повторов, по возрастанию.
+	QVector<int> cursorLines() const;
+	/// Непрерывные участки cursorLines(): блоки для перемещения строк.
+	QVector<QPair<int, int>> cursorLineRuns() const;
+	/// Есть ли выделение, целиком закрывающее хотя бы одну строку.
+	bool hasLineWiseSelection() const;
+	/// Строки, целиком закрытые выделением одного курсора.
+	bool fullySelectedLines(const PagedCursorState& cursor, int& firstLine,
+		int& lastLine) const;
+	/// Tab/Shift+Tab: добавить или убрать ведущий '\t' у строк под курсорами.
+	void indentLines(bool unindent);
+	/// Alt+Up/Down: сдвинуть строки под курсорами и сохранить выделение.
+	void moveLinesBy(int delta);
+	/// Ctrl+L: удалить строки под курсорами, не трогая буфер обмена.
+	void deleteLines();
+	/// Ctrl+D: дублировать выделенные строки ниже либо выделение справа.
+	void duplicateSelection();
+	/// Каретки в начале удаляемых диапазонов с поправкой на удалённые выше
+	/// строки (общая часть вырезания и удаления строк).
+	QVector<PagedCursorState> caretsAtRemovalStarts(
+		const QVector<EditRange>& merged,
+		const QVector<QPair<int, int>>& starts) const;
 	void pasteAtCursors(const QString& text);
 	void moveAllCursorsByLine(int delta, bool keepAnchor, bool pageStep);
 	void moveAllCursorsByColumn(int delta, bool keepAnchor);
@@ -395,7 +430,12 @@ bool PagedTextEditor::Private::prepareFormatSource(QString& source, bool& inMemo
 }
 
 QString PagedTextEditor::Private::lineAt(int line) const {
-	if (!ready || line < 0 || line >= lines) {
+	if (!ready || line < 0) {
+		return QString();
+	}
+	// Кэш числа строк отстаёт на время правки (обновляется в syncModel):
+	// для новых строк источник истины — модель.
+	if (line >= lines && line >= buffer->lineCount()) {
 		return QString();
 	}
 	return buffer->lineAt(line);
@@ -1125,10 +1165,11 @@ void PagedTextEditor::Private::toggleCursorAt(int line, int column) {
 	emit q->cursorPositionChanged(cursorLine, cursorColumn);
 }
 
-void PagedTextEditor::Private::mapCaretAfterEdit(
-	const QVector<EditRange>& edits, int index, int& line, int& column) const {
+int PagedTextEditor::Private::lineDeltaAbove(
+	const QVector<EditRange>& edits, int index) const {
+	// Правки ниже на координаты не влияют; правка, начинающаяся там же,
+	// считается «выше», только если стоит раньше по колонке.
 	const EditRange& edit = edits.at(index);
-
 	int deltaAbove = 0;
 	for (int i = 0; i < edits.size(); i++) {
 		if (i == index) {
@@ -1144,6 +1185,14 @@ void PagedTextEditor::Private::mapCaretAfterEdit(
 		deltaAbove += other.text.count(QLatin1Char('\n'))
 			- (other.endLine - other.startLine);
 	}
+
+	return deltaAbove;
+}
+
+void PagedTextEditor::Private::mapCaretAfterEdit(
+	const QVector<EditRange>& edits, int index, int& line, int& column) const {
+	const EditRange& edit = edits.at(index);
+	const int deltaAbove = lineDeltaAbove(edits, index);
 
 	if (edit.text.isEmpty()) {
 		line = edit.startLine + deltaAbove;
@@ -1169,6 +1218,32 @@ QVector<PagedCursorState> PagedTextEditor::Private::caretSetForEdits(
 		carets.append({ line, column, line, column });
 	}
 	return carets;
+}
+
+QVector<PagedCursorState> PagedTextEditor::Private::selectionSetForEdits(
+	const QVector<EditRange>& edits,
+	const QVector<QPair<int, int>>& selectionStarts) const {
+	// Нет начал выделений (правки не про копию) — остаются обычные каретки.
+	if (selectionStarts.size() != edits.size()) {
+		return caretSetForEdits(edits);
+	}
+
+	QVector<PagedCursorState> cursors;
+	cursors.reserve(edits.size());
+	for (int i = 0; i < edits.size(); i++) {
+		int endLine = 0;
+		int endColumn = 0;
+		mapCaretAfterEdit(edits, i, endLine, endColumn);
+
+		// Начало копии задано в координатах до правки: к нему добавляется
+		// сдвиг от правок выше, собственная вставка его уже не сдвигает.
+		const int anchorLine = selectionStarts.at(i).first
+			+ lineDeltaAbove(edits, i);
+		const int anchorColumn = selectionStarts.at(i).second;
+		cursors.append({ endLine, endColumn, anchorLine, anchorColumn });
+	}
+
+	return cursors;
 }
 
 bool PagedTextEditor::Private::applyEdits(const QVector<EditRange>& sourceEdits,
@@ -1470,9 +1545,21 @@ void PagedTextEditor::Private::cutContent() {
 
 	// Каретка каждого курсора встаёт в начало его удаления (с поправкой на
 	// удалённые выше строки).
+	applyEdits(merged, caretsAtRemovalStarts(merged, removalStarts), 0);
+}
+
+QVector<PagedCursorState> PagedTextEditor::Private::caretsAtRemovalStarts(
+	const QVector<EditRange>& merged,
+	const QVector<QPair<int, int>>& starts) const {
+	const auto lessOrEqual = [](int leftLine, int leftColumn, int rightLine,
+		int rightColumn) {
+		return leftLine < rightLine
+			|| (leftLine == rightLine && leftColumn <= rightColumn);
+	};
+
 	QVector<PagedCursorState> carets;
-	carets.reserve(removalStarts.size());
-	for (const auto& start : removalStarts) {
+	carets.reserve(starts.size());
+	for (const auto& start : starts) {
 		int removedLines = 0;
 		int line = start.first;
 		int column = start.second;
@@ -1495,26 +1582,383 @@ void PagedTextEditor::Private::cutContent() {
 		carets.append({ line, column, line, column });
 	}
 
-	applyEdits(merged, carets, 0);
+	return carets;
 }
 
-void PagedTextEditor::Private::duplicateCurrentLines() {
+QVector<int> PagedTextEditor::Private::cursorLines() const {
+	QVector<int> result;
+	if (lines <= 0) {
+		return result;
+	}
+
+	const int total = qMax(1, lines);
+	for (const PagedCursorState& cursor : allCursors()) {
+		int first = qBound(0, qMin(cursor.line, cursor.anchorLine), total - 1);
+		int last = qBound(0, qMax(cursor.line, cursor.anchorLine), total - 1);
+		if (last < first) {
+			last = first;
+		}
+
+		for (int line = first; line <= last; line++) {
+			if (!result.contains(line)) {
+				result.append(line);
+			}
+		}
+	}
+
+	std::sort(result.begin(), result.end());
+	return result;
+}
+
+QVector<QPair<int, int>> PagedTextEditor::Private::cursorLineRuns() const {
+	QVector<QPair<int, int>> runs;
+	const QVector<int> lines = cursorLines();
+	for (int i = 0; i < lines.size(); i++) {
+		if (!runs.isEmpty() && lines.at(i) == runs.last().second + 1) {
+			runs.last().second = lines.at(i);
+			continue;
+		}
+		runs.append({ lines.at(i), lines.at(i) });
+	}
+
+	return runs;
+}
+
+bool PagedTextEditor::Private::fullySelectedLines(
+	const PagedCursorState& cursor, int& firstLine, int& lastLine) const {
+	firstLine = -1;
+	lastLine = -1;
+	if (!cursorHasSelection(cursor)) {
+		return false;
+	}
+
+	int startLine = 0;
+	int startColumn = 0;
+	int endLine = 0;
+	int endColumn = 0;
+	normalizedCursor(cursor, startLine, startColumn, endLine, endColumn);
+
+	bool found = false;
+	for (int line = startLine; line <= endLine; line++) {
+		const int length = lineAt(line).size();
+		const int from = line == startLine ? startColumn : 0;
+		const int to = line == endLine ? endColumn : length;
+		if (from == 0 && to >= length) {
+			if (!found) {
+				firstLine = line;
+				found = true;
+			}
+			lastLine = line;
+			continue;
+		}
+
+		if (found) {
+			// Полные строки закрыты подряд от начала выделения: дальше разрыв.
+			break;
+		}
+	}
+
+	return found;
+}
+
+bool PagedTextEditor::Private::hasLineWiseSelection() const {
+	for (const PagedCursorState& cursor : allCursors()) {
+		int firstLine = 0;
+		int lastLine = 0;
+		if (fullySelectedLines(cursor, firstLine, lastLine)) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+void PagedTextEditor::Private::indentLines(bool unindent) {
 	if (!canEdit()) {
 		return;
 	}
 
-	const QVector<PagedCursorState> ordered = orderedCursors();
-	QVector<EditRange> edits;
-	edits.reserve(ordered.size());
-	for (const PagedCursorState& cursor : ordered) {
-		const QString text = lineAt(cursor.line);
-		const int lineLength = text.size();
-		// Вставка в конец строки: перевод строки и копия строки ниже.
-		edits.append({ cursor.line, lineLength, cursor.line, lineLength,
-			QStringLiteral("\n") + text });
+	const QVector<int> affected = cursorLines();
+	if (affected.isEmpty()) {
+		return;
 	}
 
-	applyEdits(edits, caretSetForEdits(edits), 0);
+	// Отступ добавляется в начало каждой строки под курсорами; при деинденте
+	// удаляется только уже стоящий '\t'.
+	QVector<EditRange> edits;
+	QSet<int> editedLines;
+	edits.reserve(affected.size());
+	for (const int line : affected) {
+		if (unindent) {
+			if (!lineAt(line).startsWith(QLatin1Char('\t'))) {
+				continue;
+			}
+			edits.append({ line, 0, line, 1, QString() });
+		}
+		else {
+			edits.append({ line, 0, line, 0, QStringLiteral("\t") });
+		}
+		editedLines.insert(line);
+	}
+	if (edits.isEmpty()) {
+		return;
+	}
+
+	// Выделение сдвигается вместе со своими символами: отступ встаёт перед
+	// текстом строки, поэтому позиции внутри строки уходят на символ, а
+	// начало выделения на нулевой колонке остаётся на месте (добавленный
+	// '\t' входит в выделение).
+	const auto shifted = [this, &editedLines, unindent](PagedCursorState cursor) {
+		const bool selected = cursorHasSelection(cursor);
+		const auto adjust = [&editedLines, unindent, selected](int line, int column) {
+			if (!editedLines.contains(line)) {
+				return column;
+			}
+			if (unindent) {
+				return column > 0 ? column - 1 : 0;
+			}
+			if (column == 0 && selected) {
+				return 0;
+			}
+			return column + 1;
+		};
+
+		cursor.column = adjust(cursor.line, cursor.column);
+		cursor.anchorColumn = adjust(cursor.anchorLine, cursor.anchorColumn);
+		return cursor;
+	};
+
+	QVector<PagedCursorState> carets;
+	carets.reserve(extraCursors.size() + 1);
+	for (const PagedCursorState& cursor : extraCursors) {
+		carets.append(shifted(cursor));
+	}
+	carets.append(shifted(primaryState()));
+
+	applyEdits(edits, carets, 0);
+	ensureCursorVisible();
+}
+
+void PagedTextEditor::Private::moveLinesBy(int delta) {
+	if (!canEdit() || delta == 0) {
+		return;
+	}
+
+	const QVector<QPair<int, int>> runs = cursorLineRuns();
+	if (runs.isEmpty()) {
+		return;
+	}
+
+	// Каждый непрерывный блок строк переставляется с соседней строкой:
+	// замена диапазона сдвигает блок целиком, а строки внутри него не
+	// меняются — поэтому выделение остаётся на тех же символах.
+	QVector<EditRange> edits;
+	QVector<QPair<int, int>> movedRuns;
+	for (const auto& run : runs) {
+		const int first = run.first;
+		const int last = run.second;
+		QStringList block;
+		for (int line = first; line <= last; line++) {
+			block.append(lineAt(line));
+		}
+
+		if (delta < 0) {
+			if (first <= 0) {
+				continue;
+			}
+			const QString joined = block.join(QLatin1Char('\n'))
+				+ QLatin1Char('\n') + lineAt(first - 1);
+			edits.append({ first - 1, 0, last,
+				static_cast<int>(lineAt(last).size()), joined });
+		}
+		else {
+			if (last + 1 >= lines) {
+				continue;
+			}
+			const QString joined = lineAt(last + 1) + QLatin1Char('\n')
+				+ block.join(QLatin1Char('\n'));
+			edits.append({ first, 0, last + 1,
+				static_cast<int>(lineAt(last + 1).size()), joined });
+		}
+
+		movedRuns.append({ first, last });
+	}
+	if (edits.isEmpty()) {
+		return;
+	}
+
+	const auto shifted = [delta, &movedRuns](PagedCursorState cursor) {
+		const auto adjust = [delta, &movedRuns](int line) {
+			for (const auto& run : movedRuns) {
+				if (line >= run.first && line <= run.second) {
+					return line + delta;
+				}
+			}
+			return line;
+		};
+
+		cursor.line = adjust(cursor.line);
+		cursor.anchorLine = adjust(cursor.anchorLine);
+		return cursor;
+	};
+
+	QVector<PagedCursorState> carets;
+	carets.reserve(extraCursors.size() + 1);
+	for (const PagedCursorState& cursor : extraCursors) {
+		carets.append(shifted(cursor));
+	}
+	carets.append(shifted(primaryState()));
+
+	applyEdits(edits, carets, 0);
+	clearBlockState();
+	ensureCursorVisible();
+}
+
+void PagedTextEditor::Private::deleteLines() {
+	if (!canEdit() || lines <= 0) {
+		return;
+	}
+
+	// Строки курсора (или строки его выделения) удаляются целиком: вместе
+	// с завершающим переводом строки, а у последней строки — с предыдущим.
+	const auto lessOrEqual = [](int leftLine, int leftColumn, int rightLine,
+		int rightColumn) {
+		return leftLine < rightLine
+			|| (leftLine == rightLine && leftColumn <= rightColumn);
+	};
+
+	QVector<EditRange> ranges;
+	QVector<QPair<int, int>> removalStarts;
+	for (const PagedCursorState& cursor : allCursors()) {
+		const int first = qBound(0, qMin(cursor.line, cursor.anchorLine), lines - 1);
+		const int last = qBound(0, qMax(cursor.line, cursor.anchorLine), lines - 1);
+
+		int startLine = 0;
+		int startColumn = 0;
+		int endLine = 0;
+		int endColumn = 0;
+		if (last + 1 < lines) {
+			startLine = first;
+			startColumn = 0;
+			endLine = last + 1;
+			endColumn = 0;
+		}
+		else if (first > 0) {
+			startLine = first - 1;
+			startColumn = lineAt(first - 1).size();
+			endLine = last;
+			endColumn = lineAt(last).size();
+		}
+		else {
+			startLine = 0;
+			startColumn = 0;
+			endLine = last;
+			endColumn = lineAt(last).size();
+		}
+
+		if (startLine == endLine && startColumn == endColumn) {
+			continue;
+		}
+		ranges.append({ startLine, startColumn, endLine, endColumn, QString() });
+		removalStarts.append({ startLine, startColumn });
+	}
+	if (ranges.isEmpty()) {
+		return;
+	}
+
+	std::sort(ranges.begin(), ranges.end(), [](const EditRange& left,
+		const EditRange& right) {
+		if (left.startLine != right.startLine) {
+			return left.startLine < right.startLine;
+		}
+		return left.startColumn < right.startColumn;
+	});
+	QVector<EditRange> merged;
+	for (const EditRange& range : ranges) {
+		if (merged.isEmpty()) {
+			merged.append(range);
+			continue;
+		}
+
+		EditRange& last = merged.last();
+		if (lessOrEqual(range.startLine, range.startColumn,
+			last.endLine, last.endColumn)) {
+			if (!lessOrEqual(range.endLine, range.endColumn,
+				last.endLine, last.endColumn)) {
+				last.endLine = range.endLine;
+				last.endColumn = range.endColumn;
+			}
+			continue;
+		}
+		merged.append(range);
+	}
+
+	applyEdits(merged, caretsAtRemovalStarts(merged, removalStarts), 0);
+	ensureCursorVisible();
+}
+
+void PagedTextEditor::Private::duplicateSelection() {
+	if (!canEdit()) {
+		return;
+	}
+
+	const QVector<PagedCursorState> cursors = allCursors();
+
+	// Один курсор, выделены целые строки: копия блока строк ниже выделения.
+	if (cursors.size() == 1) {
+		int firstLine = 0;
+		int lastLine = 0;
+		if (fullySelectedLines(cursors.first(), firstLine, lastLine)) {
+			QStringList block;
+			block.reserve(lastLine - firstLine + 1);
+			for (int line = firstLine; line <= lastLine; line++) {
+				block.append(lineAt(line));
+			}
+
+			const int lastLength = static_cast<int>(lineAt(lastLine).size());
+			QVector<EditRange> edits{ { lastLine, lastLength, lastLine, lastLength,
+				QStringLiteral("\n") + block.join(QLatin1Char('\n')) } };
+			// Выделяется сама копия: с начала следующей строки, без
+			// разделительного перевода строки.
+			const QVector<QPair<int, int>> starts{ { lastLine + 1, 0 } };
+			applyEdits(edits, selectionSetForEdits(edits, starts), 0);
+			ensureCursorVisible();
+			return;
+		}
+	}
+
+	// Иначе — копия выделения справа от него для каждого курсора. Курсор
+	// без выделения дублирует строку ниже: копировать нечего.
+	QVector<EditRange> edits;
+	QVector<QPair<int, int>> selectionStarts;
+	edits.reserve(cursors.size());
+	selectionStarts.reserve(cursors.size());
+	for (const PagedCursorState& cursor : cursors) {
+		if (!cursorHasSelection(cursor)) {
+			const QString line = lineAt(cursor.line);
+			const int lastColumn = static_cast<int>(line.size());
+			edits.append({ cursor.line, lastColumn, cursor.line, lastColumn,
+				QStringLiteral("\n") + line });
+			selectionStarts.append({ cursor.line + 1, 0 });
+			continue;
+		}
+
+		int startLine = 0;
+		int startColumn = 0;
+		int endLine = 0;
+		int endColumn = 0;
+		normalizedCursor(cursor, startLine, startColumn, endLine, endColumn);
+		edits.append({ endLine, endColumn, endLine, endColumn, selectionText(cursor) });
+		selectionStarts.append({ endLine, endColumn });
+	}
+	if (edits.isEmpty()) {
+		return;
+	}
+
+	// После вставки выделена вся копия: следующее нажатие Ctrl+D дублирует
+	// уже её, а ввод заменяет копию, а не исходный текст.
+	applyEdits(edits, selectionSetForEdits(edits, selectionStarts), 0);
+	ensureCursorVisible();
 }
 
 void PagedTextEditor::Private::pasteAtCursors(const QString& text) {
@@ -1707,7 +2151,8 @@ void PagedTextEditor::Private::updateBlockSelection(int line, int column) {
 	}
 
 	line = qBound(0, line, qMax(0, lines - 1));
-	column = qBound(0, column, lineAt(line).size());
+	// Колонка активной точки хранится как целевая: у вертикальной линии
+	// строка может быть короче, и курсоры на неё просто не ставятся.
 	blockActiveLine = line;
 	blockActiveColumn = column;
 
@@ -1715,12 +2160,27 @@ void PagedTextEditor::Private::updateBlockSelection(int line, int column) {
 	const int lastLine = qMax(blockAnchorLine, line);
 	const int minColumn = qMin(blockAnchorColumn, column);
 	const int maxColumn = qMax(blockAnchorColumn, column);
+	// Область нулевой ширины — вертикальная линия: курсоры ставятся на всех
+	// строках, которые до этой колонки дотягиваются, даже без выделения.
+	const bool verticalLine = blockAnchorColumn == column;
 
 	QVector<PagedCursorState> cursors;
 	cursors.reserve(lastLine - firstLine + 1);
 	int activeCursorIndex = -1;
 	for (int current = firstLine; current <= lastLine; current++) {
 		const int lineLength = lineAt(current).size();
+		if (verticalLine) {
+			// Строка короче линии — в неё курсор не попадает.
+			if (lineLength < column) {
+				continue;
+			}
+			if (current == line) {
+				activeCursorIndex = cursors.size();
+			}
+			cursors.append({ current, column, current, column });
+			continue;
+		}
+
 		const int from = qMin(minColumn, lineLength);
 		const int to = qMin(maxColumn, lineLength);
 		if (from >= to) {
@@ -1823,7 +2283,15 @@ bool PagedTextEditor::Private::handleBlockKey(int key, int pageStep) {
 	}
 
 	line = qBound(0, line, qMax(0, lines - 1));
-	column = qBound(0, column, lineAt(line).size());
+	// По вертикали колонка — целевая колонка линии выделения: строка может
+	// быть короче, и обрезать колонку нельзя, иначе вертикальная линия
+	// превращается в прямоугольник. Горизонтальные клавиши двигают колонку
+	// по текущей строке и ограничиваются её длиной.
+	const bool horizontal = key == Qt::Key_Left || key == Qt::Key_Right
+		|| key == Qt::Key_Home || key == Qt::Key_End;
+	if (horizontal) {
+		column = qBound(0, column, lineAt(line).size());
+	}
 	blockActive = true;
 	blockActiveLine = line;
 	blockActiveColumn = column;
@@ -1866,7 +2334,7 @@ void PagedTextEditor::Private::syncModel() {
 		emit q->lineCountChanged(lines);
 	}
 
-	const bool newModified = buffer->hasChanges();
+	const bool newModified = q->isModified();
 	if (newModified != modified) {
 		modified = newModified;
 		emit q->modifiedChanged(modified);
@@ -1888,15 +2356,24 @@ void PagedTextEditor::Private::syncModel() {
 }
 
 void PagedTextEditor::Private::afterEdit() {
+	// Первая же правка после программной загрузки — уже изменение документа.
+	contentSaved = false;
+	// Общий буфер узнаёт о правке до пересчёта состояния: у буфера без
+	// файла именно его ревизия задаёт признак «есть несохранённые изменения».
+	notifySourceChanged();
 	syncModel();
 	ensureCursorVisible();
 	emit q->cursorPositionChanged(cursorLine, cursorColumn);
+	emit q->contentChanged();
 	scheduleSearchRefresh();
-	notifySourceChanged();
 }
 
 void PagedTextEditor::Private::applyHistoryState(const PagedCursorState& cursor,
 	const QVector<PagedCursorState>& extras) {
+	// Отмена и повтор — это правки пользователя, а не программная загрузка.
+	contentSaved = false;
+	// Ревизия общего буфера должна стать текущей до пересчёта состояния.
+	notifySourceChanged();
 	const int previousLines = lines;
 	lines = buffer->lineCount();
 	maxLineLength = buffer->maxLineLength();
@@ -1917,7 +2394,7 @@ void PagedTextEditor::Private::applyHistoryState(const PagedCursorState& cursor,
 		emit q->lineCountChanged(lines);
 	}
 
-	const bool newModified = buffer->hasChanges();
+	const bool newModified = q->isModified();
 	if (newModified != modified) {
 		modified = newModified;
 		emit q->modifiedChanged(modified);
@@ -1936,9 +2413,9 @@ void PagedTextEditor::Private::applyHistoryState(const PagedCursorState& cursor,
 	}
 
 	emit q->cursorPositionChanged(cursorLine, cursorColumn);
+	emit q->contentChanged();
 	syncSpillState();
 	scheduleSearchRefresh();
-	notifySourceChanged();
 }
 
 bool PagedTextEditor::Private::replaceRange(int startLine, int startColumn,
@@ -2429,6 +2906,7 @@ void PagedTextEditor::Private::refreshFromSource() {
 	highlighter.setLineCount(lines);
 	highlighter.invalidateAll();
 	history.clear();
+	contentSaved = false;
 
 	// Курсоры могли оказаться за концом изменившегося текста.
 	applyCursorSet(allCursors());
@@ -2466,6 +2944,10 @@ bool PagedTextEditor::Private::replaceAllText(const QString& text) {
 		return false;
 	}
 
+	// Полная замена содержимого — это правка: точка «загружено без правок»
+	// снимается, а вызывающая сторона может выставить её снова (setText).
+	contentSaved = false;
+
 	const int total = buffer->lineCount();
 	if (total <= 0) {
 		return false;
@@ -2477,10 +2959,11 @@ bool PagedTextEditor::Private::replaceAllText(const QString& text) {
 
 	chunks.clear();
 	highlighter.invalidateAll();
+	// Общий буфер узнаёт о правке до пересчёта состояния (см. afterEdit).
+	notifySourceChanged();
 	syncModel();
 	applyCursorSet(allCursors());
 	ensureCursorVisible();
-	notifySourceChanged();
 	return true;
 }
 
@@ -2650,9 +3133,9 @@ PagedTextEditor::~PagedTextEditor() {
 void PagedTextEditor::openFile(const QString& path, const QString& encoding) {
 	// Открытие файла снова переводит редактор на собственный буфер.
 	detachBuffer();
+	d->contentSaved = false;
 	d->endFileTasks();
-	d->cancelFormatting();
-	if (d->cancelFlag) {
+	d->cancelFormatting();	if (d->cancelFlag) {
 		d->cancelFlag->store(true);
 	}
 	d->generation++;
@@ -2736,6 +3219,7 @@ void PagedTextEditor::closeFile() {
 	detachBuffer();
 	d->endFileTasks();
 	d->cancelFormatting();
+	d->contentSaved = false;
 	if (d->cancelFlag) {
 		d->cancelFlag->store(true);
 	}
@@ -2764,6 +3248,7 @@ void PagedTextEditor::newDocument() {
 	detachBuffer();
 	d->endFileTasks();
 	d->cancelFormatting();
+	d->contentSaved = false;
 	if (d->cancelFlag) {
 		d->cancelFlag->store(true);
 	}
@@ -2831,6 +3316,98 @@ int PagedTextEditor::firstVisibleLine() const {
 
 QString PagedTextEditor::lineText(int line) const {
 	return d->lineAt(line);
+}
+
+bool PagedTextEditor::setText(const QString& text) {
+	// Встроенному редактору документ могут не открывать: пустой создаётся
+	// сам, как кнопкой «Новый файл».
+	if (!d->ready || d->indexing) {
+		newDocument();
+	}
+	if (!d->ready || !d->canWrite()) {
+		return false;
+	}
+
+	if (!d->replaceAllText(text)) {
+		return false;
+	}
+
+	// Замена содержимого становится точкой отсчёта: отменять её не нужно.
+	d->clearExtraCursors();
+	d->clearBlockState();
+	d->setPrimaryState({ 0, 0, 0, 0 });
+	d->searchSelectionActive = false;
+	d->history.clear();
+	if (d->undoAvailable) {
+		d->undoAvailable = false;
+		emit undoAvailableChanged(false);
+	}
+	if (d->redoAvailable) {
+		d->redoAvailable = false;
+		emit redoAvailableChanged(false);
+	}
+
+	// Загруженный текст — исходное содержимое, а не правка пользователя.
+	markContentSaved();
+
+	d->chunks.clear();
+	d->highlighter.invalidateAll();
+	d->updateScrollBars();
+	d->ensureCursorVisible();
+	viewport()->update();
+	emit cursorPositionChanged(d->cursorLine, d->cursorColumn);
+	return true;
+}
+
+QString PagedTextEditor::text() const {
+	if (!d->ready || d->lines <= 0) {
+		return QString();
+	}
+
+	QString result;
+	for (int line = 0; line < d->lines; line++) {
+		if (line > 0) {
+			result += QLatin1Char('\n');
+		}
+		result += d->lineAt(line);
+	}
+
+	return result;
+}
+
+void PagedTextEditor::setPlaceholderText(const QString& text) {
+	if (d->placeholder == text) {
+		return;
+	}
+
+	d->placeholder = text;
+	viewport()->update();
+}
+
+QString PagedTextEditor::placeholderText() const {
+	return d->placeholder;
+}
+
+bool PagedTextEditor::setContentType(const QString& contentType) {
+	if (!d->languageService) {
+		return false;
+	}
+
+	// `application/json; charset=utf-8` — язык ищется по самому типу.
+	const auto types = contentType.split(QLatin1Char(';'), Qt::SkipEmptyParts);
+	for (const QString& type : types) {
+		const auto* language = d->languageService->languageForMimeType(
+			type.trimmed().toLower());
+		if (!language) {
+			continue;
+		}
+
+		setHighlightingLanguage(language);
+		setHighlightingEnabled(true);
+		return true;
+	}
+
+	return false;
 }
 
 int PagedTextEditor::cursorLine() const {
@@ -3049,6 +3626,9 @@ void PagedTextEditor::setReadOnly(bool readOnly) {
 
 bool PagedTextEditor::isModified() const {
 	if (!d->source) {
+		if (d->contentSaved) {
+			return false;
+		}
 		return d->buffer->hasChanges();
 	}
 
@@ -3067,8 +3647,19 @@ bool PagedTextEditor::isModified() const {
 	return d->buffer->hasChanges();
 }
 
-void PagedTextEditor::markBufferSaved() {
-	if (!d->source || !d->source->path().isEmpty()) {
+void PagedTextEditor::markContentSaved() {
+	if (!d->source) {
+		// Собственный буфер: изменённые страницы теперь — исходное
+		// содержимое документа, а не правки пользователя.
+		d->contentSaved = true;
+		if (d->modified) {
+			d->modified = false;
+			emit modifiedChanged(false);
+		}
+		return;
+	}
+
+	if (!d->source->path().isEmpty()) {
 		return;
 	}
 
@@ -3862,6 +4453,7 @@ void PagedTextEditor::paintEvent(QPaintEvent* event) {
 	model.lineNumbers = d->showLineNumbers;
 	model.hasFocus = hasFocus();
 	model.highlightCursorLines = d->cursorLineHighlightEnabled;
+	model.placeholder = d->placeholder;
 	d->paintCursors(model);
 	model.token = d->selectedToken();
 	model.searchMatches = &d->searchMatches;
@@ -4109,9 +4701,26 @@ void PagedTextEditor::keyPressEvent(QKeyEvent* event) {
 		return;
 	}
 
-	// Ctrl+D — дублировать строку (строки) ниже.
-	if (control && !alt && event->key() == Qt::Key_D) {
-		d->duplicateCurrentLines();
+	// Ctrl+D — дублировать выделенные строки ниже, а иначе выделение справа.
+	// Ctrl+L — удалить строки, не трогая буфер обмена.
+	if (control && !alt) {
+		if (event->key() == Qt::Key_D) {
+			d->duplicateSelection();
+			event->accept();
+			return;
+		}
+		if (event->key() == Qt::Key_L) {
+			d->deleteLines();
+			event->accept();
+			return;
+		}
+	}
+
+	// Alt+Up/Down — перемещение строк под курсорами; Alt+Shift+Up/Down —
+	// прямоугольное выделение (ветка ниже).
+	if (alt && !shift && !control
+		&& (event->key() == Qt::Key_Up || event->key() == Qt::Key_Down)) {
+		d->moveLinesBy(event->key() == Qt::Key_Up ? -1 : 1);
 		event->accept();
 		return;
 	}
@@ -4177,7 +4786,14 @@ void PagedTextEditor::keyPressEvent(QKeyEvent* event) {
 		event->accept();
 		return;
 	case Qt::Key_Tab:
-		insertText(Extensions::TextEdit::indentText(d->tabWidth, d->tabMode));
+		// Строки, выделенные целиком, сдвигаются отступом: Tab добавляет
+		// ведущий '\t', Shift+Tab убирает его.
+		if (d->hasLineWiseSelection()) {
+			d->indentLines(shift);
+		}
+		else if (!shift) {
+			insertText(Extensions::TextEdit::indentText(d->tabWidth, d->tabMode));
+		}
 		event->accept();
 		return;
 	default:

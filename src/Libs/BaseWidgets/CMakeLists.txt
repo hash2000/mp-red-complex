@@ -8,8 +8,6 @@ file(GLOB_RECURSE SRCS ${BaseWidgets-Sources}/*.cpp)
 
 # Заголовки с Q_OBJECT перечисляем явно: AUTOMOC не видит их через GLOB .cpp.
 set(BaseWidgets-Headers
-	${BaseWidgets-Sources}/editor/widgets/code_editor_widget.h
-	${BaseWidgets-Sources}/editor/widgets/code_editor_search_panel.h
 	${BaseWidgets-Sources}/editor/widgets/paged_text_editor.h
 	${BaseWidgets-Sources}/editor/widgets/search_bar.h
 	${BaseWidgets-Sources}/properties/property_descriptor_dialog.h

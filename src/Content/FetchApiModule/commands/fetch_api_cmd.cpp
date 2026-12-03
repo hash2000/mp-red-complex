@@ -41,7 +41,7 @@ public:
 	/// Тело запроса из переменной контекста: JSON-блок, байты или текст.
 	static QByteArray bodyFromVariable(const QVariant& value);
 
-	/// Открыть тело ответа в code-editor (отдельный документ).
+	/// Открыть тело ответа в text-editor (отдельный документ).
 	static bool openResponseInEditor(const std::shared_ptr<CommandContext>& context,
 		const FetchApiResult& result);
 
@@ -134,12 +134,12 @@ bool FetchApiCommand::Private::openResponseInEditor(
 		return false;
 	}
 
-	// Документ создаётся штатной командой зоны: код-редактор получает `data`
+	// Документ создаётся штатной командой зоны: text-editor получает `data`
 	// и работает в режиме данных (файл не требуется).
 	const QString documentId = QUuid::createUuid().toString(QUuid::WithoutBraces);
 	const QMap<QString, QString> arguments = {
 		{ QStringLiteral("action"), QStringLiteral("create") },
-		{ QStringLiteral("target"), QStringLiteral("code-editor") },
+		{ QStringLiteral("target"), QStringLiteral("text-editor") },
 		{ QStringLiteral("id"), documentId },
 		{ QStringLiteral("title"), QStringLiteral("fetch-api %1").arg(result.statusCode) },
 		{ QStringLiteral("data"), result.text() },

@@ -114,12 +114,12 @@ nodes_properties_mime_types (
 - добавить/удалить свойство;
 - изменить набор mime-типов;
 - изменить значение;
-- открыть code-editor со скриптом команды.
+- открыть text-editor со скриптом команды.
 
 Изменения сохраняются сразу, отдельной кнопки «Сохранить» нет.
 
 Кнопкой показывается только свойство-команда (`application/x-mp-command`): по
-нажатию открывается code-editor со скриптом команды. Остальные свойства
+нажатию открывается text-editor со скриптом команды. Остальные свойства
 редактируются обычным редактором значения по mime-типу.
 
 ## 6. Просмотр узла
@@ -195,7 +195,7 @@ nodes_properties_mime_types (
 через `CommandProcessor`. Подстановку `{{имя}}` выполняет `CommandProcessor` —
 одна на все команды приложения
 (см. [Консоль и команды](../console/README.md#подстановка-значений-переменных)).
-Скрипт из code-editor сохраняется прямо в значение свойства.
+Скрипт из text-editor сохраняется прямо в значение свойства.
 
 ## 9. Консольные команды
 
@@ -213,7 +213,7 @@ system-router-routes
   панель управления базами типа `system_router`;
 - `WidgetsBuilder` регистрирует `system-router`,
   `system-router-databases`, `system-router-node-properties`,
-  `system-router-node-view` и `code-editor`;
+  `system-router-node-view` и `text-editor`;
 - `ApplicationController` регистрирует команды модуля.
 
 ## 11. Управление базами

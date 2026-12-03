@@ -38,6 +38,19 @@ void PagedTextRenderer::paint(QPainter& painter, const PagedTextPaintModel& mode
 		painter.drawLine(gutter - 1, 0, gutter - 1, viewportHeight);
 	}
 
+	// Подсказка пустого документа: рисуется на фоне до текста и каретки,
+	// чтобы курсор оставался видимым поверх неё.
+	if (!model.placeholder.isEmpty() && model.lineCount <= 1) {
+		const QString only = model.rawLine ? model.rawLine(0) : QString();
+		if (only.isEmpty()) {
+			painter.setPen(model.palette.placeholderText().color());
+			const QRect area(gutter + 4, 0,
+				qMax(0, viewportWidth - gutter - 8), lineHeight);
+			painter.drawText(area, Qt::AlignLeft | Qt::AlignVCenter,
+				model.placeholder);
+		}
+	}
+
 	const QColor selectionColor = model.palette.highlight().color();
 	const QColor tokenColor = model.palette.highlight().color();
 	const QColor searchColor = model.palette.highlight().color();

@@ -9,7 +9,8 @@
 #include "Content/SystemRouter/widgets/system_router_tree_widget.h"
 #include "Content/TextEditorModule/data_providers/language_db_provider.h"
 #include "Libs/BaseWidgets/editor/languages/language_service.h"
-#include "Libs/BaseWidgets/editor/widgets/code_editor_widget.h"
+#include "Libs/BaseWidgets/editor/highlights/highlighter.h"
+#include "Libs/BaseWidgets/editor/highlights/highlight_language.h"
 #include "Libs/BaseWidgets/properties/properties_list_widget.h"
 #include "Libs/BaseWidgets/tree_view/tree_node_glyph.h"
 #include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_view.h"
@@ -1112,14 +1113,15 @@ void TestSystemRouter::nodeViewValueBlocksGrowAndUseHighlightedEditor() {
 
 	auto* jsonEditor = findEditorByProperty<QPlainTextEdit>(view, QStringLiteral("json"));
 	QVERIFY(jsonEditor);
-	auto* highlighted = qobject_cast<CodeEditorWidget*>(jsonEditor);
-	QVERIFY2(highlighted, "для application/json не использован text-editor с подсветкой");
-	QVERIFY(highlighted->isReadOnly());
-	QVERIFY(highlighted->highlightingLanguage());
-	QCOMPARE(highlighted->highlightingLanguage()->id(), QStringLiteral("json"));
-	QCOMPARE(highlighted->lineWrapPolicy(), CodeEditorWidget::LineWrapPolicy::Off);
-	QCOMPARE(highlighted->verticalScrollBar()->maximum(), 0);
-	QVERIFY(highlighted->height() > 30);
+	QVERIFY(jsonEditor->isReadOnly());
+	// Подсветка — Highlighter документа: язык выбран по mime-типу значения,
+	// поэтому для json он есть, а для текста без правил — нет.
+	auto* highlighter = jsonEditor->document()->findChild<Highlighter*>();
+	QVERIFY(highlighter);
+	QVERIFY(highlighter->language());
+	QCOMPARE(highlighter->language()->id(), QStringLiteral("json"));
+	QCOMPARE(jsonEditor->verticalScrollBar()->maximum(), 0);
+	QVERIFY(jsonEditor->height() > 30);
 }
 
 void TestSystemRouter::nodeViewCopyButtonsCopyNameAndValue() {

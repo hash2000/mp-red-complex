@@ -5,7 +5,7 @@
 #include "Content/FetchApiModule/widgets/fetch_header_dialog.h"
 
 #include "Libs/BaseWidgets/editor/languages/language_service.h"
-#include "Libs/BaseWidgets/editor/widgets/code_editor_widget.h"
+#include "Libs/BaseWidgets/editor/widgets/paged_text_editor.h"
 #include "Libs/BaseWidgets/extensions/text_edit_extensions.h"
 #include "Libs/BaseWidgets/key_value/key_value_editor_widget.h"
 
@@ -100,7 +100,7 @@ public:
 
 	/// Ответ — text-editor: кодировка и язык берутся из ответа.
 	QTabWidget* responseTabs = nullptr;
-	CodeEditorWidget* responseBody = nullptr;
+	PagedTextEditor* responseBody = nullptr;
 	KeyValueEditorWidget* responseHeaders = nullptr;
 	KeyValueEditorWidget* responseCookies = nullptr;
 	QLabel* statusLabel = nullptr;
@@ -337,13 +337,15 @@ void FetchApiWidget::Private::setupUi() {
 void FetchApiWidget::Private::createResponseBody() {
 	QString text;
 	if (responseBody) {
-		text = responseBody->toPlainText();
+		text = responseBody->text();
 	}
 
-	auto* editor = new CodeEditorWidget(languages, nullptr);
+	auto* editor = new PagedTextEditor();
 	editor->setObjectName(QStringLiteral("FetchResponseBody"));
+	editor->setLanguageService(languages);
 	editor->setReadOnly(true);
-	editor->setLineWrapPolicy(CodeEditorWidget::LineWrapPolicy::Off);
+	editor->setWordWrap(false);
+	editor->setLineNumbersVisible(false);
 	editor->setPlaceholderText(FetchApiWidget::tr("Ответ сервера появится здесь..."));
 	editor->setText(text);
 
@@ -495,13 +497,13 @@ void FetchApiWidget::Private::setResponseText(const QString& text, const QString
 	const auto mime = mimeType.trimmed().isEmpty()
 		? QStringLiteral("text/plain") : mimeType.trimmed();
 	if (!responseBody->setContentType(mime)) {
-		responseBody->setHighlightingPolicy(CodeEditorWidget::HighlightingPolicy::Off);
+		responseBody->setHighlightingEnabled(false);
 	}
 }
 
 void FetchApiWidget::Private::clearResponseText() {
 	if (responseBody) {
-		responseBody->clear();
+		responseBody->setText(QString());
 	}
 }
 

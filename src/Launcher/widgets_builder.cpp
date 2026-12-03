@@ -1,6 +1,4 @@
 #include "Launcher/widgets_builder.h"
-#include "Content/TextEditorModule/documents/code_editor_document.h"
-#include "Content/TextEditorModule/documents/code_editor_document_metadata.h"
 #include "Content/TextEditorModule/documents/highlighting_rules_document.h"
 #include "Content/TextEditorModule/documents/paged_text_document.h"
 #include "Libs/BaseWidgets/editor/formatters/formatter_plugin_manager.h"
@@ -321,21 +319,7 @@ void WidgetsBuilder::Private::registerAll() {
 	registry->registerDocumentMetadata(QStringLiteral("Content.Database.DatabaseBackup"),
 		std::make_unique<DatabaseBackupDocumentMetadata>());
 
-	// Редактор кода — обычный документ: экземпляров может быть несколько.
-	registry->registerFactory({ "Content.TextEditor.CodeEditor", "code-editor",
-		/*singletone*/ false, QStringLiteral("Редактор кода") },
-		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
-			auto* services = servicesFor(type, handler);
-			auto* languages = requiredService<LanguageService>(services, type, "LanguageService");
-			auto* formatter = requiredService<FormatterPluginManager>(services, type, "FormatterPluginManager");
-			return languages && formatter ? new CodeEditorDocument(languages, formatter, handler.parent) : nullptr;
-		});
-
-	// Обязательные переменные документа-редактора: путь к файлу.
-	registry->registerDocumentMetadata(QStringLiteral("Content.TextEditor.CodeEditor"),
-		std::make_unique<CodeEditorDocumentMetadata>());
-
-	// Текстовый редактор (text-edit): виртуальный редактор для больших
+	// Текстовый редактор (text-editor): виртуальный редактор для больших
 	// файлов, страницы читаются с диска, в памяти только индекс строк и кэш.
 	registry->registerFactory({ "Content.TextEditor.PagedText", "text-editor",
 		/*singletone*/ false, QStringLiteral("Текстовый редактор") },
