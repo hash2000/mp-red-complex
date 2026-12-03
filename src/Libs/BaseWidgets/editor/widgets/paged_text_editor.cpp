@@ -151,6 +151,13 @@ struct PagedTextEditor::Private {
 	/// одного курсора. Основной хранится в полях выше.
 	QVector<PagedCursorState> extraCursors;
 	bool selecting = false;
+	/// Выделение протягиванием по полосе номеров строк: строка под курсором
+	/// мыши становится активной границей выделения.
+	bool gutterSelecting = false;
+	/// Строка закреплённой границы выделения по полосе.
+	int gutterAnchorLine = 0;
+	/// Курсоры, которые сохраняются при протягивании по полосе с Ctrl.
+	QVector<PagedCursorState> gutterCursors;
 	/// Прямоугольное выделение Shift+Alt: начало области — верхний курсор.
 	bool blockActive = false;
 	bool blockSelecting = false;
@@ -288,6 +295,9 @@ struct PagedTextEditor::Private {
 	/// Строки, целиком закрытые выделением одного курсора.
 	bool fullySelectedLines(const PagedCursorState& cursor, int& firstLine,
 		int& lastLine) const;
+	/// Границы выделения по строкам: верхняя и нижняя строки всех курсоров
+	/// с учётом якорей выделений.
+	void selectionLineBounds(int& top, int& bottom) const;
 	/// Tab/Shift+Tab: добавить или убрать ведущий '\t' у строк под курсорами.
 	void indentLines(bool unindent);
 	/// Alt+Up/Down: сдвинуть строки под курсорами и сохранить выделение.
@@ -309,6 +319,14 @@ struct PagedTextEditor::Private {
 	void updateBlockSelection(int line, int column);
 	void clearBlockState();
 	bool handleBlockKey(int key, int pageStep);
+	/// Начать выделение по полосе номеров строк: `extend` (Shift) — от
+	/// верхней или нижней строки выделения, `addCursor` (Ctrl) — добавить
+	/// строку к набору курсоров, иначе выделяется только строка под мышью.
+	void beginGutterSelection(int line, bool extend, bool addCursor);
+	/// Продолжить протягивание по полосе до строки `line`.
+	void updateGutterSelection(int line);
+	/// Применить набор курсоров: сохранённые и активный по строке `line`.
+	void applyGutterCursor(int line);
 	void paintCursors(PagedTextPaintModel& model) const;
 
 	// Общий буфер (IPagedTextBuffer).
@@ -2215,6 +2233,105 @@ void PagedTextEditor::Private::updateBlockSelection(int line, int column) {
 	updateCurrentForCursor();
 	q->viewport()->update();
 	emit q->cursorPositionChanged(cursorLine, cursorColumn);
+}
+
+void PagedTextEditor::Private::selectionLineBounds(int& top, int& bottom) const {
+	const int total = qMax(1, lines);
+	top = total - 1;
+	bottom = 0;
+	// Границы считаются по выделению каждого курсора целиком (якорь и
+	// каретка), а не только по строке каретки.
+	for (const PagedCursorState& cursor : allCursors()) {
+		const int first = qBound(0, qMin(cursor.line, cursor.anchorLine), total - 1);
+		const int last = qBound(0, qMax(cursor.line, cursor.anchorLine), total - 1);
+		top = qMin(top, first);
+		bottom = qMax(bottom, last);
+	}
+
+	if (top > bottom) {
+		top = 0;
+		bottom = 0;
+	}
+}
+
+void PagedTextEditor::Private::beginGutterSelection(int line, bool extend,
+	bool addCursor) {
+	if (!ready || lines <= 0) {
+		return;
+	}
+
+	line = qBound(0, line, lines - 1);
+	selecting = false;
+	clearBlockState();
+	searchSelectionActive = false;
+	gutterSelecting = true;
+	gutterCursors.clear();
+
+	if (extend) {
+		// Shift: граница, до которой не дотянулись, остаётся на месте.
+		// Щелчок ниже верхней строки выделения не меняет её — двигается
+		// только низ; щелчок выше верхней строки делает верхней строку
+		// щелчка, а низ остаётся прежним, пока не щёлкнут ниже него.
+		int top = 0;
+		int bottom = 0;
+		selectionLineBounds(top, bottom);
+		gutterAnchorLine = line >= top ? top : bottom;
+		clearExtraCursors();
+	}
+	else if (addCursor) {
+		// Ctrl: строка добавляется к остальному выделению. Курсоры на других
+		// строках остаются, а строка под мышью получает свой курсор с
+		// выделением целиком.
+		gutterAnchorLine = line;
+		for (const PagedCursorState& cursor : allCursors()) {
+			if (cursor.line != line) {
+				gutterCursors.append(cursor);
+			}
+		}
+	}
+	else {
+		gutterAnchorLine = line;
+		clearExtraCursors();
+	}
+
+	applyGutterCursor(line);
+}
+
+void PagedTextEditor::Private::applyGutterCursor(int line) {
+	if (!ready || lines <= 0) {
+		return;
+	}
+
+	line = qBound(0, line, lines - 1);
+	const int anchorLine = qBound(0, gutterAnchorLine, lines - 1);
+
+	// Активный курсор закрывает строки целиком: якорь стоит в начале своей
+	// строки при движении вниз и в её конце при движении вверх, поэтому в
+	// выделение входят все строки между закреплённой границей и мышью.
+	PagedCursorState cursor;
+	if (line >= anchorLine) {
+		cursor = { line, static_cast<int>(lineAt(line).size()), anchorLine, 0 };
+	}
+	else {
+		cursor = { line, 0, anchorLine,
+			static_cast<int>(lineAt(anchorLine).size()) };
+	}
+
+	QVector<PagedCursorState> cursors = gutterCursors;
+	cursors.append(cursor);
+	applyCursorSet(cursors);
+	ensureCursorVisible();
+	updateCurrentForCursor();
+	q->viewport()->update();
+	emit q->cursorPositionChanged(cursorLine, cursorColumn);
+}
+
+void PagedTextEditor::Private::updateGutterSelection(int line) {
+	if (!gutterSelecting) {
+		return;
+	}
+
+	applyGutterCursor(line);
 }
 
 void PagedTextEditor::Private::clearBlockState() {
@@ -4506,22 +4623,13 @@ void PagedTextEditor::mousePressEvent(QMouseEvent* event) {
 	const int clickY = int(event->position().y());
 	const bool alt = (event->modifiers() & Qt::AltModifier) != 0;
 	const bool shift = (event->modifiers() & Qt::ShiftModifier) != 0;
+	const bool control = (event->modifiers() & Qt::ControlModifier) != 0;
 
-	// Клик по номеру строки выделяет строку целиком.
+	// Полоса номеров строк: щелчок выделяет строку целиком, протягивание —
+	// диапазон строк; Shift тянет выделение от курсора, Ctrl добавляет строку
+	// к набору курсоров.
 	if (clickX < gutter && !alt) {
-		const int line = d->logicalLineAtY(clickY);
-		d->selecting = false;
-		d->clearExtraCursors();
-		d->clearBlockState();
-		d->anchorLine = line;
-		d->anchorColumn = 0;
-		d->cursorLine = line;
-		d->cursorColumn = d->lineAt(line).size();
-		d->searchSelectionActive = false;
-		d->ensureCursorVisible();
-		d->updateCurrentForCursor();
-		viewport()->update();
-		emit cursorPositionChanged(line, 0);
+		d->beginGutterSelection(d->logicalLineAtY(clickY), shift, control);
 		event->accept();
 		return;
 	}
@@ -4572,6 +4680,23 @@ void PagedTextEditor::mouseMoveEvent(QMouseEvent* event) {
 		return;
 	}
 
+	// Протягивание по полосе номеров строк: номер строки определяется по Y,
+	// горизонтальная координата не важна, поэтому тянем даже за полосу.
+	if (d->gutterSelecting) {
+		const int y = int(event->position().y());
+		if (y < 0 && verticalScrollBar()->value() > 0) {
+			verticalScrollBar()->setValue(verticalScrollBar()->value() - 1);
+		}
+		else if (y > viewport()->height()) {
+			verticalScrollBar()->setValue(verticalScrollBar()->value() + 1);
+		}
+
+		const int clampedY = qBound(0, y, qMax(0, viewport()->height() - 1));
+		d->updateGutterSelection(d->logicalLineAtY(clampedY));
+		event->accept();
+		return;
+	}
+
 	int line = 0;
 	int column = 0;
 	if (!d->positionAt(int(event->position().x()), int(event->position().y()),
@@ -4606,12 +4731,25 @@ void PagedTextEditor::mouseMoveEvent(QMouseEvent* event) {
 void PagedTextEditor::mouseReleaseEvent(QMouseEvent* event) {
 	d->selecting = false;
 	d->blockSelecting = false;
+	d->gutterSelecting = false;
+	d->gutterCursors.clear();
 	QAbstractScrollArea::mouseReleaseEvent(event);
 }
 
 void PagedTextEditor::mouseDoubleClickEvent(QMouseEvent* event) {
 	if (event->button() != Qt::LeftButton || !d->ready) {
 		QAbstractScrollArea::mouseDoubleClickEvent(event);
+		return;
+	}
+
+	// Двойной щелчок по полосе номеров строк — то же выделение строки(строк),
+	// что и одиночный: слово под курсором здесь не ищется.
+	if (int(event->position().x()) < d->gutterWidth()) {
+		const bool shift = (event->modifiers() & Qt::ShiftModifier) != 0;
+		const bool control = (event->modifiers() & Qt::ControlModifier) != 0;
+		d->beginGutterSelection(d->logicalLineAtY(int(event->position().y())),
+			shift, control);
+		event->accept();
 		return;
 	}
 

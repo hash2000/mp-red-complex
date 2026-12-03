@@ -119,6 +119,7 @@ private slots:
 	void altShiftVerticalLinePlacesCursors();
 	void ctrlDDuplicatesSelectionAndLines();
 	void ctrlLDeletesLineWithoutClipboard();
+	void gutterSelectionByDrag();
 	void embeddedTextViewApi();
 	void documentDataModeSavesToContext();
 
@@ -2694,6 +2695,128 @@ void TestPagedTextEditor::ctrlLDeletesLineWithoutClipboard() {
 	QCOMPARE(editor.lineCount(), 1);
 	QCOMPARE(editor.lineText(0), QStringLiteral("three"));
 	QCOMPARE(QGuiApplication::clipboard()->text(), QStringLiteral("keep"));
+}
+
+void TestPagedTextEditor::gutterSelectionByDrag() {
+	PagedTextEditor editor;
+	editor.resize(600, 400);
+	editor.newDocument();
+	QVERIFY(editor.setText(QStringLiteral("one\ntwo\nthree\nfour")));
+
+	const int gutter = editorGutterWidth(editor);
+	const int lineHeight = editor.fontMetrics().height();
+	const auto pointForLine = [gutter, lineHeight](int line) {
+		return QPoint(qMax(1, gutter / 2), line * lineHeight + lineHeight / 2);
+	};
+
+	// Щелчок по номеру строки выделяет строку целиком.
+	QTest::mouseClick(editor.viewport(), Qt::LeftButton, Qt::NoModifier,
+		pointForLine(1));
+	QCOMPARE(editor.cursorCount(), 1);
+	QCOMPARE(editor.selectedText(), QStringLiteral("two"));
+
+	// Протягивание вниз по полосе выделяет все строки, через которые провели.
+	QTest::mousePress(editor.viewport(), Qt::LeftButton, Qt::NoModifier,
+		pointForLine(0));
+	QTest::mouseMove(editor.viewport(), pointForLine(1));
+	QTest::mouseMove(editor.viewport(), pointForLine(2));
+	QTest::mouseRelease(editor.viewport(), Qt::LeftButton, Qt::NoModifier,
+		pointForLine(2));
+	QCOMPARE(editor.cursorCount(), 1);
+	QCOMPARE(editor.selectedText(), QStringLiteral("one\ntwo\nthree"));
+
+	// Протягивание вверх выделяет те же строки, каретка — на верхней.
+	QTest::mousePress(editor.viewport(), Qt::LeftButton, Qt::NoModifier,
+		pointForLine(3));
+	QTest::mouseMove(editor.viewport(), pointForLine(1));
+	QTest::mouseRelease(editor.viewport(), Qt::LeftButton, Qt::NoModifier,
+		pointForLine(1));
+	QCOMPARE(editor.selectedText(), QStringLiteral("two\nthree\nfour"));
+	QCOMPARE(editor.cursorLine(), 1);
+
+	// Ctrl добавляет строки под мышью к остальному выделению новым курсором.
+	editor.setCursorPosition(0, 0);
+	QTest::mousePress(editor.viewport(), Qt::LeftButton, Qt::ControlModifier,
+		pointForLine(2));
+	QTest::mouseMove(editor.viewport(), pointForLine(3));
+	QTest::mouseRelease(editor.viewport(), Qt::LeftButton, Qt::ControlModifier,
+		pointForLine(3));
+	QCOMPARE(editor.cursorCount(), 2);
+	QCOMPARE(editor.cursorPositions(),
+		QList<QPoint>({ QPoint(0, 0), QPoint(3, 4) }));
+	QCOMPARE(editor.selectedText(), QStringLiteral("three\nfour"));
+
+	// Shift: всё от курсора вниз до строки под мышью.
+	editor.setCursorPosition(1, 0);
+	QTest::mouseClick(editor.viewport(), Qt::LeftButton, Qt::ShiftModifier,
+		pointForLine(3));
+	QCOMPARE(editor.cursorCount(), 1);
+	QCOMPARE(editor.selectedText(), QStringLiteral("two\nthree\nfour"));
+
+	// Строка выше курсора: выделение от нижнего курсора вверх до неё.
+	editor.setCursorPosition(2, 0);
+	QTest::mouseClick(editor.viewport(), Qt::LeftButton, Qt::ShiftModifier,
+		pointForLine(0));
+	QCOMPARE(editor.selectedText(), QStringLiteral("one\ntwo\nthree"));
+	QCOMPARE(editor.cursorLine(), 0);
+
+	// При нескольких курсорах Shift тянет от самого верхнего вниз.
+	editor.setCursorPosition(0, 0);
+	QTest::mousePress(editor.viewport(), Qt::LeftButton, Qt::ControlModifier,
+		pointForLine(2));
+	QTest::mouseRelease(editor.viewport(), Qt::LeftButton, Qt::ControlModifier,
+		pointForLine(2));
+	QCOMPARE(editor.cursorCount(), 2);
+	QTest::mouseClick(editor.viewport(), Qt::LeftButton, Qt::ShiftModifier,
+		pointForLine(3));
+	QCOMPARE(editor.cursorCount(), 1);
+	QCOMPARE(editor.selectedText(), QStringLiteral("one\ntwo\nthree\nfour"));
+
+	// Shift работает от границ выделения, а не от строки каретки.
+	QVERIFY(editor.setText(QStringLiteral("l0\nl1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9")));
+
+	// Исходное выделение — строки 2..5 (с 3-й по 6-ю), выделено частично.
+	editor.setCursorPosition(2, 1);
+	editor.setCursorPosition(5, 2, /*keepAnchor*/ true);
+	// Щелчок ниже верхней строки: верх не меняется, низ — на строке щелчка.
+	QTest::mouseClick(editor.viewport(), Qt::LeftButton, Qt::ShiftModifier,
+		pointForLine(4));
+	QCOMPARE(editor.cursorCount(), 1);
+	QCOMPARE(editor.selectedText(), QStringLiteral("l2\nl3\nl4"));
+	// Ниже неё же — верх по-прежнему 2, низ уезжает вниз.
+	QTest::mouseClick(editor.viewport(), Qt::LeftButton, Qt::ShiftModifier,
+		pointForLine(9));
+	QCOMPARE(editor.selectedText(),
+		QStringLiteral("l2\nl3\nl4\nl5\nl6\nl7\nl8\nl9"));
+	// И обратно выше — верх не меняется.
+	QTest::mouseClick(editor.viewport(), Qt::LeftButton, Qt::ShiftModifier,
+		pointForLine(7));
+	QCOMPARE(editor.selectedText(), QStringLiteral("l2\nl3\nl4\nl5\nl6\nl7"));
+	// Щелчок выше верхней строки: верх становится строкой щелчка, нижняя
+	// (7) остаётся на месте.
+	QTest::mouseClick(editor.viewport(), Qt::LeftButton, Qt::ShiftModifier,
+		pointForLine(0));
+	QCOMPARE(editor.selectedText(),
+		QStringLiteral("l0\nl1\nl2\nl3\nl4\nl5\nl6\nl7"));
+
+	// То же от исходного выделения 2..5: щелчок по 4-й строке (индекс 3)
+	// даёт 2..3, затем по 7-й (индекс 6) — 2..6.
+	editor.setCursorPosition(2, 1);
+	editor.setCursorPosition(5, 2, /*keepAnchor*/ true);
+	QTest::mouseClick(editor.viewport(), Qt::LeftButton, Qt::ShiftModifier,
+		pointForLine(3));
+	QCOMPARE(editor.selectedText(), QStringLiteral("l2\nl3"));
+	QTest::mouseClick(editor.viewport(), Qt::LeftButton, Qt::ShiftModifier,
+		pointForLine(6));
+	QCOMPARE(editor.selectedText(), QStringLiteral("l2\nl3\nl4\nl5\nl6"));
+
+	// И от того же выделения щелчок выше верха: с 1-й строки (индекс 0)
+	// до нижней строки выделения (5).
+	editor.setCursorPosition(2, 1);
+	editor.setCursorPosition(5, 2, /*keepAnchor*/ true);
+	QTest::mouseClick(editor.viewport(), Qt::LeftButton, Qt::ShiftModifier,
+		pointForLine(0));
+	QCOMPARE(editor.selectedText(), QStringLiteral("l0\nl1\nl2\nl3\nl4\nl5"));
 }
 
 void TestPagedTextEditor::embeddedTextViewApi() {
