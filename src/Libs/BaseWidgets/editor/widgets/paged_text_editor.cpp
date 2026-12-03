@@ -1701,44 +1701,66 @@ void PagedTextEditor::Private::indentLines(bool unindent) {
 		return;
 	}
 
-	// Отступ добавляется в начало каждой строки под курсорами; при деинденте
-	// удаляется только уже стоящий '\t'.
+	// Отступ добавляется в начало каждой строки под курсорами. При деинденте
+	// снимается уже стоящий '\t' либо ровно tabWidth пробелов в начале строки:
+	// табы и пробелы дальше по строке не трогаются.
 	QVector<EditRange> edits;
-	QSet<int> editedLines;
+	QHash<int, int> shifts;
 	edits.reserve(affected.size());
 	for (const int line : affected) {
 		if (unindent) {
-			if (!lineAt(line).startsWith(QLatin1Char('\t'))) {
-				continue;
+			int removed = 0;
+			const QString text = lineAt(line);
+			if (text.startsWith(QLatin1Char('\t'))) {
+				removed = 1;
 			}
-			edits.append({ line, 0, line, 1, QString() });
+			else {
+				// Пробельный отступ: убираем ширину табуляции, если в начале
+				// строки не меньше стольких пробелов.
+				const int width = qMax(1, tabWidth);
+				int spaces = 0;
+				while (spaces < text.size() && spaces < width
+					&& text.at(spaces) == QLatin1Char(' ')) {
+					spaces++;
+				}
+				if (spaces < width) {
+					continue;
+				}
+				removed = width;
+			}
+
+			edits.append({ line, 0, line, removed, QString() });
+			shifts.insert(line, -removed);
+			continue;
 		}
-		else {
-			edits.append({ line, 0, line, 0, QStringLiteral("\t") });
-		}
-		editedLines.insert(line);
+
+		edits.append({ line, 0, line, 0, QStringLiteral("\t") });
+		shifts.insert(line, 1);
 	}
 	if (edits.isEmpty()) {
 		return;
 	}
 
-	// Выделение сдвигается вместе со своими символами: отступ встаёт перед
-	// текстом строки, поэтому позиции внутри строки уходят на символ, а
-	// начало выделения на нулевой колонке остаётся на месте (добавленный
-	// '\t' входит в выделение).
-	const auto shifted = [this, &editedLines, unindent](PagedCursorState cursor) {
+	// Выделение сдвигается вместе со своими символами. При деинденте позиции
+	// уходят влево на число удалённых символов строки, при инденте — вправо на
+	// символ; начало выделения на нулевой колонке остаётся на месте
+	// (добавленный '\t' входит в выделение).
+	const auto shifted = [this, &shifts](PagedCursorState cursor) {
 		const bool selected = cursorHasSelection(cursor);
-		const auto adjust = [&editedLines, unindent, selected](int line, int column) {
-			if (!editedLines.contains(line)) {
+		const auto adjust = [&shifts, selected](int line, int column) {
+			const auto it = shifts.constFind(line);
+			if (it == shifts.constEnd()) {
 				return column;
 			}
-			if (unindent) {
-				return column > 0 ? column - 1 : 0;
+
+			const int shift = *it;
+			if (shift < 0) {
+				return qMax(0, column + shift);
 			}
 			if (column == 0 && selected) {
 				return 0;
 			}
-			return column + 1;
+			return column + shift;
 		};
 
 		cursor.column = adjust(cursor.line, cursor.column);
@@ -4523,11 +4545,14 @@ void PagedTextEditor::searchPrevious() {
 }
 
 bool PagedTextEditor::event(QEvent* event) {
-	// Tab не должен уводить фокус на другой виджет: это отступ в тексте.
+	// Tab и Shift+Tab не должны уводить фокус на другой виджет: это отступ в
+	// тексте. QWidget::event() сам обрабатывает Tab/Backtab сменой фокуса и до
+	// keyPressEvent не доходит, поэтому клавишу перехватываем здесь. Shift+Tab
+	// приходит как Key_Backtab (иногда без ShiftModifier).
 	if (event->type() == QEvent::KeyPress && d->ready && !d->readOnly) {
 		auto* key = static_cast<QKeyEvent*>(event);
-		if (key->key() == Qt::Key_Tab
-			&& (key->modifiers() & (Qt::ControlModifier | Qt::AltModifier
+		const bool tab = key->key() == Qt::Key_Tab || key->key() == Qt::Key_Backtab;
+		if (tab && (key->modifiers() & (Qt::ControlModifier | Qt::AltModifier
 				| Qt::MetaModifier)) == 0) {
 			keyPressEvent(key);
 			return true;
@@ -4909,6 +4934,22 @@ void PagedTextEditor::keyPressEvent(QKeyEvent* event) {
 		}
 	}
 
+	// Tab / Shift+Tab. Настоящий Shift+Tab приходит как Key_Backtab (на части
+	// платформ — без ShiftModifier в модификаторах), поэтому смотрим и клавишу.
+	if (event->key() == Qt::Key_Tab || event->key() == Qt::Key_Backtab) {
+		const bool unindent = shift || event->key() == Qt::Key_Backtab;
+		// Строки, выделенные целиком, сдвигаются отступом: Tab добавляет
+		// ведущий '\t', Shift+Tab убирает уже стоящий (если он есть).
+		if (d->hasLineWiseSelection()) {
+			d->indentLines(unindent);
+		}
+		else if (!unindent) {
+			insertText(Extensions::TextEdit::indentText(d->tabWidth, d->tabMode));
+		}
+		event->accept();
+		return;
+	}
+
 	switch (event->key()) {
 	case Qt::Key_Backspace:
 		d->backspace();
@@ -4921,17 +4962,6 @@ void PagedTextEditor::keyPressEvent(QKeyEvent* event) {
 	case Qt::Key_Return:
 	case Qt::Key_Enter:
 		insertText(QStringLiteral("\n"));
-		event->accept();
-		return;
-	case Qt::Key_Tab:
-		// Строки, выделенные целиком, сдвигаются отступом: Tab добавляет
-		// ведущий '\t', Shift+Tab убирает его.
-		if (d->hasLineWiseSelection()) {
-			d->indentLines(shift);
-		}
-		else if (!shift) {
-			insertText(Extensions::TextEdit::indentText(d->tabWidth, d->tabMode));
-		}
 		event->accept();
 		return;
 	default:

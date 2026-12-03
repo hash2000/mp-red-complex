@@ -170,6 +170,9 @@ class TestPropertiesPanel : public QObject {
 	Q_OBJECT
 
 private slots:
+	void initTestCase();
+	void cleanupTestCase();
+
 	void emptyPanelShowsHint();
 	void showsDocumentContextName();
 	void copiesContextName();
@@ -185,7 +188,26 @@ private slots:
 	void firstShowFillsGroups();
 	void copiesDocumentStateToClipboard();
 	void pastesDocumentStateFromClipboard();
+
+private:
+	/// Невидимое окно-владелец: без видимого top-level окна OLE-буфер обмена
+	/// Windows иногда отказывает в OpenClipboard, и тесты копирования падают
+	/// в зависимости от того, запущено ли рядом приложение.
+	QWidget* clipboardOwner = nullptr;
 };
+
+void TestPropertiesPanel::initTestCase() {
+	clipboardOwner = new QWidget();
+	clipboardOwner->setWindowTitle(QStringLiteral("TestPropertiesPanel"));
+	clipboardOwner->resize(200, 100);
+	clipboardOwner->show();
+	QTest::qWait(50);
+}
+
+void TestPropertiesPanel::cleanupTestCase() {
+	delete clipboardOwner;
+	clipboardOwner = nullptr;
+}
 
 void TestPropertiesPanel::emptyPanelShowsHint() {
 	PropertiesPanel panel;
@@ -661,7 +683,22 @@ void TestPropertiesPanel::pastesDocumentStateFromClipboard() {
 	item.properties.insert(QStringLiteral("destination-context-name"),
 		clipboardProperty(QStringLiteral("documents.active.context"),
 			{ QStringLiteral("application/x-mp-context-variable-source") }));
-	QVERIFY(LazyTreeNodeClipboard::copyToClipboard(item));
+	// Буфер обмена Windows иногда кратковременно занят другим процессом
+	// (OleSetClipboard отказывает): повторяем установку, пока данные не
+	// прочитаются обратно.
+	bool copied = false;
+	for (int attempt = 0; attempt < 20 && !copied; attempt++) {
+		copied = LazyTreeNodeClipboard::copyToClipboard(item);
+		if (copied) {
+			LazyTreeNodeClipboard::Item probe;
+			copied = LazyTreeNodeClipboard::pasteFromClipboard(&probe)
+				&& probe.name == item.name;
+		}
+		if (!copied) {
+			QTest::qWait(100);
+		}
+	}
+	QVERIFY(copied);
 
 	PropertiesPanel panel;
 	panel.setDocument(&document);

@@ -2053,6 +2053,16 @@ void TestPagedTextEditor::tabKeepsFocusAndIndents() {
 	QTest::keyClick(host.windowHandle(), Qt::Key_Tab);
 	QCOMPARE(QApplication::focusWidget(), &editor);
 	QCOMPARE(editor.lineText(0), QStringLiteral("    "));
+
+	// Shift+Tab (Key_Backtab) тоже не уводит фокус: QWidget::event() сам
+	// обрабатывает Backtab сменой фокуса, если клавишу не перехватить.
+	QVERIFY(editor.setText(QStringLiteral("\tone")));
+	editor.setCursorPosition(0, 0);
+	editor.setCursorPosition(0, 4, /*keepAnchor*/ true);
+	QTest::keyClick(host.windowHandle(), Qt::Key_Backtab, Qt::ShiftModifier);
+	QCOMPARE(QApplication::focusWidget(), &editor);
+	QCOMPARE(editor.lineText(0), QStringLiteral("one"));
+	QCOMPARE(editor.selectedText(), QStringLiteral("one"));
 }
 
 void TestPagedTextEditor::editorMouseDetails() {
@@ -2531,7 +2541,9 @@ void TestPagedTextEditor::shiftTabRemovesLeadingTab() {
 
 	editor.setCursorPosition(0, 0);
 	editor.setCursorPosition(1, 4, /*keepAnchor*/ true);
-	QTest::keyClick(&editor, Qt::Key_Tab, Qt::ShiftModifier);
+
+	// Настоящий Shift+Tab приходит как Key_Backtab (с ShiftModifier).
+	QTest::keyClick(&editor, Qt::Key_Backtab, Qt::ShiftModifier);
 
 	QCOMPARE(editor.lineText(0), QStringLiteral("one"));
 	QCOMPARE(editor.lineText(1), QStringLiteral("two"));
@@ -2541,10 +2553,67 @@ void TestPagedTextEditor::shiftTabRemovesLeadingTab() {
 	QCOMPARE(editor.cursorColumn(), 3);
 	QCOMPARE(editor.selectedText(), QStringLiteral("one\ntwo"));
 
-	// Без выделения Shift+Tab ничего не добавляет и не убирает.
-	editor.setCursorPosition(2, 1);
+	// Синтезированный Shift+Tab (Key_Tab + ShiftModifier) работает так же.
+	QVERIFY(editor.setText(QStringLiteral("\tone\n\ttwo")));
+	editor.setCursorPosition(0, 0);
+	editor.setCursorPosition(1, 4, /*keepAnchor*/ true);
 	QTest::keyClick(&editor, Qt::Key_Tab, Qt::ShiftModifier);
-	QCOMPARE(editor.lineText(2), QStringLiteral("\tthree"));
+	QCOMPARE(editor.lineText(0), QStringLiteral("one"));
+	QCOMPARE(editor.lineText(1), QStringLiteral("two"));
+	QCOMPARE(editor.selectedText(), QStringLiteral("one\ntwo"));
+
+	// Backtab без ShiftModifier — тоже деиндент: на части платформ
+	// модификатор не приходит.
+	QVERIFY(editor.setText(QStringLiteral("\tone\n\ttwo")));
+	editor.setCursorPosition(0, 0);
+	editor.setCursorPosition(1, 4, /*keepAnchor*/ true);
+	QTest::keyClick(&editor, Qt::Key_Backtab);
+	QCOMPARE(editor.lineText(0), QStringLiteral("one"));
+	QCOMPARE(editor.lineText(1), QStringLiteral("two"));
+
+	// Строка без ведущего '\t' не меняется, выделение остаётся на месте.
+	QVERIFY(editor.setText(QStringLiteral("\tone\ntwo")));
+	editor.setCursorPosition(0, 0);
+	editor.setCursorPosition(1, 3, /*keepAnchor*/ true);
+	QTest::keyClick(&editor, Qt::Key_Backtab, Qt::ShiftModifier);
+	QCOMPARE(editor.lineText(0), QStringLiteral("one"));
+	QCOMPARE(editor.lineText(1), QStringLiteral("two"));
+	QVERIFY(editor.hasSelection());
+	QCOMPARE(editor.selectedText(), QStringLiteral("one\ntwo"));
+
+	// Пробельный отступ: если '\t' нет, снимается ровно tabWidth пробелов в
+	// начале строки. Меньший отступ не трогается, пробелы дальше по строке —
+	// тоже.
+	editor.setTabWidth(4);
+	QVERIFY(editor.setText(QStringLiteral(
+		"    one\n      two\n   three\n        four    five")));
+	editor.setCursorPosition(0, 0);
+	editor.setCursorPosition(3, editor.lineText(3).size(), /*keepAnchor*/ true);
+	QTest::keyClick(&editor, Qt::Key_Backtab, Qt::ShiftModifier);
+	QCOMPARE(editor.lineText(0), QStringLiteral("one"));
+	QCOMPARE(editor.lineText(1), QStringLiteral("  two"));
+	// Три пробела меньше ширины табуляции — строка остаётся как была.
+	QCOMPARE(editor.lineText(2), QStringLiteral("   three"));
+	// Пробелы внутри строки сохранены, снят только отступ.
+	QCOMPARE(editor.lineText(3), QStringLiteral("    four    five"));
+	QCOMPARE(editor.selectedText(),
+		QStringLiteral("one\n  two\n   three\n    four    five"));
+
+	// Позиции внутри строки сдвигаются на число удалённых символов.
+	QVERIFY(editor.setText(QStringLiteral("    one\n        abc")));
+	editor.setCursorPosition(0, 0);
+	editor.setCursorPosition(1, 10, /*keepAnchor*/ true); // «        ab»
+	QTest::keyClick(&editor, Qt::Key_Backtab, Qt::ShiftModifier);
+	QCOMPARE(editor.lineText(0), QStringLiteral("one"));
+	QCOMPARE(editor.lineText(1), QStringLiteral("    abc"));
+	QCOMPARE(editor.cursorColumn(), 6);
+	QCOMPARE(editor.selectedText(), QStringLiteral("one\n    ab"));
+
+	// Без выделения Shift+Tab ничего не добавляет и не убирает.
+	QVERIFY(editor.setText(QStringLiteral("\tthree")));
+	editor.setCursorPosition(0, 1);
+	QTest::keyClick(&editor, Qt::Key_Backtab, Qt::ShiftModifier);
+	QCOMPARE(editor.lineText(0), QStringLiteral("\tthree"));
 }
 
 void TestPagedTextEditor::altUpDownMovesLinesKeepSelection() {
