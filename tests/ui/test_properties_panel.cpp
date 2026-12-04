@@ -5,7 +5,9 @@
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_controller.h"
 #include "Libs/Engine/scripting/command_processor.h"
+#include "Libs/Engine/scripting/documents/document_state_commands.h"
 #include "Libs/Engine/scripting/documents/i_document_state_clipboard.h"
+#include "Libs/Engine/scripting/i_command.h"
 #include "Libs/Engine/scripting/documents_active_context.h"
 #include "Libs/Engine/services/services_registry.h"
 #include "Libs/Engine/scripting/widgets/i_document_metadata.h"
@@ -71,6 +73,32 @@ public:
 	}
 };
 
+/// Команда-шпион сохранения узла: запоминает параметр `context`.
+class RecordingSaveNodeCommand final : public ICommand {
+public:
+	RecordingSaveNodeCommand()
+		: ICommand(nullptr) {
+	}
+
+	QString name() const override {
+		return QStringLiteral("system-router-save-node");
+	}
+
+	QString description() const override {
+		return QStringLiteral("Записывает контекст сохранения узла");
+	}
+
+	bool execute(std::shared_ptr<CommandContext> context) override {
+		executed = true;
+		nameSpace = context ? context->variable(QStringLiteral("context")).toString()
+			: QString();
+		return true;
+	}
+
+	bool executed = false;
+	QString nameSpace;
+};
+
 /// Метаданные тестового документа: в узел попадают только объявленные
 /// переменные.
 class TestDocumentMetadata final : public IDocumentMetadata {
@@ -81,16 +109,18 @@ public:
 	}
 };
 
-/// Контроллер с реестром сервисов (для кнопок состояния документа).
+/// Контроллер с реестром сервисов и процессором команд (для кнопок
+/// состояния документа).
 class ServicesCommandController final : public CommandController {
 public:
 	ServicesCommandController() : CommandController(nullptr, nullptr) {
 		servicesRegistry = std::make_unique<TestServicesRegistry>();
+		processor = std::make_unique<CommandProcessor>(nullptr);
 	}
 	~ServicesCommandController() override = default;
 
 	CommandProcessor* commandProcessor() const override {
-		return nullptr;
+		return processor.get();
 	}
 	ServicesRegistry* services() const override {
 		return servicesRegistry.get();
@@ -104,6 +134,7 @@ private:
 	}
 
 	std::unique_ptr<TestServicesRegistry> servicesRegistry;
+	std::unique_ptr<CommandProcessor> processor;
 };
 
 /// Свойство узла в JSON буфера обмена.
@@ -186,6 +217,7 @@ private slots:
 	void documentWithoutContextHasNoSection();
 	void mainWindowShowsPropertiesGroup();
 	void firstShowFillsGroups();
+	void savingNodeRunsSystemRouterCommand();
 	void copiesDocumentStateToClipboard();
 	void pastesDocumentStateFromClipboard();
 
@@ -579,6 +611,46 @@ void TestPropertiesPanel::firstShowFillsGroups() {
 	QVERIFY2(colorEditor->height() > 0, "у свойства вкладки нулевая высота");
 }
 
+void TestPropertiesPanel::savingNodeRunsSystemRouterCommand() {
+	ServicesCommandController controller;
+	auto recorder = std::make_unique<RecordingSaveNodeCommand>();
+	auto* recorded = recorder.get();
+	controller.commandProcessor()->registerCommand(std::move(recorder));
+
+	auto context = controller.globalContext()->createDocumentContext(
+		QStringLiteral("notes"));
+	DocumentWidget document;
+	document.setTitle(QStringLiteral("Заметки"));
+	document.setClassName(QStringLiteral("TestDocument"));
+	document.setContext(context);
+
+	PropertiesPanel panel;
+	panel.setDocument(&document);
+
+	auto* save = panel.findChild<QToolButton*>(
+		QStringLiteral("PropertiesSaveNodeButton"));
+	QVERIFY(save);
+	QCOMPARE(save->toolTip(),
+		QStringLiteral("Сохранить узел в системный маршрутизатор…"));
+	QVERIFY(save->isEnabled());
+	// Кнопки состояния документа компактные: не занимают ширину заголовка.
+	QCOMPARE(save->minimumWidth(), 22);
+	QCOMPARE(save->maximumWidth(), 22);
+	QCOMPARE(save->minimumHeight(), 22);
+	QCOMPARE(save->maximumHeight(), 22);
+
+	auto* paste = panel.findChild<QToolButton*>(
+		QStringLiteral("PropertiesPasteNodeButton"));
+	QVERIFY(paste);
+	QCOMPARE(paste->maximumWidth(), 22);
+
+	save->click();
+
+	// Команда получила контекст текущего документа.
+	QVERIFY(recorded->executed);
+	QCOMPARE(recorded->nameSpace, context->nameSpace());
+}
+
 void TestPropertiesPanel::copiesDocumentStateToClipboard() {
 	ServicesCommandController controller;
 	auto recorder = std::make_unique<RecordingStateClipboard>();
@@ -606,11 +678,9 @@ void TestPropertiesPanel::copiesDocumentStateToClipboard() {
 	PropertiesPanel panel;
 	panel.setDocument(&document);
 
-	auto* copy = panel.findChild<QToolButton*>(QStringLiteral("PropertiesCopyNodeButton"));
-	QVERIFY(copy);
-	QCOMPARE(copy->toolTip(), QStringLiteral("Копировать узел"));
-	QVERIFY(copy->isEnabled());
-	copy->click();
+	// Копирование JSON осталось программным API панели: кнопка теперь
+	// открывает диалог сохранения в узел (см. следующий тест).
+	QVERIFY(panel.copyNodeToClipboard());
 
 	QCOMPARE(recorded->calls, 1);
 

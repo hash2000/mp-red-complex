@@ -148,6 +148,22 @@ bool WidgetZoneCommand::executeCreate(const std::shared_ptr<CommandContext>& con
 		}
 	}
 
+	// Переменные, помеченные application/x-mp-context-variable (параметры
+	// узла SystemRouter), тоже становятся переменными документа: так узел
+	// с командой `documents action=create` восстанавливает сохранённое
+	// состояние при повторном открытии виджета.
+	const auto visibleVariables = context->variables();
+	for (auto it = visibleVariables.cbegin(); it != visibleVariables.cend(); it++) {
+		if (reserved.contains(it.key()) || documentVariables.contains(it.key())) {
+			continue;
+		}
+		if (!hasMimeToken(context->variableMimeType(it.key()),
+			DocumentVariableMime::kContextVariable)) {
+			continue;
+		}
+		documentVariables.insert(it.key(), it.value());
+	}
+
 	WidgetBuildHandler handler;
 	handler.className = typeInfo ? typeInfo->className : target;
 	handler.xtype = typeInfo ? typeInfo->xtype : target;

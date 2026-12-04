@@ -6,3 +6,7 @@ QList<DocumentVariable> DatabaseBackupDocumentMetadata::variables() const {
 	};
 }
 
+QStringList DatabaseBackupDocumentMetadata::restoreVariables() const {
+	return { QStringLiteral("store") };
+}
+

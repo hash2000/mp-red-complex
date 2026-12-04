@@ -19,3 +19,15 @@ QList<DocumentVariable> SingleExplorerDocumentMetadata::variables() const {
 			{ QString::fromLatin1(DocumentVariableMime::kInteger) } },
 	};
 }
+
+QStringList SingleExplorerDocumentMetadata::restoreVariables() const {
+	return {
+		QStringLiteral("location"),
+		QStringLiteral("path"),
+		QStringLiteral("panel.active"),
+		QStringLiteral("columns"),
+		QStringLiteral("panel.alias"),
+		QStringLiteral("panel.aliases"),
+		QStringLiteral("history.depth"),
+	};
+}

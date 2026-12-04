@@ -1557,3 +1557,8 @@ QList<DocumentVariable> PagedTextDocumentMetadata::variables() const {
 	};
 }
 
+QStringList PagedTextDocumentMetadata::restoreVariables() const {
+	// Файл восстанавливается по пути, виртуальный документ — по содержимому.
+	return { QStringLiteral("path"), QStringLiteral("data") };
+}
+

@@ -141,6 +141,7 @@ private slots:
 	void commandUsesRegistryDefaults();
 	void documentStateIsStoredInContext();
 	void commandParametersBecomeDocumentVariables();
+	void commandAppliesMarkedNodeVariables();
 	void createWidgetAppliesVariableMimeTypes();
 	void sharedVariablesCopiedToCreator();
 	void newDocumentDialogFiltersTypes();
@@ -709,6 +710,46 @@ void TestUiZones::commandParametersBecomeDocumentVariables() {
 	// Служебные параметры команды в контекст документа не попадают.
 	QVERIFY(!context->ownVariables().contains(QStringLiteral("action")));
 	QVERIFY(!context->ownVariables().contains(QStringLiteral("target")));
+}
+
+void TestUiZones::commandAppliesMarkedNodeVariables() {
+	TestCommandController controller;
+	WidgetFixture fixture(controller);
+	MainWindow window(controller.globalContext(), nullptr, false);
+	WidgetZoneCommand documents(QStringLiteral("documents"), MainWindow::WidgetKind::Document);
+
+	// Параметры узла SystemRouter помечены application/x-mp-context-variable:
+	// при выполнении узла они попадают в контекст выполнения, а команда
+	// создания документа передаёт их новому документу.
+	const QString marker =
+		QString::fromLatin1(DocumentVariableMime::kContextVariable);
+	auto nodeContext = controller.globalContext()->createScopedContext(
+		QStringLiteral("node"));
+	nodeContext->setVariable(QStringLiteral("path"), QStringLiteral("C:/notes.txt"));
+	nodeContext->setVariableMimeType(QStringLiteral("path"),
+		QStringLiteral("text/x-file-path, ") + marker);
+	nodeContext->setVariable(QStringLiteral("count"), 3);
+	nodeContext->setVariableMimeType(QStringLiteral("count"),
+		QStringLiteral("application/x-integer, ") + marker);
+	nodeContext->setVariable(QStringLiteral("noise"), QStringLiteral("ignored"));
+
+	// Контекст команды — дочерний к контексту узла, как в CommandProcessor.
+	auto command = nodeContext->createScopedContext(QStringLiteral("documents"),
+		/*registerInGlobal*/ false);
+	command->setVariable(QStringLiteral("action"), QStringLiteral("create"));
+	command->setVariable(QStringLiteral("target"), QStringLiteral("test-widget"));
+	command->setVariable(QStringLiteral("id"), QStringLiteral("restored"));
+	command->setVariablesMode(CommandContext::VariablesMode::Mutable);
+
+	QVERIFY(documents.execute(command));
+
+	auto context = window.documentContext(QStringLiteral("restored"));
+	QVERIFY(context);
+	QCOMPARE(context->ownVariables().value(QStringLiteral("path")).toString(),
+		QStringLiteral("C:/notes.txt"));
+	QCOMPARE(context->ownVariables().value(QStringLiteral("count")).toInt(), 3);
+	// Непомеченные переменные контекста-источника в документ не попадают.
+	QVERIFY(!context->ownVariables().contains(QStringLiteral("noise")));
 }
 
 void TestUiZones::createWidgetAppliesVariableMimeTypes() {

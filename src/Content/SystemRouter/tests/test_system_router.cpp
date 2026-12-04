@@ -5,6 +5,7 @@
 #include "Content/SystemRouter/models/system_router_script.h"
 #include "Content/SystemRouter/services/system_router_service.h"
 #include "Content/SystemRouter/widgets/system_router_node_view_widget.h"
+#include "Content/SystemRouter/widgets/system_router_save_node_dialog.h"
 #include "Content/SystemRouter/widgets/system_router_script_dialog.h"
 #include "Content/SystemRouter/widgets/system_router_tree_widget.h"
 #include "Content/TextEditorModule/data_providers/language_db_provider.h"
@@ -20,6 +21,8 @@
 #include "Libs/Engine/scripting/command_processor.h"
 #include "Libs/Engine/scripting/i_command.h"
 #include "Libs/Engine/services/services_registry.h"
+#include "Libs/Engine/scripting/widgets/i_document_metadata.h"
+#include "Libs/Engine/scripting/widgets/widget_registry.h"
 #include "Libs/Engine/themes/reading_layout_theme.h"
 #include "Libs/Engine/ui/main_window.h"
 #include "Libs/Resources/resources.h"
@@ -43,6 +46,7 @@
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QToolButton>
+#include <QTreeWidget>
 #include <QVBoxLayout>
 #include <QtTest/QtTest>
 
@@ -171,6 +175,20 @@ private:
 	SpyCommand* _spy = nullptr;
 };
 
+/// Метаданные тестового документа: для восстановления нужен только `path`,
+/// хотя в контексте есть и другие собственные переменные.
+class RestoreTestMetadata final : public IDocumentMetadata {
+public:
+	QList<DocumentVariable> variables() const override {
+		return { { QStringLiteral("path"),
+			{ QString::fromLatin1(DocumentVariableMime::kFilePath) } } };
+	}
+
+	QStringList restoreVariables() const override {
+		return { QStringLiteral("path") };
+	}
+};
+
 /// Значение редактора PropertiesListWidget/просмотра по идентификатору
 /// свойства.
 template<typename T>
@@ -218,6 +236,7 @@ private slots:
 	void nodeViewReadingInsetsComeFromTheme();
 	void nodeViewRefreshesOnNodeChange();
 	void scriptDialogOffersView();
+	void saveNodeDialogStoresVariablesAndCommand();
 	void previewsKeepScriptText();
 	void previewsForNodeUsesPropertyValues();
 	void scriptExecuteSubstitutesNodeParameters();
@@ -1526,6 +1545,111 @@ void TestSystemRouter::scriptDialogShowsPreview() {
 	QVERIFY(code);
 	QCOMPARE(code->toPlainText(), QStringLiteral("run {{missing}}"));
 	QVERIFY(dialog.selectedPreview().error.isEmpty());
+}
+
+void TestSystemRouter::saveNodeDialogStoresVariablesAndCommand() {
+	// Given: узел и контекст документа с собственными переменными; значение
+	// `inherited` приходит из глобального контекста.
+	auto node = _service->createItem(QVariant(), QStringLiteral("Сохранённое состояние"));
+	QVERIFY(node);
+
+	TestCommandController controller;
+	auto documentContext = controller.globalContext()->createScopedContext(
+		QStringLiteral("document"));
+	documentContext->setVariable(QStringLiteral("path"),
+		QStringLiteral("C:/notes.txt"));
+	documentContext->setVariableMimeType(QStringLiteral("path"),
+		QStringLiteral("text/x-file-path"));
+	documentContext->setVariable(QStringLiteral("count"), 3);
+	documentContext->setVariable(QStringLiteral("class.name"),
+		QStringLiteral("TestDocument"));
+	documentContext->setVariable(QStringLiteral("glyph"), QStringLiteral("🧭"));
+	controller.globalContext()->setVariable(QStringLiteral("inherited"),
+		QStringLiteral("global"));
+
+	// Метаданные типа документа задают параметры восстановления: у тестового
+	// документа это только `path`, поэтому `count` по умолчанию не отмечен.
+	controller.widgets()->registerDocumentMetadata(QStringLiteral("TestDocument"),
+		std::make_unique<RestoreTestMetadata>());
+
+	SystemRouterSaveNodeDialog dialog(_service.get(), documentContext);
+	dialog.setConfirmOverwrite(false);
+
+	auto* variables = dialog.findChild<QTreeWidget*>(
+		QStringLiteral("SystemRouterSaveNodeVariables"));
+	QVERIFY(variables);
+	const auto findItem = [variables](const QString& name) -> QTreeWidgetItem* {
+		for (int i = 0; i < variables->topLevelItemCount(); i++) {
+			if (variables->topLevelItem(i)->text(0) == name) {
+				return variables->topLevelItem(i);
+			}
+		}
+		return nullptr;
+	};
+	const auto checkState = [&findItem](const QString& name) {
+		const auto* item = findItem(name);
+		return item ? item->checkState(0) : Qt::Unchecked;
+	};
+
+	// По умолчанию отмечены только параметры восстановления из метаданных
+	// типа; остальные собственные переменные — нет. Глиф настраивается
+	// отдельным полем и в списке переменных не участвует.
+	QCOMPARE(checkState(QStringLiteral("path")), Qt::Checked);
+	QCOMPARE(checkState(QStringLiteral("count")), Qt::Unchecked);
+	QCOMPARE(checkState(QStringLiteral("inherited")), Qt::Unchecked);
+	QVERIFY(!findItem(QStringLiteral("glyph")));
+	QCOMPARE(findItem(QStringLiteral("path"))->text(4), QStringLiteral("✓"));
+	QVERIFY(findItem(QStringLiteral("count"))->text(4).isEmpty());
+
+	// Остальную переменную можно отметить вручную: она сохранится, но без
+	// признака восстановления.
+	findItem(QStringLiteral("count"))->setCheckState(0, Qt::Checked);
+
+	auto* tree = dialog.findChild<SystemRouterTreeWidget*>(
+		QStringLiteral("SystemRouterSaveNodeTree"));
+	QVERIFY(tree);
+	tree->treeView()->expandAndSelectNode(node->id());
+	QCoreApplication::processEvents();
+
+	// Пустому узлу предлагается значок документа; его можно заменить.
+	auto* glyphEdit = dialog.findChild<QLineEdit*>(
+		QStringLiteral("SystemRouterSaveNodeGlyphEdit"));
+	QVERIFY(glyphEdit);
+	QVERIFY(glyphEdit->isEnabled());
+	QCOMPARE(glyphEdit->text(), QStringLiteral("🧭"));
+	glyphEdit->setText(QStringLiteral("⚙"));
+
+	auto* glyphPreview = dialog.findChild<QLabel*>(
+		QStringLiteral("SystemRouterSaveNodeGlyphPreview"));
+	QVERIFY(glyphPreview);
+	QCOMPARE(glyphPreview->text(), QStringLiteral("⚙"));
+
+	// When
+	QVERIFY(dialog.save());
+
+	// Then: параметры узла заменены отмеченными переменными, глифом и
+	// командой создания виджета того же класса.
+	const auto saved = _service->item(node->id());
+	QVERIFY(saved);
+	QCOMPARE(saved->properties().value(QStringLiteral("path")).toString(),
+		QStringLiteral("C:/notes.txt"));
+	const auto pathMime = saved->propertyMimeTypes(QStringLiteral("path"));
+	QVERIFY(pathMime.contains(QStringLiteral("text/x-file-path")));
+	QVERIFY(pathMime.contains(QStringLiteral("application/x-mp-context-variable")));
+	QCOMPARE(saved->properties().value(QStringLiteral("count")).toInt(), 3);
+	const auto countMime = saved->propertyMimeTypes(QStringLiteral("count"));
+	QVERIFY(countMime.contains(QStringLiteral("application/x-integer")));
+	QVERIFY(!countMime.contains(QStringLiteral("application/x-mp-context-variable")));
+	QVERIFY(!saved->properties().contains(QStringLiteral("inherited")));
+	QCOMPARE(TreeNodeGlyph::assigned(saved), QStringLiteral("⚙"));
+	const auto glyphMime = saved->propertyMimeTypes(TreeNodeGlyph::propertyName());
+	QVERIFY(glyphMime.contains(QStringLiteral("text/plain")));
+	QVERIFY(glyphMime.contains(QStringLiteral("application/x-mp-context-variable")));
+	QCOMPARE(saved->properties().value(QStringLiteral("command")).toString(),
+		QStringLiteral("documents action=create, target=TestDocument"));
+	QCOMPARE(saved->propertyMimeTypes(QStringLiteral("command")),
+		QStringList({ QStringLiteral("application/x-mp-command") }));
+	QCOMPARE(dialog.savedNodeId(), node->id());
 }
 
 QTEST_MAIN(TestSystemRouter)

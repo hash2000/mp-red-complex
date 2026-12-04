@@ -431,87 +431,89 @@ connect(ribbon, &DocumentRibbon::propertiesRequested, this,  // значок ⚙
 обновляется по сигналу `CommandContext::variableChanged`, но создаётся только
 после раскрытия группы. У документа без контекста группа не создаётся.
 
-### Сохранение и восстановление состояния документа
+### Сохранение состояния в узел SystemRouter
 
-В заголовке панели свойств, левее кнопки «Обновить», две кнопки:
+В заголовке панели свойств, левее кнопки «Обновить», две компактные кнопки:
 
 | Кнопка | Тултип | Действие |
 |---|---|---|
-| 📋 `PropertiesCopyNodeButton` | «Копировать узел» | JSON узла с состоянием контекста → буфер обмена |
+| 💾 `PropertiesSaveNodeButton` | «Сохранить узел в системный маршрутизатор…» | диалог сохранения состояния документа в узел |
 | 📥 `PropertiesPasteNodeButton` | «Вставить узел» | переменные контекста ← данные узла из буфера обмена |
 
-Обе кнопки доступны, только когда у документа есть контекст. API панели:
-`nodeClipboardJson()`, `copyNodeToClipboard()`, `pasteNodeFromClipboard()`,
-сигнал `errorOccurred(message)`.
+Обе кнопки доступны, только когда у документа есть контекст.
 
-JSON узла (формат `LazyTreeNodeClipboard`,
-`src/Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_node_clipboard.*`):
+Кнопка сохранения выполняет команду `system-router-save-node` с параметром
+`context` — namespace контекста документа
+(`PropertiesPanel::saveNodeToRouter()`). Команда открывает
+`SystemRouterSaveNodeDialog`:
+
+- слева — выбор базы (`SystemRouterService::availableDatabases`/`setDatabase`)
+  и дерево узлов на всю высоту с полным управлением (`SystemRouterTreeWidget`:
+  добавление, удаление, переименование, поиск, перемещение, контекстное меню);
+- справа сверху — глиф узла: его можно указать новому узлу прямо в диалоге,
+  не открывая свойства узла; поле подсказывает значок документа;
+- ниже — параметры для сохранения: переменные контекста документа. По
+  умолчанию отмечены только параметры восстановления, которые объявили
+  метаданные типа документа (`IDocumentMetadata::restoreVariables()`), —
+  например, у fetch-api это параметры запроса, а не результат ответа;
+  остальные переменные (собственные и унаследованные) можно отметить вручную;
+- ещё ниже — текущие параметры выбранного узла (`SystemRouterNodeViewWidget`),
+  чтобы видеть, что будет заменено.
+
+Сохранение заменяет параметры выбранного узла отмеченными переменными и
+добавляет параметр-команду:
 
 ```json
 {
-  "item": {
-    "name": "Заметки",
-    "properties": {
-      "path": {
-        "value": "C:/data/notes.txt",
-        "mime-types": [
-          "text/x-file-path",
-          "application/x-mp-context-variable"
-        ]
-      },
-      "destination-context-name": {
-        "value": "documents.active.context",
-        "mime-types": [ "application/x-mp-context-variable-source" ]
-      },
-      "restore-context": {
-        "value": "variable action=set-many, context={{destination-context-name}}",
-        "mime-types": [ "application/x-mp-command" ]
-      }
-    }
+  "command": {
+    "value": "documents action=create, target=Content.SystemRouter.SystemRouterTree",
+    "mime-types": [ "application/x-mp-command" ]
+  },
+  "path": {
+    "value": "C:/data/notes.txt",
+    "mime-types": [ "text/x-file-path", "application/x-mp-context-variable" ]
   }
 }
 ```
 
-- `name` — значение переменной `title` контекста документа;
-- `properties` — **все** собственные переменные контекста документа
-  (`ownVariables()`): состояние сохраняется целиком, поэтому в узле остаются
-  и служебные, и вспомогательные значения. Маркер
-  `application/x-mp-context-variable` (при выполнении узла переменная
-  попадает в контекст команды и восстанавливается) получают только переменные
-  из **метаданных типа документа** (`IDocumentMetadata::variables`, например
-  `FetchApiDocumentMetadata::variables`) и `glyph`. Остальные переменные
-  копируются как обычные значения;
-- дополнительно всегда сохраняется `glyph` (значок узла), даже если его нет в
-  метаданных: без него копия узла теряет назначенный глиф. Пустой глиф не
-  сохраняется — узел получает глиф по умолчанию;
-- `destination-context-name` — имя переменной контекста, в который нужно
-  вернуть состояние: значение `documents.active.context`, mime-тип
-  `application/x-mp-context-variable-source`. При выполнении команды
-  `SystemRouterScript::execute()` кладёт в контекст выполнения значение этой
-  переменной (для дескриптора — поле `namespace`), и `{{destination-context-name}}`
-  подставляет его;
-- `restore-context` — параметр-команда: текст скрипта, который перезаписывает
-  переменные контекста. Скрипт собирает `IDocumentStateClipboard`
-  (`src/Libs/Engine/scripting/documents/i_document_state_clipboard.h`),
-  реализация — `SystemRouterDocumentStateClipboard`:
-  `variable action=set-many, context={{destination-context-name}}`.
-  Идентификатор узла в JSON не записывается, поэтому при вставке в дерево узел
-  создаётся по данным JSON, а не дублированием записи.
+- `target` — класс документа из переменной `class.name` (запасной вариант —
+  `xtype`), поэтому виджет создаётся того же типа, что и сохраняемый;
+- **только параметры восстановления** из `restoreVariables()` получают
+  mime-тип `application/x-mp-context-variable`: по нему
+  `SystemRouterScript` передаёт параметр в контекст выполнения. Остальные
+  отмеченные вручную переменные сохраняются обычными параметрами — значение
+  останется в узле, но при запуске в документ не попадёт (признак можно
+  добавить вручную в редактировании узла). Структуры дополнительно получают
+  `application/json`, чтобы значение сохранилось и восстановилось как данные;
+- `title` сохраняется как обычная переменная-параметр: команда
+  `documents action=create` читает её как одноимённый параметр (заголовок
+  вкладки);
+- `glyph` в списке переменных не показывается — его задаёт поле «Глиф узла».
+  Значение записывается свойством `glyph` с mime-типами `text/plain` и
+  `application/x-mp-context-variable`: узел получает значок в дереве, а
+  документ — тот же значок при восстановлении. Пустое поле убирает свойство.
 
-Контекст для команды не зашивается в текст: узел хранит параметр
-`destination-context-name` со значением `documents.active.context`, а при
-выполнении команды вместо `{{destination-context-name}}` подставляется значение
-этой переменной — текущий документ центральной области (подстановку `{{…}}`
-делает `CommandProcessor` для всех команд). `MainWindow` пишет туда
-полное имя контекста (поле `namespace`: `showWidget`, переключение вкладки,
-закрытие). Панели справа и снизу активный документ не подменяют, поэтому узел
-дерева можно держать в боковой панели. Помощник — `DocumentsActiveContext`
-(`src/Libs/Engine/scripting/documents_active_context.*`):
+Какие переменные нужны для восстановления, решает метаданные типа документа
+(`IDocumentMetadata`, реализации — `FetchApiDocumentMetadata`,
+`PagedTextDocumentMetadata`, `DatabaseBackupDocumentMetadata`,
+`SingleExplorerDocumentMetadata`, `DualExplorerDocumentMetadata`). Например,
+у fetch-api это `location`, `method`, `timeout-ms`, `connection-timeout-ms`,
+`ssl-policy`, `verbose`, `headers`; `body`/`params` и результат ответа
+(`data`, `response-headers`, `status-code`, …) по умолчанию не отмечаются.
+У текстового редактора — `path` и `data`, у резервного копирования — `store`.
 
-```cpp
-DocumentsActiveContext::set(globalContext, ".documents.notes");
-const QString nameSpace = DocumentsActiveContext::nameSpace(globalContext);
-```
+Запуск узла (контекстное меню «Запустить…» в дереве) выполняет
+параметр-команду: `SystemRouterScript::applyNodeProperties()` кладёт помеченные
+параметры в контекст выполнения, а `WidgetZoneCommand::executeCreate()`
+передаёт их создаваемому документу как начальные переменные — виджет
+открывается с сохранёнными параметрами. Идентификатор узла в команду не
+записывается: обычный документ получает новый id, а тип-синглтон активируется
+по своему `xtype`.
+
+Программный API панели: `saveNodeToRouter()`, `pasteNodeFromClipboard()`,
+`nodeClipboardJson()`/`copyNodeToClipboard()` (JSON-формат
+`LazyTreeNodeClipboard` остаётся для обмена через буфер обмена), сигнал
+`errorOccurred(message)`.
 
 Вставка JSON обновляет значения переменных контекста документа: свойства из
 буфера применяются к контексту (`setVariable` + mime-типы), параметры узла

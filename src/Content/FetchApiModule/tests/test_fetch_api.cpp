@@ -232,6 +232,7 @@ private slots:
 	void documentHeadersBidirectional();
 	void documentTitleIsAddressAndLocationIsAssembledUrl();
 	void metadataContainsHeaders();
+	void metadataRestoreVariables();
 	void documentRibbonSendsRequest();
 };
 
@@ -813,6 +814,28 @@ void TestFetchApi::metadataContainsHeaders() {
 	QVERIFY(names.contains(QStringLiteral("verbose")));
 	// `location` — собранный адрес: документ находится и по нему.
 	QVERIFY(names.contains(QStringLiteral("location")));
+}
+
+void TestFetchApi::metadataRestoreVariables() {
+	FetchApiDocumentMetadata metadata;
+	const auto names = metadata.restoreVariables();
+
+	// Для корректного восстановления нужны только параметры запроса.
+	QVERIFY(names.contains(QStringLiteral("location")));
+	QVERIFY(names.contains(QStringLiteral("method")));
+	QVERIFY(names.contains(QStringLiteral("timeout-ms")));
+	QVERIFY(names.contains(QStringLiteral("connection-timeout-ms")));
+	QVERIFY(names.contains(QStringLiteral("ssl-policy")));
+	QVERIFY(names.contains(QStringLiteral("verbose")));
+	QVERIFY(names.contains(QStringLiteral("headers")));
+
+	// Введённый адрес и результат ответа не восстанавливаются автоматически.
+	QVERIFY(!names.contains(QStringLiteral("title")));
+	QVERIFY(!names.contains(QStringLiteral("body")));
+	QVERIFY(!names.contains(QStringLiteral("params")));
+	QVERIFY(!names.contains(QStringLiteral("data")));
+	QVERIFY(!names.contains(QStringLiteral("response-headers")));
+	QVERIFY(!names.contains(QStringLiteral("status-code")));
 }
 
 void TestFetchApi::keyValuesTextFormat() {
