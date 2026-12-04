@@ -15,6 +15,7 @@
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_context/context_buffer.h"
 #include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/Engine/ui/main_window.h"
 
 #include <QAction>
 #include <QCheckBox>
@@ -298,6 +299,15 @@ QWidget* PagedTextDocument::Private::createSearchBar() {
 	connect(search, &SearchBar::closeRequested, q, [this] {
 		if (searchButton) {
 			searchButton->setChecked(false);
+		}
+	});
+	// Кнопка настроек ведёт в группу «Параметры поиска» панели свойств.
+	connect(search, &SearchBar::settingsRequested, q, [this] {
+		auto context = q->context();
+		auto* controller = context ? context->commandController() : nullptr;
+		auto* window = controller ? controller->mainWindow() : nullptr;
+		if (window) {
+			window->showDocumentProperties(q, QStringLiteral("search"));
 		}
 	});
 
@@ -861,9 +871,12 @@ PagedTextDocument::PagedTextDocument(const LanguageService* languages,
 	d->updateFormatButton();
 	d->updateEditButtons();
 	layout->addWidget(d->ribbon, 0);
+	layout->addWidget(d->editor, 1);
+
+	// Строка поиска — внизу, под редактором: она не сдвигает текст при
+	// открытии и выглядит одинаково во всех документах.
 	d->searchBar = d->createSearchBar();
 	layout->addWidget(d->searchBar, 0);
-	layout->addWidget(d->editor, 1);
 
 	connect(d->editor, &PagedTextEditor::lineCountChanged, this, [this](int lines) {
 		if (d->linesLabel) {

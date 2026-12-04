@@ -1,8 +1,12 @@
 #include "Content/DirectoryExplorerModule/documents/dual_explorer_document.h"
 #include "Content/DirectoryExplorerModule/services/directory_explorer_service.h"
+#include "Content/DirectoryExplorerModule/services/directory_search_operation.h"
+#include "Content/DirectoryExplorerModule/services/directory_operation.h"
 #include "Content/DirectoryExplorerModule/widgets/bread_crumbs_tree.h"
 #include "Content/DirectoryExplorerModule/widgets/dual_explorer_panel.h"
 #include "Content/DirectoryExplorerModule/widgets/explorer_columns_editor.h"
+#include "Libs/BaseWidgets/editor/widgets/search_bar.h"
+#include "Libs/Base/background_task_registry.h"
 #include "Libs/BaseWidgets/ribbon/document_ribbon.h"
 #include "Libs/BaseWidgets/ribbon/ribbon_button.h"
 #include "Libs/BaseWidgets/properties/properties_list_widget.h"
@@ -10,13 +14,17 @@
 #include "Libs/BaseWidgets/tree_view/drill_down/i_drill_down_tree_data_provider.h"
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/Engine/scripting/system_options/system_option.h"
 #include "Libs/Engine/ui/main_window.h"
 
 #include <QAction>
 #include <QClipboard>
 #include <QCoreApplication>
+#include <QDesktopServices>
+#include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QFileInfo>
 #include <QFormLayout>
 #include <QGuiApplication>
 #include <QHBoxLayout>
@@ -29,12 +37,14 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMap>
+#include <QPointer>
 #include <QMenu>
 #include <QMessageBox>
 #include <QMimeData>
 #include <QShortcut>
 #include <QSplitter>
 #include <QThread>
+#include <QToolButton>
 #include <QUuid>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -186,6 +196,30 @@ QList<QUrl> localClipboardUrls() {
 	return result;
 }
 
+/// Файл запускается системой: расширение, которое Windows считает
+/// исполняемым, либо бит выполнения у файла.
+bool isLaunchableFile(const QString& path) {
+	const QFileInfo info(path);
+	if (!info.exists() || !info.isFile()) {
+		return false;
+	}
+
+	const auto suffix = info.suffix().toLower();
+	if (QStringList{ QStringLiteral("exe"), QStringLiteral("com"),
+		QStringLiteral("bat"), QStringLiteral("cmd"), QStringLiteral("msi"),
+		QStringLiteral("lnk") }.contains(suffix)) {
+		return true;
+	}
+
+	return info.isExecutable();
+}
+
+/// Архив, который панель умеет показывать своим содержимым.
+bool isArchiveFile(const QString& path) {
+	const auto suffix = QFileInfo(path).suffix().toLower();
+	return QStringList{ QStringLiteral("zip") }.contains(suffix);
+}
+
 } // namespace
 
 struct DualExplorerDocument::Private {
@@ -196,6 +230,19 @@ struct DualExplorerDocument::Private {
 	int active = 0;
 	DocumentRibbon* ribbon = nullptr;
 	ExplorerColumnsEditor* columnsEditor = nullptr;
+	SearchBar* searchBar = nullptr;
+	/// Параметры поиска: строка запроса живёт в строке поиска, остальное —
+	/// в панели свойств (группа «Поиск»).
+	DirectorySearchQuery searchQuery;
+	/// Режим: только подсветка (true) или результаты (false). Он же задаёт
+	/// «Рекурсивно»: режимы взаимоисключающие.
+	bool searchHighlightOnly = true;
+	/// Фоновый поиск: один на документ, новый запуск отменяет прежний.
+	DirectorySearchOperation* searchOperation = nullptr;
+	std::optional<DirectorySearchAddress> runningSearch;
+	RibbonButton* searchButton = nullptr;
+	/// Текущая операция над файлами (одна на документ).
+	QPointer<DirectoryOperation> operation;
 	QList<DrillDownColumn> columns;
 	int historyDepth = 50;
 	RibbonButton* backButton = nullptr;
@@ -252,6 +299,21 @@ DualExplorerDocument::DualExplorerDocument(DirectoryExplorerService* service,
 	layout->addWidget(d->ribbon, 0);
 	layout->addWidget(splitter, 1);
 
+	// Строка поиска — под панелями, как в остальных документах: поле
+	// запроса, счётчик, значок параметров и закрытие. Остальные параметры
+	// поиска живут в панели свойств (группа «Поиск»).
+	d->searchBar = new SearchBar(this);
+	d->searchBar->setNavigationVisible(false);
+	d->searchBar->setPlaceholder(tr("Найти файлы и папки"));
+	d->searchBar->hide();
+	layout->addWidget(d->searchBar, 0);
+
+	connect(d->searchBar, &SearchBar::queryChanged, this, [this] { applySearch(); });
+	connect(d->searchBar, &SearchBar::closeRequested, this,
+		[this] { closeSearch(); });
+	connect(d->searchBar, &SearchBar::settingsRequested, this,
+		[this] { openSearchSettings(); });
+
 	for (int index = 0; index < d->panelCount; index++) {
 		auto* panel = d->panels[index];
 		connect(panel, &DualExplorerPanel::activeRequested, this,
@@ -283,6 +345,46 @@ DualExplorerDocument::DualExplorerDocument(DirectoryExplorerService* service,
 		});
 		connect(panel, &DualExplorerPanel::panelSwitchRequested, this,
 			[this](bool) { switchPanel(); });
+		// Поиск, введённый адресом `search://...`: параметры строки поиска
+		// приводятся к состоянию из адреса.
+		connect(panel, &DualExplorerPanel::searchCleared, this, [this] {
+			updateSearchContext();
+			updateContextVariables();
+			updateHistoryButtons();
+			if (d->searchBar) {
+				d->searchBar->setCount(0);
+			}
+			emit propertiesChanged();
+		});
+		connect(panel, &DualExplorerPanel::searchAddressRequested, this,
+			[this](const DirectoryAddress& root) {
+				DirectorySearchAddress search;
+				search.root = root;
+				search.query = currentSearchQuery();
+				search.highlightOnly = d->searchHighlightOnly;
+				applySearchAddress(search);
+			});
+		connect(panel, &DualExplorerPanel::searchAddressParsed, this,
+			[this](const DirectorySearchAddress& search) {
+				applySearchAddress(search);
+			});
+		connect(panel, &DualExplorerPanel::searchRestoreRequested, this,
+			[this](const DirectorySearchAddress& search) {
+				startSearch(search);
+			});
+		connect(panel, &DualExplorerPanel::searchApplied, this,
+			[this, panel](const DirectorySearchAddress& search) {
+				setSearchParameters(search.query, search.highlightOnly);
+				if (!d->searchBar->isVisible()) {
+					d->searchBar->show();
+				}
+				d->searchBar->setCount(panel->tree()->model()
+					? panel->tree()->model()->rowCount() : 0);
+				updateSearchContext();
+				updateContextVariables();
+				updateHistoryButtons();
+				emit propertiesChanged();
+			});
 	}
 
 	setActivePanel(0, false);
@@ -340,7 +442,7 @@ void DualExplorerDocument::createRibbon() {
 		tr("Домой — перейти в домашний каталог"),
 		[this] { goHome(); });
 	addAction(navigationGroup, QStringLiteral("⌖"),
-		tr("Адрес — изменить адрес вручную (Ctrl+L)"),
+		tr("Адрес — изменить адрес вручную (Ctrl+L, F4)"),
 		[this] { focusAddress(); });
 	if (d->panelCount > 1) {
 		addAction(navigationGroup, QStringLiteral("⇄"),
@@ -349,7 +451,7 @@ void DualExplorerDocument::createRibbon() {
 	}
 
 	addAction(actionsGroup, QStringLiteral("✎"),
-		tr("Редактировать — открыть файл в редакторе (F4)"),
+		tr("Редактировать — открыть файл в редакторе (F3)"),
 		[this] { editCurrent(); });
 	addAction(actionsGroup, QStringLiteral("📁"),
 		tr("Новая папка — создать каталог (F7)"),
@@ -375,6 +477,20 @@ void DualExplorerDocument::createRibbon() {
 			tr("Копировать в другую панель (Shift+F5)"),
 			[this] { copySelection(); });
 	}
+	// Поиск — отдельная группа в конце ленты. У кнопки есть маленький значок
+	// параметров: он открывает группу «Поиск» в панели свойств, а большая
+	// часть кнопки — саму строку поиска.
+	auto* searchGroup = d->ribbon->addGroup(tr("Поиск"));
+	auto* searchButton = d->ribbon->addButton(searchGroup, QStringLiteral("🔍"),
+		tr("Поиск — найти файлы и папки (Ctrl+F)"), QStringLiteral("search"));
+	if (searchButton) {
+		d->searchButton = searchButton;
+		searchButton->setCheckable(true);
+		connect(searchButton, &RibbonButton::toggled, this,
+			[this](bool checked) { setSearchVisible(checked); });
+	}
+	connect(d->ribbon, &DocumentRibbon::propertiesRequested, this,
+		[this](const QString& groupId) { showProperties(groupId); });
 }
 
 void DualExplorerDocument::createShortcuts() {
@@ -386,7 +502,10 @@ void DualExplorerDocument::createShortcuts() {
 
 	add(QStringLiteral("F2"), [this] { renameCurrent(); });
 	add(QStringLiteral("F3"), [this] { editCurrent(); });
-	add(QStringLiteral("F4"), [this] { editCurrent(); });
+	// F4 — режим редактирования адреса (как в файловых менеджерах),
+	// правка файла остаётся на F3.
+	add(QStringLiteral("F4"), [this] { focusAddress(); });
+	add(QStringLiteral("Ctrl+F"), [this] { showSearch(); });
 	add(QStringLiteral("F5"), [this] { copyToSystemClipboard(); });
 	add(QStringLiteral("Shift+F5"), [this] { copySelection(); });
 	add(QStringLiteral("F6"), [this] { moveSelection(); });
@@ -624,48 +743,14 @@ void DualExplorerDocument::copySelection() {
 		return;
 	}
 
-	bool overwrite = false;
-	bool asked = false;
-	int copied = 0;
-
+	QList<DirectoryAddress> sources;
 	for (const auto& node : nodes) {
-		const auto source = nodeAddress(node);
-		if (!source) {
-			continue;
-		}
-
-		QString error;
-		while (true) {
-			if (d->service->copy(*source, targetDirectory, overwrite, error)) {
-				copied++;
-				break;
-			}
-
-			if (!asked && error.contains(tr("уже существует"), Qt::CaseInsensitive)) {
-				const auto answer = QMessageBox::question(this, tr("Копирование"),
-					tr("Элемент «%1» уже существует в «%2».\nПерезаписать?")
-						.arg(node->name(), targetDirectory.displayPath()),
-					QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
-				if (answer != QMessageBox::Yes) {
-					return;
-				}
-
-				asked = true;
-				overwrite = true;
-				continue;
-			}
-
-			logError(error);
-			break;
+		if (const auto source = nodeAddress(node)) {
+			sources.append(*source);
 		}
 	}
 
-	if (copied > 0) {
-		targetPanel->refresh();
-		logSuccess(tr("Скопировано элементов: %1 (%2)")
-			.arg(copied)
-			.arg(describeNodes(nodes)));
-	}
+	startOperation(DirectoryOperation::Kind::Copy, sources, targetDirectory);
 }
 
 void DualExplorerDocument::moveSelection() {
@@ -676,9 +761,8 @@ void DualExplorerDocument::moveSelection() {
 	}
 
 	const int sourceIndex = d->active;
-	auto* sourcePanel = d->panel(sourceIndex);
 	auto* targetPanel = d->panel(sourceIndex == 0 ? 1 : 0);
-	if (!sourcePanel || !targetPanel || !d->service) {
+	if (!targetPanel || !d->service) {
 		logError(tr("Панели недоступны"));
 		return;
 	}
@@ -689,49 +773,14 @@ void DualExplorerDocument::moveSelection() {
 		return;
 	}
 
-	bool overwrite = false;
-	bool asked = false;
-	int moved = 0;
-
+	QList<DirectoryAddress> sources;
 	for (const auto& node : nodes) {
-		const auto source = nodeAddress(node);
-		if (!source) {
-			continue;
-		}
-
-		QString error;
-		while (true) {
-			if (d->service->move(*source, targetDirectory, overwrite, error)) {
-				moved++;
-				break;
-			}
-
-			if (!asked && error.contains(tr("уже существует"), Qt::CaseInsensitive)) {
-				const auto answer = QMessageBox::question(this, tr("Перемещение"),
-					tr("Элемент «%1» уже существует в «%2».\nПерезаписать?")
-						.arg(node->name(), targetDirectory.displayPath()),
-					QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
-				if (answer != QMessageBox::Yes) {
-					return;
-				}
-
-				asked = true;
-				overwrite = true;
-				continue;
-			}
-
-			logError(error);
-			break;
+		if (const auto source = nodeAddress(node)) {
+			sources.append(*source);
 		}
 	}
 
-	if (moved > 0) {
-		sourcePanel->refresh();
-		targetPanel->refresh();
-		logSuccess(tr("Перемещено элементов: %1 (%2)")
-			.arg(moved)
-			.arg(describeNodes(nodes)));
-	}
+	startOperation(DirectoryOperation::Kind::Move, sources, targetDirectory);
 }
 
 void DualExplorerDocument::makeDirectory() {
@@ -816,43 +865,112 @@ void DualExplorerDocument::removeSelection() {
 		return;
 	}
 
+	const bool permanent = deleteModeIsPermanent();
 	const auto answer = QMessageBox::question(this, tr("Удаление"),
-		tr("Удалить элементы (%1)?\n%2")
-			.arg(nodes.size())
-			.arg(describeNodes(nodes)),
+		permanent
+			? tr("Удалить элементы безвозвратно (%1)?\n%2")
+				.arg(nodes.size()).arg(describeNodes(nodes))
+			: tr("Переместить элементы в корзину (%1)?\n%2")
+				.arg(nodes.size()).arg(describeNodes(nodes)),
 		QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
 	if (answer != QMessageBox::Yes) {
 		return;
 	}
 
-	auto* panel = activePanel();
-	if (!panel || !d->service) {
+	QList<DirectoryAddress> sources;
+	for (const auto& node : nodes) {
+		if (const auto address = nodeAddress(node)) {
+			sources.append(*address);
+		}
+	}
+
+	startOperation(DirectoryOperation::Kind::Remove, sources, DirectoryAddress(),
+		permanent);
+}
+
+void DualExplorerDocument::startOperation(DirectoryOperation::Kind kind,
+	const QList<DirectoryAddress>& sources, const DirectoryAddress& target,
+	bool permanentDelete) {
+	if (!d->service || sources.isEmpty()) {
 		return;
 	}
 
-	int removed = 0;
-	for (const auto& node : nodes) {
-		const auto address = nodeAddress(node);
-		if (!address) {
-			continue;
+	if (d->operation && d->operation->isRunning()) {
+		logError(tr("Дождитесь завершения текущей операции"));
+		return;
+	}
+
+	d->operation = new DirectoryOperation(d->service, backgroundTasks(), this);
+
+	const auto describe = [this, kind](bool ok, bool cancelled, int completed,
+		const QString& error) {
+		if (cancelled) {
+			logInfo(tr("Операция отменена, обработано: %1").arg(completed));
+			return;
 		}
 
-		QString error;
-		if (d->service->remove(*address, error)) {
-			removed++;
-		}
-		else {
+		if (!ok) {
 			logError(error);
+			return;
 		}
+
+		switch (kind) {
+		case DirectoryOperation::Kind::Copy:
+			logSuccess(tr("Скопировано элементов: %1").arg(completed));
+			break;
+		case DirectoryOperation::Kind::Move:
+			logSuccess(tr("Перемещено элементов: %1").arg(completed));
+			break;
+		case DirectoryOperation::Kind::Remove:
+			logSuccess(tr("Удалено элементов: %1").arg(completed));
+			break;
+		}
+	};
+
+	connect(d->operation, &DirectoryOperation::finished, this,
+		[this, describe](bool ok, bool cancelled, int completed, const QString& error) {
+			describe(ok, cancelled, completed, error);
+			for (int index = 0; index < d->panelCount; index++) {
+				if (auto* panel = d->panel(index)) {
+					panel->refresh();
+				}
+			}
+		});
+
+	const auto askOverwrite = [this](const DirectoryAddress& source) {
+		const auto answer = QMessageBox::question(this, tr("Перезапись"),
+			tr("Элемент «%1» уже существует.\nПерезаписать?")
+				.arg(source.fileName()),
+			QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+		return answer == QMessageBox::Yes;
+	};
+
+	const QString taskId = d->operation->start(kind, sources, target, false,
+		askOverwrite, permanentDelete);
+	if (taskId.isEmpty()) {
+		logError(tr("Не удалось начать операцию"));
+		return;
 	}
 
-	if (removed > 0) {
-		panel->refresh();
-		if (auto* other = d->panel(d->active == 0 ? 1 : 0)) {
-			other->refresh();
-		}
-		logSuccess(tr("Удалено элементов: %1").arg(removed));
+	logInfo(tr("Операция запущена, элементов: %1").arg(sources.size()));
+}
+
+BackgroundTaskRegistry* DualExplorerDocument::backgroundTasks() const {
+	auto context = this->context();
+	auto* controller = context ? context->commandController() : nullptr;
+	return controller ? controller->backgroundTasks() : nullptr;
+}
+
+bool DualExplorerDocument::deleteModeIsPermanent() const {
+	auto context = this->context();
+	auto* controller = context ? context->commandController() : nullptr;
+	if (!controller) {
+		return false;
 	}
+
+	const auto value = controller->globalContext()->variable(
+		QString::fromLatin1(SystemOptions::kExplorerDeleteMode)).toString();
+	return value == QLatin1String(SystemOptions::kExplorerDeleteModePermanent);
 }
 
 void DualExplorerDocument::editCurrent() {
@@ -875,12 +993,326 @@ void DualExplorerDocument::editCurrent() {
 	openFileInEditor(node);
 }
 
+void DualExplorerDocument::showSearch() {
+	if (!d->searchBar) {
+		return;
+	}
+
+	d->searchBar->show();
+	d->searchBar->focusSearch();
+	syncSearchButton();
+	applySearch();
+}
+
+void DualExplorerDocument::showHighlightSearch() {
+	if (!d->searchBar) {
+		return;
+	}
+
+	d->searchHighlightOnly = true;
+	d->searchQuery.recursive = false;
+	d->searchBar->show();
+	d->searchBar->focusSearch();
+	syncSearchButton();
+	applySearch();
+}
+
+void DualExplorerDocument::closeSearch() {
+	if (!d->searchBar) {
+		return;
+	}
+
+	if (d->searchOperation && d->searchOperation->isRunning()) {
+		d->searchOperation->cancel();
+	}
+	d->runningSearch.reset();
+	d->searchBar->hide();
+	if (auto* panel = activePanel()) {
+		panel->clearHighlight();
+		if (panel->isShowingSearchResults()) {
+			panel->leaveSearchResults();
+		}
+		panel->focusTree();
+	}
+	updateSearchContext();
+	updateContextVariables();
+	emit propertiesChanged();
+}
+
+DirectorySearchQuery DualExplorerDocument::currentSearchQuery() const {
+	auto query = d->searchQuery;
+	query.text = d->searchBar ? d->searchBar->input()->text() : QString();
+	return query;
+}
+
+void DualExplorerDocument::setSearchParameters(const DirectorySearchQuery& query,
+	bool highlightOnly) {
+	d->searchQuery = query;
+	// Строка запроса — не параметр панели свойств: она живёт в строке поиска.
+	d->searchQuery.text.clear();
+	d->searchHighlightOnly = highlightOnly;
+	d->searchQuery.recursive = !highlightOnly;
+
+	if (d->searchBar) {
+		const QSignalBlocker block(d->searchBar->input());
+		d->searchBar->input()->setText(query.text);
+	}
+}
+
+bool DualExplorerDocument::searchHighlightOnly() const {
+	return d->searchHighlightOnly;
+}
+
+void DualExplorerDocument::openSearchSettings() {
+	showProperties(QStringLiteral("search"));
+}
+
+DirectorySearchAddress DualExplorerDocument::currentSearchAddress() const {
+	DirectorySearchAddress search;
+	search.query = currentSearchQuery();
+	search.highlightOnly = d->searchHighlightOnly;
+	if (auto* panel = activePanel()) {
+		search.root = panel->currentAddress();
+	}
+
+	return search;
+}
+
+void DualExplorerDocument::startSearch(const DirectorySearchAddress& search) {
+	qInfo() << "START SEARCH" << search.toString();
+	auto* panel = activePanel();
+	auto* registry = backgroundTasks();
+	if (!panel || !d->searchBar) {
+		return;
+	}
+
+	if (!registry) {
+		// Без реестра задач поиск всё равно выполняется, но без индикации.
+		logError(tr("Реестр фоновых задач недоступен"));
+	}
+
+	d->runningSearch = search;
+	d->searchBar->show();
+	d->searchBar->setBusy();
+	d->searchBar->setMessage(QString());
+
+	if (!d->searchOperation) {
+		d->searchOperation = new DirectorySearchOperation(d->service, registry, this);
+		connect(d->searchOperation, &DirectorySearchOperation::finished, this,
+			[this](const DirectoryEntryList& entries, bool cancelled,
+				const QString& error) {
+				finishSearch(entries, cancelled, error);
+			});
+	}
+
+	// Подсветка всегда идёт по текущему уровню, результаты — по адресу.
+	auto query = search.query;
+	if (search.highlightOnly) {
+		query.recursive = false;
+	}
+	d->searchOperation->start(search.root, query);
+	syncSearchButton();
+}
+
+void DualExplorerDocument::finishSearch(const DirectoryEntryList& entries,
+	bool cancelled, const QString& error) {
+	auto* panel = activePanel();
+	if (!d->searchBar) {
+		return;
+	}
+
+	if (!d->runningSearch) {
+		return;
+	}
+
+	const auto search = *d->runningSearch;
+	d->runningSearch.reset();
+
+	if (!error.isEmpty()) {
+		logError(error);
+		d->searchBar->setMessage(tr("ошибка"));
+	}
+
+	if (cancelled) {
+		// Поиск отменён: оставляем прежнее состояние панели.
+		d->searchBar->setCount(0);
+		return;
+	}
+
+	if (search.highlightOnly) {
+		// Список не меняется: помечаем найденное на текущем уровне.
+		panel->showSearchHighlight(search, entries);
+	}
+	else if (!panel->showSearchResults(search, entries)) {
+		d->searchBar->setMessage(tr("ошибка"));
+		return;
+	}
+
+	d->searchBar->setCount(entries.size());
+	updateSearchContext();
+	updateContextVariables();
+	updateHistoryButtons();
+	emit propertiesChanged();
+}
+
+void DualExplorerDocument::applySearchAddress(const DirectorySearchAddress& search) {
+	qInfo() << "APPLY ADDR" << search.toString();
+	if (!d->searchBar) {
+		return;
+	}
+
+	setSearchParameters(search.query, search.highlightOnly);
+	d->searchBar->show();
+	startSearch(search);
+}
+
+void DualExplorerDocument::applySearch() {
+	auto* panel = activePanel();
+	if (!panel || !d->searchBar) {
+		return;
+	}
+
+	const auto query = currentSearchQuery();
+	if (!query.isValid()) {
+		if (d->searchOperation && d->searchOperation->isRunning()) {
+			d->searchOperation->cancel();
+				}
+		panel->clearSearch();
+		d->searchBar->setCount(0);
+		updateSearchContext();
+		updateContextVariables();
+		updateHistoryButtons();
+		emit propertiesChanged();
+		return;
+	}
+
+	DirectorySearchAddress search;
+	search.root = panel->currentAddress();
+	search.query = query;
+	search.highlightOnly = d->searchHighlightOnly;
+	startSearch(search);
+}
+
+void DualExplorerDocument::setSearchVisible(bool visible) {
+	if (!d->searchBar) {
+		return;
+	}
+
+	if (visible == !d->searchBar->isHidden()) {
+		syncSearchButton();
+		return;
+	}
+
+	if (visible) {
+		showSearch();
+	}
+	else {
+		closeSearch();
+	}
+	syncSearchButton();
+}
+
+void DualExplorerDocument::syncSearchButton() {
+	if (!d->searchButton || !d->searchBar) {
+		return;
+	}
+
+	const bool visible = !d->searchBar->isHidden();
+	if (d->searchButton->isChecked() == visible) {
+		return;
+	}
+
+	const QSignalBlocker block(d->searchButton);
+	d->searchButton->setChecked(visible);
+}
+void DualExplorerDocument::updateSearchContext() {
+	if (d->applyingContext) {
+		return;
+	}
+
+	auto context = this->context();
+	if (!context || !d->searchBar) {
+		return;
+	}
+
+	const auto query = currentSearchQuery();
+	QString pattern = QStringLiteral("plain");
+	if (query.pattern == DirectorySearchPattern::Regex) {
+		pattern = QStringLiteral("regex");
+	}
+	else if (query.pattern == DirectorySearchPattern::Simplified) {
+		pattern = QStringLiteral("simplified");
+	}
+
+	d->applyingContext = true;
+	context->setVariable(QStringLiteral("search.visible"), d->searchBar->isVisible());
+	context->setVariable(QStringLiteral("search.byName"), query.byName);
+	context->setVariable(QStringLiteral("search.byContents"), query.byContents);
+	context->setVariable(QStringLiteral("search.pattern"), pattern);
+	context->setVariable(QStringLiteral("search.case"), query.caseSensitive);
+	context->setVariable(QStringLiteral("search.recursive"), !d->searchHighlightOnly);
+	context->setVariable(QStringLiteral("search.highlight"), d->searchHighlightOnly);
+	d->applyingContext = false;
+}
+
 void DualExplorerDocument::openNode(const TreeNodePtr& node) {
 	if (!node || isDirectoryNode(node)) {
 		return;
 	}
 
+	const auto address = nodeAddress(node);
+	if (!address) {
+		logError(tr("Некорректный адрес файла"));
+		return;
+	}
+
+	// 1. Запуск: исполняемый файл открывается системой (как в проводнике).
+	if (isLaunchableFile(address->nativePath())) {
+		launchFile(*address);
+		return;
+	}
+
+	// 2. Тип, который открывает сама панель: архив показывается своим
+	// содержимым в новом проводнике.
+	if (isArchiveFile(address->nativePath())) {
+		openArchive(*address);
+		return;
+	}
+
+	// 3. Остальное открывается в текстовом редакторе.
 	openFileInEditor(node);
+}
+
+void DualExplorerDocument::launchFile(const DirectoryAddress& address) {
+	const auto path = address.nativePath();
+	if (!QDesktopServices::openUrl(QUrl::fromLocalFile(path))) {
+		logError(tr("Не удалось запустить файл: %1").arg(path));
+		return;
+	}
+
+	logSuccess(tr("Запуск: %1").arg(path));
+}
+
+void DualExplorerDocument::openArchive(const DirectoryAddress& address) {
+	auto context = this->context();
+	auto* controller = context ? context->commandController() : nullptr;
+	if (!controller) {
+		logError(tr("Контроллер команд недоступен"));
+		return;
+	}
+
+	const QString documentId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+	const QMap<QString, QString> arguments = {
+		{ QStringLiteral("action"), QStringLiteral("create") },
+		{ QStringLiteral("target"), QStringLiteral("directory-explorer") },
+		{ QStringLiteral("id"), documentId },
+		{ QStringLiteral("location"), QStringLiteral("zip://%1!/")
+			.arg(address.nativePath()) },
+	};
+
+	if (!controller->executeCommand(QStringLiteral("documents"), arguments)) {
+		logError(tr("Не удалось открыть архив: %1").arg(address.nativePath()));
+	}
 }
 
 void DualExplorerDocument::openFileInEditor(const TreeNodePtr& node) {
@@ -1084,7 +1516,122 @@ QList<DocumentPropertyGroup> DualExplorerDocument::createPropertyGroups(QWidget*
 			applyColumns(columns, false);
 		});
 
-	return { view, columns };
+	// Параметры поиска — отдельная группа, как у остальных документов:
+	// те же имена `search.*`, что и в переменных контекста.
+	DocumentPropertyGroup search;
+	search.id = QStringLiteral("search");
+	search.title = tr("Параметры поиска");
+	search.expanded = false;
+
+	auto* searchProperties = new PropertiesListWidget(parent);
+	searchProperties->setObjectName(QStringLiteral("DualExplorerSearchProperties"));
+	searchProperties->setHeaderVisible(false);
+	searchProperties->setScrollable(false);
+
+	const auto query = currentSearchQuery();
+	PropertyData byName;
+	byName.id = QStringLiteral("search.byName");
+	byName.label = tr("Поиск по имени");
+	byName.type = PropertyType::Boolean;
+	byName.value = query.byName;
+	byName.defaultValue = true;
+	byName.tooltip = tr("Искать по имени файла или каталога");
+
+	PropertyData byContents;
+	byContents.id = QStringLiteral("search.byContents");
+	byContents.label = tr("Поиск по содержимому");
+	byContents.type = PropertyType::Boolean;
+	byContents.value = query.byContents;
+	byContents.defaultValue = false;
+	byContents.tooltip = tr("Искать текст внутри файлов; способы можно включать вместе");
+
+	PropertyData pattern;
+	pattern.id = QStringLiteral("search.pattern");
+	pattern.label = tr("Как искать");
+	pattern.type = PropertyType::Combo;
+	pattern.comboOptions = { tr("Текст"), tr("Regex"), tr("Упрощённый") };
+	pattern.value = tr("Текст");
+	switch (query.pattern) {
+	case DirectorySearchPattern::Regex:
+		pattern.value = tr("Regex");
+		break;
+	case DirectorySearchPattern::Simplified:
+		pattern.value = tr("Упрощённый");
+		break;
+	default:
+		break;
+	}
+
+	PropertyData caseSensitive;
+	caseSensitive.id = QStringLiteral("search.case");
+	caseSensitive.label = tr("Учитывать регистр");
+	caseSensitive.type = PropertyType::Boolean;
+	caseSensitive.value = query.caseSensitive;
+	caseSensitive.defaultValue = false;
+
+	// Режимы взаимоисключающие: включение одного выключает другой.
+	PropertyData recursive;
+	recursive.id = QStringLiteral("search.recursive");
+	recursive.label = tr("Рекурсивно");
+	recursive.type = PropertyType::Boolean;
+	recursive.value = !d->searchHighlightOnly;
+	recursive.defaultValue = false;
+	recursive.tooltip = tr("Искать во вложенных каталогах (выключает «Только подсветка»)");
+
+	PropertyData highlight;
+	highlight.id = QStringLiteral("search.highlight");
+	highlight.label = tr("Только подсветка");
+	highlight.type = PropertyType::Boolean;
+	highlight.value = d->searchHighlightOnly;
+	highlight.defaultValue = true;
+	highlight.tooltip = tr("Помечать найденное на текущем уровне (выключает «Рекурсивно»)");
+
+	searchProperties->setProperties({ byName, byContents, pattern, caseSensitive,
+		recursive, highlight });
+	search.editor = searchProperties;
+
+	connect(searchProperties, &PropertiesListWidget::propertyChanged, this,
+		[this](const QString& id, const QVariant& value) {
+			if (!d->searchBar) {
+				return;
+			}
+
+			auto query = currentSearchQuery();
+			bool highlightOnly = d->searchHighlightOnly;
+			if (id == QLatin1String("search.byName")) {
+				query.byName = value.toBool();
+			}
+			else if (id == QLatin1String("search.byContents")) {
+				query.byContents = value.toBool();
+			}
+			else if (id == QLatin1String("search.pattern")) {
+				const auto name = value.toString();
+				query.pattern = name == tr("Regex")
+					? DirectorySearchPattern::Regex
+					: (name == tr("Упрощённый")
+						? DirectorySearchPattern::Simplified
+						: DirectorySearchPattern::Plain);
+			}
+			else if (id == QLatin1String("search.case")) {
+				query.caseSensitive = value.toBool();
+			}
+			else if (id == QLatin1String("search.recursive")) {
+				// Включили рекурсию — режим результатов; выключили — подсветка.
+				highlightOnly = !value.toBool();
+			}
+			else if (id == QLatin1String("search.highlight")) {
+				highlightOnly = value.toBool();
+			}
+			else {
+				return;
+			}
+
+			setSearchParameters(query, highlightOnly);
+			if (d->searchBar->isVisible()) {
+				applySearch();
+			}
+		});
+	return { view, search, columns };
 }
 
 void DualExplorerDocument::showEmptyAreaContextMenu(const QPoint& globalPos) {
@@ -1555,12 +2102,19 @@ void DualExplorerDocument::updateContextVariables() {
 
 	// `location` — каталог активной панели: он же подсказка вкладки. Имя
 	// вкладки — последний каталог пути (корень подписывается своим путём).
+	// `location` — каталог активной панели (он же подсказка вкладки); в
+	// результатах поиска — адрес `search://...`. Имя вкладки — последний
+	// каталог пути, а для поиска — `search:<каталог>`.
 	const auto* active = activePanel();
 	if (active && active->currentAddress().isValid()) {
-		const auto address = active->currentAddress();
-		setDocumentVariable(kLocation, address.toString());
-		const auto name = address.fileName();
-		setTitle(name.isEmpty() ? address.displayPath() : name);
+		setDocumentVariable(kLocation, active->addressText());
+		if (active->isShowingSearchResults()) {
+			setTitle(active->searchTitle());
+		}
+		else {
+			const auto name = active->currentAddress().fileName();
+			setTitle(name.isEmpty() ? active->currentAddress().displayPath() : name);
+		}
 	}
 	if (active) {
 		setDocumentVariable(kPanelAlias, active->alias());
@@ -1591,6 +2145,20 @@ void DualExplorerDocument::keyPressEvent(QKeyEvent* event) {
 bool DualExplorerDocument::eventFilter(QObject* watched, QEvent* event) {
 	if (event && event->type() == QEvent::KeyPress) {
 		auto* keyEvent = static_cast<QKeyEvent*>(event);
+
+		// Alt+символ открывает поиск и сразу переносит в поле нажатый символ:
+		// подсветка запускается без мыши и отдельных горячих клавиш.
+		if ((keyEvent->modifiers() & Qt::AltModifier) != 0
+			&& !keyEvent->text().isEmpty()
+			&& keyEvent->text().at(0).isPrint()) {
+			if (auto* receiver = qobject_cast<QWidget*>(watched);
+				receiver && (receiver == this || isAncestorOf(receiver))) {
+				showHighlightSearch();
+				d->searchBar->input()->setText(keyEvent->text());
+				return true;
+			}
+		}
+
 		if (keyEvent->key() == Qt::Key_Tab || keyEvent->key() == Qt::Key_Backtab) {
 			auto* receiver = qobject_cast<QWidget*>(watched);
 			if (receiver && (receiver == this || isAncestorOf(receiver))) {

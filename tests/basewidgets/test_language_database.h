@@ -105,6 +105,9 @@ public:
 		addMigration(20261202090000LL, QStringLiteral("Add popular languages"),
 			readMigration(QStringLiteral("20261202090000-up-Add-popular-languages.sql")),
 			readMigration(QStringLiteral("20261202090000-down.sql")));
+		addMigration(20261203120000LL, QStringLiteral("Add JavaScript and TypeScript"),
+			readMigration(QStringLiteral("20261203120000-up-Add-javascript-typescript.sql")),
+			readMigration(QStringLiteral("20261203120000-down.sql")));
 
 		highlightingContext->setVariable(QStringLiteral("encrypted"), false);
 		highlightingContext->setVariable(QStringLiteral("migrations"), migrations);

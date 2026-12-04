@@ -225,6 +225,17 @@ void CommandController::Private::registerSystemOptions() {
 			"правилу из реестра стратегий."),
 		navigationIds, navigationTitles,
 		QString::fromLatin1(SystemOptions::kDocumentsTextNavigationDefault));
+
+	// Удаление в проводнике: по умолчанию файлы уходят в корзину, но это
+	// можно переключить на удаление насовсем.
+	registerTextEnumOption(SystemOptions::kExplorerDeleteMode,
+		QStringLiteral("Удаление в проводнике"),
+		QStringLiteral("Куда удалять элементы файлового проводника: в корзину "
+			"(файл можно восстановить) или сразу с диска."),
+		{ QString::fromLatin1(SystemOptions::kExplorerDeleteModeTrash),
+			QString::fromLatin1(SystemOptions::kExplorerDeleteModePermanent) },
+		{ QStringLiteral("В корзину"), QStringLiteral("Удалять насовсем") },
+		QString::fromLatin1(SystemOptions::kExplorerDeleteModeTrash));
 }
 
 void CommandController::init() {

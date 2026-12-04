@@ -490,3 +490,12 @@ documents action=create, target=text-editor, id=shared-editor
 - Тесты — `tests/ui/test_paged_text_editor.cpp`,
   `src/Content/TextEditorModule/tests/test_buffer_commands.cpp`,
   `tests/engine/test_context_buffer.cpp`.
+## Строка поиска
+
+Строка поиска — общий для всех документов виджет `SearchBar` (Libs/BaseWidgets,
+`editor/widgets/search_bar.*`) и находится **внизу**, под редактором: поле
+запроса, счётчик `текущая/всего`, переходы «предыдущее/следующее», кнопка ⚙
+(открывает группу «Параметры поиска» в панели свойств) и закрытие.
+Проводник использует тот же виджет и добавляет в его область переключателей
+свои параметры; счётчик там показывает `- / найдено`, потому что текущая
+позиция не вычисляется.

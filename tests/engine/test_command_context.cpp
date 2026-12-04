@@ -1,3 +1,4 @@
+#include <iterator>
 #include "test_command.h"
 #include "Libs/Engine/scripting/bootstrap/bootstrap_config.h"
 #include "Libs/Engine/scripting/bootstrap/bootstrap_context_builder.h"
@@ -5,6 +6,7 @@
 #include "Libs/Engine/scripting/command_context/document_rule.h"
 #include "Libs/Engine/scripting/command_context/i_context_interceptor.h"
 #include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/Base/background_task_registry.h"
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_context/context_buffer.h"
 #include "Libs/Engine/scripting/system_options/system_option.h"
@@ -669,13 +671,16 @@ void TestEngine::testContext_ReferenceBootstrap() {
 	// Тип базы подсветки: языки и простые правила, одна миграция с seed-данными.
 	const auto* highlighting = findStore(QStringLiteral("highlighting"));
 	QVERIFY(highlighting);
-	QCOMPARE(highlighting->migrations.size(), size_t(2));
+	QCOMPARE(highlighting->migrations.size(), size_t(3));
 	QVERIFY(highlighting->migrations.front().up.contains(
 		QStringLiteral("CREATE TABLE languages")));
 	QVERIFY(highlighting->migrations.front().up.contains(
 		QStringLiteral("INSERT INTO rules")));
+	auto secondMigration = highlighting->migrations.begin();
+	std::advance(secondMigration, 1);
+	QVERIFY(secondMigration->up.contains(QStringLiteral("'sql'")));
 	QVERIFY(highlighting->migrations.back().up.contains(
-		QStringLiteral("'sql'")));
+		QStringLiteral("javascript")));
 
 	// Настройки вынесены в database_types/<имя>.yaml и читаются по списку database-types.items.
 	// Схему узлового хранилища задаёт отдельная миграция, вторые миграции
@@ -935,6 +940,82 @@ void TestEngine::testContext_VariableAliases() {
 	QVERIFY(document->hasVariable(QStringLiteral("path")));
 	QCOMPARE(document->variable(QStringLiteral("path")).toString(),
 		QStringLiteral("/tmp/b.txt"));
+}
+
+void TestEngine::testBackgroundTaskRegistry() {
+	BackgroundTaskRegistry registry;
+	QSignalSpy changed(&registry, &BackgroundTaskRegistry::tasksChanged);
+	QSignalSpy progress(&registry, &BackgroundTaskRegistry::taskProgressChanged);
+
+	QVERIFY(registry.taskCount() == 0);
+	QVERIFY(registry.labels().isEmpty());
+	QVERIFY(registry.taskIds().isEmpty());
+
+	// Задача с прогрессом и управлением.
+	registry.beginTask(QStringLiteral("copy"), QStringLiteral("Копирование"), true, true);
+	QCOMPARE(registry.taskCount(), 1);
+	QCOMPARE(registry.labels(), QStringList({ QStringLiteral("Копирование") }));
+	QCOMPARE(registry.taskIds(), QStringList({ QStringLiteral("copy") }));
+
+	registry.setTaskProgress(QStringLiteral("copy"), 40);
+	const auto info = registry.task(QStringLiteral("copy"));
+	QCOMPARE(info.progress, 40);
+	QVERIFY(info.pausable);
+	QVERIFY(info.cancelable);
+	QVERIFY(!info.paused);
+	QCOMPARE(progress.count(), 1);
+
+	// Повторный beginTask обновляет подпись, но не пересоздаёт задачу.
+	registry.beginTask(QStringLiteral("copy"), QStringLiteral("Копирование 2"), true, true);
+	QCOMPARE(registry.taskCount(), 1);
+	QCOMPARE(registry.task(QStringLiteral("copy")).progress, 40);
+
+	// Неизвестный прогресс и завершение.
+	registry.setTaskProgress(QStringLiteral("copy"), -1);
+	QCOMPARE(registry.task(QStringLiteral("copy")).progress, -1);
+	registry.endTask(QStringLiteral("copy"));
+	QCOMPARE(registry.taskCount(), 0);
+	QVERIFY(registry.taskIds().isEmpty());
+	// Подпись/структура: начало, обновление подписи, завершение.
+	QCOMPARE(changed.count(), 3);
+
+	// Незнакомые id игнорируются.
+	registry.endTask(QStringLiteral("absent"));
+	registry.setTaskProgress(QStringLiteral("absent"), 10);
+	QCOMPARE(registry.taskCount(), 0);
+}
+
+void TestEngine::testBackgroundTaskRegistryPauseAndCancel() {
+	BackgroundTaskRegistry registry;
+	QSignalSpy paused(&registry, &BackgroundTaskRegistry::taskPausedChanged);
+	QSignalSpy cancel(&registry, &BackgroundTaskRegistry::taskCancelRequested);
+
+	registry.beginTask(QStringLiteral("search"), QStringLiteral("Поиск"), true, true);
+
+	QVERIFY(!registry.isPaused(QStringLiteral("search")));
+	registry.setTaskPaused(QStringLiteral("search"), true);
+	QVERIFY(registry.isPaused(QStringLiteral("search")));
+	QCOMPARE(paused.count(), 1);
+	QCOMPARE(paused.at(0).at(0).toString(), QStringLiteral("search"));
+	QCOMPARE(paused.at(0).at(1).toBool(), true);
+	// Повторная установка того же состояния сигнала не даёт.
+	registry.setTaskPaused(QStringLiteral("search"), true);
+	QCOMPARE(paused.count(), 1);
+
+	QVERIFY(!registry.isCancelRequested(QStringLiteral("search")));
+	registry.requestCancel(QStringLiteral("search"));
+	QVERIFY(registry.isCancelRequested(QStringLiteral("search")));
+	QCOMPARE(cancel.count(), 1);
+	// Отмена запрашивается один раз.
+	registry.requestCancel(QStringLiteral("search"));
+	QCOMPARE(cancel.count(), 1);
+
+	// Задача без управления не реагирует на запросы.
+	registry.beginTask(QStringLiteral("plain"), QStringLiteral("Без управления"));
+	registry.setTaskPaused(QStringLiteral("plain"), true);
+	registry.requestCancel(QStringLiteral("plain"));
+	QVERIFY(!registry.isPaused(QStringLiteral("plain")));
+	QVERIFY(!registry.isCancelRequested(QStringLiteral("plain")));
 }
 
 void TestEngine::testContext_BufferAliases() {

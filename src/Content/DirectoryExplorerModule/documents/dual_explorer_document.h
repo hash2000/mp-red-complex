@@ -1,13 +1,20 @@
 #pragma once
 #include "Content/DirectoryExplorerModule/models/directory_address.h"
+#include "Content/DirectoryExplorerModule/models/directory_entry.h"
+#include "Content/DirectoryExplorerModule/models/directory_search.h"
+#include "Content/DirectoryExplorerModule/models/directory_search_address.h"
 #include "Libs/BaseWidgets/tree_view/drill_down/drill_down_tree_model.h"
 #include "Libs/BaseWidgets/tree_view/i_tree_node.h"
+#include "Content/DirectoryExplorerModule/services/directory_operation.h"
 #include "Libs/Engine/ui/doc_widget.h"
 
 #include <memory>
 #include <optional>
 
+class BackgroundTaskRegistry;
 class DirectoryExplorerService;
+class DirectorySearchOperation;
+class RibbonButton;
 class DualExplorerPanel;
 class QEvent;
 class QKeyEvent;
@@ -80,7 +87,37 @@ private:
 	void makeDirectory();
 	void editCurrent();
 
+	/// Показать строку поиска и применить текущие параметры.
+	void showSearch();
+	void setSearchVisible(bool visible);
+	void syncSearchButton();
+	void startSearch(const DirectorySearchAddress& search);
+	void finishSearch(const DirectoryEntryList& entries, bool cancelled,
+		const QString& error);
+	/// Открыть поиск в режиме подсветки (Alt+символ).
+	void showHighlightSearch();
+	void closeSearch();
+	void applySearch();
+	DirectorySearchQuery currentSearchQuery() const;
+	/// Записать параметры поиска (без строки запроса — она в строке поиска).
+	void setSearchParameters(const DirectorySearchQuery& query, bool highlightOnly);
+	/// Режим поиска: подсветка (true) или результаты (false).
+	bool searchHighlightOnly() const;
+	void openSearchSettings();
+	DirectorySearchAddress currentSearchAddress() const;
+	void applySearchAddress(const DirectorySearchAddress& search);
+	void updateSearchContext();
+
+	/// Запустить операцию над элементами через BackgroundTaskRegistry.
+	void startOperation(DirectoryOperation::Kind kind,
+		const QList<DirectoryAddress>& sources, const DirectoryAddress& target,
+		bool permanentDelete = false);
+	BackgroundTaskRegistry* backgroundTasks() const;
+	bool deleteModeIsPermanent() const;
+
 	void openNode(const TreeNodePtr& node);
+	void launchFile(const DirectoryAddress& address);
+	void openArchive(const DirectoryAddress& address);
 	void openFileInEditor(const TreeNodePtr& node);
 	void openContentInEditor(const TreeNodePtr& node);
 	void showNodeContextMenu(const TreeNodePtr& node, const QPoint& globalPos);

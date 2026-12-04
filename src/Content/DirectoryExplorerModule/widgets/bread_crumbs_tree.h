@@ -26,6 +26,14 @@ public:
 	void setAddress(const DirectoryAddress& address);
 	DirectoryAddress address() const;
 
+	/// Адрес поиска `search://...` (без префикса): путь каталога показывается
+	/// крошками, а в поле ввода и в комбобоксе — источник `search` и этот адрес.
+	void setSourceAddress(const QString& payload);
+	void clearSourceAddress();
+	QString sourceAddress() const;
+	QString sourceName() const;
+	/// Путь внутри подсистемы (без префикса) — то, что видно в поле ввода.
+	QString pathText() const;
 	void startEditing();
 	void cancelEditing();
 	bool isEditing() const;
@@ -39,6 +47,8 @@ public:
 signals:
 	/// Выбран адрес (клик по элементу пути, меню или ручной ввод).
 	void addressActivated(const DirectoryAddress& address);
+	/// Введён адрес с указанной подсистемой: `scheme` и путь внутри неё.
+	void addressTyped(const QString& scheme, const QString& text);
 	void errorOccurred(const QString& message);
 	void panelSwitchRequested(bool forward);
 

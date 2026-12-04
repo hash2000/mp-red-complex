@@ -71,6 +71,8 @@ private slots:
 	void testContext_BuffersMimeTypesAndRemove();
 	void testContext_VariableAliases();
 	void testContext_BufferAliases();
+	void testBackgroundTaskRegistry();
+	void testBackgroundTaskRegistryPauseAndCancel();
 	void testContext_BuffersEventFired();
 	void testContextBuffer_WriteAccessSingleWriter();
 	void testContextBuffer_ObserversSeeChanges();

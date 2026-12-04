@@ -139,8 +139,13 @@ void addHighlightingDatabaseType(TestController& controller,
 		QStringLiteral("Add popular languages"),
 		readMigration(QStringLiteral("20261202090000-up-Add-popular-languages.sql")),
 		readMigration(QStringLiteral("20261202090000-down.sql")));
-	QVERIFY(!migrations.at(0).toMap().value("up").toString().isEmpty());
-	QVERIFY(!migrations.at(1).toMap().value("up").toString().isEmpty());
+	addMigration(migrations, 20261203120000LL,
+		QStringLiteral("Add JavaScript and TypeScript"),
+		readMigration(QStringLiteral("20261203120000-up-Add-javascript-typescript.sql")),
+		readMigration(QStringLiteral("20261203120000-down.sql")));
+	for (const auto& migration : migrations) {
+		QVERIFY(!migration.toMap().value("up").toString().isEmpty());
+	}
 
 	auto databaseContext = controller.globalContext()->createScopedContext(
 		QStringLiteral("database"));
@@ -314,6 +319,18 @@ void TestHighlighters::popularLanguagesHighlightBasicSyntax() {
 		QStringLiteral("#569CD6"));
 	expectAt(QStringLiteral("powershell"), QStringLiteral("Get-ChildItem"), 0,
 		QStringLiteral("#DCDCAA"));
+	// JavaScript/TypeScript: ключевые слова, строки и числа.
+	expectAt(QStringLiteral("javascript"), QStringLiteral("const x = 1;"), 0,
+		QStringLiteral("#569CD6"));
+	expectAt(QStringLiteral("javascript"), QStringLiteral("const x = 1;"), 10,
+		QStringLiteral("#B5CEA8"));
+	expectAt(QStringLiteral("javascript"), QStringLiteral("const s = \"text\";"), 10,
+		QStringLiteral("#CE9178"));
+	// Объявление с именем подсвечивается стилем функции (правило выше).
+	expectAt(QStringLiteral("typescript"), QStringLiteral("interface A {}"), 0,
+		QStringLiteral("#DCDCAA"));
+	expectAt(QStringLiteral("typescript"), QStringLiteral("let n: number = 1;"), 0,
+		QStringLiteral("#569CD6"));
 }
 
 void TestHighlighters::languagesAreFoundByExtensionAndMime() {
@@ -321,7 +338,7 @@ void TestHighlighters::languagesAreFoundByExtensionAndMime() {
 	QVERIFY2(database.isValid(), qPrintable(database.error()));
 	LanguageService& service = *database.service();
 
-	QCOMPARE(static_cast<int>(service.languages().size()), 17);
+	QCOMPARE(static_cast<int>(service.languages().size()), 19);
 
 	const auto* json = service.languageForExtension(QStringLiteral(".json"));
 	QVERIFY(json);
@@ -552,7 +569,7 @@ void TestHighlighters::userLanguageIsSavedAndRemoved() {
 	TestLanguageDatabase database;
 	QVERIFY2(database.isValid(), qPrintable(database.error()));
 	LanguageService& service = *database.service();
-	QCOMPARE(static_cast<int>(service.languages().size()), 17);
+	QCOMPARE(static_cast<int>(service.languages().size()), 19);
 
 	HighlightLanguageSpec spec;
 	spec.id = QStringLiteral("my-log");
@@ -571,7 +588,7 @@ void TestHighlighters::userLanguageIsSavedAndRemoved() {
 	QString error;
 	QVERIFY2(service.saveUserLanguage(spec, &error), qPrintable(error));
 	QVERIFY(service.isUserLanguage(QStringLiteral("my-log")));
-	QCOMPARE(static_cast<int>(service.languages().size()), 18);
+	QCOMPARE(static_cast<int>(service.languages().size()), 20);
 
 	const auto* savedLanguage = service.language(QStringLiteral("my-log"));
 	QVERIFY(savedLanguage);
@@ -594,7 +611,7 @@ void TestHighlighters::userLanguageIsSavedAndRemoved() {
 
 	QVERIFY(service.removeUserLanguage(QStringLiteral("my-log"), &error));
 	QVERIFY(!service.language(QStringLiteral("my-log")));
-	QCOMPARE(static_cast<int>(service.languages().size()), 17);
+	QCOMPARE(static_cast<int>(service.languages().size()), 19);
 
 	// Неверное правило не сохраняется и не попадает в конфигурацию.
 	HighlightLanguageSpec broken = spec;
@@ -728,7 +745,7 @@ void TestHighlighters::languagesAreLoadedFromDatabase() {
 	service.setDefinitionProvider(std::make_unique<LanguageDbProvider>(&databases));
 
 	QVERIFY(service.usesDefinitionProvider());
-	QCOMPARE(static_cast<int>(service.languages().size()), 17);
+	QCOMPARE(static_cast<int>(service.languages().size()), 19);
 
 	// Расширения из базы участвуют в автоопределении языка по файлу.
 	const auto* byFile = service.languageForFile(QStringLiteral("/tmp/readme.md"));
@@ -789,7 +806,7 @@ void TestHighlighters::languagesAreLoadedFromDatabase() {
 	// Удаление убирает и правила языка (каскад по внешнему ключу или явно).
 	QVERIFY2(service.removeUserLanguage(QStringLiteral("css"), &error), qPrintable(error));
 	QVERIFY(!service.language(QStringLiteral("css")));
-	QCOMPARE(static_cast<int>(service.languages().size()), 16);
+	QCOMPARE(static_cast<int>(service.languages().size()), 18);
 
 	auto rulesLeft = database->prepare(
 		QStringLiteral("SELECT COUNT(*) FROM rules WHERE language_id = 'css'"));
@@ -877,7 +894,7 @@ void TestHighlighters::oldProfileGetsHighlightingDatabase() {
 	LanguageService service(&resources);
 	service.setDefinitionProvider(std::make_unique<LanguageDbProvider>(&databases));
 	QVERIFY(service.usesDefinitionProvider());
-	QCOMPARE(static_cast<int>(service.languages().size()), 17);
+	QCOMPARE(static_cast<int>(service.languages().size()), 19);
 }
 
 void TestHighlighters::oldHighlightingDescriptionGetsNewMigration() {
@@ -929,8 +946,8 @@ void TestHighlighters::oldHighlightingDescriptionGetsNewMigration() {
 		}
 	}
 	QVERIFY(highlighting);
-	QCOMPARE(highlighting->migrations.size(), size_t(2));
-	QCOMPARE(highlighting->migrations.back().version, qint64(20261202090000));
+	QCOMPARE(highlighting->migrations.size(), size_t(3));
+	QCOMPARE(highlighting->migrations.back().version, qint64(20261203120000));
 
 	// Старое описание в профиле не мешает применить вторую миграцию:
 	// после открытия базы в ней есть и популярные форматы.
@@ -942,7 +959,7 @@ void TestHighlighters::oldHighlightingDescriptionGetsNewMigration() {
 	LanguageService service(&resources);
 	service.setDefinitionProvider(std::make_unique<LanguageDbProvider>(&databases));
 	QVERIFY(service.usesDefinitionProvider());
-	QCOMPARE(static_cast<int>(service.languages().size()), 17);
+	QCOMPARE(static_cast<int>(service.languages().size()), 19);
 	QVERIFY(service.language(QStringLiteral("yaml")));
 }
 

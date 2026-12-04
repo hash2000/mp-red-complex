@@ -5,6 +5,7 @@
 #include <QStringList>
 #include <QWidget>
 
+class BackgroundTasksPanel;
 class QLabel;
 class QTimer;
 
@@ -19,11 +20,16 @@ public:
 	explicit BackgroundTasksIndicator(BackgroundTaskRegistry* registry,
 		QWidget* parent = nullptr);
 
+	/// Нажатие открывает панель задач (прогресс, пауза, отмена).
+	void mousePressEvent(QMouseEvent* event) override;
+
 private:
 	/// Перечитать набор задач из реестра и обновить индикатор.
 	void refresh();
 	/// Перерисовать текст по текущему кэшу подписей (для анимации).
 	void updateText();
+	/// Показать/скрыть панель задач с прогресс-барами.
+	void togglePanel();
 
 	QPointer<BackgroundTaskRegistry> tasks;
 	/// Кэш подписей: реестр запрашивается только при изменении задач, а
@@ -31,5 +37,6 @@ private:
 	QStringList labels;
 	QLabel* label = nullptr;
 	QTimer* timer = nullptr;
+	BackgroundTasksPanel* panel = nullptr;
 	int frame = 0;
 };
