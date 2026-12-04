@@ -26,14 +26,7 @@ QList<DocumentVariable> DualExplorerDocumentMetadata::variables() const {
 
 QStringList DualExplorerDocumentMetadata::restoreVariables() const {
 	return {
-		QStringLiteral("location"),
-		QStringLiteral("path"),
 		QStringLiteral("location.left"),
 		QStringLiteral("location.right"),
-		QStringLiteral("panel.active"),
-		QStringLiteral("columns"),
-		QStringLiteral("panel.alias"),
-		QStringLiteral("panel.aliases"),
-		QStringLiteral("history.depth"),
 	};
 }
