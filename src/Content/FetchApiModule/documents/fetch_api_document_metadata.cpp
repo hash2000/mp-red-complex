@@ -25,14 +25,13 @@ QList<DocumentVariable> FetchApiDocumentMetadata::variables() const {
 
 QStringList FetchApiDocumentMetadata::restoreVariables() const {
 	// Только параметры запроса: адрес, метод, тайм-ауты, SSL, лог и
-	// заголовки. `body`/`params` и ответ (`data`, `response-headers`,
-	// `status-code`, ...) сюда не входят: их можно сохранить вручную, но
-	// без признака восстановления — узел не должен хранить результат запроса.
+	// заголовки. `title` (введённый адрес), `body`/`params` и ответ (`data`,
+	// `response-headers`, `status-code`, ...) сюда не входят: их можно
+	// сохранить вручную, но без признака восстановления — узел не должен
+	// хранить результат запроса.
 	return {
+		QString::fromLatin1(FetchApiVariables::kLocation),
 		QString::fromLatin1(FetchApiVariables::kMethod),
-		QString::fromLatin1(FetchApiVariables::kTitle),
-		QString::fromLatin1(FetchApiVariables::kBody),
-		QString::fromLatin1(FetchApiVariables::kParams),
 		QString::fromLatin1(FetchApiVariables::kHeaders),
 		QString::fromLatin1(FetchApiVariables::kTimeoutMs),
 		QString::fromLatin1(FetchApiVariables::kConnectionTimeoutMs),

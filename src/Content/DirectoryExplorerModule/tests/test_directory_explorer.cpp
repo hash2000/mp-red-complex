@@ -10,6 +10,7 @@
 #include "Content/DirectoryExplorerModule/services/directory_explorer_service.h"
 #include "Libs/Base/background_task_registry.h"
 #include "Content/DirectoryExplorerModule/services/directory_operation.h"
+#include "Content/DirectoryExplorerModule/services/directory_search_operation.h"
 #include "Content/DirectoryExplorerModule/services/directory_search_service.h"
 #include "Content/DirectoryExplorerModule/widgets/bread_crumbs_tree.h"
 #include "Content/DirectoryExplorerModule/widgets/dual_explorer_panel.h"
@@ -46,6 +47,7 @@
 
 #include <zlib.h>
 
+#include <algorithm>
 #include <memory>
 
 namespace {
@@ -176,6 +178,8 @@ private slots:
 	void testSearchQuery();
 	void testExplorerSearchPanel();
 	void testExplorerSearchBar();
+	void testExplorerHighlightIncludesDirectories();
+	void testSearchOperationMatchesDirectories();
 	void testRibbonSearchProperties();
 	void testSearchExclusiveModes();
 	void testSearchAddressParse();
@@ -1258,6 +1262,84 @@ void TestDirectoryExplorer::testSearchQuery() {
 	QVERIFY(error.isEmpty());
 }
 
+void TestDirectoryExplorer::testSearchOperationMatchesDirectories() {
+	QTemporaryDir temporary;
+	QVERIFY(temporary.isValid());
+
+	QDir root(temporary.path());
+	QVERIFY(root.mkdir(QStringLiteral("sub")));
+	QVERIFY(root.mkdir(QStringLiteral("sub/subdir")));
+
+	for (const auto& path : { QStringLiteral("subdir.txt"), QStringLiteral("other.txt"),
+		QStringLiteral("sub/sub.txt") }) {
+		QFile file(root.filePath(path));
+		QVERIFY(file.open(QIODevice::WriteOnly));
+		QVERIFY(file.write("text") > 0);
+		file.close();
+	}
+
+	DirectoryExplorerService service;
+	DirectorySearchOperation operation(&service, nullptr);
+
+	DirectoryEntryList found;
+	QString error;
+	bool finished = false;
+	QObject::connect(&operation, &DirectorySearchOperation::finished, &operation,
+		[&found, &error, &finished](const DirectoryEntryList& entries, bool cancelled,
+			const QString& searchError) {
+			found = entries;
+			error = searchError;
+			finished = !cancelled;
+		});
+
+	const auto hasEntry = [&found](const QString& name, bool directory) {
+		return std::any_of(found.cbegin(), found.cend(),
+			[&name, directory](const DirectoryEntry& entry) {
+				return entry.name == name && entry.isDirectory == directory;
+			});
+	};
+
+	// По имени на текущем уровне: каталог с подходящим именем — такой же
+	// результат поиска, как файл (это же используется для подсветки).
+	DirectorySearchQuery query;
+	query.text = QStringLiteral("sub");
+	operation.start(DirectoryAddress::fromLocalPath(temporary.path()), query);
+	QTRY_VERIFY_WITH_TIMEOUT(finished, 5000);
+	QVERIFY2(error.isEmpty(), qPrintable(error));
+	QCOMPARE(found.size(), 2);
+	QVERIFY(hasEntry(QStringLiteral("sub"), true));
+	QVERIFY(hasEntry(QStringLiteral("subdir.txt"), false));
+
+	// Рекурсивно: подходящий каталог попадает в результаты и раскрывается,
+	// вложенный каталог с подходящим именем тоже находится.
+	finished = false;
+	found.clear();
+	query.recursive = true;
+	query.text = QStringLiteral("sub");
+	operation.start(DirectoryAddress::fromLocalPath(temporary.path()), query);
+	QTRY_VERIFY_WITH_TIMEOUT(finished, 5000);
+	QVERIFY2(error.isEmpty(), qPrintable(error));
+	QCOMPARE(found.size(), 4);
+	QVERIFY(hasEntry(QStringLiteral("sub"), true));
+	QVERIFY(hasEntry(QStringLiteral("sub.txt"), false));
+	QVERIFY(hasEntry(QStringLiteral("subdir"), true));
+	QVERIFY(hasEntry(QStringLiteral("subdir.txt"), false));
+
+	// Поиск по содержимому каталоги не проверяет: они не читаются.
+	finished = false;
+	found.clear();
+	query.recursive = true;
+	query.byName = false;
+	query.byContents = true;
+	query.text = QStringLiteral("text");
+	operation.start(DirectoryAddress::fromLocalPath(temporary.path()), query);
+	QTRY_VERIFY_WITH_TIMEOUT(finished, 5000);
+	QVERIFY2(error.isEmpty(), qPrintable(error));
+	QVERIFY(!found.isEmpty());
+	QVERIFY(std::none_of(found.cbegin(), found.cend(),
+		[](const DirectoryEntry& entry) { return entry.isDirectory; }));
+}
+
 void TestDirectoryExplorer::testExplorerSearchPanel() {
 	QTemporaryDir temporary;
 	QVERIFY(temporary.isValid());
@@ -1624,6 +1706,76 @@ void TestDirectoryExplorer::testExplorerSearchBar() {
 	QCOMPARE(document.leftPanel()->highlightedCount(), 0);
 	QVERIFY(document.leftPanel()->tree()->highlightedIds().isEmpty());
 }
+
+void TestDirectoryExplorer::testExplorerHighlightIncludesDirectories() {
+	QTemporaryDir temporary;
+	QVERIFY(temporary.isValid());
+
+	QDir root(temporary.path());
+	QVERIFY(root.mkdir(QStringLiteral("sub")));
+	for (const auto& name : { QStringLiteral("sub.txt"), QStringLiteral("other.txt") }) {
+		QFile file(root.filePath(name));
+		QVERIFY(file.open(QIODevice::WriteOnly));
+		QVERIFY(file.write("text") > 0);
+		file.close();
+	}
+
+	DirectoryExplorerService service;
+	SingleExplorerDocument document(&service);
+	auto global = std::make_shared<CommandContext>(nullptr, nullptr, QStringLiteral("."));
+	auto context = std::make_shared<CommandContext>(nullptr, global, QStringLiteral("doc"));
+	document.setContext(context);
+	document.resize(900, 600);
+	document.show();
+	QTest::qWait(50);
+	QVERIFY(document.navigate(0,
+		DirectoryAddress::fromLocalPath(temporary.path()).toString()));
+
+	auto* panel = document.mainPanel();
+	QVERIFY(panel);
+	auto* bar = document.findChild<SearchBar*>();
+	QVERIFY(bar);
+
+	// Подсветка по имени находит и файл, и каталог: папка с подходящим
+	// именем — такой же элемент уровня, как файл.
+	panel->tree()->setFocus(Qt::OtherFocusReason);
+	QTest::keyClick(panel->tree(), Qt::Key_S, Qt::AltModifier);
+	QVERIFY(bar->isVisible());
+	bar->input()->setText(QStringLiteral("sub"));
+
+	QTRY_COMPARE_WITH_TIMEOUT(panel->highlightedCount(), 2, 5000);
+
+	const auto directoryId = DirectoryAddress::fromLocalPath(
+		root.filePath(QStringLiteral("sub"))).toString();
+	const auto fileId = DirectoryAddress::fromLocalPath(
+		root.filePath(QStringLiteral("sub.txt"))).toString();
+	QVERIFY(panel->tree()->highlightedIds().contains(directoryId));
+	QVERIFY(panel->tree()->highlightedIds().contains(fileId));
+
+	// Подсветка каталога видна так же, как у файла: у строки задан фон.
+	auto* model = static_cast<DrillDownTreeModel*>(panel->tree()->model());
+	QVERIFY(model);
+	bool directoryHighlighted = false;
+	bool fileHighlighted = false;
+	for (int row = 0; row < model->rowCount(); row++) {
+		const auto node = model->nodeAt(row);
+		if (!node) {
+			continue;
+		}
+
+		const bool highlighted = model->item(row, 0)
+			->data(Qt::BackgroundRole).isValid();
+		if (node->name() == QStringLiteral("sub")) {
+			directoryHighlighted = highlighted;
+		}
+		else if (node->name() == QStringLiteral("sub.txt")) {
+			fileHighlighted = highlighted;
+		}
+	}
+	QVERIFY2(directoryHighlighted, "каталог должен подсвечиваться как файл");
+	QVERIFY(fileHighlighted);
+}
+
 void TestDirectoryExplorer::testDirectoryOperation() {
 	QTemporaryDir temporary;
 	QVERIFY(temporary.isValid());
