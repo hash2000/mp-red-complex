@@ -9,6 +9,7 @@
 
 #include <QCoreApplication>
 #include <QSignalSpy>
+#include <QVariantMap>
 #include <QtTest/QtTest>
 
 #include <memory>
@@ -65,6 +66,7 @@ class TestContextCommands : public QObject {
 
 private slots:
 	void testVariablesCommand_ListsOwnAndInherited();
+	void testVariablesCommand_RendersMapValue();
 	void testVariableCommand_GetSetRemoveAndMime();
 	void testVariableCommand_SetManyOverwritesContextState();
 	void testBuffersCommand_ListsVisibleBuffers();
@@ -95,6 +97,37 @@ void TestContextCommands::testVariablesCommand_ListsOwnAndInherited() {
 	QVERIFY2(text.contains(QStringLiteral("унаследованная")), qPrintable(text));
 	QVERIFY2(text.contains(QStringLiteral("application/x-integer")),
 		qPrintable(text));
+}
+
+void TestContextCommands::testVariablesCommand_RendersMapValue() {
+	// Given: переменная-объект (так хранится `documents.active.context`)
+	ContextCommandsTestController controller;
+	auto context = controller.globalContext()->createScopedContext(
+		QStringLiteral("ctx"));
+	QVariantMap descriptor;
+	descriptor.insert(QStringLiteral("namespace"),
+		QStringLiteral(".documents.editor"));
+	QVERIFY(context->setVariable(
+		QStringLiteral("documents.active.context"), descriptor));
+
+	QSignalSpy output(&controller, &CommandController::outputRequested);
+
+	// When
+	QVERIFY(controller.run(QStringLiteral("variables"), context, output));
+
+	// Then: объект выводится данными, а не пустой строкой
+	const QString table = controller.collected(output);
+	QVERIFY2(table.contains(QStringLiteral("namespace")), qPrintable(table));
+	QVERIFY2(table.contains(QStringLiteral(".documents.editor")),
+		qPrintable(table));
+
+	// raw=true — компактный JSON без HTML-таблицы
+	QVERIFY(controller.run(QStringLiteral(
+		"variable action=get, name=documents.active.context, raw=true"),
+		context, output));
+	QVERIFY2(controller.collected(output).contains(
+		QStringLiteral("{\"namespace\":\".documents.editor\"}")),
+		qPrintable(controller.collected(output)));
 }
 
 void TestContextCommands::testVariableCommand_GetSetRemoveAndMime() {

@@ -152,6 +152,16 @@ QString valueText(const QVariant& value, const QStringList& mimeTypes) {
 		return lines.join(QLatin1Char('\n'));
 	}
 
+	// Объект (например, `documents.active.context`) — это QVariantMap, у него
+	// нет текстового представления: выводим данные компактным JSON, как при
+	// подстановке структур в параметры команд.
+	if (value.typeId() == QMetaType::QVariantMap) {
+		const auto document = QJsonDocument::fromVariant(value);
+		if (!document.isNull()) {
+			return QString::fromUtf8(document.toJson(QJsonDocument::Compact));
+		}
+	}
+
 	if (value.typeId() == QMetaType::Bool) {
 		return value.toBool() ? QStringLiteral("true") : QStringLiteral("false");
 	}
