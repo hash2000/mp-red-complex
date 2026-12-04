@@ -26,6 +26,7 @@ target_link_libraries(RedComplexFetchApiModule
 		RedComplexBase
 		RedComplexBaseWidgets
 		RedComplexResources
+		RedComplexDatabaseModule
 )
 
 qt_import_plugins(RedComplexFetchApiModule
@@ -53,5 +54,12 @@ target_link_libraries(TestFetchApi PRIVATE
 	RedComplexBase
 	RedComplexBaseWidgets
 	RedComplexResources
+	RedComplexDatabaseModule
 )
 set_target_properties(TestFetchApi PROPERTIES CMAKE_AUTOMOC ON)
+
+# Тест проверяет миграции и сид справочника заголовков из эталонной
+# конфигурации: схема та же, что создаётся приложением.
+target_compile_definitions(TestFetchApi PRIVATE
+	REDCOMPLEX_CONFIGURATIONS_DIR="${CMAKE_SOURCE_DIR}/src/Configurations"
+)

@@ -151,6 +151,9 @@ public:
 	QVariant levelId;
 	TreeNodePtr levelNode;
 	QHash<QString, QIcon> glyphIcons;
+	/// id узлов, которые подсвечиваются (найденные элементы);
+	/// подсветка переприменяется после перестройки списка.
+	QSet<QString> highlightedIds;
 	TreeNodeList nodes;
 	int sortColumn = -1;
 	Qt::SortOrder sortOrder = Qt::AscendingOrder;
@@ -163,6 +166,7 @@ public:
 	bool sortAndRebuild(bool preserveSelection);
 	void setNodes(const TreeNodeList& nodes);
 	void applyIcons();
+	void applyHighlight();
 	void applyHeaderModes();
 	void applyDefaultColumnWidths();
 	void captureColumnWidths();
@@ -406,6 +410,53 @@ void DrillDownTree::Private::setNodes(const TreeNodeList& nodes) {
 	applyingWidths = true;
 	model->setNodes(nodes);
 	applyingWidths = false;
+	applyHighlight();
+}
+
+void DrillDownTree::Private::applyHighlight() {
+	if (!model) {
+		return;
+	}
+
+	const QColor background = q->palette().color(QPalette::Highlight);
+	for (int row = 0; row < model->rowCount(); row++) {
+		const auto node = model->nodeAt(row);
+		if (!node) {
+			continue;
+		}
+
+		const bool highlighted = highlightedIds.contains(node->id().toString());
+		for (int column = 0; column < model->columnCount(); column++) {
+			auto* item = model->item(row, column);
+			if (!item) {
+				continue;
+			}
+
+			if (highlighted) {
+				QColor tone = background;
+				tone.setAlpha(90);
+				item->setData(QBrush(tone), Qt::BackgroundRole);
+				auto font = item->font();
+				font.setBold(true);
+				item->setFont(font);
+			}
+			else {
+				item->setData(QVariant(), Qt::BackgroundRole);
+				auto font = item->font();
+				font.setBold(false);
+				item->setFont(font);
+			}
+		}
+	}
+}
+
+void DrillDownTree::setHighlightedIds(const QSet<QString>& ids) {
+	d->highlightedIds = ids;
+	d->applyHighlight();
+}
+
+QSet<QString> DrillDownTree::highlightedIds() const {
+	return d->highlightedIds;
 }
 
 void DrillDownTree::Private::applyDefaultColumnWidths() {
@@ -815,10 +866,9 @@ void DrillDownTree::keyPressEvent(QKeyEvent* event) {
 void DrillDownTree::mousePressEvent(QMouseEvent* event) {
 	if (event->button() == Qt::LeftButton && !indexAt(event->pos()).isValid()) {
 		setFocus(Qt::MouseFocusReason);
-		clearSelection();
-		setCurrentIndex(QModelIndex());
+		// Выбор не сбрасывается: в панели всегда есть текущий элемент, иначе
+		// после щелчка по пустому месту теряется курсор.
 		emit emptyAreaClicked();
-		emit currentNodeChanged(TreeNodePtr());
 		return;
 	}
 

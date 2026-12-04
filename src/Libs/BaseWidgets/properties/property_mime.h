@@ -36,6 +36,10 @@ inline constexpr const char* kCommand = "application/x-mp-command";
 inline constexpr const char* kSecret = "application/x-mp-secret";
 /// Скрытое свойство: в документе просмотра оно не отображается вовсе.
 inline constexpr const char* kHidden = "application/x-mp-hidden";
+/// Параметр свёрнут в просмотре узла: показано только название.
+inline constexpr const char* kCollapsed = "application/x-mp-collapsed";
+/// Параметр развёрнут в просмотре узла (поведение по умолчанию).
+inline constexpr const char* kExpanded = "application/x-mp-expanded";
 } // namespace PropertyMimeType
 
 namespace PropertyMime {

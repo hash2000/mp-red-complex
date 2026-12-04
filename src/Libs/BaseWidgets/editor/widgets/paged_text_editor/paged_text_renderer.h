@@ -50,6 +50,8 @@ struct PagedTextPaintModel {
 	QVector<PagedTextCaret> carets;
 
 	QString token;
+	/// Подсказка пустого документа (встроенный редактор без файла).
+	QString placeholder;
 	const QVector<PagedSearchMatch>* searchMatches = nullptr;
 	int currentSearch = -1;
 

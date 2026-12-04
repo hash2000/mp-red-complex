@@ -13,7 +13,7 @@ struct HighlightingRulesDocument::Private {
 HighlightingRulesDocument::HighlightingRulesDocument(LanguageService* languages, QWidget* parent)
 	: DocumentWidget(parent)
 	, d(std::make_unique<Private>()) {
-	setTitle(tr("Пользовательская подсветка"));
+	setTitle(tr("Подсветка"));
 	setGlyph(QStringLiteral("🎨"));
 	setXtype(QStringLiteral("highlighting-rules"));
 

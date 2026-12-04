@@ -14,23 +14,22 @@ class IHighlightHandler;
 /// Сервис языков подсветки и форматирования.
 ///
 /// Единственное место, которое знает, как язык связан с файлом:
-/// расширение или mime-тип → язык. Источник правил подключается снаружи
-/// (`ILanguageDefinitionProvider`): в приложении это база данных `highlighting`,
-/// а при её отсутствии — файлы `highlighting/languages` и `highlighting/users`
-/// из конфигурации. Стили — всегда из темы (`highlighting.yaml`). Поэтому
-/// подсветка, форматирование и другие алгоритмы получают одно и то же
-/// описание языка, а не каждый свою таблицу.
+/// расширение, полное имя или mime-тип → язык. Источник правил подключается
+/// снаружи (`ILanguageDefinitionProvider`): в приложении это база данных
+/// `highlighting`. Без подключённого хранилища языков нет — YAML-файлов с
+/// правилами больше не существует. Стили — всегда из темы
+/// (`highlighting.yaml`). Поэтому подсветка, форматирование и другие
+/// алгоритмы получают одно и то же описание языка, а не каждый свою таблицу.
 class LanguageService {
 public:
 	explicit LanguageService(Resources* resources);
 	~LanguageService();
 
-	/// Подключить хранилище правил. nullptr — вернуться к файлам YAML.
+	/// Подключить хранилище правил (базу данных). nullptr — очистить языки.
 	/// Сервис забирает владение и сразу перечитывает языки.
 	void setDefinitionProvider(std::unique_ptr<ILanguageDefinitionProvider> provider);
 
-	/// true — правила читаются из подключённого хранилища (базы данных),
-	/// false — из файлов конфигурации.
+	/// true — правила прочитаны из подключённого хранилища (базы данных).
 	bool usesDefinitionProvider() const;
 
 	/// Перечитать стили темы и правила языков. Указатели на уже выданные
@@ -49,18 +48,14 @@ public:
 	/// Обработчик языка; nullptr — языка нет.
 	const IHighlightHandler* handler(const QString& languageId) const;
 
-	/// Каталог встроенных правил и каталог пользовательских вариантов.
-	QString languagesDirectory() const;
-	QString userLanguagesDirectory() const;
-
 	/// Описание языка для редактора: правила в исходном виде.
 	std::optional<HighlightLanguageSpec> languageSpec(const QString& id) const;
-	/// true — язык (или его переопределение) лежит в пользовательском каталоге.
+	/// true — язык есть в базе и может быть изменён или удалён.
 	bool isUserLanguage(const QString& id) const;
 
-	/// Записать пользовательский вариант языка и перечитать правила.
+	/// Записать язык в базу и перечитать правила.
 	bool saveUserLanguage(const HighlightLanguageSpec& spec, QString* error = nullptr);
-	/// Удалить пользовательский вариант языка.
+	/// Удалить язык из базы.
 	bool removeUserLanguage(const QString& id, QString* error = nullptr);
 
 private:

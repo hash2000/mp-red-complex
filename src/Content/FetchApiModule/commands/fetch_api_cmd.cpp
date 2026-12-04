@@ -41,7 +41,7 @@ public:
 	/// Тело запроса из переменной контекста: JSON-блок, байты или текст.
 	static QByteArray bodyFromVariable(const QVariant& value);
 
-	/// Открыть тело ответа в code-editor (отдельный документ).
+	/// Открыть тело ответа в text-editor (отдельный документ).
 	static bool openResponseInEditor(const std::shared_ptr<CommandContext>& context,
 		const FetchApiResult& result);
 
@@ -65,10 +65,16 @@ QString FetchApiCommand::help() const {
 		"    [, body=<<json>>{\"x\":1}<</json>>]\n"
 		"    [, ssl-policy=strict|trust-custom-ca|ignore-errors]\n"
 		"    [, ssl-ca-file=<path>][, handler=rest][, show-editor=true]\n"
+		"    [, timeout-ms=<мс>][, connection-timeout-ms=<мс>]\n"
+		"        0 — ждать бесконечно; без параметра — значение из настроек\n"
+		"    [, verbose=true]\n"
 		"fetch-api action=show-ssl\n"
 		"fetch-api action=get, location=<url>   — метод прямо в action\n"
-		"Результат пишется в контекст: data, content-type, headers,\n"
-		"status-code, status-text, error, error-code, elapsed-ms, size, url.\n"
+		"Результат пишется в контекст: data, content-type, response-headers,\n"
+		"status-code, status-text, error, error-code, elapsed-ms, size,\n"
+		"response-url (и устаревший url).\n"
+		"Собранный запрос (метод, URL с query, заголовки, тело) — в переменной\n"
+		"request; location не меняется.\n"
 		"Событие контекста по завершении: fetch-api.complete.");
 }
 
@@ -128,12 +134,12 @@ bool FetchApiCommand::Private::openResponseInEditor(
 		return false;
 	}
 
-	// Документ создаётся штатной командой зоны: код-редактор получает `data`
+	// Документ создаётся штатной командой зоны: text-editor получает `data`
 	// и работает в режиме данных (файл не требуется).
 	const QString documentId = QUuid::createUuid().toString(QUuid::WithoutBraces);
 	const QMap<QString, QString> arguments = {
 		{ QStringLiteral("action"), QStringLiteral("create") },
-		{ QStringLiteral("target"), QStringLiteral("code-editor") },
+		{ QStringLiteral("target"), QStringLiteral("text-editor") },
 		{ QStringLiteral("id"), documentId },
 		{ QStringLiteral("title"), QStringLiteral("fetch-api %1").arg(result.statusCode) },
 		{ QStringLiteral("data"), result.text() },
@@ -167,6 +173,17 @@ bool FetchApiCommand::Private::sendRequest(const std::shared_ptr<CommandContext>
 
 	const auto target = Private::resultContext(context);
 	const auto description = options.describe();
+
+	// Собранный запрос — отдельная переменная контекста результата:
+	// location остаётся введённым адресом, а query-параметры видны здесь.
+	if (target) {
+		target->setVariable(FetchApiVariables::kRequest, options.requestJson());
+	}
+
+	if (options.verbose()) {
+		controller->print(QStringLiteral("fetch-api: запрос\n%1")
+			.arg(options.describeRequest()));
+	}
 
 	// Контроллер может быть уничтожен раньше, чем придёт ответ; контекст
 	// результата держим shared_ptr — он переживёт документ.
@@ -273,11 +290,14 @@ bool FetchApiCommand::execute(std::shared_ptr<CommandContext> context) {
 
 	FetchApiOpt options;
 
-	auto location = context->variable(QString::fromLatin1(FetchApiVariables::kLocation))
-		.toString().trimmed();
+	// Адрес строки ввода — стандартная переменная `title`; `location` —
+	// собранный адрес с параметрами, поэтому он используется только если
+	// адреса ввода нет (документ создан с одним `location`).
+	auto location = context->variable(
+		QString::fromLatin1(FetchApiVariables::kTitle)).toString().trimmed();
 	if (location.isEmpty()) {
-		location = context->variable(QString::fromLatin1(FetchApiVariables::kUrlAlias))
-			.toString().trimmed();
+		location = context->variable(
+			QString::fromLatin1(FetchApiVariables::kLocation)).toString().trimmed();
 	}
 	options.setLocation(location);
 
@@ -336,6 +356,27 @@ bool FetchApiCommand::execute(std::shared_ptr<CommandContext> context) {
 	const bool showEditor = showEditorText == QStringLiteral("true")
 		|| showEditorText == QStringLiteral("1")
 		|| showEditorText == QStringLiteral("yes");
+
+	// Тайм-ауты и подробный лог: 0 — бесконечно, отсутствие значения —
+	// умолчание сервиса (-1).
+	const auto timeoutVariable = context->variable(
+		QString::fromLatin1(FetchApiVariables::kTimeoutMs));
+	if (timeoutVariable.isValid() && !timeoutVariable.toString().trimmed().isEmpty()) {
+		options.setTimeoutMs(timeoutVariable.toInt());
+	}
+
+	const auto connectionTimeoutVariable = context->variable(
+		QString::fromLatin1(FetchApiVariables::kConnectionTimeoutMs));
+	if (connectionTimeoutVariable.isValid()
+		&& !connectionTimeoutVariable.toString().trimmed().isEmpty()) {
+		options.setConnectionTimeoutMs(connectionTimeoutVariable.toInt());
+	}
+
+	const auto verboseText = context->variable(
+		QString::fromLatin1(FetchApiVariables::kVerbose)).toString().trimmed().toLower();
+	options.setVerbose(verboseText == QStringLiteral("true")
+		|| verboseText == QStringLiteral("1")
+		|| verboseText == QStringLiteral("yes"));
 
 	if (!options.isValid()) {
 		controller->printError(location.isEmpty()

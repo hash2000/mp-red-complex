@@ -5,7 +5,7 @@
 #include "Libs/BaseWidgets/editor/languages/language_info.h"
 #include "Libs/BaseWidgets/editor/languages/language_service.h"
 #include "Libs/BaseWidgets/editor/navigation/text_navigation.h"
-#include "Libs/BaseWidgets/editor/widgets/code_editor_widget.h"
+#include "Libs/BaseWidgets/editor/widgets/editor_encodings.h"
 #include "Libs/BaseWidgets/editor/widgets/editor_settings_builder.h"
 #include "Libs/BaseWidgets/editor/widgets/encoding_dialog.h"
 #include "Libs/BaseWidgets/editor/widgets/paged_text_editor.h"
@@ -15,6 +15,7 @@
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_context/context_buffer.h"
 #include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/Engine/ui/main_window.h"
 
 #include <QAction>
 #include <QCheckBox>
@@ -43,6 +44,8 @@
 namespace {
 /// Имя буфера контекста, к которому подключается документ.
 const QString kDataBufferName = QStringLiteral("data");
+/// Имя переменной контекста с текстом документа без файла.
+const QString kDataVariableName = QStringLiteral("data");
 } // namespace
 
 struct PagedTextDocument::Private {
@@ -84,6 +87,13 @@ struct PagedTextDocument::Private {
 	QComboBox* highlightingCombo = nullptr;
 
 	QString path;
+
+	/// Режим данных: содержимое берётся из переменной контекста `data` и
+	/// возвращается в неё при сохранении, файл при этом не обязателен. Так
+	/// работают свойства-команды SystemRouter и команда `documents ... data=`.
+	bool dataMode = false;
+	/// `data` пришла вместе с существующим файлом: источник истины — файл.
+	bool dataFromFile = false;
 
 	/// Общий буфер из контекста (`data`); nullptr — обычный файл/без имени.
 	std::shared_ptr<ContextBuffer> sharedBuffer;
@@ -131,6 +141,10 @@ struct PagedTextDocument::Private {
 	void chooseOpenFile();
 	void chooseSaveAs();
 	void chooseSaveToBuffer();
+	/// Показать текст из переменной контекста `data` как исходное содержимое.
+	void applyDataText(const QString& data);
+	/// Вернуть текущий текст в переменную контекста `data` (режим данных).
+	bool persistData();
 	/// Записать текущее содержимое в файл. Для общего буфера запись идёт
 	/// через буфер, после чего документ отключается от контекста.
 	bool saveToPath(const QString& path);
@@ -285,6 +299,15 @@ QWidget* PagedTextDocument::Private::createSearchBar() {
 	connect(search, &SearchBar::closeRequested, q, [this] {
 		if (searchButton) {
 			searchButton->setChecked(false);
+		}
+	});
+	// Кнопка настроек ведёт в группу «Параметры поиска» панели свойств.
+	connect(search, &SearchBar::settingsRequested, q, [this] {
+		auto context = q->context();
+		auto* controller = context ? context->commandController() : nullptr;
+		auto* window = controller ? controller->mainWindow() : nullptr;
+		if (window) {
+			window->showDocumentProperties(q, QStringLiteral("search"));
 		}
 	});
 
@@ -581,6 +604,43 @@ void PagedTextDocument::Private::chooseSaveToBuffer() {
 	}
 }
 
+void PagedTextDocument::Private::applyDataText(const QString& data) {
+	// Текст из контекста — исходное содержимое документа: правок ещё нет,
+	// поэтому вкладка не должна показывать несохранённые изменения.
+	editor->setText(data);
+	// Заголовок, заданный явно (`documents ... title=`), не подменяем.
+	if (q->title().isEmpty()
+		|| q->title() == PagedTextDocument::tr("Без имени")) {
+		q->setTitle(PagedTextDocument::tr("Данные"));
+	}
+	q->setModified(false);
+	updateEditButtons();
+	updateInfoLabels();
+	emit q->propertiesChanged();
+}
+
+bool PagedTextDocument::Private::persistData() {
+	const QString text = editor->text();
+
+	// Содержимое уже в контексте; фиксируем точку сохранения, чтобы вкладка
+	// перестала показывать несохранённые изменения.
+	q->setVariable(QStringLiteral("data"), text);
+	editor->markContentSaved();
+	q->setModified(false);
+	if (statusLabel) {
+		statusLabel->setText(PagedTextDocument::tr("Сохранено в data"));
+	}
+
+	if (auto context = q->context()) {
+		context->fireEvent(CommandContext::documentSaveCompleteEvent());
+	}
+
+	updateEditButtons();
+	updateInfoLabels();
+	emit q->propertiesChanged();
+	return true;
+}
+
 bool PagedTextDocument::Private::saveToPath(const QString& targetPath) {
 	if (sharedBuffer && !editor->hasBufferWriteAccess()) {
 		if (statusLabel) {
@@ -719,7 +779,7 @@ void PagedTextDocument::Private::syncEncodingLabel() {
 	}
 
 	QString title = editor->encoding();
-	for (const auto& info : CodeEditorWidget::availableEncodings()) {
+	for (const auto& info : availableEditorEncodings()) {
 		if (info.name == editor->encoding()) {
 			title = info.title;
 			break;
@@ -811,9 +871,12 @@ PagedTextDocument::PagedTextDocument(const LanguageService* languages,
 	d->updateFormatButton();
 	d->updateEditButtons();
 	layout->addWidget(d->ribbon, 0);
+	layout->addWidget(d->editor, 1);
+
+	// Строка поиска — внизу, под редактором: она не сдвигает текст при
+	// открытии и выглядит одинаково во всех документах.
 	d->searchBar = d->createSearchBar();
 	layout->addWidget(d->searchBar, 0);
-	layout->addWidget(d->editor, 1);
 
 	connect(d->editor, &PagedTextEditor::lineCountChanged, this, [this](int lines) {
 		if (d->linesLabel) {
@@ -1155,8 +1218,13 @@ QList<DocumentPropertyGroup> PagedTextDocument::createPropertyGroups(QWidget* pa
 void PagedTextDocument::newFile() {
 	d->detachSharedBuffer();
 	d->path.clear();
+	d->dataFromFile = false;
 	setVariable(QStringLiteral("path"), QString());
 	d->editor->newDocument();
+	if (d->dataMode) {
+		// Данные контекста — тоже содержимое документа, его нужно очистить.
+		setVariable(kDataVariableName, QString());
+	}
 	setTitle(tr("Без имени"));
 	setModified(false);
 	d->syncEncodingLabel();
@@ -1174,6 +1242,8 @@ void PagedTextDocument::openFile(const QString& path) {
 
 	d->detachSharedBuffer();
 	d->path = path;
+	// Файл, открытый явно, становится источником истины: data не меняется.
+	d->dataFromFile = d->dataMode;
 	setVariable(QStringLiteral("path"), path);
 	setTitle(QFileInfo(path).fileName());
 	d->editor->openFile(path, d->editor->encoding().isEmpty()
@@ -1203,11 +1273,17 @@ bool PagedTextDocument::save() {
 		}
 		// Содержимое уже в буфере; фиксируем точку сохранения, чтобы вкладка
 		// перестала показывать несохранённые изменения.
-		d->editor->markBufferSaved();
+		d->editor->markContentSaved();
 		if (auto context = this->context()) {
 			context->fireEvent(CommandContext::documentSaveCompleteEvent());
 		}
 		return true;
+	}
+
+	// Режим данных без файла: текст возвращается в переменную контекста,
+	// диалог выбора файла не нужен.
+	if (d->dataMode && d->path.isEmpty()) {
+		return d->persistData();
 	}
 
 	QString path = d->path;
@@ -1222,7 +1298,13 @@ bool PagedTextDocument::save() {
 
 	// Для общего буфера запись идёт через буфер, после чего документ
 	// отключается от контекста и продолжает работать с файлом.
-	return d->saveToPath(path);
+	const bool saved = d->saveToPath(path);
+	if (saved && d->dataMode && !d->dataFromFile) {
+		// Файла не было: текст остаётся доступен и как данные контекста.
+		setVariable(QStringLiteral("data"), d->editor->text());
+	}
+
+	return saved;
 }
 
 bool PagedTextDocument::openBuffer(const QString& name) {
@@ -1308,6 +1390,12 @@ void PagedTextDocument::refresh() {
 }
 
 void PagedTextDocument::onContextAttached() {
+	// Стандартное имя `location` — алиас собственного `path`: документ
+	// находится по стандартному имени, значение при этом одно.
+	if (const auto ctx = context()) {
+		ctx->setVariableAlias(QStringLiteral("location"), QStringLiteral("path"));
+	}
+
 	// Фоновые задачи редактора (индексация, поиск, форматирование)
 	// регистрируются в реестре контроллера: документ берёт его из своего
 	// контекста, как и остальные общие инстансы (WidgetRegistry, сервисы).
@@ -1376,6 +1464,36 @@ void PagedTextDocument::onContextAttached() {
 	}
 
 	const auto path = variable(QStringLiteral("path"), QString()).toString();
+
+	// Переменная `data` — текст без файла (свойства-команды SystemRouter,
+	// команда `documents ... data=`): документ показывает его, а сохранение
+	// возвращает обратно в контекст.
+	if (hasVariable(kDataVariableName)) {
+		d->dataMode = true;
+		const auto data = variable(kDataVariableName).toString();
+		const QFileInfo info(path);
+		if (!path.isEmpty() && info.exists() && info.isFile()) {
+			// Источник истины — файл: data не изменяем.
+			d->dataFromFile = true;
+			openFile(path);
+			return;
+		}
+
+		if (!path.isEmpty()) {
+			// Файла ещё нет: данные берём из data, путь нужен для сохранения.
+			d->path = path;
+			d->applyDataText(data);
+			setTitle(info.fileName());
+			d->syncEncodingLabel();
+			d->syncHighlightingCombo();
+			d->updateFormatButton();
+			return;
+		}
+
+		d->applyDataText(data);
+		return;
+	}
+
 	if (path.isEmpty()) {
 		return;
 	}
@@ -1384,6 +1502,26 @@ void PagedTextDocument::onContextAttached() {
 }
 
 void PagedTextDocument::onContextVariableChanged(const QString& name, const QVariant& value) {
+	// Появление или изменение `data`: документ показывает текст из контекста.
+	// Так свойство-команда SystemRouter передаёт скрипт уже открытому
+	// редактору; существующий файл остаётся источником истины.
+	if (name == kDataVariableName && !d->sharedBuffer) {
+		const bool fileExists = !d->path.isEmpty() && QFileInfo::exists(d->path);
+		if (fileExists || isModified()) {
+			return;
+		}
+
+		const auto data = value.toString();
+		if (d->dataMode && d->editor->text() == data) {
+			return;
+		}
+
+		d->dataMode = true;
+		d->dataFromFile = false;
+		d->applyDataText(data);
+		return;
+	}
+
 	if (name != QLatin1String("path")) {
 		return;
 	}
@@ -1412,10 +1550,15 @@ void PagedTextDocument::onContextVariableChanged(const QString& name, const QVar
 
 QList<DocumentVariable> PagedTextDocumentMetadata::variables() const {
 	return {
-		{ QStringLiteral("path"), { QString::fromLatin1(DocumentVariableMime::kFilePath) } }
+		{ QStringLiteral("path"), { QString::fromLatin1(DocumentVariableMime::kFilePath) } },
+		// `location` — второе имя пути: документ находится по обоим именам.
+		{ QStringLiteral("location"),
+			{ QString::fromLatin1(DocumentVariableMime::kFilePath) } }
 	};
 }
 
-QString PagedTextDocumentMetadata::tooltipVariable() const {
-	return QStringLiteral("path");
+QStringList PagedTextDocumentMetadata::restoreVariables() const {
+	// Файл восстанавливается по пути, виртуальный документ — по содержимому.
+	return { QStringLiteral("path"), QStringLiteral("data") };
 }
+

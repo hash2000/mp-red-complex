@@ -282,3 +282,72 @@ QCheckBox::indicator:disabled { border-color:#3e3e42; background:#252526; }
 
 /* ---------- Индикатор фоновых задач ---------- */
 QLabel#BackgroundTasksIndicatorLabel { color:#d4d4d4; padding:0px 6px; }
+/* ---------- Панель фоновых задач ---------- */
+QWidget#BackgroundTasksPanel {
+  background-color: #252526;
+  color: #d4d4d4;
+  border: 1px solid #3e3e42;
+}
+
+QLabel#BackgroundTasksEmpty,
+QLabel#BackgroundTaskLabel {
+  color: #d4d4d4;
+}
+
+QWidget#BackgroundTaskRow { background: transparent; }
+
+QProgressBar#BackgroundTaskProgress {
+  background-color: #1e1e1e;
+  color: #d4d4d4;
+  border: 1px solid #3e3e42;
+  border-radius: 3px;
+  max-height: 14px;
+  text-align: center;
+}
+QProgressBar#BackgroundTaskProgress::chunk {
+  background-color: #0e639c;
+  border-radius: 2px;
+}
+
+QToolButton#BackgroundTaskPause,
+QToolButton#BackgroundTaskCancel {
+  color: #d4d4d4;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  padding: 0px;
+  min-width: 20px;
+  min-height: 20px;
+}
+QToolButton#BackgroundTaskPause:hover,
+QToolButton#BackgroundTaskCancel:hover { background-color: #3e3e42; }
+/* ---------- Общая строка поиска документов ---------- */
+QWidget#DocumentSearchBar {
+  background-color: #252526;
+  border-top: 1px solid #3e3e42;
+}
+
+QLineEdit#DocumentSearchInput {
+  background-color: #1e1e1e;
+  color: #d4d4d4;
+  border: 1px solid #3e3e42;
+  border-radius: 3px;
+  padding: 2px 6px;
+  min-height: 20px;
+}
+QLineEdit#DocumentSearchInput:focus { border-color: #1177bb; }
+
+QLabel#DocumentSearchCount { color: #8f8f8f; }
+
+QToolButton#DocumentSearchButton {
+  color: #d4d4d4;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  padding: 0px;
+  min-width: 22px;
+  min-height: 22px;
+}
+QToolButton#DocumentSearchButton:hover { background-color: #3e3e42; }
+QToolButton#DocumentSearchButton:pressed { background-color: #094771; }
+QToolButton#DocumentSearchButton:checked { background-color: #094771; }

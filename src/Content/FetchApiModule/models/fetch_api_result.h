@@ -39,8 +39,16 @@ struct FetchApiResult {
 	/// true — ответ получен, но код HTTP >= 400.
 	bool isHttpError() const;
 
+	/// Тело ответа строкой. Кодировка берётся из параметра `charset`
+	/// заголовка `Content-Type`; без него действует UTF-8.
 	QString text() const;
+	/// Заголовок `Content-Type` целиком (с параметрами).
 	QString contentType() const;
+	/// Mime-тип ответа без параметров в нижнем регистре; пустая строка — нет
+	/// заголовка (значение считается plain text).
+	QString mimeType() const;
+	/// Кодировка из `Content-Type`; пустая строка — не задана.
+	QString charset() const;
 	QString headersFormatted() const;
 	/// Куки из заголовков `Set-Cookie`: имя и атрибуты (без значения).
 	QList<QPair<QString, QString>> cookies() const;

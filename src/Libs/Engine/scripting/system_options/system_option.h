@@ -39,6 +39,11 @@ constexpr const char* kDocumentsTextTabModeTabs = "tabs";
 /// TextNavigationStrategyRegistry.
 constexpr const char* kDocumentsTextNavigation = "documents.text.navigation";
 constexpr const char* kDocumentsTextNavigationDefault = "words";
+
+/// Куда удалять элементы файлового проводника: в корзину или насовсем.
+constexpr const char* kExplorerDeleteMode = "explorer.delete.mode";
+constexpr const char* kExplorerDeleteModeTrash = "trash";
+constexpr const char* kExplorerDeleteModePermanent = "permanent";
 } // namespace SystemOptions
 
 /// Тип значения системного параметра: по нему выбирается редактор в UI.

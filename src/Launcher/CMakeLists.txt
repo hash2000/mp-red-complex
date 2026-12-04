@@ -14,6 +14,16 @@ set_target_properties(Launcher PROPERTIES CMAKE_AUTOMOC ON)
 set_target_properties(Launcher PROPERTIES CMAKE_AUTORCC ON)
 set_target_properties(Launcher PROPERTIES CMAKE_AUTOUIC ON)
 
+if(WIN32)
+	# Релизная сборка — GUI-приложение Windows: консоль при запуске не создаётся.
+	# В Debug подсистема остаётся консольной, чтобы qDebug() и stdout были видны
+	# при отладке. Точку входа WinMain для GUI-сборки даёт Qt6::EntryPointPrivate:
+	# Qt6::Core подключает её сам, когда WIN32_EXECUTABLE истинно.
+	set_target_properties(Launcher PROPERTIES
+		WIN32_EXECUTABLE $<NOT:$<CONFIG:Debug>>
+	)
+endif()
+
 target_link_libraries(Launcher
 	PRIVATE
 		Qt6::Core

@@ -16,7 +16,9 @@ public:
   // Регистрация команды (передача владения)
   void registerCommand(std::unique_ptr<ICommand> command);
 
-  // Выполнение команды по тексту
+  // Выполнение команды по тексту. Значения параметров с блоками `{{имя}}`
+  // заменяются значениями переменных контекста вызывающей стороны;
+  // отсутствующая переменная — ошибка в консоли, команда не выполняется.
   bool execute(const QString& commandLine, std::shared_ptr<CommandContext> context);
 	bool executeCommand(const QString& commandName, const QMap<QString, QString>& args, std::shared_ptr<CommandContext> context);
 

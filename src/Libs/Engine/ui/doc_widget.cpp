@@ -20,7 +20,9 @@ const QString kGlyphVariable = QStringLiteral("glyph");
 const QString kModifiedVariable = QStringLiteral("modified");
 const QString kColorVariable = QStringLiteral("color");
 const QString kXtypeVariable = QStringLiteral("xtype");
-const QString kClassNameVariable = QStringLiteral("className");
+const QString kClassNameVariable = QStringLiteral("class.name");
+/// Адрес или путь, в котором работает документ: подсказка вкладки.
+const QString kLocationVariable = QStringLiteral("location");
 
 /// Глиф вкладки, если ни документ, ни тема его не задали.
 const QString kDefaultGlyph = QStringLiteral("📄");
@@ -36,8 +38,7 @@ struct DocumentWidget::Private {
 	QColor color;
 	QString xtype;
 	QString className;
-	/// Имя переменной контекста для подсказки вкладки (из метаданных типа).
-	QString tabToolTipVariable;
+
 	std::shared_ptr<CommandContext> context;
 	QMetaObject::Connection variableConnection;
 	/// Имена переменных состояния из метаданных типа (кэш на время жизни
@@ -192,25 +193,15 @@ std::shared_ptr<CommandContext> DocumentWidget::context() const {
 	return d->context;
 }
 
-QString DocumentWidget::tabToolTipVariable() const {
-	return d->tabToolTipVariable;
-}
-
-void DocumentWidget::setTabToolTipVariable(const QString& variable) {
-	if (d->tabToolTipVariable == variable) {
-		return;
-	}
-
-	d->tabToolTipVariable = variable;
-	emit tabToolTipChanged();
-}
-
 QString DocumentWidget::tabToolTip() const {
-	if (d->tabToolTipVariable.isEmpty() || !d->context) {
+	// Подсказка вкладки — стандартная переменная `location`: адрес или путь,
+	// в котором работает документ. У документов с алиасом (`location` →
+	// `path`) значение берётся из реальной переменной.
+	if (!d->context) {
 		return QString();
 	}
 
-	return d->context->variable(d->tabToolTipVariable).toString();
+	return d->context->variable(kLocationVariable).toString();
 }
 
 void DocumentWidget::setContext(const std::shared_ptr<CommandContext>& context) {
@@ -347,7 +338,9 @@ void DocumentWidget::setContext(const std::shared_ptr<CommandContext>& context) 
 					applyDocumentVariable(name, newValue);
 				}
 
-				if (name == d->tabToolTipVariable) {
+				// Подсказка вкладки — значение `location`: имя приходит и при
+				// записи через него, и при записи через второе имя-алиас.
+				if (name == kLocationVariable) {
 					emit tabToolTipChanged();
 				}
 
@@ -356,6 +349,13 @@ void DocumentWidget::setContext(const std::shared_ptr<CommandContext>& context) 
 	}
 
 	onContextAttached();
+
+	// `location` — стандартная переменная документа (адрес или путь, в
+	// котором он работает; подсказка вкладки). Документ задаёт её сам; если
+	// не задал (в том числе через алиас), переменная создаётся пустой.
+	if (context && !context->hasVariable(kLocationVariable)) {
+		context->setVariable(kLocationVariable, QString());
+	}
 
 	// Документ открывается с состоянием из контекста: применяем переменные
 	// состояния из метаданных сразу после привязки.

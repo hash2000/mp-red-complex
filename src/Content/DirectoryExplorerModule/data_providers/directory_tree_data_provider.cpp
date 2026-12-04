@@ -97,6 +97,17 @@ bool DirectoryTreeDataProvider::showHidden() const {
 TreeNodePtr DirectoryTreeDataProvider::level(const QVariant& levelId) const {
 	_lastError.clear();
 
+	// Синтетический уровень результатов поиска: назад ведёт в каталог,
+	// где искали.
+	if (isSearchLevel(levelId)) {
+		auto node = std::make_shared<TreeDataNode>(levelId.toString(),
+			_searchParentId, _searchLabel);
+		node->setProperty(DrillDownNodeProperty::isDirectory(), true);
+		node->setProperty(DrillDownNodeProperty::type(), QStringLiteral("Поиск"));
+		node->setProperty(QStringLiteral("glyph"), QStringLiteral("🔍"));
+		return node;
+	}
+
 	const auto address = DirectoryAddress::parse(levelId.toString());
 	if (!address) {
 		_lastError = QStringLiteral("Некорректный адрес уровня: %1").arg(levelId.toString());
@@ -131,6 +142,10 @@ TreeNodePtr DirectoryTreeDataProvider::level(const QVariant& levelId) const {
 TreeNodeList DirectoryTreeDataProvider::children(const QVariant& levelId) const {
 	_lastError.clear();
 
+	if (isSearchLevel(levelId)) {
+		return _searchNodes;
+	}
+
 	if (!_service) {
 		_lastError = QStringLiteral("Сервис проводника недоступен");
 		return {};
@@ -160,6 +175,34 @@ TreeNodeList DirectoryTreeDataProvider::children(const QVariant& levelId) const 
 	}
 
 	return nodes;
+}
+
+void DirectoryTreeDataProvider::setSearchResults(const QString& levelId,
+	const QString& label, const DirectoryEntryList& entries,
+	const QVariant& parentId) {
+	_searchLabel = label;
+	_searchParentId = parentId;
+	_searchLevelId = levelId;
+
+	_searchNodes.clear();
+	for (const auto& entry : entries) {
+		_searchNodes.push_back(makeEntryNode(entry, _searchLevelId.toString()));
+	}
+}
+
+void DirectoryTreeDataProvider::clearSearchResults() {
+	_searchLevelId.clear();
+	_searchLabel.clear();
+	_searchParentId.clear();
+	_searchNodes.clear();
+}
+
+bool DirectoryTreeDataProvider::isSearchLevel(const QVariant& levelId) const {
+	return !_searchLevelId.isNull() && levelId == _searchLevelId;
+}
+
+QVariant DirectoryTreeDataProvider::searchLevelId() const {
+	return _searchLevelId;
 }
 
 QString DirectoryTreeDataProvider::lastError() const {

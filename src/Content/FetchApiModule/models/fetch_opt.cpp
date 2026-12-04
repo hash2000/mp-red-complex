@@ -1,10 +1,13 @@
 #include "Content/FetchApiModule/models/fetch_opt.h"
 
 #include <QFile>
+#include <QJsonArray>
 #include <QJsonDocument>
+#include <QJsonObject>
 #include <QJsonParseError>
 #include <QNetworkRequest>
 #include <QSslConfiguration>
+#include <QStringList>
 #include <QUrl>
 #include <QUrlQuery>
 
@@ -13,6 +16,9 @@ namespace {
 const QString kContentTypeHeader = QStringLiteral("Content-Type");
 const QString kDefaultContentType = QStringLiteral("text/plain; charset=utf-8");
 const QString kJsonContentType = QStringLiteral("application/json");
+
+/// Значение тайм-аута по умолчанию: модель его не задавала.
+constexpr int kTimeoutNotSet = -1;
 
 /// Адрес запроса: без схемы подставляется https, иначе строка читается как URL.
 QUrl parseLocation(const QString& value) {
@@ -39,6 +45,15 @@ bool looksLikeJson(const QByteArray& body) {
 	return error.error == QJsonParseError::NoError;
 }
 
+/// Карта «имя → значение» как JSON-объект.
+QJsonObject keyValuesJson(const FetchApiKeyValues& values) {
+	QJsonObject result;
+	for (const auto& [name, value] : values) {
+		result.insert(name, value);
+	}
+	return result;
+}
+
 } // namespace
 
 class FetchApiOpt::Private {
@@ -51,7 +66,9 @@ public:
 	FetchApiSslPolicy sslPolicy = FetchApiSslPolicy::Strict;
 	FetchApiHandlerType handler = FetchApiHandlerType::Rest;
 	QList<QSslCertificate> customCa;
-	int timeoutMs = 0;
+	int timeoutMs = kTimeoutNotSet;
+	int connectionTimeoutMs = kTimeoutNotSet;
+	bool verbose = false;
 };
 
 FetchApiOpt::FetchApiOpt()
@@ -291,6 +308,65 @@ void FetchApiOpt::setTimeoutMs(int value) {
 	d->timeoutMs = value;
 }
 
+int FetchApiOpt::connectionTimeoutMs() const {
+	return d->connectionTimeoutMs;
+}
+
+void FetchApiOpt::setConnectionTimeoutMs(int value) {
+	d->connectionTimeoutMs = value;
+}
+
+bool FetchApiOpt::verbose() const {
+	return d->verbose;
+}
+
+void FetchApiOpt::setVerbose(bool value) {
+	d->verbose = value;
+}
+
+QString FetchApiOpt::requestJson() const {
+	const auto request = this->request();
+
+	QJsonObject result;
+	result.insert(QStringLiteral("method"), QString::fromLatin1(httpMethodName()));
+	result.insert(QStringLiteral("location"), d->location.trimmed());
+	result.insert(QStringLiteral("url"), request.url().toString());
+	result.insert(QStringLiteral("headers"), keyValuesJson(d->headers));
+	result.insert(QStringLiteral("params"), keyValuesJson(d->parameters));
+	result.insert(QStringLiteral("body"), QString::fromUtf8(d->body));
+	result.insert(QStringLiteral("handler"),
+		Format<FetchApiHandlerType>::format(d->handler));
+	result.insert(QStringLiteral("ssl-policy"),
+		Format<FetchApiSslPolicy>::format(d->sslPolicy));
+	result.insert(QStringLiteral("timeout-ms"), d->timeoutMs);
+	result.insert(QStringLiteral("connection-timeout-ms"), d->connectionTimeoutMs);
+	result.insert(QStringLiteral("verbose"), d->verbose);
+
+	return QString::fromUtf8(QJsonDocument(result).toJson(QJsonDocument::Compact));
+}
+
+QString FetchApiOpt::describeRequest() const {
+	const auto request = this->request();
+
+	QStringList lines;
+	lines << QStringLiteral("%1 %2").arg(QString::fromLatin1(httpMethodName()),
+		request.url().toString());
+
+	const auto headers = request.headers();
+	for (qsizetype i = 0; i < headers.size(); i++) {
+		lines << QStringLiteral("%1: %2")
+			.arg(QString::fromLatin1(headers.nameAt(i)),
+				QString::fromUtf8(headers.valueAt(i)));
+	}
+
+	if (!d->body.isEmpty()) {
+		lines << QString();
+		lines << QString::fromUtf8(d->body);
+	}
+
+	return lines.join(QLatin1Char('\n'));
+}
+
 QNetworkRequest FetchApiOpt::request() const {
 	const auto url = parseLocation(d->location);
 	QUrl requestUrl = url;
@@ -319,8 +395,10 @@ QNetworkRequest FetchApiOpt::request() const {
 		request.setSslConfiguration(configuration);
 	}
 
-	if (d->timeoutMs > 0) {
-		request.setTransferTimeout(d->timeoutMs);
+	// Тайм-аут ответа: -1 — не задан (действует умолчание сервиса),
+	// 0 — бесконечно (явное отключение тайм-аута).
+	if (d->timeoutMs != kTimeoutNotSet) {
+		request.setTransferTimeout(std::chrono::milliseconds(d->timeoutMs));
 	}
 
 	return request;

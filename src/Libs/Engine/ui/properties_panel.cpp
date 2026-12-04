@@ -8,6 +8,7 @@
 #include "Libs/BaseWidgets/tree_view/tree_node_glyph.h"
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/Engine/scripting/documents/document_state_commands.h"
 #include "Libs/Engine/scripting/documents/i_document_state_clipboard.h"
 #include "Libs/Engine/scripting/widgets/i_document_metadata.h"
 #include "Libs/Engine/scripting/widgets/widget_registry.h"
@@ -23,6 +24,7 @@
 #include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMap>
 #include <QPointer>
 #include <QScrollArea>
 #include <QSet>
@@ -54,6 +56,16 @@ bool hasMimeType(const QStringList& mimeTypes, const char* mimeType) {
 	}
 
 	return false;
+}
+
+/// Компактная квадратная кнопка-глиф в заголовке панели.
+///
+/// Общий стиль QToolButton задаёт заметные горизонтальные отступы, из-за
+/// которых кнопки состояния документа в заголовке выглядят слишком широкими.
+void makeCompact(QToolButton* button) {
+	button->setFixedSize(22, 22);
+	button->setToolButtonStyle(Qt::ToolButtonTextOnly);
+	button->setStyleSheet(QStringLiteral("padding: 0px;"));
 }
 
 /// Mime-типы состояния документа: служебные пометки узла (команда, параметр
@@ -143,7 +155,7 @@ struct PropertiesPanel::Private {
 	QPointer<DocumentWidget> doc;
 
 	QLabel* header = nullptr;
-	QToolButton* copyNodeBtn = nullptr;
+	QToolButton* saveNodeBtn = nullptr;
 	QToolButton* pasteNodeBtn = nullptr;
 	QToolButton* refreshBtn = nullptr;
 	QScrollArea* scroll = nullptr;
@@ -213,7 +225,7 @@ void PropertiesPanel::Private::buildNow() {
 
 	updateHeader();
 	refreshBtn->setEnabled(doc != nullptr);
-	copyNodeBtn->setEnabled(doc && doc->context());
+	saveNodeBtn->setEnabled(doc && doc->context());
 	pasteNodeBtn->setEnabled(doc && doc->context());
 
 	if (!doc) {
@@ -493,16 +505,20 @@ PropertiesPanel::PropertiesPanel(QWidget* parent)
 	d->header = new QLabel(this);
 	d->header->setObjectName(QStringLiteral("PropertiesPanelHeader"));
 
-	// Сохранение и восстановление состояния документа: JSON узла в буфере
-	// обмена можно вставить в дерево системного маршрутизатора.
-	d->copyNodeBtn = new GlyphToolButton(QStringLiteral("📋"), tr("Копировать узел"), this);
-	d->copyNodeBtn->setObjectName(QStringLiteral("PropertiesCopyNodeButton"));
+	// Сохранение состояния документа в узел SystemRouter и восстановление
+	// переменных контекста из буфера обмена.
+	d->saveNodeBtn = new GlyphToolButton(QStringLiteral("💾"),
+		tr("Сохранить узел в системный маршрутизатор…"), this);
+	d->saveNodeBtn->setObjectName(QStringLiteral("PropertiesSaveNodeButton"));
+	makeCompact(d->saveNodeBtn);
+
 	d->pasteNodeBtn = new GlyphToolButton(QStringLiteral("📥"), tr("Вставить узел"), this);
 	d->pasteNodeBtn->setObjectName(QStringLiteral("PropertiesPasteNodeButton"));
+	makeCompact(d->pasteNodeBtn);
 
 	d->refreshBtn = new GlyphToolButton(QStringLiteral("⟳"), tr("Обновить"), this);
 	top->addWidget(d->header, 1);
-	top->addWidget(d->copyNodeBtn);
+	top->addWidget(d->saveNodeBtn);
 	top->addWidget(d->pasteNodeBtn);
 	top->addWidget(d->refreshBtn);
 
@@ -526,8 +542,8 @@ PropertiesPanel::PropertiesPanel(QWidget* parent)
 		}
 	});
 
-	connect(d->copyNodeBtn, &QToolButton::clicked, this, [this] {
-		copyNodeToClipboard();
+	connect(d->saveNodeBtn, &QToolButton::clicked, this, [this] {
+		saveNodeToRouter();
 	});
 
 	connect(d->pasteNodeBtn, &QToolButton::clicked, this, [this] {
@@ -807,6 +823,33 @@ LazyTreeNodeClipboard::Item PropertiesPanel::Private::clipboardItem() const {
 
 QJsonObject PropertiesPanel::nodeClipboardJson() const {
 	return LazyTreeNodeClipboard::toJson(d->clipboardItem());
+}
+
+bool PropertiesPanel::saveNodeToRouter() {
+	const auto context = d->stateContext();
+	if (!context) {
+		d->reportError(tr("Нет документа с контекстом для сохранения состояния"));
+		return false;
+	}
+
+	// Документ фиксирует текущее состояние интерфейса в контексте: диалог
+	// читает переменные контекста, поэтому поля должны быть уже записаны.
+	if (d->doc) {
+		d->doc->flushDocumentVariables();
+	}
+
+	auto* controller = context->commandController();
+	if (!controller || !controller->commandProcessor()) {
+		d->reportError(tr("Сохранение узла недоступно: обработчик команд не найден"));
+		return false;
+	}
+
+	// Диалог выбора узла — команда модуля SystemRouter: панель не знает его
+	// деталей и передаёт команде контекст текущего документа.
+	QMap<QString, QString> arguments;
+	arguments.insert(QStringLiteral("context"), context->nameSpace());
+	return controller->executeCommand(
+		QString::fromLatin1(DocumentStateCommands::kSaveNode), arguments);
 }
 
 bool PropertiesPanel::copyNodeToClipboard() {

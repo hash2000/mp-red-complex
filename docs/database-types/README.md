@@ -37,12 +37,30 @@ migrations:
 Путь к файлу в тип не входит. Старые профили с каталогом `stores/` и блоком
 `stores.items` читаются как запасной вариант.
 
+Схему хранилища задаёт первая миграция (`Initialize database`); данные —
+сиды — добавляются отдельными миграциями. Так сделано у `highlighting`
+(базовая схема + популярные языки) и у `fetch_api` (дерево запросов + таблица
+`headers` с известными HTTP-заголовками, миграция `Add known headers`).
+
+```yaml
+migrations:
+  - version: 20261128090000
+    description: Initialize database
+    up: database_types/migrations/fetch_api/20261128090000-up-Initialize-database.sql
+    down: database_types/migrations/fetch_api/20261128090000-down.sql
+  - version: 20261202190000
+    description: Add known headers
+    up: database_types/migrations/fetch_api/20261202190000-up-Add-known-headers.sql
+    down: database_types/migrations/fetch_api/20261202190000-down.sql
+```
+
 Если профиль остался от предыдущей версии приложения и в нём нет ни имени
 нового типа, ни файла `database_types/<тип>.yaml`, тип берётся из эталонной
 конфигурации (`path.configurations`) вместе с его миграциями. Так новые типы
 появляются после обновления приложения без ручного копирования профиля.
-Тип, описание которого в профиле есть, но убран из `items`, остаётся
-отключённым.
+Если описание типа в профиле есть, но в нём нет миграций, добавленных в
+эталоне, эти миграции подключаются к типу автоматически. Тип, описание
+которого в профиле есть, но убран из `items`, остаётся отключённым.
 
 ## Базы
 

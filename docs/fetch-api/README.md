@@ -16,19 +16,23 @@
 | Часть | Назначение |
 |---|---|
 | `models/fetch_api_types.h` | HTTP-метод, тип обработчика, политика TLS, имена переменных, разбор пар «имя → значение» |
-| `models/fetch_opt.h` | `FetchApiOpt` — параметры запроса и сборка `QNetworkRequest` |
+| `models/fetch_opt.h` | `FetchApiOpt` — параметры запроса, тайм-ауты и сборка `QNetworkRequest` |
 | `models/fetch_api_result.h` | `FetchApiResult` — результат запроса и запись его в контекст |
+| `models/fetch_api_header.h` | `FetchApiHeader` — известный HTTP-заголовок и стандартный набор |
 | `services/fetch_service.h` | `FetchApiService` — выполнение запросов, TLS, тайм-ауты, ошибки |
+| `services/fetch_api_headers_service.h` | `FetchApiHeadersService` — справочник заголовков в базе `fetch_api` |
 | `documents/fetch_api_document.h` | документ: связывает виджет с контекстом |
 | `documents/fetch_api_document_metadata.h` | метаданные документа для диалога создания |
-| `widgets/fetch_api_widget.h` | самостоятельный виджет-редактор (не знает о контексте); ответ — `QPlainTextEdit` |
+| `widgets/fetch_api_widget.h` | самостоятельный виджет-редактор (не знает о контексте); ответ — text-editor |
+| `widgets/fetch_header_dialog.h` | диалог известных заголовков для кнопки «+» |
 | `commands/fetch_api_cmd.h` | консольная команда `fetch-api` |
 | `tests/test_fetch_api.cpp` | `TestFetchApi` |
 
 Слои не перемешиваются: модель не знает о Qt-сети, сервис — о контекстах,
 виджет — о документе. Контекст связывает всё через документ и команду.
-Модуль не зависит от `CodeEditorWidget`: тело ответа показывается в простом
-текстовом поле (`QPlainTextEdit`).
+Для текстовых полей модуль использует общий `PagedTextEditor` (text-editor):
+ответ показывается с подсветкой по `Content-Type`, а параметры и заголовки
+имеют текстовый вид в том же редакторе.
 
 ## 2. `FetchApiOpt` — параметры запроса
 
@@ -41,7 +45,9 @@ options.setHeadersFormatted("X-Test: 1");
 options.setSslPolicy(FetchApiSslPolicy::TrustCustomCa);
 options.loadCustomCaFromFile("C:/certs/ca.pem");
 options.setHandler(FetchApiHandlerType::Rest);
-options.setTimeoutMs(15000);                        // 0 — по умолчанию сервиса
+options.setTimeoutMs(15000);          // -1 — умолчание сервиса, 0 — бесконечно
+options.setConnectionTimeoutMs(5000); // отдельно от ожидания ответа
+options.setVerbose(true);             // подробный лог запроса
 
 QNetworkRequest request = options.request();
 ```
@@ -55,7 +61,15 @@ QNetworkRequest request = options.request();
   для JSON-тела и `text/plain; charset=utf-8` для остального;
 - при политике `TrustCustomCa` в SSL-конфигурацию запроса подставляются только
   переданные CA-сертификаты;
-- `timeoutMs > 0` превращается в `QNetworkRequest::setTransferTimeout()`.
+- `timeoutMs >= 0` превращается в `QNetworkRequest::setTransferTimeout()`;
+  `0` явно отключает тайм-аут ответа (ждать бесконечно), `-1` оставляет
+  значение сервиса. Тайм-аут подключения в `QNetworkRequest` не переносится:
+  его обслуживает сервис отдельным таймером.
+
+`requestJson()` возвращает собранный запрос компактным JSON (метод, итоговый
+`url` с query, заголовки, параметры, тело, тайм-ауты) — его документ и команда
+пишут в переменную `request`. `describeRequest()` — текстовое описание для
+подробного лога (`verbose`).
 
 Вспомогательный разбор пар понимает три формы:
 
@@ -65,6 +79,9 @@ a=1; b=2                            # через ;
 ?page=2&size=10                     # query-строка
 ```
 
+В текстовом виде редактора пар имя может содержать точку и индексы массива:
+`webarray[0].webvalue: value`. Это имя уходит в query/headers как есть.
+
 ## 3. `FetchApiResult` — результат
 
 Результат один и для успеха, и для ошибки, поэтому у вызывающей стороны нет
@@ -72,7 +89,7 @@ a=1; b=2                            # через ;
 
 | Поле | Значение |
 |---|---|
-| `failed` | сеть, TLS или HTTP >= 400 |
+| `failed` | сеть, TLS, тайм-аут или HTTP >= 400 |
 | `statusCode`, `statusText` | код и причина HTTP; 0 — ответа нет |
 | `data` | тело ответа (`QByteArray`) |
 | `headers` | заголовки ответа (`QHttpHeaders`) |
@@ -81,8 +98,10 @@ a=1; b=2                            # через ;
 | `url` | фактический адрес (после редиректов) |
 
 `isSuccess()` — 2xx без ошибки транспорта, `isHttpError()` — код >= 400.
-`text()`, `contentType()`, `headersFormatted()` и `cookies()` — готовые
-представления для интерфейса и контекста.
+`text()` декодирует тело по `charset` из `Content-Type` (без него — UTF-8),
+`mimeType()` отдаёт mime-тип без параметров, `charset()` — кодировку,
+`contentType()`, `headersFormatted()` и `cookies()` — готовые представления
+для интерфейса и контекста.
 
 ## 4. Переменные контекста
 
@@ -90,7 +109,8 @@ a=1; b=2                            # через ;
 
 | Переменная | Назначение |
 |---|---|
-| `location` (алиас `url`) | адрес запроса |
+| `title` | адрес запроса — **только ввод пользователя** (строка адреса); он же заголовок вкладки |
+| `location` | собранный адрес запроса: `title` с query-параметрами из `params`; подсказка вкладки. Ответ и параметры `title` не меняют |
 | `method` | `GET`, `POST`, `PUT`, `DELETE`, `PATCH`, `HEAD` (регистр не важен) |
 | `body` | тело: строка, `<<text>>…<</text>>` или `<<json>>…<</json>>` |
 | `params` (алиас `query`) | query-параметры в формате пар |
@@ -98,14 +118,27 @@ a=1; b=2                            # через ;
 | `ssl-policy` | `strict`, `trust-custom-ca`, `ignore-errors` |
 | `ssl-ca-file` | файл CA-сертификата (PEM/DER) для `trust-custom-ca` |
 | `handler` | тип обработчика; сейчас только `rest` |
+| `timeout-ms` | ожидание ответа, мс; `0` — бесконечно, `-1` — умолчание сервиса |
+| `connection-timeout-ms` | ожидание подключения, мс; настраивается отдельно |
+| `verbose` | `true` — выводить собранный запрос и заголовки ответа в лог |
 | `content-type` | необязательный `Content-Type` запроса, если его нет в `headers` |
-| `show-editor` | `true` — открыть тело ответа в code-editor через команду `documents` (необязательная функция; сам модуль от редактора не зависит) |
+| `show-editor` | `true` — открыть тело ответа в text-editor через команду `documents` (необязательная функция) |
+
+### Собранный запрос
+
+| Переменная | Назначение |
+|---|---|
+| `request` | собранный запрос компактным JSON: `method`, `url` с query, `headers`, `params`, `body`, `timeout-ms`, `connection-timeout-ms`, `verbose` |
+
+`request` пишется перед отправкой (и при правке полей) и не меняет `title`
+(введённый адрес); `location` — его собранный вид с query-параметрами, который
+всегда можно посмотреть или передать другой команде.
 
 ### Результат запроса
 
 | Переменная | Назначение |
 |---|---|
-| `data` | контент ответа строкой (mime-тип — из `content-type`) |
+| `data` | контент ответа строкой, декодированный по `charset` (mime-тип — из `content-type`) |
 | `content-type` | `Content-Type` ответа |
 | `response-headers` | заголовки ответа, по строке на заголовок |
 | `status-code` | код HTTP |
@@ -114,7 +147,8 @@ a=1; b=2                            # через ;
 | `error-code` | код ошибки транспорта (0 при успехе) |
 | `elapsed-ms` | время выполнения, мс |
 | `size` | размер тела, байт |
-| `url` | фактический адрес ответа |
+| `response-url` | фактический адрес ответа (после редиректов) |
+| `url` | устаревший алиас `response-url` (location он не обновляет) |
 | `method` | метод выполненного запроса |
 
 После записи результата документ и команда отправляют событие
@@ -124,6 +158,13 @@ a=1; b=2                            # через ;
 > заголовки запроса (их же читает параметр `headers` команды `fetch-api`);
 > заголовки ответа пишутся в `response-headers`. Так двунаправленная связь
 > «поле редактора ↔ переменная контекста» не подменяет запрос ответом.
+
+> **`title` и `location` — разные имена одного документа.** `title` — то, что
+> пользователь ввёл в строке адреса (и имя вкладки), `location` — собранный
+> адрес с query-параметрами (и подсказка вкладки). Параметры добавляются в
+> `location` при каждой сборке запроса; `title` они не меняют, поэтому
+> собранные параметры не «залипают» в строке адреса. Адрес ответа после
+> редиректов лежит в `response-url` и на `location` не влияет.
 
 ## 5. `FetchApiService`
 
@@ -148,9 +189,17 @@ if (!started) {
 - политики TLS: `Strict` (ошибка не подавляется), `TrustCustomCa`
   (подавляются только ошибки для сертификатов из набора `FetchApiOpt`),
   `IgnoreErrors` (`ignoreSslErrors()`);
-- тайм-аут из `fetch-api.timeoutMs` (по умолчанию 30000 мс), если модель его
-  не задала;
+- тайм-аут ожидания ответа: `timeout-ms` модели (`0` — бесконечно), иначе
+  `fetch-api.timeoutMs` (по умолчанию 30000 мс). Ограничение ставится через
+  `QNetworkRequest::setTransferTimeout()`;
+- тайм-аут подключения — отдельно: `connection-timeout-ms` модели (`0` —
+  бесконечно), иначе `fetch-api.connectionTimeoutMs` (по умолчанию 10000 мс).
+  Qt не умеет ограничивать только установление соединения, поэтому сервис
+  держит свой `QTimer` и прерывает запрос до `requestSent`/первых метаданных;
+  в результате — `Превышено время подключения`;
 - `User-Agent` из `fetch-api.userAgent` (по умолчанию `RedComplex-FetchApi/1.0`);
+- `verbose` модели: собранный запрос и заголовки ответа пишутся в лог
+  (`qInfo()`), документ дополнительно печатает запрос в консоль;
 - `lastError()` — причина синхронного отказа (пустой адрес, неизвестный
   обработчик, `trust-custom-ca` без сертификата);
 - `pendingRequests()` и `cancelAll()` — для завершения работы модуля.
@@ -178,11 +227,14 @@ fetch-api action=show-ssl
   (`action=get`, `action=post`, ...);
 - `action=show-ssl` — таблица с поддержкой TLS, бэкендом, версиями OpenSSL и
   числом системных CA;
+- `timeout-ms` / `connection-timeout-ms` задают тайм-ауты на один запрос
+  (`0` — бесконечно);
+- `verbose=true` печатает в консоль собранный запрос;
 - результат пишется в ближайший документ-контекст, а если команду вызвали из
   консоли — в глобальный контекст, поэтому значения видны следующим командам;
-- `show-editor=true` открывает ответ в code-editor через штатную команду
-  `documents` (документ получает переменную `data`); это отдельная функция
-  системы команд, а не зависимость модуля от `CodeEditorWidget`;
+  туда же пишется `request` — собранный запрос;
+- `show-editor=true` открывает ответ в text-editor через штатную команду
+  `documents` (документ получает переменную `data`);
 - при ошибке команда печатает `printError()` и не прерывает консоль.
 
 ## 7. Документ и виджет
@@ -191,8 +243,22 @@ fetch-api action=show-ssl
 состоянии. Он собирает `FetchApiOpt` из полей, выполняет запрос через сервис и
 сообщает о завершении сигналами `requestStarted`, `requestFinished`,
 `requestFailed`. В самом виджете остаются метод, адрес и вкладки запроса;
-отправка и её параметры вынесены в документ. Ответ выводится в
-`QPlainTextEdit` — модуль не использует `CodeEditorWidget`.
+отправка и её параметры вынесены в документ.
+
+Ответ выводится в text-editor `PagedTextEditor` в режиме только чтения:
+текст декодируется по `charset` из `Content-Type`, язык подсветки выбирается по
+mime-типу ответа (`setContentType`), без `Content-Type` — обычный текст.
+Сервис подсветки документ передаёт виджету (`setLanguageService`) из реестра
+сервисов. JSON показывается с отступами.
+
+Вкладки `Headers`/`Params` имеют два вида: таблицу и текстовый. Текстовый вид —
+тот же text-editor, формат `имя: значение` (по строке на параметр, `//` —
+выключенный параметр, `<p>…</p>` — описание); имя может содержать `[0]` и
+точки.
+
+В заголовках кнопка «+» открывает диалог известных заголовков
+(`FetchHeaderDialog`): список из базы `fetch_api`, отметка нужных и сохранение
+своего заголовка в базу (см. §8).
 
 `FetchApiDocument` — документ с контекстом:
 
@@ -200,13 +266,16 @@ fetch-api action=show-ssl
    редактируются в панели «Свойства»;
 2. при привязке контекста читает входные переменные и заполняет редактор;
 3. при правке полей запроса сразу записывает параметры редактора в контекст
-   (`location`, `method`, `body`, `params`, `headers`, `ssl-policy`, `handler`) —
-   и наоборот, изменение этих переменных обновляет поля (двунаправленная
-   связь, см. `DocumentWidget::applyDocumentVariable`/`setDocumentVariable`);
+   (`title` — введённый адрес, `location` — собранный адрес с query, `method`,
+   `body`, `params`, `headers`, `ssl-policy`, `handler`, `timeout-ms`,
+   `connection-timeout-ms`, `verbose`, `request`) — и наоборот,
+   изменение этих переменных обновляет поля (двунаправленная связь, см.
+   `DocumentWidget::applyDocumentVariable`/`setDocumentVariable`);
 4. после ответа вызывает `FetchApiResult::applyToContext()` (`data`,
-   `content-type`, `response-headers`, `status-code`, ...) и отправляет
-   `fetch-api.complete`;
-5. ошибки печатает в консоль, панель свойств показывает статус, время и размер.
+   `content-type`, `response-headers`, `status-code`, `response-url`, ...) и
+   отправляет `fetch-api.complete`;
+5. ошибки печатает в консоль, панель свойств показывает статус, время и размер;
+   при `verbose` — печатает собранный запрос.
 
 Параметры кнопки «Отправить» — группа свойств `request`
 («Параметры отправки»):
@@ -216,29 +285,34 @@ fetch-api action=show-ssl
 | `handler` — «Тип запроса» | обработчик запроса; сейчас только `REST` |
 | `ssl-policy` — «Политика TLS» | `Strict`, `Trust custom CA`, `Ignore errors` |
 | `ssl-ca-file` — «Файл CA-сертификата» | `PEM`/`DER`-файл для `Trust custom CA` |
+| `timeout-ms` — «Тайм-аут ответа, мс» | `0` — бесконечно, `-1` — умолчание приложения |
+| `connection-timeout-ms` — «Тайм-аут подключения, мс» | настраивается отдельно |
+| `verbose` — «Подробный лог запросов» | выводить запрос и ответ в лог |
 
 Значок свойств в правом нижнем углу кнопки «Отправить» раскрывает эту группу
 в панели «Свойства» (`showProperties("request")`). Изменения сразу попадают
-в переменные контекста (`handler`, `ssl-policy`, `ssl-ca-file`), поэтому
-запрос можно восстановить после перезапуска.
+в переменные контекста, поэтому запрос можно восстановить после перезапуска.
 
 Состав переменных, которые считаются состоянием документа, задают метаданные
-типа — `FetchApiDocumentMetadata::variables()`: `location`, `method`, `body`,
-`params`, `headers`, `ssl-policy`, `handler`. Именно они при копировании
-состояния документа (панель свойств, «Копировать узел») помечаются как
-контекстные переменные узла и при выполнении узла восстанавливаются в
-контексте.
+типа — `FetchApiDocumentMetadata::variables()`: `title` (введённый адрес),
+`method`, `body`, `params`, `headers`, `ssl-policy`, `handler`, `timeout-ms`,
+`connection-timeout-ms`, `verbose`. Именно они при копировании состояния
+документа (панель свойств, «Копировать узел») помечаются как контекстные
+переменные узла и при выполнении узла восстанавливаются в контексте.
+`location` документ собирает сам из `title` и `params`; подсказка вкладки —
+`location`, а не адрес ответа.
 
 Возможности редактора:
 
-- метод и адрес, тип обработчика — в свойствах;
+- метод и адрес, тип обработчика — в свойствах; длинный адрес не растягивает
+  окно;
 - вкладки `Body`, `Headers`, `Params`, `Auth`;
 - `Auth`: без авторизации, `Basic` (`Authorization: Basic base64(логин:пароль)`),
   `Bearer token` (`Authorization: Bearer <токен>`), `API key`
   (заголовок или query-параметр);
 - политика TLS и файл CA-сертификата для `Trust custom CA` — в свойствах;
-- ответ: `Body` (простое текстовое поле без подсветки; JSON показывается
-  с отступами), `Headers`, `Cookies` (разобранные `Set-Cookie`), статус, время,
+- ответ: `Body` (text-editor с подсветкой по `Content-Type` и кодировкой из
+  `charset`), `Headers`, `Cookies` (разобранные `Set-Cookie`), статус, время,
   размер и индикатор загрузки.
 
 Документ создаётся командой:
@@ -248,14 +322,49 @@ documents action=create, target=fetch-api, id=api,
           location="https://api.example.com/v1/items", method=get
 ```
 
-## 8. Типы обработчиков
+## 8. Справочник заголовков в базе `fetch_api`
+
+Тип базы `fetch_api` (`Configurations/database_types/fetch_api.yaml`) хранит не
+только дерево запросов: вторая миграция `Add known headers` создаёт таблицу
+`headers` и сеет стандартный набор (`Accept`, `Content-Type`, `Authorization`,
+`User-Agent`, `X-API-Key`, …). Поля: `name` (ключ), `value`, `description`,
+`builtin` (1 — стандартный из миграции, 0 — добавленный пользователем).
+
+`FetchApiHeadersService` (`services/fetch_api_headers_service.*`):
+
+- `headers()` — список из таблицы, отсортированный по имени; если база
+  недоступна (нет профиля, тип не объявлен), возвращается
+  `FetchApiHeaders::standard()` — тот же набор из кода;
+- `save(header)` — добавляет или обновляет заголовок (`INSERT … ON CONFLICT`),
+  сохраняя `builtin` стандартных строк;
+- `lastError()` — причина неудачного сохранения.
+
+Кнопка «+» в редакторе заголовков открывает `FetchHeaderDialog`: список
+известных заголовков с отметками, поля «свой заголовок» (имя, значение,
+описание) и кнопку «Сохранить в список». Выбранные заголовки добавляются
+строками в редактор; сохранённый свой заголовок появляется в базе и в списке
+для следующих запросов. Без базы диалог работает на стандартном наборе.
+
+## 9. Типы обработчиков
 
 `FetchApiHandlerType` сейчас содержит только `Rest`. Строковые имена —
 `Format<FetchApiHandlerType>` / `From<FetchApiHandlerType>` (`rest`). Новый вид
 (gRPC и т. п.) добавляется значением перечисления и веткой в
 `FetchApiService::execute()`; модель, команда и документ менять не требуется.
 
-## 9. Оформление
+## 10. Правило: контент не растягивает окно
+
+Контент документа не должен растягивать или перемещать главное окно (правило
+системы, см. [Документы](../documents/README.md)). Для этого:
+
+- `DocumentArea`, `SideHostPanel` и `BottomPanel` задают своим стекам явный
+  минимум `1×1`: минимум страницы (длинная строка, широкий редактор) больше не
+  доходит до `QMainWindow`; не поместившийся контент обрезается;
+- в FetchApi адресная строка не запрашивает ширину по тексту
+  (`QSizePolicy::Ignored` по горизонтали), а строка «Запрос:» в панели свойств
+  показывает адрес в сокращённом виде (`ElideMiddle`) и полный — в подсказке.
+
+## 11. Оформление
 
 Стандартные глиф и цвет вкладки задаёт тема:
 `assets/themes/{theme}/documents.yaml` — `Content.FetchApi.FetchApi` и
@@ -263,29 +372,34 @@ documents action=create, target=fetch-api, id=api,
 лента и значок свойств оформляются общими правилами `base.qss`. Динамическое
 состояние метки статуса и индикатора — свойство `state` (`success` / `error`).
 
-## 10. Интеграция
+## 12. Интеграция
 
 - `ServicesFactory` (`src/Launcher/services.cpp`):
-  `registerFactory<FetchApiService>([]{ return std::make_unique<FetchApiService>(resources); })`;
+  `registerFactory<FetchApiService>([]{ return std::make_unique<FetchApiService>(resources); })`
+  и `registerFactory<FetchApiHeadersService>(…)` (справочник заголовков из базы
+  `fetch_api`);
 - `WidgetsBuilder` (`src/Launcher/widgets_builder.cpp`) регистрирует
   `Content.FetchApi.FetchApi` / `fetch-api` и метаданные документа;
 - команда регистрируется в `ApplicationController::initContext()`
   как `FetchApiCommand`;
 - цель сборки — `RedComplexFetchApiModule`, тест — `TestFetchApi`.
+- Модуль линкует `RedComplexDatabaseModule` (справочник заголовков) и
+  `RedComplexBaseWidgets` (text-editor, панель свойств, лента).
 
-## 11. Тесты
+## 13. Тесты
 
 `TestFetchApi` (`tests/test_fetch_api.cpp`) проверяет разбор пар, преобразования
-методов/политик/обработчиков, сборку запроса, запись результата в контекст,
+методов/политик/обработчиков, сборку запроса (включая тайм-ауты), запись
+результата в контекст (включая `response-url` и декодирование по `charset`),
 валидацию сервиса, реальный HTTP-обмен с локальным сервером, а также редактор:
-параметры, авторизацию и отображение ответа. Для документа проверяются группа
-свойств «Параметры отправки» (тип запроса, TLS, файл CA), запись настроек в
-контекст и кнопка ленты «Отправить». Отдельно проверяется, что тело ответа —
-`QPlainTextEdit`, а не `CodeEditorWidget`.
+параметры, их текстовый вид (`имя: значение`, `array[0].field`), кодировку и
+text-editor ответа, стабильность `location`, диалог известных заголовков и
+справочник заголовков на реальной миграции временной базы `fetch_api`.
 
-## 12. См. также
+## 14. См. также
 
 - [Контексты](../contexts/README.md)
 - [Документы](../documents/README.md)
+- [Типы баз данных](../database-types/README.md)
 - [Команды консоли](../console/commands.md)
 - [SystemRouter](../system-router/README.md)

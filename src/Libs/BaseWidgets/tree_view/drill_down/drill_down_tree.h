@@ -1,6 +1,7 @@
 #pragma once
 #include "Libs/BaseWidgets/tree_view/drill_down/drill_down_tree_model.h"
 
+#include <QSet>
 #include <QTreeView>
 
 #include <memory>
@@ -60,6 +61,12 @@ public:
 	void activateCurrent();
 
 	bool selectNode(const QVariant& id);
+
+	/// Подсветить узлы по их id (например, найденные элементы).
+	/// Пустой набор снимает подсветку; она сохраняется при сортировке и
+	/// обновлении уровня.
+	void setHighlightedIds(const QSet<QString>& ids);
+	QSet<QString> highlightedIds() const;
 
 	/// Имя свойства узла, по которому дерево отличает каталог от файла.
 	static QString directoryPropertyName();

@@ -4,6 +4,7 @@
 #include "Libs/Resources/resources.h"
 
 // FetchApiModule
+#include "Content/FetchApiModule/services/fetch_api_headers_service.h"
 #include "Content/FetchApiModule/services/fetch_service.h"
 
 // SystemRouter
@@ -94,6 +95,11 @@ public:
 			return std::make_unique<FetchApiService>(resources);
 		});
 
+		// Справочник известных заголовков FetchApi живёт в базе fetch_api.
+		registerFactory<FetchApiHeadersService>([this]() {
+			return std::make_unique<FetchApiHeadersService>(databasesService.get());
+		});
+
 		registerFactory<DirectoryExplorerService>([]() {
 			return std::make_unique<DirectoryExplorerService>();
 		});
@@ -113,8 +119,7 @@ public:
 
 		registerFactory<LanguageService>([this] {
 			auto service = std::make_unique<LanguageService>(resources);
-			// Правила языков хранятся в базе данных `highlighting`; при её
-			// отсутствии сервис сам вернётся к файлам конфигурации.
+			// Единственный источник правил языков — база данных `highlighting`.
 			service->setDefinitionProvider(
 				std::make_unique<LanguageDbProvider>(databasesService.get()));
 			return service;

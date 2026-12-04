@@ -1,6 +1,7 @@
 #include "Libs/Engine/scripting/documents_active_context.h"
 #include "Libs/Engine/scripting/command_context.h"
 
+#include <QDebug>
 #include <QVariantMap>
 
 namespace DocumentsActiveContext {
@@ -28,8 +29,22 @@ QString nameSpace(const std::shared_ptr<CommandContext>& globalContext) {
 		return {};
 	}
 
-	const auto value = globalContext->variable(variableName()).toMap();
-	return value.value(namespaceKey()).toString().trimmed();
+	// Штатное значение переменной — объект с полем `namespace`.
+	const auto value = globalContext->variable(variableName());
+	if (value.metaType().id() == QMetaType::QVariantMap) {
+		return value.toMap().value(namespaceKey()).toString().trimmed();
+	}
+
+	// Посторонняя запись (например, `variable action=set-many` из узла
+	// роутера): строку трактуем как имя контекста, но предупреждаем —
+	// инвариант нарушен, и MainWindow вернёт переменной прежний вид.
+	const auto text = value.toString().trimmed();
+	if (!text.isEmpty()) {
+		qWarning() << "DocumentsActiveContext: ожидался объект с полем"
+			<< namespaceKey() << ", записано значение" << value;
+	}
+
+	return text;
 }
 
 } // namespace DocumentsActiveContext

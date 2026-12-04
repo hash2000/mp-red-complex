@@ -2,18 +2,24 @@
 #include "Content/FetchApiModule/models/fetch_opt.h"
 #include "Libs/Resources/resources.h"
 
+#include <QDebug>
 #include <QElapsedTimer>
 #include <QHash>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QSslError>
+#include <QTimer>
 #include <QUuid>
+
+#include <chrono>
 
 namespace {
 
 constexpr int kDefaultTimeoutMs = 30000;
+constexpr int kDefaultConnectionTimeoutMs = 10000;
 const char* kTimeoutVariable = "fetch-api.timeoutMs";
+const char* kConnectionTimeoutVariable = "fetch-api.connectionTimeoutMs";
 const char* kUserAgentVariable = "fetch-api.userAgent";
 const char* kUserAgentDefault = "RedComplex-FetchApi/1.0";
 const char* kUserAgentHeader = "User-Agent";
@@ -30,6 +36,9 @@ public:
 		QString location;
 		FetchApiSslPolicy sslPolicy = FetchApiSslPolicy::Strict;
 		QList<QSslCertificate> customCa;
+		bool verbose = false;
+		/// Тайм-аут подключения сработал: запрос прерван до отправки.
+		bool connectionTimedOut = false;
 	};
 
 	Private(FetchApiService* parent) : q(parent) { }
@@ -42,8 +51,12 @@ public:
 
 	bool fail(const QString& message);
 	int defaultTimeoutMs() const;
+	int defaultConnectionTimeoutMs() const;
 	QString userAgent() const;
 
+	/// Таймер подключения: прерывает запрос, если соединение не установилось
+	/// за отведённое время. Возвращает таймер (владелец — reply) или nullptr.
+	void armConnectionTimeout(QNetworkReply* reply, int timeoutMs);
 	void applySslPolicy(QNetworkReply* reply, const Pending& state);
 	FetchApiResult buildResult(QNetworkReply* reply, const Pending& state) const;
 	static QString transportErrorMessage(QNetworkReply* reply);
@@ -74,7 +87,18 @@ int FetchApiService::Private::defaultTimeoutMs() const {
 		value = resources->Variables.get(QString::fromLatin1(kTimeoutVariable), value).toInt();
 	}
 
-	return value > 0 ? value : kDefaultTimeoutMs;
+	// 0 — бесконечно: явное значение не заменяется умолчанием.
+	return value >= 0 ? value : kDefaultTimeoutMs;
+}
+
+int FetchApiService::Private::defaultConnectionTimeoutMs() const {
+	int value = kDefaultConnectionTimeoutMs;
+	if (resources) {
+		value = resources->Variables
+			.get(QString::fromLatin1(kConnectionTimeoutVariable), value).toInt();
+	}
+
+	return value >= 0 ? value : kDefaultConnectionTimeoutMs;
 }
 
 QString FetchApiService::Private::userAgent() const {
@@ -86,6 +110,31 @@ QString FetchApiService::Private::userAgent() const {
 	const auto value = resources->Variables
 		.get(QString::fromLatin1(kUserAgentVariable), fallback).toString();
 	return value.isEmpty() ? fallback : value;
+}
+
+void FetchApiService::Private::armConnectionTimeout(QNetworkReply* reply, int timeoutMs) {
+	if (!reply || timeoutMs <= 0) {
+		return;
+	}
+
+	// Подключение считается установленным, когда запрос отправлен серверу
+	// (requestSent); для ответа, пришедшего раньше, сигналом служит
+	// metaDataChanged. С этого момента действует тайм-аут ответа.
+	auto* timer = new QTimer(reply);
+	timer->setSingleShot(true);
+	timer->setInterval(timeoutMs);
+	QObject::connect(timer, &QTimer::timeout, reply, [this, reply]() {
+		const auto it = pending.find(reply);
+		if (it != pending.end()) {
+			it->connectionTimedOut = true;
+		}
+
+		reply->abort();
+	});
+	QObject::connect(reply, &QNetworkReply::requestSent, timer, &QTimer::stop);
+	QObject::connect(reply, &QNetworkReply::metaDataChanged, timer, &QTimer::stop);
+	QObject::connect(reply, &QNetworkReply::finished, timer, &QTimer::stop);
+	timer->start();
 }
 
 void FetchApiService::Private::applySslPolicy(QNetworkReply* reply, const Pending& state) {
@@ -172,6 +221,13 @@ FetchApiResult FetchApiService::Private::buildResult(QNetworkReply* reply,
 	result.size = result.data.size();
 	result.errorCode = static_cast<int>(reply->error());
 
+	if (state.connectionTimedOut) {
+		result.failed = true;
+		result.errorCode = static_cast<int>(QNetworkReply::TimeoutError);
+		result.errorString = QStringLiteral("Превышено время подключения");
+		return result;
+	}
+
 	if (reply->error() != QNetworkReply::NoError) {
 		result.failed = true;
 		result.errorString = transportErrorMessage(reply);
@@ -226,12 +282,26 @@ bool FetchApiService::execute(const FetchApiOpt& request, CompletionHandler onFi
 	}
 
 	auto networkRequest = request.request();
-	if (networkRequest.transferTimeout() <= 0) {
-		networkRequest.setTransferTimeout(d->defaultTimeoutMs());
-	}
+
+	// Тайм-аут ответа: значение модели (0 — бесконечно) либо умолчание сервиса.
+	const int responseTimeout = request.timeoutMs() >= 0
+		? request.timeoutMs()
+		: d->defaultTimeoutMs();
+	networkRequest.setTransferTimeout(std::chrono::milliseconds(responseTimeout));
+
+	// Тайм-аут подключения задаётся отдельно и обслуживается таймером:
+	// QNetworkRequest не умеет ограничивать только установление соединения.
+	const int connectionTimeout = request.connectionTimeoutMs() >= 0
+		? request.connectionTimeoutMs()
+		: d->defaultConnectionTimeoutMs();
 
 	if (!networkRequest.hasRawHeader(kUserAgentHeader)) {
 		networkRequest.setRawHeader(kUserAgentHeader, d->userAgent().toUtf8());
+	}
+
+	if (request.verbose()) {
+		qInfo().noquote() << "fetch-api: request\n" + request.requestJson()
+			+ QStringLiteral("\n") + request.describeRequest();
 	}
 
 	QNetworkReply* reply = nullptr;
@@ -267,9 +337,11 @@ bool FetchApiService::execute(const FetchApiOpt& request, CompletionHandler onFi
 	state.location = request.location();
 	state.sslPolicy = request.sslPolicy();
 	state.customCa = request.customCaCertificates();
+	state.verbose = request.verbose();
 
 	d->pending.insert(reply, state);
 	d->applySslPolicy(reply, state);
+	d->armConnectionTimeout(reply, connectionTimeout);
 
 	const auto requestId = state.id;
 	connect(reply, &QNetworkReply::downloadProgress, this,
@@ -288,6 +360,17 @@ bool FetchApiService::execute(const FetchApiOpt& request, CompletionHandler onFi
 		const auto state = d->pending.take(reply);
 		const auto result = d->buildResult(reply, state);
 		reply->deleteLater();
+
+		if (state.verbose) {
+			qInfo().noquote() << QStringLiteral("fetch-api: response %1 %2, %3 bytes, %4 ms")
+				.arg(result.statusCode)
+				.arg(result.statusText)
+				.arg(result.size)
+				.arg(result.elapsedMs)
+				+ (result.failed
+					? QStringLiteral("\n") + result.errorMessage()
+					: QStringLiteral("\n") + result.headersFormatted());
+		}
 
 		emit requestFinished(result);
 		if (result.failed) {

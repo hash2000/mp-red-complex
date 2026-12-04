@@ -1,6 +1,8 @@
 #include "Libs/BaseWidgets/widgets/background_tasks_indicator.h"
+#include "Libs/BaseWidgets/widgets/background_tasks_panel.h"
 
 #include <QHBoxLayout>
+#include <QMouseEvent>
 #include <QLabel>
 #include <QTimer>
 
@@ -11,6 +13,8 @@ BackgroundTasksIndicator::BackgroundTasksIndicator(BackgroundTaskRegistry* regis
 	, label(new QLabel(this))
 	, timer(new QTimer(this)) {
 	setObjectName(QStringLiteral("BackgroundTasksIndicator"));
+	setCursor(Qt::PointingHandCursor);
+	setToolTip(tr("Фоновые задачи: щёлкните, чтобы открыть панель"));
 	label->setObjectName(QStringLiteral("BackgroundTasksIndicatorLabel"));
 	label->setContentsMargins(4, 0, 4, 0);
 
@@ -35,6 +39,30 @@ BackgroundTasksIndicator::BackgroundTasksIndicator(BackgroundTaskRegistry* regis
 	refresh();
 }
 
+void BackgroundTasksIndicator::mousePressEvent(QMouseEvent* event) {
+	if (event->button() == Qt::LeftButton) {
+		togglePanel();
+		return;
+	}
+	QWidget::mousePressEvent(event);
+}
+void BackgroundTasksIndicator::togglePanel() {
+	if (!tasks) {
+		return;
+	}
+	if (!panel) {
+		panel = new BackgroundTasksPanel(tasks, this);
+	}
+	if (panel->isVisible()) {
+		panel->hide();
+		return;
+	}
+	panel->refresh();
+	const QPoint origin = mapToGlobal(QPoint(0, 0));
+	const QSize size = panel->sizeHint();
+	panel->move(origin.x(), origin.y() - size.height() - 4);
+	panel->show();
+}
 void BackgroundTasksIndicator::refresh() {
 	labels = tasks ? tasks->labels() : QStringList();
 	if (labels.isEmpty()) {

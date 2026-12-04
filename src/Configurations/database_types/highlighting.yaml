@@ -7,10 +7,18 @@ wal:
   checkInterval: 60000
   maxSizeMb: 10
 
-# Одна миграция описывает актуальную схему целиком и сразу заполняет её
-# существующими правилами из эталонной конфигурации.
+# Первая миграция описывает схему и сразу заполняет её базовыми языками,
+# вторая добавляет популярные форматы.
 migrations:
   - version: 20261201120000
     description: Initialize highlighting database
     up: database_types/migrations/highlighting/20261201120000-up-Initialize-highlighting.sql
     down: database_types/migrations/highlighting/20261201120000-down.sql
+  - version: 20261202090000
+    description: Add popular languages
+    up: database_types/migrations/highlighting/20261202090000-up-Add-popular-languages.sql
+    down: database_types/migrations/highlighting/20261202090000-down.sql
+  - version: 20261203120000
+    description: Add JavaScript and TypeScript
+    up: database_types/migrations/highlighting/20261203120000-up-Add-javascript-typescript.sql
+    down: database_types/migrations/highlighting/20261203120000-down.sql

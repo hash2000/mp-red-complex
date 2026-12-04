@@ -16,7 +16,7 @@ public:
 
 	QComboBox* addFontSizeRow(QFormLayout* form, int currentSize,
 		const std::function<void(int)>& onChange);
-	/// allowAuto — вариант «Авто» (для CodeEditorWidget); иначе только
+	/// allowAuto — вариант «Авто» (перенос по длине строки); иначе только
 	/// «Включён»/«Выключен».
 	QComboBox* addLineWrapRow(QFormLayout* form, int currentValue, bool allowAuto,
 		const std::function<void(int)>& onChange);

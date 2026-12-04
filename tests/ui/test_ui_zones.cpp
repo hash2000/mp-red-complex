@@ -26,6 +26,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMouseEvent>
 #include <QSpinBox>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -140,6 +141,7 @@ private slots:
 	void commandUsesRegistryDefaults();
 	void documentStateIsStoredInContext();
 	void commandParametersBecomeDocumentVariables();
+	void commandAppliesMarkedNodeVariables();
 	void createWidgetAppliesVariableMimeTypes();
 	void sharedVariablesCopiedToCreator();
 	void newDocumentDialogFiltersTypes();
@@ -148,8 +150,10 @@ private slots:
 	void openFileUsesDocumentPathVariable();
 	void openFileCreatesDocumentWithPathVariable();
 	void newDocumentDialogSortsByClass();
+	void newDocumentDialogAcceptsOnDoubleClick();
 	void propertiesListWidgetAddsAndRemoves();
 	void registryBuildWrapsWidgetIntoDocument();
+	void documentContentDoesNotStretchWindow();
 };
 
 void TestUiZones::createWidgetInEveryZone() {
@@ -482,6 +486,17 @@ void TestUiZones::activeDocumentContextIsPublished() {
 		[&fixture] { return fixture.built++, new QLabel; }));
 	QCOMPARE(DocumentsActiveContext::nameSpace(controller.globalContext()),
 		QStringLiteral(".documents.one"));
+
+	// Посторонняя запись (скрипт узла через `variable action=set-many` может
+	// записать в переменную строку) не ломает систему: значение чинится и
+	// снова описывает активный документ.
+	controller.globalContext()->setVariable(DocumentsActiveContext::variableName(),
+		QStringLiteral("/tmp/location"));
+	QCOMPARE(DocumentsActiveContext::nameSpace(controller.globalContext()),
+		QStringLiteral(".documents.one"));
+	QCOMPARE(controller.globalContext()->variable(DocumentsActiveContext::variableName())
+		.toMap().value(DocumentsActiveContext::namespaceKey()).toString(),
+		QStringLiteral(".documents.one"));
 }
 
 void TestUiZones::existingDocumentInvocationIsNotified() {
@@ -695,6 +710,46 @@ void TestUiZones::commandParametersBecomeDocumentVariables() {
 	// Служебные параметры команды в контекст документа не попадают.
 	QVERIFY(!context->ownVariables().contains(QStringLiteral("action")));
 	QVERIFY(!context->ownVariables().contains(QStringLiteral("target")));
+}
+
+void TestUiZones::commandAppliesMarkedNodeVariables() {
+	TestCommandController controller;
+	WidgetFixture fixture(controller);
+	MainWindow window(controller.globalContext(), nullptr, false);
+	WidgetZoneCommand documents(QStringLiteral("documents"), MainWindow::WidgetKind::Document);
+
+	// Параметры узла SystemRouter помечены application/x-mp-context-variable:
+	// при выполнении узла они попадают в контекст выполнения, а команда
+	// создания документа передаёт их новому документу.
+	const QString marker =
+		QString::fromLatin1(DocumentVariableMime::kContextVariable);
+	auto nodeContext = controller.globalContext()->createScopedContext(
+		QStringLiteral("node"));
+	nodeContext->setVariable(QStringLiteral("path"), QStringLiteral("C:/notes.txt"));
+	nodeContext->setVariableMimeType(QStringLiteral("path"),
+		QStringLiteral("text/x-file-path, ") + marker);
+	nodeContext->setVariable(QStringLiteral("count"), 3);
+	nodeContext->setVariableMimeType(QStringLiteral("count"),
+		QStringLiteral("application/x-integer, ") + marker);
+	nodeContext->setVariable(QStringLiteral("noise"), QStringLiteral("ignored"));
+
+	// Контекст команды — дочерний к контексту узла, как в CommandProcessor.
+	auto command = nodeContext->createScopedContext(QStringLiteral("documents"),
+		/*registerInGlobal*/ false);
+	command->setVariable(QStringLiteral("action"), QStringLiteral("create"));
+	command->setVariable(QStringLiteral("target"), QStringLiteral("test-widget"));
+	command->setVariable(QStringLiteral("id"), QStringLiteral("restored"));
+	command->setVariablesMode(CommandContext::VariablesMode::Mutable);
+
+	QVERIFY(documents.execute(command));
+
+	auto context = window.documentContext(QStringLiteral("restored"));
+	QVERIFY(context);
+	QCOMPARE(context->ownVariables().value(QStringLiteral("path")).toString(),
+		QStringLiteral("C:/notes.txt"));
+	QCOMPARE(context->ownVariables().value(QStringLiteral("count")).toInt(), 3);
+	// Непомеченные переменные контекста-источника в документ не попадают.
+	QVERIFY(!context->ownVariables().contains(QStringLiteral("noise")));
 }
 
 void TestUiZones::createWidgetAppliesVariableMimeTypes() {
@@ -1164,6 +1219,50 @@ void TestUiZones::newDocumentDialogUsesDocumentMetadata() {
 	QVERIFY(!findPropertyEditor<QSpinBox>(properties, QStringLiteral("extra")));
 }
 
+void TestUiZones::newDocumentDialogAcceptsOnDoubleClick() {
+	TestCommandController controller;
+	controller.widgets()->registerFactory({ "Aaa.Class", "aaa-xtype", false,
+		QStringLiteral("Aaa") },
+		[](const QString&, const WidgetBuildHandler&) -> QWidget* {
+			return new QLabel(QStringLiteral("a"));
+		});
+	controller.widgets()->registerFactory({ "Bbb.Class", "bbb-xtype", false,
+		QStringLiteral("Bbb") },
+		[](const QString&, const WidgetBuildHandler&) -> QWidget* {
+			return new QLabel(QStringLiteral("b"));
+		});
+
+	NewDocumentDialog dialog(controller.widgets(), controller.globalContext());
+	auto* list = dialog.findChild<QListWidget*>(QStringLiteral("NewDocumentDialogTypes"));
+	QVERIFY(list);
+	QVERIFY(list->count() >= 2);
+
+	// Первый по классу — "Aaa.Class"; двойной щелчок по второй строке должен
+	// и выбрать тип, и подтвердить диалог.
+	auto* target = list->item(1);
+	QVERIFY(target->text().contains(QStringLiteral("bbb-xtype")));
+
+	dialog.resize(900, 600);
+	dialog.show();
+	QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+	QVERIFY(dialog.result() != QDialog::Accepted);
+
+	const QPoint center = list->visualItemRect(target).center();
+	// Настоящий двойной щелчок приходит как отдельное событие MouseButtonDblClick
+	// в ту же точку; QTest::mouseDClick в этом окружении его не порождает
+	// (нажатия расходятся по времени), поэтому отправляем событие явно.
+	QTest::mousePress(list->viewport(), Qt::LeftButton, Qt::NoModifier, center);
+	QMouseEvent doubleClick(QEvent::MouseButtonDblClick, QPointF(center),
+		QPointF(list->viewport()->mapToGlobal(center)), Qt::LeftButton,
+		Qt::LeftButton, Qt::NoModifier);
+	QApplication::sendEvent(list->viewport(), &doubleClick);
+	QTest::mouseRelease(list->viewport(), Qt::LeftButton, Qt::NoModifier, center);
+
+	QCOMPARE(dialog.result(), int(QDialog::Accepted));
+	QCOMPARE(dialog.documentType(), QStringLiteral("bbb-xtype"));
+	QVERIFY(!dialog.documentName().isEmpty());
+}
+
 void TestUiZones::propertiesListWidgetAddsAndRemoves() {
 	PropertiesListWidget widget;
 
@@ -1199,6 +1298,41 @@ void TestUiZones::propertiesListWidgetAddsAndRemoves() {
 	widget.clearProperties();
 	QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 	QVERIFY(!findPropertyEditor<QCheckBox>(&widget, QStringLiteral("second")));
+}
+
+void TestUiZones::documentContentDoesNotStretchWindow() {
+	TestCommandController controller;
+	WidgetFixture fixture(controller);
+	MainWindow window(controller.globalContext(), nullptr, false);
+	window.resize(1000, 700);
+	window.show();
+	QApplication::processEvents();
+
+	const int minimumBefore = window.minimumSizeHint().width();
+
+	// Контент с огромной минимальной шириной: длинная строка без пробелов
+	// (адрес, путь, JSON в одну строку). Правило системы: контент документа
+	// не растягивает и не двигает главное окно.
+	const auto wideContent = []() -> QWidget* {
+		auto* label = new QLabel(QString(5000, QLatin1Char('x')));
+		label->setWordWrap(false);
+		return label;
+	};
+
+	window.createWidget(QStringLiteral("wide-document"),
+		MainWindow::WidgetKind::Document, QStringLiteral("Широкий документ"),
+		QStringLiteral("#"), wideContent, QString(), QStringLiteral("test-widget"));
+	window.createWidget(QStringLiteral("wide-side"),
+		MainWindow::WidgetKind::SidePanel, QStringLiteral("Широкая панель"),
+		QStringLiteral("*"), wideContent, QString(), QStringLiteral("test-widget"));
+	QApplication::processEvents();
+
+	QVERIFY2(window.minimumSizeHint().width() <= minimumBefore + 1,
+		qPrintable(QStringLiteral("минимальная ширина окна выросла: %1 → %2")
+			.arg(minimumBefore).arg(window.minimumSizeHint().width())));
+	// Область документов тоже не перенимает минимум контента.
+	QVERIFY(window.documentArea()->minimumSizeHint().width() < 100);
+	QCOMPARE(window.size(), QSize(1000, 700));
 }
 
 void TestUiZones::registryBuildWrapsWidgetIntoDocument() {

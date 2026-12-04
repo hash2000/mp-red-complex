@@ -31,6 +31,13 @@ QWidget#DualExplorerAddressRow {
   border-bottom: 1px solid #3c3c3c;
 }
 
+/* Активная панель: её адресная строка выделяется, чтобы было видно, какая
+   панель принимает команды и куда придёт фокус по Tab. */
+QWidget#DualExplorerAddressRow[active="true"] {
+  background: #2d2d30;
+  border-bottom: 2px solid #7160e8;
+}
+
 QToolButton#BreadCrumbSegment {
   color: #d4d4d4;
   background: transparent;
@@ -195,3 +202,43 @@ QSplitter#DualExplorerSplitter::handle {
 QSplitter#DualExplorerSplitter::handle:hover {
   background: #7160e8;
 }
+QComboBox#ExplorerSearchScope,
+QComboBox#ExplorerSearchPattern,
+QComboBox#ExplorerSearchMode {
+  background-color: #1e1e1e;
+  color: #d4d4d4;
+  border: 1px solid #3e3e42;
+  border-radius: 3px;
+  padding: 2px 6px;
+  min-height: 20px;
+}
+QComboBox#ExplorerSearchScope::drop-down,
+QComboBox#ExplorerSearchPattern::drop-down,
+QComboBox#ExplorerSearchMode::drop-down { border: none; width: 16px; }
+/* ---------- Значок выбора у последнего элемента пути и тип адреса ---------- */
+/* Кнопка выбора после последнего каталога: тот же знак, что у разделителей
+   пути, но с подсветкой при наведении — по ней открываются подкаталоги. */
+QToolButton#BreadCrumbPicker {
+  color: #8f8f8f;
+  background: transparent;
+  border: none;
+  padding: 0px;
+  margin: 0px 0px 0px 2px;
+  min-width: 12px;
+  font-size: 9px;
+}
+QToolButton#BreadCrumbPicker:hover {
+  color: #ffffff;
+  background: #3c3c3c;
+}
+QToolButton#BreadCrumbPicker::menu-indicator { image: none; width: 0px; }
+
+QComboBox#BreadCrumbsScheme {
+  background-color: #1e1e1e;
+  color: #d4d4d4;
+  border: 1px solid #3e3e42;
+  border-radius: 3px;
+  padding: 1px 4px;
+  margin-right: 2px;
+}
+QComboBox#BreadCrumbsScheme::drop-down { border: none; width: 14px; }

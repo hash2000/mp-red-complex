@@ -63,6 +63,10 @@ bool isServiceMimeType(const QString& mimeType) {
 		|| mimeType.compare(QLatin1String(PropertyMimeType::kSecret),
 			Qt::CaseInsensitive) == 0
 		|| mimeType.compare(QLatin1String(PropertyMimeType::kHidden),
+			Qt::CaseInsensitive) == 0
+		|| mimeType.compare(QLatin1String(PropertyMimeType::kCollapsed),
+			Qt::CaseInsensitive) == 0
+		|| mimeType.compare(QLatin1String(PropertyMimeType::kExpanded),
 			Qt::CaseInsensitive) == 0;
 }
 

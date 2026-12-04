@@ -4,6 +4,17 @@
 `ApplicationController::initContext()` и модулях. Синтаксис общий:
 `command name=value, name2=value2`.
 
+В любом значении параметра можно сослаться на переменную контекста вызывающей
+стороны: `{{имя}}` заменяется её значением до выполнения команды. Если
+переменной нет, команда не выполняется, а в консоль выводится ошибка
+`В контексте нет переменной: …`. Подробнее —
+[Консоль и команды](README.md#подстановка-значений-переменных).
+
+```text
+echo test={{any.context.variable}}
+variable action=set-many, context={{documents.active.context}}
+```
+
 ## `help`
 
 ```text
@@ -58,13 +69,17 @@ buffers context=.documents.editor
 ```
 
 - `variables` — таблица видимых переменных: имя, значение, mime-типы,
-  происхождение (`собственная`/`унаследованная`).
+  происхождение (`собственная`/`унаследованная`). Значение-объект
+  (`QVariantMap`, например `documents.active.context`) выводится компактным
+  JSON.
 - `variable` — `get` (по умолчанию), `set`, `set-many`, `remove`; `mime` задаёт
   тип значения (`application/x-integer`, `application/x-number`,
   `application/x-boolean`, `application/json`, `application/xml`,
   `text/x-ini`). Без `mime` сохраняются текущие типы переменной, а для новой
   переменной тип выводится из значения DSL (число, bool, JSON/XML/INI-блок);
-  обычный текст получает `text/plain`.
+  обычный текст получает `text/plain`. `get` показывает значение так же, как
+  таблица `variables` (объект — компактным JSON), `raw=true` — только само
+  значение, без таблицы.
 - `set-many` перезаписывает сразу несколько переменных: значения и mime-типы
   берутся из контекста-источника (`source=<namespace>`, по умолчанию —
   вызывающая сторона), приёмник — `context`. Без `names` переносятся все
@@ -85,7 +100,7 @@ buffers context=.documents.editor
 
 ```text
 documents action=create, target=system-router, id=router
-documents action=create, target=code-editor, id=notes, path="C:/data/notes.txt"
+documents action=create, target=text-editor, id=notes, path="C:/data/notes.txt"
 documents action=show, id=router
 documents action=close, id=notes
 documents action=list
@@ -138,6 +153,8 @@ fetch-api action=post, location="https://example.com/api",
           body=<<json>>{"x":1}<</json>>, show-editor=true
 fetch-api action=send, location="https://self-signed.local",
           ssl-policy=trust-custom-ca, ssl-ca-file="C:/certs/ca.pem"
+fetch-api action=send, location="https://example.com/api",
+          timeout-ms=0, connection-timeout-ms=5000, verbose=true
 ```
 
 Параметры:
@@ -145,7 +162,7 @@ fetch-api action=send, location="https://self-signed.local",
 | Параметр | Назначение |
 |---|---|
 | `action` | `send` (отправить), HTTP-метод как сокращение (`get`, `post`, ...) либо `show-ssl` |
-| `location` (алиас `url`) | адрес запроса |
+| `location` | адрес запроса (только адрес; `url` — устаревший алиас ответа, во входе не используется) |
 | `method` | `get`, `post`, `put`, `delete`, `patch`, `head`; по умолчанию `get` |
 | `params` (алиас `query`) | query-параметры: `a=1; b=2` |
 | `headers` | заголовки запроса: `Name: value; Name2: value2` |
@@ -153,12 +170,17 @@ fetch-api action=send, location="https://self-signed.local",
 | `ssl-policy` | `strict`, `trust-custom-ca`, `ignore-errors` |
 | `ssl-ca-file` | файл CA-сертификата (PEM/DER) для `trust-custom-ca` |
 | `handler` | тип обработчика; сейчас только `rest` |
+| `timeout-ms` | ожидание ответа, мс; `0` — бесконечно, без параметра — значение приложения |
+| `connection-timeout-ms` | ожидание подключения, мс; настраивается отдельно |
+| `verbose` | `true` — печатать в консоль собранный запрос |
 | `content-type` | `Content-Type` запроса, если его нет в `headers` |
-| `show-editor` | `true` — открыть тело ответа в code-editor |
+| `show-editor` | `true` — открыть тело ответа в text-editor |
 
 Результат запроса пишется в контекст: `data`, `content-type`, `response-headers`,
 `status-code`, `status-text`, `error`, `error-code`, `elapsed-ms`, `size`,
-`url`, `method`. После завершения отправляется событие
+`response-url` (и устаревший `url`), `method`. Туда же пишется `request` —
+собранный запрос (метод, URL с query, заголовки, тело) в JSON; `location`
+остаётся тем, что передали в запросе. После завершения отправляется событие
 `fetch-api.complete`. Из консоли результат попадает в глобальный контекст,
 из документа — в контекст документа.
 

@@ -3,6 +3,7 @@
 
 #include <QObject>
 #include <QList>
+#include <QMap>
 #include <QString>
 #include <QStringList>
 #include <QVariant>
@@ -48,13 +49,22 @@ public:
 	bool isGlobalContext() const;
 	std::shared_ptr<CommandContext> parentContext() const;
 	std::shared_ptr<CommandContext> globalContext() const;
-	std::shared_ptr<CommandContext> createScopedContext(const QString& name);
+	/// Создать дочерний контекст с именем `name`.
+	/// По умолчанию он регистрируется в глобальном дереве по namespace.
+	/// `registerInTree = false` — временный контекст: он живёт только у
+	/// владельца и не находится через `context(ns)`. Так создаётся контекст
+	/// команды: повторные вызовы не конфликтуют по namespace, а команда с
+	/// именем scope (например `documents`) не подменяет сам scope.
+	std::shared_ptr<CommandContext> createScopedContext(const QString& name,
+		bool registerInTree = true);
 	std::shared_ptr<CommandContext> context(const QString& ns) const;
 	/// Живые зарегистрированные прямые потомки; без передачи постоянного владения.
 	/// Мёртвые записи (владелец уничтожил контекст) не возвращаются.
 	QList<std::shared_ptr<CommandContext>> childContexts() const;
 
 	// Переменные контекста. Имя может содержать точки: "wal.checkInterval".
+	/// Переменная хранится одной записью (`QVariant` + mime-типы), а имена —
+	/// ключи этой записи: алиас и оригинал равноправны и перечисляются оба.
 	void setVariablesMode(VariablesMode mode);
 	VariablesMode variablesMode() const;
 
@@ -83,6 +93,21 @@ public:
 	void setVariableMimeTypes(const QString& name, const QStringList& mimeTypes);
 	/// Разобранный набор mime-типов переменной; пустой — mime-тип не задан.
 	QStringList variableMimeTypes(const QString& name) const;
+
+	// --------------------------------------------------------- алиасы имён
+	/// Второе имя переменной: после вызова `alias` и `target` — ключи одного
+	/// значения (общая запись), поэтому читать и писать можно по любому из
+	/// них, а перечисление переменных показывает оба имени. Оригинал и алиас
+	/// не различаются. Если `target` ещё нет, запись создаётся пустой.
+	bool setVariableAlias(const QString& alias, const QString& target);
+	/// Убрать второе имя (если на запись ссылаются другие имена, значение
+	/// остаётся у них).
+	void removeVariableAlias(const QString& alias);
+
+	/// То же для буферов: `alias` и `target` — ключи одного буфера.
+	/// Буфер должен уже существовать, иначе возвращается false.
+	bool setBufferAlias(const QString& alias, const QString& target);
+	void removeBufferAlias(const QString& alias);
 
 	// -------------------------------------------------------------- буферы
 	/// Именованные буферы контекста. Буфер — самостоятельная сущность

@@ -52,5 +52,7 @@ private:
 class PagedTextDocumentMetadata final : public IDocumentMetadata {
 public:
 	QList<DocumentVariable> variables() const override;
-	QString tooltipVariable() const override;
+	/// Путь к файлу и содержимое документа данных: без них редактор не
+	/// восстановит ни файл, ни виртуальный текст.
+	QStringList restoreVariables() const override;
 };

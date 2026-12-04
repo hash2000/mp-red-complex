@@ -17,6 +17,7 @@
 #include "Content/UsersModule/commands/users_cmd.h"
 #include "Content/ConsoleModule/commands/echo_cmd.h"
 #include "Content/SystemRouter/commands/system_router_routes_command.h"
+#include "Content/SystemRouter/commands/system_router_save_node_command.h"
 #include "Content/TextEditorModule/commands/buffer_command.h"
 #include "Content/TextEditorModule/commands/buffer_cursor_command.h"
 #include "Content/TextEditorModule/commands/buffer_edit_command.h"
@@ -64,6 +65,7 @@ void ApplicationController::initContext() {
 	commands->registerCommand(std::make_unique<DirectoryExplorerCommand>(this));
 	commands->registerCommand(std::make_unique<FetchApiCommand>(this));
 	commands->registerCommand(std::make_unique<SystemRouterRoutesCommand>(this));
+	commands->registerCommand(std::make_unique<SystemRouterSaveNodeCommand>(this));
 	commands->registerCommand(std::make_unique<BufferCommand>(this));
 	commands->registerCommand(std::make_unique<BufferCursorCommand>(this));
 	commands->registerCommand(std::make_unique<BufferEditCommand>(this));

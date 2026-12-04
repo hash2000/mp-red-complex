@@ -9,9 +9,10 @@
 #include "Libs/BaseWidgets/editor/widgets/paged_text_editor/paged_text_highlighter.h"
 #include "Content/TextEditorModule/data_providers/language_db_provider.h"
 #include "Content/DatabaseModule/services/databases_service.h"
-#include "Content/TextEditorModule/documents/code_editor_document.h"
+#include "Content/TextEditorModule/documents/paged_text_document.h"
 #include "Content/TextEditorModule/documents/paged_text_document.h"
 #include "Content/TextEditorModule/widgets/highlighting_rules_widget.h"
+#include "basewidgets/test_language_database.h"
 #include "Libs/BaseWidgets/editor/formatters/formatter_plugin_manager.h"
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_controller.h"
@@ -45,16 +46,6 @@ QString configurationsDirectory() {
 
 QString themeDirectory() {
 	return configurationsDirectory() + QStringLiteral("/assets/themes/dark");
-}
-
-QString languagesDirectory() {
-	return configurationsDirectory() + QStringLiteral("/highlighting");
-}
-
-/// Настраивает ресурсы на эталонную тему и правила из исходников конфигурации.
-void configureResources(Resources& resources) {
-	resources.Directories.set(QStringLiteral("path.theme"), QDir(themeDirectory()));
-	resources.Directories.set(QStringLiteral("path.highlighting"), QDir(languagesDirectory()));
 }
 
 QColor spanColor(const HighlightSpan& span) {
@@ -120,19 +111,41 @@ bool copyDirectoryContents(const QString& from, const QString& to) {
 	return true;
 }
 
-/// Объявляет тип базы `highlighting` с миграцией из эталонной конфигурации.
+/// Объявляет тип базы `highlighting` с миграциями из эталонной конфигурации.
 /// Контексты сохраняются в keepAlive: CommandController хранит слабые ссылки.
 void addHighlightingDatabaseType(TestController& controller,
 	std::vector<std::shared_ptr<CommandContext>>& keepAlive) {
 	const auto root = QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR);
-	const auto up = readTextFile(root
-		+ QStringLiteral("/database_types/migrations/highlighting/"
-			"20261201120000-up-Initialize-highlighting.sql"));
-	const auto down = readTextFile(root
-		+ QStringLiteral("/database_types/migrations/highlighting/"
-			"20261201120000-down.sql"));
-	QVERIFY(!up.isEmpty());
-	QVERIFY(!down.isEmpty());
+	const auto readMigration = [&root](const QString& fileName) {
+		return readTextFile(root
+			+ QStringLiteral("/database_types/migrations/highlighting/") + fileName);
+	};
+	const auto addMigration = [](QVariantList& migrations, qint64 version,
+		const QString& description, const QString& up, const QString& down) {
+		QVariantMap migration;
+		migration.insert("version", QVariant::fromValue<qint64>(version));
+		migration.insert("description", description);
+		migration.insert("up", up);
+		migration.insert("down", down);
+		migrations.append(migration);
+	};
+
+	QVariantList migrations;
+	addMigration(migrations, 20261201120000LL,
+		QStringLiteral("Initialize highlighting database"),
+		readMigration(QStringLiteral("20261201120000-up-Initialize-highlighting.sql")),
+		readMigration(QStringLiteral("20261201120000-down.sql")));
+	addMigration(migrations, 20261202090000LL,
+		QStringLiteral("Add popular languages"),
+		readMigration(QStringLiteral("20261202090000-up-Add-popular-languages.sql")),
+		readMigration(QStringLiteral("20261202090000-down.sql")));
+	addMigration(migrations, 20261203120000LL,
+		QStringLiteral("Add JavaScript and TypeScript"),
+		readMigration(QStringLiteral("20261203120000-up-Add-javascript-typescript.sql")),
+		readMigration(QStringLiteral("20261203120000-down.sql")));
+	for (const auto& migration : migrations) {
+		QVERIFY(!migration.toMap().value("up").toString().isEmpty());
+	}
 
 	auto databaseContext = controller.globalContext()->createScopedContext(
 		QStringLiteral("database"));
@@ -141,14 +154,6 @@ void addHighlightingDatabaseType(TestController& controller,
 	keepAlive.push_back(databaseContext);
 	keepAlive.push_back(typesContext);
 	keepAlive.push_back(context);
-
-	QVariantMap migration;
-	migration.insert("version", QVariant::fromValue<qint64>(20261201120000LL));
-	migration.insert("description", QStringLiteral("Initialize highlighting database"));
-	migration.insert("up", up);
-	migration.insert("down", down);
-	QVariantList migrations;
-	migrations.append(migration);
 
 	context->setVariable(QStringLiteral("encrypted"), false);
 	context->setVariable(QStringLiteral("migrations"), migrations);
@@ -180,6 +185,16 @@ bool hasColor(const QVector<HighlightSpan>& spans, int start, int length,
 	return false;
 }
 
+bool hasColorAt(const QVector<HighlightSpan>& spans, int start, const QColor& color) {
+	for (const auto& span : spans) {
+		if (span.start == start && spanColor(span) == color) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
 } // namespace
 
 class TestHighlighters : public QObject {
@@ -188,20 +203,21 @@ class TestHighlighters : public QObject {
 private slots:
 	void themeStylesAreLoaded();
 	void themeLanguageOverridesGroup();
+	void providerIsTheOnlyRuleSource();
 	void languagesAreFoundByExtensionAndMime();
+	void popularLanguagesHighlightBasicSyntax();
 	void jsonRulesComeFromTheme();
 	void blockCommentSpansLines();
 	void markdownFenceDelegatesToLanguage();
 	void htmlScriptAndCommentAreHandled();
 	void htmlMultiLineTagsDoNotCaptureRestOfFile();
 	void userLanguageIsSavedAndRemoved();
-	void missingDirectoryLoadsNothing();
-	void staleProfileFallsBackToReferenceConfiguration();
 	void highlighterFormatsDocumentBlocks();
 	void userRulesDocumentSavesLanguage();
 	void editorLanguageCombosAreFilled();
 	void languagesAreLoadedFromDatabase();
 	void oldProfileGetsHighlightingDatabase();
+	void oldHighlightingDescriptionGetsNewMigration();
 };
 
 void TestHighlighters::themeStylesAreLoaded() {
@@ -234,12 +250,95 @@ void TestHighlighters::themeLanguageOverridesGroup() {
 	QCOMPARE(heading->foreground().color(), QColor(QStringLiteral("#569CD6")));
 }
 
-void TestHighlighters::languagesAreFoundByExtensionAndMime() {
+void TestHighlighters::providerIsTheOnlyRuleSource() {
 	Resources resources;
-	configureResources(resources);
-	LanguageService service(&resources);
+	resources.Directories.set(QStringLiteral("path.theme"), QDir(themeDirectory()));
 
-	QCOMPARE(static_cast<int>(service.languages().size()), 7);
+	// Без базы `highlighting` языков нет: YAML-запасного источника больше нет.
+	LanguageService service(&resources);
+	QVERIFY(!service.usesDefinitionProvider());
+	QVERIFY(service.languages().isEmpty());
+	QVERIFY(!service.language(QStringLiteral("json")));
+
+	HighlightLanguageSpec spec;
+	spec.id = QStringLiteral("my-log");
+	spec.name = QStringLiteral("Мой журнал");
+	spec.mimeType = QStringLiteral("text/x-my-log");
+	spec.handler = QStringLiteral("simple");
+	HighlightRuleSpec rule;
+	rule.kind = QStringLiteral("pattern");
+	rule.pattern = QStringLiteral("ERROR");
+	rule.style = QStringLiteral("important");
+	spec.rules.append(rule);
+
+	QString error;
+	QVERIFY(!service.saveUserLanguage(spec, &error));
+	QVERIFY(!error.isEmpty());
+}
+
+void TestHighlighters::popularLanguagesHighlightBasicSyntax() {
+	TestLanguageDatabase database;
+	QVERIFY2(database.isValid(), qPrintable(database.error()));
+	LanguageService& service = *database.service();
+
+	const auto expectAt = [&service](const QString& languageId, const QString& line,
+		int start, const QString& color) {
+		const auto* language = service.language(languageId);
+		QVERIFY2(language, qPrintable(languageId));
+		const auto spans = lineSpans(*language, line);
+		QVERIFY2(hasColorAt(spans, start, QColor(color)),
+			qPrintable(QStringLiteral("%1: нет стиля в позиции %2 для %3")
+				.arg(languageId).arg(start).arg(line)));
+	};
+
+	// XML: тег, атрибут и значение атрибута.
+	expectAt(QStringLiteral("xml"), QStringLiteral("<item id=\"1\">"), 0,
+		QStringLiteral("#569CD6"));
+	expectAt(QStringLiteral("xml"), QStringLiteral("<item id=\"1\">"), 6,
+		QStringLiteral("#9CDCFE"));
+	expectAt(QStringLiteral("xml"), QStringLiteral("<item id=\"1\">"), 9,
+		QStringLiteral("#CE9178"));
+
+	expectAt(QStringLiteral("sql"), QStringLiteral("SELECT * FROM t;"), 0,
+		QStringLiteral("#569CD6"));
+	expectAt(QStringLiteral("yaml"), QStringLiteral("key: value"), 0,
+		QStringLiteral("#CE9178"));
+	expectAt(QStringLiteral("cpp"), QStringLiteral("int main() { // c"), 0,
+		QStringLiteral("#569CD6"));
+	expectAt(QStringLiteral("csharp"), QStringLiteral("public class C { }"), 0,
+		QStringLiteral("#569CD6"));
+	expectAt(QStringLiteral("cmake"), QStringLiteral("add_executable(app main.cpp)"), 0,
+		QStringLiteral("#DCDCAA"));
+	expectAt(QStringLiteral("makefile"), QStringLiteral("all: build"), 0,
+		QStringLiteral("#569CD6"));
+	expectAt(QStringLiteral("diff"), QStringLiteral("+added"), 0,
+		QStringLiteral("#98C379"));
+	expectAt(QStringLiteral("ini"), QStringLiteral("[main]"), 0,
+		QStringLiteral("#569CD6"));
+	expectAt(QStringLiteral("powershell"), QStringLiteral("$true"), 0,
+		QStringLiteral("#569CD6"));
+	expectAt(QStringLiteral("powershell"), QStringLiteral("Get-ChildItem"), 0,
+		QStringLiteral("#DCDCAA"));
+	// JavaScript/TypeScript: ключевые слова, строки и числа.
+	expectAt(QStringLiteral("javascript"), QStringLiteral("const x = 1;"), 0,
+		QStringLiteral("#569CD6"));
+	expectAt(QStringLiteral("javascript"), QStringLiteral("const x = 1;"), 10,
+		QStringLiteral("#B5CEA8"));
+	expectAt(QStringLiteral("javascript"), QStringLiteral("const s = \"text\";"), 10,
+		QStringLiteral("#CE9178"));
+	// Объявление с именем подсвечивается стилем функции (правило выше).
+	expectAt(QStringLiteral("typescript"), QStringLiteral("interface A {}"), 0,
+		QStringLiteral("#DCDCAA"));
+	expectAt(QStringLiteral("typescript"), QStringLiteral("let n: number = 1;"), 0,
+		QStringLiteral("#569CD6"));
+}
+
+void TestHighlighters::languagesAreFoundByExtensionAndMime() {
+	TestLanguageDatabase database;
+	QVERIFY2(database.isValid(), qPrintable(database.error()));
+	LanguageService& service = *database.service();
+
+	QCOMPARE(static_cast<int>(service.languages().size()), 19);
 
 	const auto* json = service.languageForExtension(QStringLiteral(".json"));
 	QVERIFY(json);
@@ -253,6 +352,24 @@ void TestHighlighters::languagesAreFoundByExtensionAndMime() {
 	QVERIFY(markdown);
 	QCOMPARE(markdown->id(), QStringLiteral("markdown"));
 
+	// Популярные форматы и файлы без обычного расширения.
+	const auto expectFile = [&service](const QString& path, const QString& id) {
+		const auto* language = service.languageForFile(path);
+		QVERIFY2(language, qPrintable(path));
+		QCOMPARE(language->id(), id);
+	};
+	expectFile(QStringLiteral("/tmp/readme.yaml"), QStringLiteral("yaml"));
+	expectFile(QStringLiteral("/tmp/query.sql"), QStringLiteral("sql"));
+	expectFile(QStringLiteral("/tmp/main.cpp"), QStringLiteral("cpp"));
+	expectFile(QStringLiteral("/tmp/Program.cs"), QStringLiteral("csharp"));
+	expectFile(QStringLiteral("/tmp/app.xaml"), QStringLiteral("xml"));
+	expectFile(QStringLiteral("/tmp/style.xsl"), QStringLiteral("xml"));
+	expectFile(QStringLiteral("/tmp/CMakeLists.txt"), QStringLiteral("cmake"));
+	expectFile(QStringLiteral("/tmp/Makefile"), QStringLiteral("makefile"));
+	expectFile(QStringLiteral("/tmp/fix.diff"), QStringLiteral("diff"));
+	expectFile(QStringLiteral("/tmp/settings.ini"), QStringLiteral("ini"));
+	expectFile(QStringLiteral("/tmp/build.ps1"), QStringLiteral("powershell"));
+
 	// Идентификатор, расширение без точки и mime-тип равнозначны.
 	QCOMPARE(service.language(QStringLiteral("json")), json);
 	QCOMPARE(service.language(QStringLiteral(".json")), json);
@@ -260,9 +377,9 @@ void TestHighlighters::languagesAreFoundByExtensionAndMime() {
 }
 
 void TestHighlighters::jsonRulesComeFromTheme() {
-	Resources resources;
-	configureResources(resources);
-	LanguageService service(&resources);
+	TestLanguageDatabase database;
+	QVERIFY2(database.isValid(), qPrintable(database.error()));
+	LanguageService& service = *database.service();
 
 	const auto* json = service.language(QStringLiteral("json"));
 	QVERIFY(json);
@@ -279,9 +396,9 @@ void TestHighlighters::jsonRulesComeFromTheme() {
 }
 
 void TestHighlighters::blockCommentSpansLines() {
-	Resources resources;
-	configureResources(resources);
-	LanguageService service(&resources);
+	TestLanguageDatabase database;
+	QVERIFY2(database.isValid(), qPrintable(database.error()));
+	LanguageService& service = *database.service();
 
 	const auto* json = service.language(QStringLiteral("json"));
 	const auto* rules = json ? json->rules.get() : nullptr;
@@ -306,9 +423,9 @@ void TestHighlighters::blockCommentSpansLines() {
 }
 
 void TestHighlighters::markdownFenceDelegatesToLanguage() {
-	Resources resources;
-	configureResources(resources);
-	LanguageService service(&resources);
+	TestLanguageDatabase database;
+	QVERIFY2(database.isValid(), qPrintable(database.error()));
+	LanguageService& service = *database.service();
 
 	const auto* markdown = service.language(QStringLiteral("markdown"));
 	QVERIFY(markdown);
@@ -339,9 +456,9 @@ void TestHighlighters::markdownFenceDelegatesToLanguage() {
 }
 
 void TestHighlighters::htmlMultiLineTagsDoNotCaptureRestOfFile() {
-	Resources resources;
-	configureResources(resources);
-	LanguageService service(&resources);
+	TestLanguageDatabase database;
+	QVERIFY2(database.isValid(), qPrintable(database.error()));
+	LanguageService& service = *database.service();
 
 	const auto* html = service.language(QStringLiteral("html"));
 	QVERIFY(html);
@@ -399,9 +516,9 @@ void TestHighlighters::htmlMultiLineTagsDoNotCaptureRestOfFile() {
 }
 
 void TestHighlighters::htmlScriptAndCommentAreHandled() {
-	Resources resources;
-	configureResources(resources);
-	LanguageService service(&resources);
+	TestLanguageDatabase database;
+	QVERIFY2(database.isValid(), qPrintable(database.error()));
+	LanguageService& service = *database.service();
 
 	const auto* html = service.language(QStringLiteral("html"));
 	QVERIFY(html);
@@ -449,14 +566,10 @@ void TestHighlighters::htmlScriptAndCommentAreHandled() {
 }
 
 void TestHighlighters::userLanguageIsSavedAndRemoved() {
-	QTemporaryDir directory;
-	QVERIFY(directory.isValid());
-
-	Resources resources;
-	configureResources(resources);
-	resources.Directories.set(QStringLiteral("path.highlighting"), QDir(directory.path()));
-	LanguageService service(&resources);
-	QVERIFY(service.languages().isEmpty());
+	TestLanguageDatabase database;
+	QVERIFY2(database.isValid(), qPrintable(database.error()));
+	LanguageService& service = *database.service();
+	QCOMPARE(static_cast<int>(service.languages().size()), 19);
 
 	HighlightLanguageSpec spec;
 	spec.id = QStringLiteral("my-log");
@@ -475,6 +588,7 @@ void TestHighlighters::userLanguageIsSavedAndRemoved() {
 	QString error;
 	QVERIFY2(service.saveUserLanguage(spec, &error), qPrintable(error));
 	QVERIFY(service.isUserLanguage(QStringLiteral("my-log")));
+	QCOMPARE(static_cast<int>(service.languages().size()), 20);
 
 	const auto* savedLanguage = service.language(QStringLiteral("my-log"));
 	QVERIFY(savedLanguage);
@@ -497,6 +611,7 @@ void TestHighlighters::userLanguageIsSavedAndRemoved() {
 
 	QVERIFY(service.removeUserLanguage(QStringLiteral("my-log"), &error));
 	QVERIFY(!service.language(QStringLiteral("my-log")));
+	QCOMPARE(static_cast<int>(service.languages().size()), 19);
 
 	// Неверное правило не сохраняется и не попадает в конфигурацию.
 	HighlightLanguageSpec broken = spec;
@@ -506,9 +621,9 @@ void TestHighlighters::userLanguageIsSavedAndRemoved() {
 }
 
 void TestHighlighters::highlighterFormatsDocumentBlocks() {
-	Resources resources;
-	configureResources(resources);
-	LanguageService service(&resources);
+	TestLanguageDatabase database;
+	QVERIFY2(database.isValid(), qPrintable(database.error()));
+	LanguageService& service = *database.service();
 
 	QTextDocument document;
 	Highlighter highlighter(&service, &document);
@@ -549,29 +664,10 @@ void TestHighlighters::highlighterFormatsDocumentBlocks() {
 	QVERIFY(keyColored);
 }
 
-void TestHighlighters::missingDirectoryLoadsNothing() {
-	QTemporaryDir directory;
-	QVERIFY(directory.isValid());
-
-	Resources resources;
-	resources.Directories.set(QStringLiteral("path.theme"), QDir(directory.path()));
-	resources.Directories.set(QStringLiteral("path.highlighting"),
-		QDir(directory.filePath(QStringLiteral("absent"))));
-
-	LanguageService service(&resources);
-	QVERIFY(service.languages().isEmpty());
-	QVERIFY(service.language(QStringLiteral("json")) == nullptr);
-}
-
 void TestHighlighters::userRulesDocumentSavesLanguage() {
-	QTemporaryDir directory;
-	QVERIFY(directory.isValid());
-
-	Resources resources;
-	configureResources(resources);
-	resources.Directories.set(QStringLiteral("path.highlighting"), QDir(directory.path()));
-
-	LanguageService service(&resources);
+	TestLanguageDatabase database;
+	QVERIFY2(database.isValid(), qPrintable(database.error()));
+	LanguageService& service = *database.service();
 	HighlightingRulesWidget widget(&service);
 
 	auto* idEdit = widget.findChild<QLineEdit*>(QStringLiteral("HighlightingRulesIdEdit"));
@@ -613,48 +709,13 @@ void TestHighlighters::userRulesDocumentSavesLanguage() {
 	QVERIFY(hasColor(spans, 0, 5, QStringLiteral("#FF6B6B")));
 }
 
-void TestHighlighters::staleProfileFallsBackToReferenceConfiguration() {
-	QTemporaryDir directory;
-	QVERIFY(directory.isValid());
-
-	// Рабочая копия профиля от предыдущей версии: в теме ещё нет
-	// highlighting.yaml, а каталога highlighting/languages нет вовсе.
-	const auto profile = QDir(directory.path());
-	const auto oldTheme = profile.filePath(QStringLiteral("assets/themes/dark"));
-	QVERIFY(QDir().mkpath(oldTheme));
-
-	Resources resources;
-	resources.Directories.set(QStringLiteral("path.theme"), QDir(oldTheme));
-	resources.Directories.set(QStringLiteral("path.highlighting"),
-		QDir(profile.filePath(QStringLiteral("highlighting"))));
-	resources.Directories.set(QStringLiteral("path.configurations"),
-		QDir(configurationsDirectory()));
-
-	LanguageService service(&resources);
-	QCOMPARE(static_cast<int>(service.languages().size()), 7);
-	QVERIFY(!service.theme().isEmpty());
-
-	const auto* json = service.languageForFile(QStringLiteral("/tmp/data.json"));
-	QVERIFY(json);
-	const auto spans = lineSpans(*json, QStringLiteral(R"("key": 1)"));
-	QVERIFY(hasColor(spans, 0, 6, QStringLiteral("#CE9178")));
-}
-
 void TestHighlighters::editorLanguageCombosAreFilled() {
-	Resources resources;
-	configureResources(resources);
-	LanguageService service(&resources);
-	FormatterPluginManager formatters(&resources);
+	TestLanguageDatabase database;
+	QVERIFY2(database.isValid(), qPrintable(database.error()));
+	LanguageService& service = *database.service();
+	FormatterPluginManager formatters(database.resourcesPtr());
 
-	// Редактор кода: язык можно выбрать в свойствах документа.
-	CodeEditorDocument editor(&service, &formatters);
-	auto* editorProperties = editor.createPropertiesEditor(nullptr);
-	auto* codeCombo = editorProperties->findChild<QComboBox*>(
-		QStringLiteral("CodeEditorLanguageCombo"));
-	QVERIFY(codeCombo);
-	QVERIFY2(codeCombo->count() >= 7, "в списке языков нет загруженных языков");
-
-	// Виртуальный редактор больших файлов: тот же список языков.
+	// Виртуальный редактор больших файлов: язык выбирается в свойствах.
 	PagedTextDocument paged(&service, &formatters);
 	auto* pagedProperties = paged.createPropertiesEditor(nullptr);
 	auto* pagedCombo = pagedProperties->findChild<QComboBox*>(
@@ -684,12 +745,19 @@ void TestHighlighters::languagesAreLoadedFromDatabase() {
 	service.setDefinitionProvider(std::make_unique<LanguageDbProvider>(&databases));
 
 	QVERIFY(service.usesDefinitionProvider());
-	QCOMPARE(static_cast<int>(service.languages().size()), 7);
+	QCOMPARE(static_cast<int>(service.languages().size()), 19);
 
 	// Расширения из базы участвуют в автоопределении языка по файлу.
 	const auto* byFile = service.languageForFile(QStringLiteral("/tmp/readme.md"));
 	QVERIFY(byFile);
 	QCOMPARE(byFile->id(), QStringLiteral("markdown"));
+
+	const auto* cmake = service.languageForFile(QStringLiteral("/tmp/CMakeLists.txt"));
+	QVERIFY(cmake);
+	QCOMPARE(cmake->id(), QStringLiteral("cmake"));
+	const auto* makefile = service.languageForFile(QStringLiteral("/tmp/Makefile"));
+	QVERIFY(makefile);
+	QCOMPARE(makefile->id(), QStringLiteral("makefile"));
 
 	// Правило с end_pattern читается как start/end, без него — как pattern.
 	const auto css = service.languageSpec(QStringLiteral("css"));
@@ -710,6 +778,16 @@ void TestHighlighters::languagesAreLoadedFromDatabase() {
 	const auto spans = lineSpans(*json, QStringLiteral("\"key\": 1"));
 	QVERIFY(hasColor(spans, 0, 6, QStringLiteral("#CE9178")));
 
+	// Новые языки и их правила действительно пришли из второй миграции.
+	const auto* sql = service.language(QStringLiteral("sql"));
+	QVERIFY(sql);
+	QVERIFY(hasColor(lineSpans(*sql, QStringLiteral("SELECT * FROM t;")), 0, 6,
+		QStringLiteral("#569CD6")));
+	const auto* diff = service.language(QStringLiteral("diff"));
+	QVERIFY(diff);
+	QVERIFY(hasColor(lineSpans(*diff, QStringLiteral("+added")), 0, 6,
+		QStringLiteral("#98C379")));
+
 	// Сохранение языка идёт в базу, а не в YAML.
 	auto updated = *css;
 	updated.name = QStringLiteral("CSS DB");
@@ -728,7 +806,7 @@ void TestHighlighters::languagesAreLoadedFromDatabase() {
 	// Удаление убирает и правила языка (каскад по внешнему ключу или явно).
 	QVERIFY2(service.removeUserLanguage(QStringLiteral("css"), &error), qPrintable(error));
 	QVERIFY(!service.language(QStringLiteral("css")));
-	QCOMPARE(static_cast<int>(service.languages().size()), 6);
+	QCOMPARE(static_cast<int>(service.languages().size()), 18);
 
 	auto rulesLeft = database->prepare(
 		QStringLiteral("SELECT COUNT(*) FROM rules WHERE language_id = 'css'"));
@@ -816,7 +894,73 @@ void TestHighlighters::oldProfileGetsHighlightingDatabase() {
 	LanguageService service(&resources);
 	service.setDefinitionProvider(std::make_unique<LanguageDbProvider>(&databases));
 	QVERIFY(service.usesDefinitionProvider());
-	QCOMPARE(static_cast<int>(service.languages().size()), 7);
+	QCOMPARE(static_cast<int>(service.languages().size()), 19);
+}
+
+void TestHighlighters::oldHighlightingDescriptionGetsNewMigration() {
+	QTemporaryDir directory;
+	QVERIFY(directory.isValid());
+	const QDir profile(directory.path());
+	const QDir configurations(configurationsDirectory());
+
+	QVERIFY(QDir().mkpath(profile.filePath(QStringLiteral("assets/themes"))));
+	QVERIFY(copyDirectoryContents(configurations.filePath(QStringLiteral("assets/themes/dark")),
+		profile.filePath(QStringLiteral("assets/themes/dark"))));
+	QVERIFY(copyDirectoryContents(configurations.filePath(QStringLiteral("database_types")),
+		profile.filePath(QStringLiteral("database_types"))));
+	QVERIFY(QFile::copy(configurations.filePath(QStringLiteral("bootstrap.yaml")),
+		profile.filePath(QStringLiteral("bootstrap.yaml"))));
+
+	// Описание типа осталось от предыдущей версии: в нём только первая
+	// миграция. Вторая должна прийти из эталонной конфигурации.
+	const auto oldDescription = QStringLiteral(
+		"name: highlighting\n"
+		"description: Языки и простые правила подсветки\n"
+		"migrations:\n"
+		"  - version: 20261201120000\n"
+		"    description: Initialize highlighting database\n"
+		"    up: database_types/migrations/highlighting/"
+		"20261201120000-up-Initialize-highlighting.sql\n"
+		"    down: database_types/migrations/highlighting/"
+		"20261201120000-down.sql\n");
+	QVERIFY(writeTextFile(profile.filePath(QStringLiteral("database_types/highlighting.yaml")),
+		oldDescription));
+
+	Resources resources;
+	resources.Directories.set(QStringLiteral("path.profile"), profile.path());
+	resources.Directories.set(QStringLiteral("path.profiles"),
+		profile.filePath(QStringLiteral("profiles")));
+	resources.Directories.set(QStringLiteral("path.databases"),
+		profile.filePath(QStringLiteral("data")));
+	resources.Directories.set(QStringLiteral("path.configurations"),
+		configurations.absolutePath());
+	QVERIFY(resources.selectProfile(QStringLiteral("default")));
+
+	BootstrapManager bootstrap(&resources);
+	QVERIFY(bootstrap.reload());
+
+	const BootstrapConfig::DatabaseType* highlighting = nullptr;
+	for (const auto& type : bootstrap.config().databaseTypes) {
+		if (type.name == QLatin1String("highlighting")) {
+			highlighting = &type;
+		}
+	}
+	QVERIFY(highlighting);
+	QCOMPARE(highlighting->migrations.size(), size_t(3));
+	QCOMPARE(highlighting->migrations.back().version, qint64(20261203120000));
+
+	// Старое описание в профиле не мешает применить вторую миграцию:
+	// после открытия базы в ней есть и популярные форматы.
+	TestController controller(&resources);
+	BootstrapContextBuilder builder(&controller);
+	builder.reload(bootstrap.config());
+
+	DatabasesService databases(&resources, controller.globalContext());
+	LanguageService service(&resources);
+	service.setDefinitionProvider(std::make_unique<LanguageDbProvider>(&databases));
+	QVERIFY(service.usesDefinitionProvider());
+	QCOMPARE(static_cast<int>(service.languages().size()), 19);
+	QVERIFY(service.language(QStringLiteral("yaml")));
 }
 
 QTEST_MAIN(TestHighlighters)

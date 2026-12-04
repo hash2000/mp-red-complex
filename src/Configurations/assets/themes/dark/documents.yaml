@@ -19,9 +19,7 @@ tabs:
     System.Documents.SystemOptions: "#8a7ae8"
     system-options: "#8a7ae8"
 
-    # Редактор кода
-    Content.TextEditor.CodeEditor: "#61afef"
-    code-editor: "#61afef"
+    # Текстовый редактор
     Content.TextEditor.PagedText: "#61afef"
     text-editor: "#61afef"
     Content.TextEditor.HighlightingRules: "#e5c07b"
@@ -79,9 +77,7 @@ tabs:
     System.Documents.SystemOptions: "⚙"
     system-options: "⚙"
 
-    # Редактор кода
-    Content.TextEditor.CodeEditor: "📝"
-    code-editor: "📝"
+    # Текстовый редактор
     Content.TextEditor.PagedText: "📝"
     text-editor: "📝"
     Content.TextEditor.HighlightingRules: "🎨"

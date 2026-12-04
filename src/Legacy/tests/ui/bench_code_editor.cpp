@@ -8,6 +8,7 @@
 #include "Libs/BaseWidgets/editor/languages/language_service.h"
 #include "Libs/BaseWidgets/editor/widgets/code_editor_widget.h"
 #include "Libs/Resources/resources.h"
+#include "basewidgets/test_language_database.h"
 
 #include <QApplication>
 #include <QDir>
@@ -396,13 +397,14 @@ void measureIndependentBlocks(LanguageService& languages, const char* languageId
 int main(int argc, char** argv) {
 	QApplication app(argc, argv);
 
-	Resources resources;
-	resources.Directories.set(QStringLiteral("path.theme"),
-		QDir(QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR) + QStringLiteral("/assets/themes/dark")));
-	resources.Directories.set(QStringLiteral("path.highlighting"),
-		QDir(QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR) + QStringLiteral("/highlighting")));
-	LanguageService highlighting(&resources);
-	FormatterPluginManager formatters(&resources);
+	TestLanguageDatabase languageDatabase;
+	if (!languageDatabase.isValid()) {
+		std::fprintf(stderr, "Highlighting database is not available: %s\n",
+			qPrintable(languageDatabase.error()));
+		return 1;
+	}
+	LanguageService& highlighting = *languageDatabase.service();
+	FormatterPluginManager formatters(languageDatabase.resourcesPtr());
 
 	for (const int bytes : { 100 * 1024, 440 * 1024 }) {
 		const QString text = makeText(bytes);

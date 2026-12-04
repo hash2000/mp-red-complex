@@ -38,7 +38,8 @@ QStringList mimeTypesParameter(const std::shared_ptr<CommandContext>& context,
 /// разбираются по типам, остальное остаётся строкой.
 QVariant parseValue(const QString& text, const QStringList& mimeTypes);
 
-/// Текст значения для консоли с учётом mime-типов.
+/// Текст значения для консоли с учётом mime-типов. Объект `QVariantMap`
+/// (например, `documents.active.context`) выводится компактным JSON.
 QString valueText(const QVariant& value, const QStringList& mimeTypes);
 
 /// Mime-типы строкой через запятую.

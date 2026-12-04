@@ -1,11 +1,17 @@
 #include "Content/FetchApiModule/widgets/fetch_api_widget.h"
+#include <QNetworkRequest>
 #include "Content/FetchApiModule/models/fetch_opt.h"
+#include "Content/FetchApiModule/services/fetch_api_headers_service.h"
 #include "Content/FetchApiModule/services/fetch_service.h"
+#include "Content/FetchApiModule/widgets/fetch_header_dialog.h"
 
+#include "Libs/BaseWidgets/editor/languages/language_service.h"
+#include "Libs/BaseWidgets/editor/widgets/paged_text_editor.h"
 #include "Libs/BaseWidgets/extensions/text_edit_extensions.h"
 #include "Libs/BaseWidgets/key_value/key_value_editor_widget.h"
 
 #include <QComboBox>
+#include <QDialog>
 #include <QFont>
 #include <QFormLayout>
 #include <QHBoxLayout>
@@ -37,7 +43,7 @@ void refreshStyle(QWidget* widget) {
 /// Ответ в формате JSON показывается с отступами, остальное — как есть.
 QString prettyResponseText(const FetchApiResult& result) {
 	const auto text = result.text();
-	if (!result.contentType().contains(QStringLiteral("json"), Qt::CaseInsensitive)) {
+	if (result.mimeType() != QLatin1String("application/json")) {
 		return text;
 	}
 
@@ -74,6 +80,14 @@ public:
 	FetchApiHandlerType handlerType = FetchApiHandlerType::Rest;
 	FetchApiSslPolicy sslPolicyValue = FetchApiSslPolicy::Strict;
 	QString caFileValue;
+	/// -1 — умолчание сервиса, 0 — бесконечно.
+	int timeoutMsValue = -1;
+	int connectionTimeoutMsValue = -1;
+	bool verboseValue = false;
+
+	/// Сервис подсветки и справочник заголовков: приходят от документа.
+	const LanguageService* languages = nullptr;
+	FetchApiHeadersService* headersService = nullptr;
 
 	QPlainTextEdit* bodyEdit = nullptr;
 	KeyValueEditorWidget* headersEditor = nullptr;
@@ -85,8 +99,9 @@ public:
 	QLabel* authValueLabel = nullptr;
 	QComboBox* authAddToCombo = nullptr;
 
-	/// Ответ — простое текстовое поле без подсветки.
-	QPlainTextEdit* responseBody = nullptr;
+	/// Ответ — text-editor: кодировка и язык берутся из ответа.
+	QTabWidget* responseTabs = nullptr;
+	PagedTextEditor* responseBody = nullptr;
 	KeyValueEditorWidget* responseHeaders = nullptr;
 	KeyValueEditorWidget* responseCookies = nullptr;
 	QLabel* statusLabel = nullptr;
@@ -99,12 +114,18 @@ public:
 	void setupUi();
 	void updateAuthControls();
 	void setBusy(bool value);
+	/// (Пере)создаёт text-editor ответа: нужен при появлении сервиса подсветки.
+	void createResponseBody();
+	/// Диалог известных заголовков для кнопки «+»; false — ничего не выбрано.
+	bool pickHeaders();
 
 	FetchApiMethod currentMethod() const;
 
 	void applyAuth(FetchApiOpt& options) const;
+	/// Общие поля запроса без чтения файла CA (его читает requestOptions()).
+	FetchApiOpt baseOptions() const;
 
-	void setResponseText(const QString& text);
+	void setResponseText(const QString& text, const QString& mimeType);
 	void clearResponseText();
 	void setResponseHeaders(const QHttpHeaders& headers);
 	void setResponseCookies(const QList<QPair<QString, QString>>& cookies);
@@ -156,6 +177,9 @@ void FetchApiWidget::Private::setupUi() {
 	urlEdit->setClearButtonEnabled(true);
 	urlEdit->setPlaceholderText(QStringLiteral(
 		"https://api.example.com/v1/users"));
+	// Длинный адрес не должен задавать минимальную ширину: правило системы —
+	// контент документа не растягивает и не двигает главное окно.
+	urlEdit->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
 
 	topBar->addWidget(methodCombo);
 	topBar->addWidget(urlEdit, 1);
@@ -176,6 +200,8 @@ void FetchApiWidget::Private::setupUi() {
 
 	headersEditor = new KeyValueEditorWidget();
 	headersEditor->setObjectName(QStringLiteral("FetchRequestHeaders"));
+	// «+» в заголовках открывает диалог известных заголовков из базы fetch_api.
+	headersEditor->setAddHandler([this]() { return pickHeaders(); });
 
 	paramsEditor = new KeyValueEditorWidget();
 	paramsEditor->setObjectName(QStringLiteral("FetchRequestParams"));
@@ -247,16 +273,12 @@ void FetchApiWidget::Private::setupUi() {
 	statusBar->addWidget(sizeLabel);
 	statusBar->addWidget(progressBar);
 
-	auto* responseTabs = new QTabWidget();
+	responseTabs = new QTabWidget();
 	responseTabs->setObjectName(QStringLiteral("FetchResponseTabs"));
 
-	// Ответ показывается в простом текстовом поле: модуль не зависит от
-	// редактора кода и его подсветки.
-	responseBody = new QPlainTextEdit();
-	responseBody->setObjectName(QStringLiteral("FetchResponseBody"));
-	responseBody->setReadOnly(true);
-	responseBody->setFont(monoFont());
-	responseBody->setPlaceholderText(QStringLiteral("Ответ сервера появится здесь..."));
+	// Ответ — text-editor: язык подсветки берётся из Content-Type ответа,
+	// а текст декодируется по charset (это делает FetchApiResult::text()).
+	createResponseBody();
 
 	responseHeaders = new KeyValueEditorWidget();
 	responseHeaders->setObjectName(QStringLiteral("FetchResponseHeaders"));
@@ -266,7 +288,6 @@ void FetchApiWidget::Private::setupUi() {
 	responseCookies->setObjectName(QStringLiteral("FetchResponseCookies"));
 	responseCookies->setReadonly(true);
 
-	responseTabs->addTab(responseBody, QStringLiteral("Body"));
 	responseTabs->addTab(responseHeaders, QStringLiteral("Headers"));
 	responseTabs->addTab(responseCookies, QStringLiteral("Cookies"));
 
@@ -312,6 +333,61 @@ void FetchApiWidget::Private::setupUi() {
 		[notifyEdited](int) { notifyEdited(); });
 
 	updateAuthControls();
+}
+
+void FetchApiWidget::Private::createResponseBody() {
+	QString text;
+	if (responseBody) {
+		text = responseBody->text();
+	}
+
+	auto* editor = new PagedTextEditor();
+	editor->setObjectName(QStringLiteral("FetchResponseBody"));
+	editor->setLanguageService(languages);
+	editor->setReadOnly(true);
+	editor->setWordWrap(false);
+	editor->setLineNumbersVisible(false);
+	editor->setPlaceholderText(FetchApiWidget::tr("Ответ сервера появится здесь..."));
+	editor->setText(text);
+
+	if (responseBody) {
+		const int index = responseTabs->indexOf(responseBody);
+		responseTabs->removeTab(index);
+		responseBody->deleteLater();
+		responseTabs->insertTab(index, editor, QStringLiteral("Body"));
+		responseTabs->setCurrentIndex(index);
+	}
+	else {
+		responseTabs->insertTab(0, editor, QStringLiteral("Body"));
+	}
+
+	responseBody = editor;
+}
+
+bool FetchApiWidget::Private::pickHeaders() {
+	FetchHeaderDialog dialog(headersService, q);
+	if (dialog.exec() != QDialog::Accepted) {
+		return false;
+	}
+
+	const auto selected = dialog.selectedHeaders();
+	if (selected.isEmpty()) {
+		return false;
+	}
+
+	std::vector<KeyValueEditorWidget::Parameter> rows;
+	rows.reserve(static_cast<size_t>(selected.size()));
+	for (const auto& header : selected) {
+		KeyValueEditorWidget::Parameter parameter;
+		parameter.name = header.name;
+		parameter.value = header.value;
+		parameter.description = header.description;
+		parameter.isEnabled = true;
+		rows.push_back(parameter);
+	}
+
+	headersEditor->applyParameters(rows);
+	return true;
 }
 
 void FetchApiWidget::Private::updateAuthControls() {
@@ -410,12 +486,26 @@ void FetchApiWidget::Private::applyAuth(FetchApiOpt& options) const {
 	}
 }
 
-void FetchApiWidget::Private::setResponseText(const QString& text) {
-	responseBody->setPlainText(text);
+void FetchApiWidget::Private::setResponseText(const QString& text, const QString& mimeType) {
+	if (!responseBody) {
+		return;
+	}
+
+	responseBody->setText(text);
+
+	// Язык подсветки — из mime-типа ответа. Неизвестный тип (или сервис
+	// подсветки не подключён) — обычный текст.
+	const auto mime = mimeType.trimmed().isEmpty()
+		? QStringLiteral("text/plain") : mimeType.trimmed();
+	if (!responseBody->setContentType(mime)) {
+		responseBody->setHighlightingEnabled(false);
+	}
 }
 
 void FetchApiWidget::Private::clearResponseText() {
-	responseBody->clear();
+	if (responseBody) {
+		responseBody->setText(QString());
+	}
 }
 
 void FetchApiWidget::Private::setResponseHeaders(const QHttpHeaders& headers) {
@@ -504,14 +594,23 @@ QString FetchApiWidget::Private::formatBytes(qint64 bytes) {
 	return QStringLiteral("%1 MB").arg(bytes / (1024.0 * 1024.0), 0, 'f', 2);
 }
 
+FetchApiOpt FetchApiWidget::Private::baseOptions() const {
+	FetchApiOpt options(q->location(),
+		editorKeyValues(paramsEditor),
+		editorKeyValues(headersEditor));
+	options.setMethod(currentMethod());
+	options.setBodyText(q->bodyText());
+	options.setSslPolicy(sslPolicyValue);
+	options.setHandler(handlerType);
+	options.setTimeoutMs(timeoutMsValue);
+	options.setConnectionTimeoutMs(connectionTimeoutMsValue);
+	options.setVerbose(verboseValue);
+	applyAuth(options);
+	return options;
+}
+
 FetchApiOpt FetchApiWidget::requestOptions() const {
-	FetchApiOpt options(location(),
-		Private::editorKeyValues(d->paramsEditor),
-		Private::editorKeyValues(d->headersEditor));
-	options.setMethod(d->currentMethod());
-	options.setBodyText(bodyText());
-	options.setSslPolicy(d->sslPolicyValue);
-	options.setHandler(d->handlerType);
+	auto options = d->baseOptions();
 
 	if (options.sslPolicy() == FetchApiSslPolicy::TrustCustomCa) {
 		const auto path = caFile();
@@ -523,12 +622,19 @@ FetchApiOpt FetchApiWidget::requestOptions() const {
 		}
 	}
 
-	d->applyAuth(options);
 	return options;
+}
+
+QString FetchApiWidget::requestJson() const {
+	return d->baseOptions().requestJson();
 }
 
 QString FetchApiWidget::location() const {
 	return d->urlEdit->text().trimmed();
+}
+
+QString FetchApiWidget::requestUrl() const {
+	return d->baseOptions().request().url().toString();
 }
 
 void FetchApiWidget::setLocation(const QString& location) {
@@ -598,6 +704,53 @@ FetchApiHandlerType FetchApiWidget::handler() const {
 
 void FetchApiWidget::setHandler(FetchApiHandlerType handler) {
 	d->handlerType = handler;
+}
+
+int FetchApiWidget::timeoutMs() const {
+	return d->timeoutMsValue;
+}
+
+void FetchApiWidget::setTimeoutMs(int value) {
+	d->timeoutMsValue = value;
+}
+
+int FetchApiWidget::connectionTimeoutMs() const {
+	return d->connectionTimeoutMsValue;
+}
+
+void FetchApiWidget::setConnectionTimeoutMs(int value) {
+	d->connectionTimeoutMsValue = value;
+}
+
+bool FetchApiWidget::verbose() const {
+	return d->verboseValue;
+}
+
+void FetchApiWidget::setVerbose(bool value) {
+	d->verboseValue = value;
+}
+
+void FetchApiWidget::setLanguageService(const LanguageService* service) {
+	if (d->languages == service) {
+		return;
+	}
+
+	d->languages = service;
+	d->createResponseBody();
+	if (d->headersEditor) {
+		d->headersEditor->setLanguageService(service);
+	}
+	if (d->paramsEditor) {
+		d->paramsEditor->setLanguageService(service);
+	}
+}
+
+const LanguageService* FetchApiWidget::languageService() const {
+	return d->languages;
+}
+
+void FetchApiWidget::setHeadersService(FetchApiHeadersService* service) {
+	d->headersService = service;
 }
 
 bool FetchApiWidget::isBusy() const {
@@ -683,7 +836,7 @@ void FetchApiWidget::showResult(const FetchApiResult& result) {
 	if (result.failed && text.isEmpty()) {
 		text = result.errorMessage();
 	}
-	d->setResponseText(text);
+	d->setResponseText(text, result.mimeType());
 	d->setResponseHeaders(result.headers);
 	d->setResponseCookies(result.cookies());
 
@@ -705,7 +858,7 @@ void FetchApiWidget::showError(const QString& message) {
 	d->timeLabel->setText(QStringLiteral("Time: —"));
 	d->sizeLabel->setText(QStringLiteral("Size: —"));
 
-	d->setResponseText(message);
+	d->setResponseText(message, QString());
 	d->setResponseHeaders(QHttpHeaders());
 	d->setResponseCookies({});
 

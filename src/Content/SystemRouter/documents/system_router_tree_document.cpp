@@ -4,18 +4,14 @@
 #include "Content/SystemRouter/documents/system_router_node_view_document.h"
 #include "Content/DatabaseModule/models/database_info.h"
 #include "Content/DatabaseModule/services/databases_service.h"
-#include "Content/SystemRouter/models/system_router_mime.h"
 #include "Content/SystemRouter/models/system_router_script.h"
 #include "Content/SystemRouter/services/system_router_service.h"
 #include "Content/SystemRouter/widgets/system_router_script_dialog.h"
 #include "Content/SystemRouter/widgets/system_router_tree_widget.h"
-#include "Libs/BaseWidgets/properties/property_mime.h"
-#include "Libs/BaseWidgets/tree_view/tree_node_glyph.h"
 #include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_view.h"
 #include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_widget.h"
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_controller.h"
-#include "Libs/Engine/scripting/command_processor.h"
 #include "Libs/Engine/ui/main_window.h"
 
 #include <QComboBox>
@@ -25,7 +21,6 @@
 #include <QSignalBlocker>
 #include <QStandardItem>
 #include <QToolButton>
-#include <QUuid>
 #include <QVBoxLayout>
 #include <QVariantMap>
 
@@ -34,16 +29,6 @@ const QString kSelectedNodeVariable = QStringLiteral("selectedNodeId");
 const QString kDatabaseVariable = QStringLiteral("database");
 const QString kDatabasesDocumentId = QStringLiteral("system-router-databases");
 const QString kDatabasesDocumentType = QStringLiteral("system-router-databases");
-
-bool hasMime(const QStringList& mimeTypes, const char* mimeType) {
-	for (const auto& raw : mimeTypes) {
-		if (raw.trimmed().compare(QLatin1String(mimeType), Qt::CaseInsensitive) == 0) {
-			return true;
-		}
-	}
-
-	return false;
-}
 }
 
 struct SystemRouterTreeDocument::Private {
@@ -148,6 +133,8 @@ SystemRouterTreeDocument::SystemRouterTreeDocument(SystemRouterService* service,
 		&SystemRouterTreeDocument::openNodeProperties);
 	connect(d->tree, &SystemRouterTreeWidget::viewRequested, this,
 		&SystemRouterTreeDocument::openNodeView);
+	connect(d->tree, &SystemRouterTreeWidget::runRequested, this,
+		&SystemRouterTreeDocument::launchNodeScripts);
 	connect(d->tree, &LazyTreeWidget::selectionChanged, this,
 		[this](const TreeNodePtr& node) {
 			d->updatingVariable = true;
@@ -336,127 +323,38 @@ void SystemRouterTreeDocument::openNodeDocument(const TreeNodePtr& node,
 	}
 }
 
-bool SystemRouterTreeDocument::hasDisplayedParameters(const TreeNodePtr& node) const {
-	if (!node) {
-		return false;
-	}
-
-	const auto names = node->properties().keys();
-	for (const auto& name : names) {
-		// Глиф — оформление узла, а не его параметр.
-		if (TreeNodeGlyph::isProperty(name)) {
-			continue;
-		}
-
-		if (PropertyMime::isHidden(node->propertyMimeTypes(name))) {
-			continue;
-		}
-
-		return true;
-	}
-
-	return false;
-}
-
 void SystemRouterTreeDocument::onNodeActivated(const TreeNodePtr& node) {
 	if (!node) {
 		return;
 	}
 
-	// Привязанные команды: диалог предлагает запустить скрипт или посмотреть
-	// параметры узла. Диалог показывается и для одной команды.
-	// Контекст нужен для переменных-источников (application/x-mp-context-variable-source):
-	// например, имя контекста активного документа подставляется при выполнении.
-	const auto previews = SystemRouterScript::forNode(node, context());
-	if (!previews.isEmpty()) {
-		SystemRouterScriptDialog dialog(previews, this);
-		const int result = dialog.exec();
-		if (result == SystemRouterScriptDialog::ViewResult) {
-			openNodeView(node);
-			return;
-		}
-		if (result == QDialog::Accepted) {
-			executePreview(node, dialog.selectedPreview());
-		}
+	// Двойной щелчок открывает просмотр для любого узла: узел без параметров
+	// показывает хотя бы заголовок. Разворачивание дерева — стрелкой или
+	// клавиатурой; запуск команд — в контекстном меню узла.
+	openNodeView(node);
+}
+
+void SystemRouterTreeDocument::launchNodeScripts(const TreeNodePtr& node) {
+	if (!node) {
 		return;
 	}
 
-	// Узел с параметрами: активация открывает документ просмотра.
-	if (hasDisplayedParameters(node)) {
+	// Скрипт выполняется как есть: подстановку параметров узла и переменных
+	// контекста делает CommandProcessor.
+	const auto previews = SystemRouterScript::forNode(node);
+	if (previews.isEmpty()) {
+		return;
+	}
+
+	SystemRouterScriptDialog dialog(previews, this);
+	const int result = dialog.exec();
+	if (result == SystemRouterScriptDialog::ViewResult) {
 		openNodeView(node);
 		return;
 	}
-
-	// Без команд и параметров узел ведёт себя как обычный элемент дерева:
-	// двойной щелчок разворачивает/сворачивает его.
-	toggleNodeExpansion(node);
-}
-
-void SystemRouterTreeDocument::toggleNodeExpansion(const TreeNodePtr& node) {
-	if (!d->tree || !node) {
-		return;
-	}
-
-	auto* view = d->tree->treeView();
-	if (!view) {
-		return;
-	}
-
-	auto* item = view->findNode(node->id());
-	if (!item || item->rowCount() == 0) {
-		return;
-	}
-
-	const QModelIndex index = item->index();
-	view->setExpanded(index, !view->isExpanded(index));
-}
-
-void SystemRouterTreeDocument::executePreview(const TreeNodePtr& node,
-	const SystemRouterScriptPreview& preview) {
-	auto context = this->context();
-	auto* controller = context ? context->commandController() : nullptr;
-	if (!controller) {
-		emit errorOccurred(tr("Не удалось выполнить скрипт: контроллер команд недоступен"));
-		return;
-	}
-
-	if (!preview.error.isEmpty()) {
-		controller->printError(preview.error);
-		return;
-	}
-
-	auto* processor = controller->commandProcessor();
-	if (!processor) {
-		controller->printError(tr("Процессор команд недоступен"));
-		return;
-	}
-
-	// Параметры с application/x-mp-context-variable передаются в контекст
-	// команды как переменные, а не подставляются в текст скрипта.
-	auto executionContext = context->createScopedContext(
-		QStringLiteral("system-router-command-%1")
-			.arg(QUuid::createUuid().toString(QUuid::WithoutBraces)));
-	if (node) {
-		const auto properties = node->properties();
-		for (auto it = properties.constBegin(); it != properties.constEnd(); it++) {
-			const auto mimeTypes = node->propertyMimeTypes(it.key());
-			if (!hasMime(mimeTypes, SystemRouterMime::kContextVariable)) {
-				continue;
-			}
-
-			executionContext->setVariable(it.key(), it.value());
-			executionContext->setVariableMimeTypes(it.key(), mimeTypes);
-		}
-	}
-
-	if (!preview.missingParameters.isEmpty()) {
-		controller->printWarning(tr("Не найдены параметры: %1")
-			.arg(preview.missingParameters.join(QStringLiteral(", "))));
-	}
-
-	if (!processor->execute(preview.renderedScript, executionContext)) {
-		controller->printError(tr("Не удалось выполнить скрипт «%1»")
-			.arg(preview.propertyName));
+	if (result == QDialog::Accepted) {
+		auto* controller = context() ? context()->commandController() : nullptr;
+		SystemRouterScript::execute(node, dialog.selectedPreview(), context(), controller);
 	}
 }
 

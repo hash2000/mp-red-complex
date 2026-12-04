@@ -81,6 +81,41 @@ bool BootstrapManager::reload() {
 					qInfo() << "Database type" << type.name
 						<< "is taken from the reference configuration";
 				}
+
+				// У существующего типа в профиле может быть только часть
+				// миграций: описание осталось от предыдущей версии. Добавляем
+				// отсутствующие миграции из эталона, не меняя уже настроенные.
+				for (auto& type : d->config.databaseTypes) {
+					const BootstrapConfig::DatabaseType* referenceType = nullptr;
+					for (const auto& candidate : reference.databaseTypes) {
+						if (candidate.name == type.name) {
+							referenceType = &candidate;
+							break;
+						}
+					}
+					if (!referenceType) {
+						continue;
+					}
+
+					QSet<qint64> versions;
+					for (const auto& migration : type.migrations) {
+						versions.insert(migration.version);
+					}
+					for (const auto& migration : referenceType->migrations) {
+						if (versions.contains(migration.version)) {
+							continue;
+						}
+
+						type.migrations.push_back(migration);
+						qInfo() << "Migration" << migration.version << "for database type"
+							<< type.name << "is taken from the reference configuration";
+					}
+
+					type.migrations.sort([](const BootstrapConfig::Migration& a,
+						const BootstrapConfig::Migration& b) {
+						return a.version < b.version;
+					});
+				}
 			}
 			catch (const std::exception& error) {
 				qWarning() << "Cannot read reference configuration:" << error.what();

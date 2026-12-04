@@ -1,0 +1,21 @@
+/* ------------------------------------------------------------------
+   Текстовый редактор (PagedTextEditor), его панель поиска и параметры
+   документа в панели «Свойства».
+   Лента управления (DocumentRibbon, RibbonButton) оформляется общими
+   правилами темы в base.qss.
+   ------------------------------------------------------------------ */
+
+/* Параметры документа в панели «Свойства»: язык, шрифт, перенос строк. */
+QComboBox#EditorFontSizeCombo,
+QComboBox#PagedHighlightingCombo,
+QComboBox#EditorLineWrapCombo {
+  background-color: #1e1e1e;
+  color: #d4d4d4;
+  border: 1px solid #3e3e42;
+  border-radius: 3px;
+  padding: 2px 6px;
+  min-height: 22px;
+}
+QComboBox#EditorFontSizeCombo::drop-down,
+QComboBox#PagedHighlightingCombo::drop-down,
+QComboBox#EditorLineWrapCombo::drop-down { border: none; width: 16px; }

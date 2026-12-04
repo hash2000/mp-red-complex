@@ -6,12 +6,11 @@
 class LanguageService;
 class HighlightingRulesWidget;
 
-/// Документ «Пользовательская подсветка».
+/// Документ «Подсветка».
 ///
-/// Редактирует пользовательские варианты подсветки: язык, расширения,
-/// mime-тип и простые правила разбора. Сохранение пишет файл в
-/// `highlighting/users` профиля и сразу применяет его через LanguageService,
-/// не меняя эталонную конфигурацию.
+/// Редактирует правила подсветки: язык, расширения, mime-тип и простые
+/// правила разбора. Сохранение пишет язык в базу данных `highlighting` и
+/// сразу применяет его через LanguageService.
 class HighlightingRulesDocument final : public DocumentWidget {
 	Q_OBJECT
 public:

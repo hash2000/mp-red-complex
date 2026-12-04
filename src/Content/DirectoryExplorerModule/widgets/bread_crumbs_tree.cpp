@@ -1,7 +1,9 @@
 #include "Content/DirectoryExplorerModule/widgets/bread_crumbs_tree.h"
+#include "Content/DirectoryExplorerModule/models/directory_search_address.h"
 #include "Content/DirectoryExplorerModule/services/directory_explorer_service.h"
 
 #include <QAction>
+#include <QScopedValueRollback>
 #include <QApplication>
 #include <QFileInfo>
 #include <QFontMetrics>
@@ -10,6 +12,7 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QComboBox>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QResizeEvent>
@@ -198,6 +201,15 @@ public:
 
 	QHBoxLayout* row = nullptr;
 	QToolButton* editButton = nullptr;
+	/// Тип адреса в режиме правки (file, lan, zip, http...).
+	QComboBox* schemeBox = nullptr;
+	/// Текущая метка пути и кнопка выбора после неё: держим их рядом,
+	/// чтобы кнопка не уезжала в правый край адресной строки.
+	QLabel* currentLabel = nullptr;
+	QToolButton* currentPicker = nullptr;
+	/// Защита от повторного входа: изменение ширины метки вызывает
+	/// перестройку раскладки, а она — снова пересчёт видимости.
+	bool updatingVisibility = false;
 	QWidget* crumbsHost = nullptr;
 	QLineEdit* editor = nullptr;
 	QToolButton* ellipsis = nullptr;
@@ -206,6 +218,9 @@ public:
 	int hiddenStart = 1;
 	bool editing = false;
 	bool showHidden = false;
+	/// Подсистема отображения, если она отличается от схемы адреса: в
+	/// результатах поиска путь показывается как каталог, а источник — `search`.
+	QString sourceAddress;
 	/// Последний посещённый каталог на каждом диске, отдельно для панели.
 	QHash<QString, DirectoryAddress> drivePaths;
 
@@ -213,7 +228,14 @@ public:
 	void rebuildCrumbs();
 	void updateCrumbVisibility();
 	void showHiddenCrumbsMenu();
+	static QString schemeOf(const QString& text);
+	static QString textWithoutScheme(const QString& text);
+	static QString fullAddress(const QString& scheme, const QString& text);
 	void fillDrivesMenu(QMenu* menu, const DirectoryAddress& rootAddress);
+	void fillChildrenMenu(QMenu* menu);
+	/// Кнопка выбора каталога внутри текущего адреса.
+	QToolButton* createChildrenPicker(QWidget* host);
+	void applySchemeFromBox();
 	void showSiblingsMenu(QToolButton* button, const DirectoryAddress& parentAddress);
 	void switchToEditing(bool enabled);
 	void submitEditor();
@@ -239,6 +261,13 @@ void BreadCrumbsTree::Private::createUi() {
 	crumbsHost->setObjectName(QStringLiteral("BreadCrumbsList"));
 	row->addWidget(crumbsHost, 1);
 
+	// Тип адреса: список схем известен заранее, поэтому это комбобокс,
+	// а сам адрес внутри типа правится в текстовом поле.
+	schemeBox = new QComboBox(q);
+	schemeBox->setObjectName(QStringLiteral("BreadCrumbsScheme"));
+	schemeBox->setToolTip(BreadCrumbsTree::tr("Тип адреса"));
+	schemeBox->hide();
+	row->addWidget(schemeBox, 0);
 	editor = new QLineEdit(q);
 	editor->setObjectName(QStringLiteral("BreadCrumbsEditor"));
 	editor->setPlaceholderText(BreadCrumbsTree::tr("file:///C:/, lan://server/share, zip://..., http://..."));
@@ -257,6 +286,9 @@ void BreadCrumbsTree::Private::createUi() {
 	});
 	QObject::connect(editor, &QLineEdit::returnPressed, q, [this] {
 		submitEditor();
+	});
+	QObject::connect(schemeBox, &QComboBox::currentIndexChanged, q, [this] {
+		applySchemeFromBox();
 	});
 }
 
@@ -277,7 +309,26 @@ void BreadCrumbsTree::Private::switchToEditing(bool enabled) {
 
 	editing = enabled;
 	if (enabled) {
-		editor->setText(address.toString());
+		// Схема адреса выбирается комбобоксом, поэтому в поле она не пишется:
+		// пользователь вставляет путь как есть («C:/dir» или «C:\dir»).
+		const QString scheme = q->sourceName();
+		if (schemeBox) {
+			const QSignalBlocker block(schemeBox);
+			schemeBox->clear();
+			QStringList schemes = service ? service->schemes() : QStringList();
+			if (schemes.isEmpty()) {
+				schemes = { QStringLiteral("file"), QStringLiteral("lan"),
+					QStringLiteral("zip"), QStringLiteral("http") };
+			}
+			if (!schemes.contains(QStringLiteral("search"))) {
+				schemes.append(QStringLiteral("search"));
+			}
+			schemeBox->addItems(schemes);
+			const auto index = schemeBox->findText(q->sourceName());
+			schemeBox->setCurrentIndex(index >= 0 ? index : 0);
+			schemeBox->show();
+		}
+		editor->setText(q->pathText());
 		editor->show();
 		editor->setFocus(Qt::ShortcutFocusReason);
 		editor->selectAll();
@@ -285,6 +336,9 @@ void BreadCrumbsTree::Private::switchToEditing(bool enabled) {
 	}
 	else {
 		editor->hide();
+		if (schemeBox) {
+			schemeBox->hide();
+		}
 		crumbsHost->show();
 	}
 
@@ -296,8 +350,46 @@ void BreadCrumbsTree::Private::submitEditor() {
 		return;
 	}
 
+	QString scheme = schemeBox ? schemeBox->currentText()
+		: QStringLiteral("file");
+	QString text = editor->text().trimmed();
+
+	// Полный адрес с префиксом подсистемы распознаётся: подсистема выбирается
+	// в комбобоксе, а в поле остаётся только путь внутри неё.
+	const int separator = text.indexOf(QStringLiteral("://"));
+	if (separator > 0) {
+		const QString typedScheme = text.left(separator).toLower();
+		if (!schemeBox || schemeBox->findText(typedScheme) < 0) {
+			emit q->errorOccurred(BreadCrumbsTree::tr("Неизвестная подсистема: %1")
+				.arg(typedScheme));
+			editor->setFocus(Qt::OtherFocusReason);
+			editor->selectAll();
+			return;
+		}
+
+		scheme = typedScheme;
+		text = text.mid(separator + 3);
+		if (scheme == QLatin1String("file") && text.startsWith(QLatin1Char('/'))) {
+			text = text.mid(1);
+		}
+
+		{
+			const QSignalBlocker block(schemeBox);
+			schemeBox->setCurrentIndex(schemeBox->findText(scheme));
+		}
+		editor->setText(text);
+	}
+
+	// `search` — не каталог, а поиск: панель применит его как поиск.
+	if (scheme == QLatin1String("search")) {
+		switchToEditing(false);
+		emit q->addressTyped(scheme, text);
+		return;
+	}
+
+	const QString full = fullAddress(scheme, text);
 	QString error;
-	const auto resolved = service->resolve(editor->text(), address, &error);
+	const auto resolved = service->resolve(full, address, &error);
 	if (!resolved) {
 		emit q->errorOccurred(error);
 		editor->setFocus(Qt::OtherFocusReason);
@@ -308,6 +400,10 @@ void BreadCrumbsTree::Private::submitEditor() {
 	// Режим ввода остаётся включённым: панель скроет его сама, когда
 	// успешно перейдёт по адресу (setAddress перестроит крошки). Если
 	// переход не удался, пользователь продолжает правку с тем же текстом.
+	// Для того же адреса перехода не будет — закрываем правку сами.
+	if (*resolved == address) {
+		switchToEditing(false);
+	}
 	emit q->addressActivated(*resolved);
 }
 
@@ -381,6 +477,101 @@ void BreadCrumbsTree::Private::fillDrivesMenu(QMenu* menu,
 	}
 }
 
+QString BreadCrumbsTree::Private::schemeOf(const QString& text) {
+	const int separator = text.indexOf(QStringLiteral("://"));
+	if (separator <= 0) {
+		return QStringLiteral("file");
+	}
+
+	return text.left(separator).toLower();
+}
+
+QString BreadCrumbsTree::Private::textWithoutScheme(const QString& text) {
+	const int separator = text.indexOf(QStringLiteral("://"));
+	if (separator <= 0) {
+		return text;
+	}
+
+	const QString rest = text.mid(separator + 3);
+	// У `file:///C:/dir` остаток начинается с `/`, у остальных схем — нет.
+	if (schemeOf(text) == QLatin1String("file") && rest.startsWith(QLatin1Char('/'))) {
+		return rest.mid(1);
+	}
+
+	return rest;
+}
+
+QString BreadCrumbsTree::Private::fullAddress(const QString& scheme,
+	const QString& text) {
+	if (text.contains(QStringLiteral("://"))) {
+		return text;
+	}
+
+	// Путь Windows или относительный путь: `file` разбирается как есть,
+	// остальным схемам префикс дописывается.
+	if (scheme == QLatin1String("file")) {
+		return text;
+	}
+
+	return QStringLiteral("%1://%2").arg(scheme, text);
+}
+
+void BreadCrumbsTree::Private::applySchemeFromBox() {
+	// Тип адреса хранится в комбобоксе: в поле остаётся только сам адрес,
+	// поэтому менять текст при смене типа не нужно.
+}
+QToolButton* BreadCrumbsTree::Private::createChildrenPicker(QWidget* host) {
+	auto* picker = new QToolButton(host);
+	picker->setObjectName(QStringLiteral("BreadCrumbPicker"));
+	picker->setText(QStringLiteral("▶"));
+	picker->setAccessibleName(BreadCrumbsTree::tr("Выбрать каталог внутри"));
+	picker->setAutoRaise(true);
+	picker->setFocusPolicy(Qt::NoFocus);
+	picker->setPopupMode(QToolButton::InstantPopup);
+	picker->setCursor(Qt::PointingHandCursor);
+	picker->setToolTip(BreadCrumbsTree::tr("Выбрать каталог внутри — идти дальше по пути"));
+	auto* children = new QMenu(picker);
+	QObject::connect(children, &QMenu::aboutToShow, q,
+		[this, children] { fillChildrenMenu(children); });
+	picker->setMenu(children);
+	return picker;
+}
+
+void BreadCrumbsTree::Private::fillChildrenMenu(QMenu* menu) {
+	menu->clear();
+	if (!service || !address.isValid()) {
+		auto* disabled = menu->addAction(BreadCrumbsTree::tr("Список каталогов недоступен"));
+		disabled->setEnabled(false);
+		return;
+	}
+
+	QString error;
+	const auto entries = service->list(address, error);
+	if (!error.isEmpty()) {
+		auto* disabled = menu->addAction(error);
+		disabled->setEnabled(false);
+		return;
+	}
+
+	int directories = 0;
+	for (const auto& entry : entries) {
+		if (!entry.isDirectory || (entry.isHidden && !showHidden)) {
+			continue;
+		}
+
+		directories++;
+		auto* action = menu->addAction(QStringLiteral("📁 %1").arg(entry.name));
+		QObject::connect(action, &QAction::triggered, q, [this, entry] {
+			emit q->addressActivated(entry.address);
+		});
+	}
+
+	if (directories == 0) {
+		auto* disabled = menu->addAction(BreadCrumbsTree::tr("Подкаталогов нет"));
+		disabled->setEnabled(false);
+	}
+}
+
 void BreadCrumbsTree::Private::showSiblingsMenu(QToolButton* button,
 	const DirectoryAddress& parentAddress) {
 	QMenu menu(q);
@@ -434,6 +625,8 @@ void BreadCrumbsTree::Private::rebuildCrumbs() {
 		row->removeWidget(crumbsHost);
 		crumbsHost->deleteLater();
 	}
+	currentLabel = nullptr;
+	currentPicker = nullptr;
 
 	crumbs = makeCrumbs(address);
 	crumbItems.clear();
@@ -488,10 +681,18 @@ void BreadCrumbsTree::Private::rebuildCrumbs() {
 		QWidget* widget = nullptr;
 		if (current) {
 			auto* label = makeCurrentLabel(crumb.label, crumb.address, crumbsHost);
-			label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+			// Метка не растягивается: кнопка выбора должна стоять сразу после
+			// последнего каталога, а не в правом краю строки. Свободное место
+			// забирает растяжка после кнопки.
+			label->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
 			label->setMinimumWidth(16);
-			layout->addWidget(label, 1);
+			layout->addWidget(label, 0);
 			widget = label;
+			currentLabel = label;
+
+			currentPicker = createChildrenPicker(crumbsHost);
+			layout->addWidget(currentPicker, 0);
+			layout->addStretch(1);
 		}
 		else if (!crumb.navigable) {
 			auto* host = new QLabel(crumb.label, crumbsHost);
@@ -545,9 +746,10 @@ void BreadCrumbsTree::Private::rebuildCrumbs() {
 }
 
 void BreadCrumbsTree::Private::updateCrumbVisibility() {
-	if (!q || !ellipsis) {
+	if (!q || !ellipsis || updatingVisibility) {
 		return;
 	}
+	const QScopedValueRollback<bool> guard(updatingVisibility, true);
 
 	for (const auto& item : crumbItems) {
 		if (item.separator) {
@@ -565,7 +767,34 @@ void BreadCrumbsTree::Private::updateCrumbVisibility() {
 	}
 
 	const int editWidth = editButton ? editButton->sizeHint().width() : 0;
-	const int available = qMax(0, q->width() - editWidth);
+	const int pickerWidth = currentPicker ? currentPicker->sizeHint().width() : 0;
+	const int available = qMax(0, q->width() - editWidth - pickerWidth);
+
+	// Метка не растягивается: ограничиваем её ширину остатком строки, чтобы
+	// длинный путь усекался, а кнопка выбора оставалась сразу за ним.
+	const auto limitCurrentLabel = [this, editWidth] {
+		if (!currentLabel) {
+			return;
+		}
+
+		int used = 0;
+		for (const auto& item : crumbItems) {
+			if (item.widget == currentLabel) {
+				continue;
+			}
+			if (item.separator && item.separator->isVisible()) {
+				used += item.separator->sizeHint().width();
+			}
+			if (item.widget && item.widget->isVisible()) {
+				used += item.widget->sizeHint().width();
+			}
+		}
+		if (ellipsis && ellipsis->isVisible()) {
+			used += ellipsis->sizeHint().width();
+		}
+		currentLabel->setMaximumWidth(qMax(16, q->width() - editWidth - used));
+	};
+
 	int totalWidth = 0;
 	for (const auto& item : crumbItems) {
 		if (item.separator) {
@@ -577,6 +806,7 @@ void BreadCrumbsTree::Private::updateCrumbVisibility() {
 	}
 
 	if (totalWidth <= available) {
+		limitCurrentLabel();
 		return;
 	}
 
@@ -584,6 +814,7 @@ void BreadCrumbsTree::Private::updateCrumbVisibility() {
 	// пути. «...» занимает место скрытых сегментов.
 	const int count = crumbItems.size();
 	if (count < 2) {
+		limitCurrentLabel();
 		return;
 	}
 
@@ -608,6 +839,7 @@ void BreadCrumbsTree::Private::updateCrumbVisibility() {
 
 	if (!fits && count == 2) {
 		// Всего два элемента: скрывать нечего, пусть текущий обрезается.
+		limitCurrentLabel();
 		return;
 	}
 
@@ -626,8 +858,8 @@ void BreadCrumbsTree::Private::updateCrumbVisibility() {
 	if (auto* layout = crumbsHost ? crumbsHost->layout() : nullptr) {
 		layout->invalidate();
 	}
+	limitCurrentLabel();
 }
-
 void BreadCrumbsTree::Private::showHiddenCrumbsMenu() {
 	if (!ellipsis || hiddenStart <= 1) {
 		return;
@@ -676,6 +908,8 @@ void BreadCrumbsTree::setAddress(const DirectoryAddress& address) {
 	}
 
 	d->address = address;
+	// Переход в каталог снимает адрес поиска.
+	d->sourceAddress.clear();
 	d->rebuildCrumbs();
 }
 
@@ -683,6 +917,41 @@ DirectoryAddress BreadCrumbsTree::address() const {
 	return d->address;
 }
 
+void BreadCrumbsTree::setSourceAddress(const QString& payload) {
+	d->sourceAddress = payload;
+}
+
+void BreadCrumbsTree::clearSourceAddress() {
+	d->sourceAddress.clear();
+}
+
+QString BreadCrumbsTree::sourceAddress() const {
+	return d->sourceAddress;
+}
+
+QString BreadCrumbsTree::sourceName() const {
+	return d->sourceAddress.isEmpty() ? d->address.schemeName()
+		: QString::fromLatin1(DirectorySearchAddress::kScheme);
+}
+
+QString BreadCrumbsTree::pathText() const {
+	// Адрес поиска вводится целиком (путь|запрос|параметры): источник
+	// выбирается комбобоксом, поэтому префикс не пишется.
+	if (!d->sourceAddress.isEmpty()) {
+		return d->sourceAddress;
+	}
+
+	// Префикс подсистемы в строке не пишется: он выбирается комбобоксом.
+	const auto full = d->address.toString();
+	const int separator = full.indexOf(QStringLiteral("://"));
+	const QString rest = separator >= 0 ? full.mid(separator + 3) : full;
+	if (d->address.schemeName() == QLatin1String("file")
+		&& rest.startsWith(QLatin1Char('/'))) {
+		return rest.mid(1);
+	}
+
+	return rest;
+}
 void BreadCrumbsTree::startEditing() {
 	d->switchToEditing(true);
 }
@@ -734,9 +1003,9 @@ bool BreadCrumbsTree::eventFilter(QObject* watched, QEvent* event) {
 			break;
 		}
 		case QEvent::FocusOut:
-			if (d->editing && QApplication::focusWidget() != d->editButton) {
-				cancelEditing();
-			}
+			// Режим правки не завершается сам: иначе нельзя ни выбрать
+			// источник в комбобоксе, ни перейти к другому полю. Выход — Enter,
+			// галочка «применить адрес» или Escape.
 			break;
 		default:
 			break;

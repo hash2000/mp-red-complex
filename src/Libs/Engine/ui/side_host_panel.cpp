@@ -44,6 +44,10 @@ SideHostPanel::SideHostPanel(QWidget* parent)
 	hl->addWidget(close);
 
 	d->stack = new QStackedWidget(this);
+	// Правило системы: контент панели не растягивает главное окно. Явный
+	// минимум (1 px) перекрывает минимум страницы, иначе длинное значение
+	// (URL, путь) через QStackedLayout задаёт минимальную ширину всего окна.
+	d->stack->setMinimumSize(1, 1);
 
 	root->addWidget(header);
 	root->addWidget(d->stack, 1);

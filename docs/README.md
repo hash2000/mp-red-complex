@@ -19,6 +19,7 @@
 | [Резервное копирование БД](database-backup/README.md) | копии файлов баз из реестра `DatabasesService`, восстановление, страховочные копии |
 | [Типы баз данных](database-types/README.md) | типы (схема, шифрование, WAL) и реестр баз: путь, создание, копирование, удаление |
 | [Профили](profiles/README.md) | каталог настроек пользователя, профиль `default`, инициализация из `bootstrap.yaml`, доступ к базам |
+| [Проводник](directory-explorer/README.md) | две панели, поиск по ФС, подсветка и результаты, активация файлов, операции через `BackgroundTaskRegistry`, корзина |
 | [FetchApi](fetch-api/README.md) | REST-запросы: модель, сервис, контекст, документ, TLS и ошибки |
 | [SystemRouter](system-router/README.md) | устройство модуля, таблицы, сервисы и точки интеграции |
 | [Узлы SystemRouter](system-router/nodes.md) | `nodes`, свойства, mime-типы, настройка через UI |

@@ -257,22 +257,23 @@ void TestDocumentTabs::colorStrategyUsesThemeColor() {
 
 void TestDocumentTabs::xtypeStrategyGroupsByType() {
 	DocumentWidget editor;
-	editor.setXtype("code-editor");
+	editor.setXtype("text-editor");
 	DocumentWidget router;
 	router.setXtype("system-router");
 	DocumentWidget untyped;
 	DocumentWidget secondEditor;
-	secondEditor.setXtype("code-editor");
+	secondEditor.setXtype("text-editor");
 
 	DocumentTabsOrderRegistry registry;
 	const auto groups = registry.strategy("xtype")->arrange(
 		{ tabOf(&router), tabOf(&untyped), tabOf(&editor), tabOf(&secondEditor) });
 
 	QCOMPARE(groups.size(), 3);
-	QCOMPARE(groups.at(0).title, QString("code-editor"));
-	QCOMPARE(documentsOf(groups.at(0).tabs), QList<DocumentWidget*>({ &editor, &secondEditor }));
-	QCOMPARE(groups.at(1).title, QString("system-router"));
-	QCOMPARE(documentsOf(groups.at(1).tabs), QList<DocumentWidget*>({ &router }));
+	// Группы упорядочены по названию типа: system-router раньше text-editor.
+	QCOMPARE(groups.at(0).title, QString("system-router"));
+	QCOMPARE(documentsOf(groups.at(0).tabs), QList<DocumentWidget*>({ &router }));
+	QCOMPARE(groups.at(1).title, QString("text-editor"));
+	QCOMPARE(documentsOf(groups.at(1).tabs), QList<DocumentWidget*>({ &editor, &secondEditor }));
 	QCOMPARE(groups.at(2).title, QStringLiteral("Без типа"));
 	QCOMPARE(documentsOf(groups.at(2).tabs), QList<DocumentWidget*>({ &untyped }));
 }
@@ -287,10 +288,10 @@ void TestDocumentTabs::documentTabThemeParsesColors() {
   defaultGlyph: "❔"
   colors:
     App.Documents.EditorDocument: "#61afef"
-    code-editor: "#e06c75"
+    text-editor: "#e06c75"
   glyphs:
     App.Documents.EditorDocument: "✏"
-    code-editor: "📝"
+    text-editor: "📝"
 )"));
 	QVERIFY(DocumentTabTheme::fileName().endsWith("documents.yaml"));
 
@@ -300,14 +301,14 @@ void TestDocumentTabs::documentTabThemeParsesColors() {
 	// Then: ключи разбираются, класс важнее xtype, default — запасные значения
 	QVERIFY(!theme.isEmpty());
 	QCOMPARE(theme.colors().size(), 2);
-	QCOMPARE(theme.colorFor("App.Documents.EditorDocument", "code-editor"), QColor("#61afef"));
-	QCOMPARE(theme.colorFor(QString(), "code-editor"), QColor("#e06c75"));
+	QCOMPARE(theme.colorFor("App.Documents.EditorDocument", "text-editor"), QColor("#61afef"));
+	QCOMPARE(theme.colorFor(QString(), "text-editor"), QColor("#e06c75"));
 	QCOMPARE(theme.colorFor("App.Documents.Other", "other"), QColor("#00ff00"));
 	QCOMPARE(theme.defaultColor(), QColor("#00ff00"));
 
 	QCOMPARE(theme.glyphs().size(), 2);
-	QCOMPARE(theme.glyphFor("App.Documents.EditorDocument", "code-editor"), QString("✏"));
-	QCOMPARE(theme.glyphFor(QString(), "code-editor"), QString("📝"));
+	QCOMPARE(theme.glyphFor("App.Documents.EditorDocument", "text-editor"), QString("✏"));
+	QCOMPARE(theme.glyphFor(QString(), "text-editor"), QString("📝"));
 	QCOMPARE(theme.glyphFor("App.Documents.Other", "other"), QString("❔"));
 	QCOMPARE(theme.defaultGlyph(), QString("❔"));
 }
@@ -331,13 +332,13 @@ void TestDocumentTabs::documentTabThemeFromConfigurations() {
 	const auto theme = DocumentTabTheme::loadFromThemeDirectory(themeDir);
 
 	QVERIFY(!theme.isEmpty());
-	QVERIFY(theme.colorFor("Content.TextEditor.CodeEditor", "code-editor").isValid());
-	QVERIFY(theme.colorFor(QString(), "code-editor").isValid());
+	QVERIFY(theme.colorFor("Content.TextEditor.PagedText", "text-editor").isValid());
+	QVERIFY(theme.colorFor(QString(), "text-editor").isValid());
 	QVERIFY(theme.colorFor("System.Documents.SystemOptions", QString()).isValid());
 
 	// Глифы задаются тем же способом: по классу и по xtype.
-	QCOMPARE(theme.glyphFor("Content.TextEditor.CodeEditor", "code-editor"), QString("📝"));
-	QCOMPARE(theme.glyphFor(QString(), "code-editor"), QString("📝"));
+	QCOMPARE(theme.glyphFor("Content.TextEditor.PagedText", "text-editor"), QString("📝"));
+	QCOMPARE(theme.glyphFor(QString(), "text-editor"), QString("📝"));
 	QCOMPARE(theme.glyphFor("System.Documents.SystemOptions", QString()), QString("⚙"));
 	QCOMPARE(theme.glyphFor("Content.SystemRouter.SystemRouterTree", QString()), QString("🗂"));
 
@@ -377,9 +378,11 @@ void TestDocumentTabs::panelTabToolTipFromContextVariable() {
 	auto context = controller.globalContext()->createDocumentContext(
 		QStringLiteral("editor"));
 	QVERIFY(context);
+	// Документ хранит путь в `path`, а наружу отдаёт стандартное `location`.
+	QVERIFY(context->setVariableAlias(QStringLiteral("location"),
+		QStringLiteral("path")));
 	document.setContext(context);
 	document.setTitle(QStringLiteral("Файл"));
-	document.setTabToolTipVariable(QStringLiteral("path"));
 	context->setVariable(QStringLiteral("path"), QStringLiteral("/tmp/file.txt"));
 
 	panel.addDocument(&document);
@@ -394,8 +397,15 @@ void TestDocumentTabs::panelTabToolTipFromContextVariable() {
 	context->setVariable(QStringLiteral("path"), QStringLiteral("/tmp/other.txt"));
 	QCOMPARE(tabItems(panel).first()->toolTip(), QStringLiteral("/tmp/other.txt"));
 
-	// Переменная не задана — подсказкой служит заголовок.
-	document.setTabToolTipVariable(QString());
+	// Запись по алиасу — та же переменная, и подсказка тоже обновляется.
+	context->setVariable(QStringLiteral("location"),
+		QStringLiteral("/tmp/third.txt"));
+	QCOMPARE(context->variable(QStringLiteral("path")).toString(),
+		QStringLiteral("/tmp/third.txt"));
+	QCOMPARE(tabItems(panel).first()->toolTip(), QStringLiteral("/tmp/third.txt"));
+
+	// Пустой адрес — подсказкой служит заголовок.
+	context->setVariable(QStringLiteral("location"), QString());
 	QCOMPARE(tabItems(panel).first()->toolTip(), document.title());
 
 	// Сам документ (рабочая область) подсказку не получает.
@@ -612,7 +622,7 @@ void TestDocumentTabs::panelGroupsByColor() {
 void TestDocumentTabs::panelGroupsByType() {
 	DocumentTabsPanel panel;
 	DocumentWidget editor;
-	editor.setXtype("code-editor");
+	editor.setXtype("text-editor");
 	DocumentWidget router;
 	router.setXtype("system-router");
 	DocumentWidget untyped;
@@ -621,7 +631,7 @@ void TestDocumentTabs::panelGroupsByType() {
 	panel.addDocument(&untyped);
 
 	QVERIFY(panel.setOrderStrategy("xtype"));
-	QCOMPARE(panel.groupTitles(), QStringList({ "code-editor", "system-router", "Без типа" }));
+	QCOMPARE(panel.groupTitles(), QStringList({ "system-router", "text-editor", "Без типа" }));
 }
 
 void TestDocumentTabs::panelUsesThemeColors() {
@@ -632,7 +642,7 @@ void TestDocumentTabs::panelUsesThemeColors() {
 	QVERIFY(writeTextFile(path, R"(tabs:
   colors:
     App.Documents.EditorDocument: "#61afef"
-    code-editor: "#e06c75"
+    text-editor: "#e06c75"
 )"));
 
 	DocumentTabsPanel panel;
@@ -643,11 +653,11 @@ void TestDocumentTabs::panelUsesThemeColors() {
 	DocumentWidget byClass;
 	byClass.setTitle("Класс");
 	byClass.setClassName("App.Documents.EditorDocument");
-	byClass.setXtype("code-editor");
+	byClass.setXtype("text-editor");
 
 	DocumentWidget byXtype;
 	byXtype.setTitle("Тип");
-	byXtype.setXtype("code-editor");
+	byXtype.setXtype("text-editor");
 
 	DocumentWidget explicitColor;
 	explicitColor.setTitle("Свой цвет");
@@ -661,9 +671,9 @@ void TestDocumentTabs::panelUsesThemeColors() {
 	QCoreApplication::processEvents();
 
 	// Цвет класса важнее цвета xtype.
-	QCOMPARE(panel.documentTabTheme().colorFor("App.Documents.EditorDocument", "code-editor"),
+	QCOMPARE(panel.documentTabTheme().colorFor("App.Documents.EditorDocument", "text-editor"),
 		QColor("#61afef"));
-	QCOMPARE(panel.documentTabTheme().colorFor(QString(), "code-editor"), QColor("#e06c75"));
+	QCOMPARE(panel.documentTabTheme().colorFor(QString(), "text-editor"), QColor("#e06c75"));
 
 	// Цвет из темы рисуется полосой; явный цвет документа важнее темы.
 	const auto items = tabItems(panel);
@@ -686,7 +696,7 @@ void TestDocumentTabs::panelUsesThemeGlyph() {
   defaultGlyph: "❔"
   glyphs:
     App.Documents.EditorDocument: "✏"
-    code-editor: "📝"
+    text-editor: "📝"
 )"));
 
 	DocumentTabsPanel panel;
@@ -696,11 +706,11 @@ void TestDocumentTabs::panelUsesThemeGlyph() {
 	DocumentWidget byClass;
 	byClass.setTitle("Класс");
 	byClass.setClassName("App.Documents.EditorDocument");
-	byClass.setXtype("code-editor");
+	byClass.setXtype("text-editor");
 
 	DocumentWidget byXtype;
 	byXtype.setTitle("Тип");
-	byXtype.setXtype("code-editor");
+	byXtype.setXtype("text-editor");
 
 	DocumentWidget explicitGlyph;
 	explicitGlyph.setTitle("Свой глиф");
@@ -759,11 +769,11 @@ void TestDocumentTabs::panelLoadsThemeFromResources() {
 	// Вкладка: цвет и глиф по классу/типу берутся из темы без ручной настройки.
 	DocumentTabsPanel panel(controller.globalContext());
 	QVERIFY(!panel.documentTabTheme().isEmpty());
-	QVERIFY(panel.documentTabTheme().colorFor(QString(), "code-editor").isValid());
-	QCOMPARE(panel.documentTabTheme().glyphFor(QString(), "code-editor"), QString("📝"));
+	QVERIFY(panel.documentTabTheme().colorFor(QString(), "text-editor").isValid());
+	QCOMPARE(panel.documentTabTheme().glyphFor(QString(), "text-editor"), QString("📝"));
 
 	// Документ, созданный окном, получает класс типа, цвет и глиф вкладки из темы.
-	controller.widgets()->registerFactory({ "App.Documents.EditorDocument", "code-editor",
+	controller.widgets()->registerFactory({ "App.Documents.EditorDocument", "text-editor",
 		/*singletone*/ false, QStringLiteral("Редактор") },
 		[](const QString&, const WidgetBuildHandler& handler) -> QWidget* {
 			auto* document = new DocumentWidget(handler.parent);
@@ -774,15 +784,15 @@ void TestDocumentTabs::panelLoadsThemeFromResources() {
 	MainWindow window(controller.globalContext(), nullptr, false);
 	auto* widget = window.createWidget(QStringLiteral("editor"),
 		MainWindow::WidgetKind::Document, QStringLiteral("Редактор"), QString(),
-		[] { return new DocumentWidget(); }, QString(), QStringLiteral("code-editor"),
+		[] { return new DocumentWidget(); }, QString(), QStringLiteral("text-editor"),
 		controller.globalContext());
 	QVERIFY(widget);
 
 	auto* document = window.document(QStringLiteral("editor"));
 	QVERIFY(document);
-	QCOMPARE(document->xtype(), QStringLiteral("code-editor"));
+	QCOMPARE(document->xtype(), QStringLiteral("text-editor"));
 	QCOMPARE(document->className(), QStringLiteral("App.Documents.EditorDocument"));
-	QCOMPARE(document->context()->variable(QStringLiteral("className")).toString(),
+	QCOMPARE(document->context()->variable(QStringLiteral("class.name")).toString(),
 		QStringLiteral("App.Documents.EditorDocument"));
 
 	// Панель окна загрузила ту же тему, нашла цвет и глиф для документа.
@@ -790,7 +800,7 @@ void TestDocumentTabs::panelLoadsThemeFromResources() {
 	QVERIFY(windowPanel);
 	QVERIFY(!windowPanel->documentTabTheme().isEmpty());
 	QCOMPARE(windowPanel->documentTabTheme().colorFor(document->className(), document->xtype()),
-		panel.documentTabTheme().colorFor(QString(), "code-editor"));
+		panel.documentTabTheme().colorFor(QString(), "text-editor"));
 	QCOMPARE(document->glyph(), QString("📝"));
 	QCOMPARE(document->themeGlyph(), QString("📝"));
 }
@@ -877,10 +887,10 @@ void TestDocumentTabs::documentStoresTabColorAndType() {
 	QCOMPARE(document.color(), QColor("#ff8800"));
 	QCOMPARE(colorChanged.count(), 1);
 
-	document.setXtype("code-editor");
-	QCOMPARE(document.xtype(), QString("code-editor"));
+	document.setXtype("text-editor");
+	QCOMPARE(document.xtype(), QString("text-editor"));
 	QCOMPARE(xtypeChanged.count(), 1);
-	document.setXtype("code-editor");
+	document.setXtype("text-editor");
 	QCOMPARE(xtypeChanged.count(), 1);
 
 	document.setClassName("App.Documents.EditorDocument");
@@ -907,7 +917,7 @@ void TestDocumentTabs::documentColorIsStoredInContext() {
 	document.setClassName("Test.Widget");
 	QCOMPARE(context->variable("color").value<QColor>(), QColor("#123456"));
 	QCOMPARE(context->variable("xtype").toString(), QString("test-widget"));
-	QCOMPARE(context->variable("className").toString(), QString("Test.Widget"));
+	QCOMPARE(context->variable("class.name").toString(), QString("Test.Widget"));
 
 	// Изменение переменной извне обновляет документ.
 	context->setVariable("color", QColor("#654321"));

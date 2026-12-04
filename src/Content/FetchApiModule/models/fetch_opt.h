@@ -2,9 +2,11 @@
 #include "Content/FetchApiModule/models/fetch_api_types.h"
 
 #include <QByteArray>
+#include <QJsonObject>
 #include <QList>
 #include <QSslCertificate>
 #include <QString>
+#include <QUrl>
 
 #include <memory>
 
@@ -75,9 +77,25 @@ public:
 	void setHandler(FetchApiHandlerType value);
 	bool setHandler(const QString& value);
 
-	/// Тайм-аут запроса в миллисекундах; 0 — значение по умолчанию сервиса.
+	/// Тайм-аут ожидания ответа в миллисекундах.
+	/// -1 — значение по умолчанию сервиса; 0 — бесконечно.
 	int timeoutMs() const;
 	void setTimeoutMs(int value);
+
+	/// Тайм-аут подключения в миллисекундах.
+	/// -1 — значение по умолчанию сервиса; 0 — бесконечно.
+	int connectionTimeoutMs() const;
+	void setConnectionTimeoutMs(int value);
+
+	/// Подробный вывод запроса в лог.
+	bool verbose() const;
+	void setVerbose(bool value);
+
+	/// Собранный запрос целиком: метод, итоговый URL с query-параметрами,
+	/// заголовки, тело и тайм-ауты. Компактный JSON для переменной `request`.
+	QString requestJson() const;
+	/// Подробное текстовое описание запроса для лога (verbose).
+	QString describeRequest() const;
 
 	/// Собрать запрос Qt из параметров модели.
 	QNetworkRequest request() const;

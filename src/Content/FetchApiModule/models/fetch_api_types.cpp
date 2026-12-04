@@ -165,4 +165,39 @@ QStringList headerValues(const QHttpHeaders& headers, const QString& name) {
 	return result;
 }
 
+QString contentTypeMime(const QString& contentType) {
+	const auto separator = contentType.indexOf(QLatin1Char(';'));
+	const auto mime = (separator < 0
+		? contentType
+		: contentType.left(separator)).trimmed().toLower();
+	return mime;
+}
+
+QString contentTypeCharset(const QString& contentType) {
+	const auto parts = contentType.split(QLatin1Char(';'), Qt::SkipEmptyParts);
+	for (const auto& raw : parts) {
+		const auto part = raw.trimmed();
+		const auto separator = part.indexOf(QLatin1Char('='));
+		if (separator < 0) {
+			continue;
+		}
+
+		const auto name = part.left(separator).trimmed().toLower();
+		if (name != QLatin1String("charset")) {
+			continue;
+		}
+
+		auto charset = part.mid(separator + 1).trimmed();
+		if (charset.size() >= 2
+			&& ((charset.startsWith(QLatin1Char('"')) && charset.endsWith(QLatin1Char('"')))
+				|| (charset.startsWith(QLatin1Char('\'')) && charset.endsWith(QLatin1Char('\''))))) {
+			charset = charset.mid(1, charset.size() - 2);
+		}
+
+		return charset.trimmed();
+	}
+
+	return {};
+}
+
 } // namespace FetchApiFormat

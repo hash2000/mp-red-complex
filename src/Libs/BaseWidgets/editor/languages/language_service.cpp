@@ -8,11 +8,8 @@
 #include "Libs/BaseWidgets/editor/highlights/handlers/simple_rule_highlight_handler.h"
 #include "Libs/Resources/resources.h"
 
-#include <yaml-cpp/yaml.h>
-
 #include <QDebug>
 #include <QDir>
-#include <QFile>
 #include <QFileInfo>
 #include <QIcon>
 #include <QRegularExpression>
@@ -23,121 +20,6 @@
 namespace {
 
 const QString kDefaultThemeStyleFile = QStringLiteral("highlighting.yaml");
-const QString kLanguagesSubdirectory = QStringLiteral("languages");
-const QString kUsersSubdirectory = QStringLiteral("users");
-
-/// Разобранный файл языка вместе с его происхождением.
-struct ParsedLanguage {
-	HighlightLanguageSpec spec;
-	bool user = false;
-	QString path;
-};
-
-QString nodeText(const YAML::Node& node, const char* key, const QString& fallback = QString()) {
-	const auto value = node[key];
-	if (!value || !value.IsScalar()) {
-		return fallback;
-	}
-
-	return QString::fromStdString(value.Scalar());
-}
-
-bool nodeBool(const YAML::Node& node, const char* key, bool fallback = false) {
-	const auto value = node[key];
-	if (!value || !value.IsScalar()) {
-		return fallback;
-	}
-
-	try {
-		return value.as<bool>();
-	}
-	catch (const std::exception&) {
-		return fallback;
-	}
-}
-
-int nodeInt(const YAML::Node& node, const char* key, int fallback = 0) {
-	const auto value = node[key];
-	if (!value || !value.IsScalar()) {
-		return fallback;
-	}
-
-	try {
-		return value.as<int>();
-	}
-	catch (const std::exception&) {
-		return fallback;
-	}
-}
-
-QStringList nodeStrings(const YAML::Node& node) {
-	QStringList result;
-	if (!node || !node.IsSequence()) {
-		return result;
-	}
-
-	for (const auto& item : node) {
-		if (item.IsScalar()) {
-			result << QString::fromStdString(item.Scalar());
-		}
-	}
-
-	return result;
-}
-
-QRegularExpression::PatternOptions parseOptions(const QStringList& names) {
-	QRegularExpression::PatternOptions options;
-	for (const auto& rawName : names) {
-		const auto name = rawName.trimmed().toLower();
-		if (name == QLatin1String("caseinsensitive")) {
-			options |= QRegularExpression::CaseInsensitiveOption;
-		}
-		else if (name == QLatin1String("multiline")) {
-			options |= QRegularExpression::MultilineOption;
-		}
-		else if (name == QLatin1String("dotmatcheseverything")) {
-			options |= QRegularExpression::DotMatchesEverythingOption;
-		}
-		else if (name == QLatin1String("extended")) {
-			options |= QRegularExpression::ExtendedPatternSyntaxOption;
-		}
-		else if (name == QLatin1String("invertedgreediness")) {
-			options |= QRegularExpression::InvertedGreedinessOption;
-		}
-		else if (name == QLatin1String("useunicodeproperties")) {
-			options |= QRegularExpression::UseUnicodePropertiesOption;
-		}
-		else {
-			qWarning() << "LanguageService: unknown regex option:" << rawName;
-		}
-	}
-
-	return options;
-}
-
-QStringList formatOptions(const QRegularExpression::PatternOptions options) {
-	QStringList names;
-	if (options.testFlag(QRegularExpression::CaseInsensitiveOption)) {
-		names << QStringLiteral("caseInsensitive");
-	}
-	if (options.testFlag(QRegularExpression::MultilineOption)) {
-		names << QStringLiteral("multiline");
-	}
-	if (options.testFlag(QRegularExpression::DotMatchesEverythingOption)) {
-		names << QStringLiteral("dotMatchesEverything");
-	}
-	if (options.testFlag(QRegularExpression::ExtendedPatternSyntaxOption)) {
-		names << QStringLiteral("extended");
-	}
-	if (options.testFlag(QRegularExpression::InvertedGreedinessOption)) {
-		names << QStringLiteral("invertedGreediness");
-	}
-	if (options.testFlag(QRegularExpression::UseUnicodePropertiesOption)) {
-		names << QStringLiteral("useUnicodeProperties");
-	}
-
-	return names;
-}
 
 QString normalizedExtension(const QString& extension) {
 	auto value = extension.trimmed().toLower();
@@ -173,120 +55,34 @@ QString validatePattern(const QString& pattern, bool required) {
 	return {};
 }
 
-bool parseRule(const YAML::Node& node, HighlightRuleSpec& rule, QString* error) {
-	const auto pattern = nodeText(node, "pattern");
-	const auto start = nodeText(node, "start");
-	const auto end = nodeText(node, "end");
-
-	if (!pattern.isEmpty()) {
-		rule.kind = QStringLiteral("pattern");
-		rule.pattern = pattern;
-	}
-	else if (!start.isEmpty() || !end.isEmpty()) {
-		rule.kind = QStringLiteral("block");
-		rule.start = start;
-		rule.end = end;
-	}
-	else {
-		if (error) {
-			*error = QStringLiteral("Правило без pattern или start/end");
+QRegularExpression::PatternOptions parseOptions(const QStringList& names) {
+	QRegularExpression::PatternOptions options;
+	for (const auto& rawName : names) {
+		const auto name = rawName.trimmed().toLower();
+		if (name == QLatin1String("caseinsensitive")) {
+			options |= QRegularExpression::CaseInsensitiveOption;
 		}
-		return false;
-	}
-
-	rule.style = nodeText(node, "style");
-	rule.priority = nodeInt(node, "priority");
-	rule.options = nodeStrings(node["options"]);
-	return true;
-}
-
-/// Читает файл языка. Ошибки разбора записываются в error.
-bool parseLanguageFile(const QString& path, ParsedLanguage& parsed, QString* error) {
-	YAML::Node root;
-	try {
-		root = YAML::LoadFile(path.toStdString());
-	}
-	catch (const std::exception& ex) {
-		if (error) {
-			*error = QStringLiteral("Не удалось прочитать %1: %2")
-				.arg(path, QString::fromUtf8(ex.what()));
+		else if (name == QLatin1String("multiline")) {
+			options |= QRegularExpression::MultilineOption;
 		}
-		return false;
-	}
-
-	const auto language = root["language"];
-	if (!language || !language.IsMap()) {
-		if (error) {
-			*error = QStringLiteral("В файле %1 нет блока language").arg(path);
+		else if (name == QLatin1String("dotmatcheseverything")) {
+			options |= QRegularExpression::DotMatchesEverythingOption;
 		}
-		return false;
-	}
-
-	auto& spec = parsed.spec;
-	spec.id = nodeText(language, "id").trimmed();
-	if (spec.id.isEmpty()) {
-		spec.id = QFileInfo(path).completeBaseName().toLower();
-	}
-
-	spec.name = nodeText(language, "name");
-	if (spec.name.isEmpty()) {
-		spec.name = spec.id;
-	}
-
-	auto mimeTypes = nodeStrings(language["mimeTypes"]);
-	const auto mimeType = nodeText(language, "mimeType");
-	if (!mimeType.isEmpty()) {
-		mimeTypes.prepend(mimeType);
-	}
-	mimeTypes.removeDuplicates();
-	spec.mimeType = mimeTypes.value(0);
-
-	for (const auto& extension : nodeStrings(language["extensions"])) {
-		const auto normalized = normalizedExtension(extension);
-		if (!normalized.isEmpty()) {
-			spec.extensions << normalized;
+		else if (name == QLatin1String("extended")) {
+			options |= QRegularExpression::ExtendedPatternSyntaxOption;
 		}
-	}
-	spec.extensions.removeDuplicates();
-
-	spec.icon = nodeText(language, "icon");
-	spec.handler = nodeText(language, "handler", QStringLiteral("simple")).toLower();
-
-	const auto rules = root["rules"];
-	if (rules && rules.IsSequence()) {
-		for (const auto& node : rules) {
-			HighlightRuleSpec rule;
-			QString ruleError;
-			if (!parseRule(node, rule, &ruleError)) {
-				qWarning() << "LanguageService:" << ruleError << "in" << path;
-				continue;
-			}
-
-			if (rule.style.isEmpty()) {
-				qWarning() << "LanguageService: rule without style in" << path;
-				continue;
-			}
-
-			const auto compiled = rule.kind == QLatin1String("pattern")
-				? validatePattern(rule.pattern, true)
-				: validatePattern(rule.start, true) + validatePattern(rule.end, true);
-			if (!compiled.isEmpty()) {
-				qWarning() << "LanguageService:" << compiled << "in" << path;
-				continue;
-			}
-
-			spec.rules.append(rule);
+		else if (name == QLatin1String("invertedgreediness")) {
+			options |= QRegularExpression::InvertedGreedinessOption;
+		}
+		else if (name == QLatin1String("useunicodeproperties")) {
+			options |= QRegularExpression::UseUnicodePropertiesOption;
+		}
+		else {
+			qWarning() << "LanguageService: unknown regex option:" << rawName;
 		}
 	}
 
-	if (spec.id.isEmpty()) {
-		if (error) {
-			*error = QStringLiteral("В файле %1 не задан идентификатор языка").arg(path);
-		}
-		return false;
-	}
-
-	return true;
+	return options;
 }
 
 /// Создаёт базу простых правил по описанию. Ошибки компиляции шаблонов
@@ -328,71 +124,6 @@ std::shared_ptr<SimpleHighlightRules> buildRules(const HighlightLanguageSpec& sp
 	return rules;
 }
 
-/// Записывает описание языка в YAML-файл.
-bool writeLanguageFile(const QString& path, const HighlightLanguageSpec& spec, QString* error) {
-	YAML::Emitter emitter;
-	emitter << YAML::BeginMap;
-
-	emitter << YAML::Key << "language" << YAML::Value << YAML::BeginMap;
-	emitter << YAML::Key << "id" << YAML::Value << spec.id.toStdString();
-	emitter << YAML::Key << "name" << YAML::Value << spec.name.toStdString();
-	emitter << YAML::Key << "mimeType" << YAML::Value << spec.mimeType.toStdString();
-	emitter << YAML::Key << "extensions" << YAML::Value << YAML::BeginSeq;
-	for (const auto& extension : spec.extensions) {
-		emitter << extension.toStdString();
-	}
-	emitter << YAML::EndSeq << YAML::Key << "handler" << YAML::Value
-		<< spec.handler.toStdString();
-	if (!spec.icon.isEmpty()) {
-		emitter << YAML::Key << "icon" << YAML::Value << spec.icon.toStdString();
-	}
-	emitter << YAML::EndMap;
-
-	emitter << YAML::Key << "rules" << YAML::Value << YAML::BeginSeq;
-	for (const auto& rule : spec.rules) {
-		emitter << YAML::BeginMap;
-		if (rule.kind == QLatin1String("block")) {
-			emitter << YAML::Key << "start" << YAML::Value << rule.start.toStdString();
-			emitter << YAML::Key << "end" << YAML::Value << rule.end.toStdString();
-		}
-		else {
-			emitter << YAML::Key << "pattern" << YAML::Value << rule.pattern.toStdString();
-		}
-		emitter << YAML::Key << "style" << YAML::Value << rule.style.toStdString();
-		emitter << YAML::Key << "priority" << YAML::Value << rule.priority;
-		if (!rule.options.isEmpty()) {
-			emitter << YAML::Key << "options" << YAML::Value << YAML::BeginSeq;
-			for (const auto& option : rule.options) {
-				emitter << option.toStdString();
-			}
-			emitter << YAML::EndSeq;
-		}
-		emitter << YAML::EndMap;
-	}
-	emitter << YAML::EndSeq;
-
-	emitter << YAML::EndMap;
-	if (!emitter.good()) {
-		if (error) {
-			*error = QStringLiteral("Не удалось сформировать YAML");
-		}
-		return false;
-	}
-
-	QFile file(path);
-	if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
-		if (error) {
-			*error = QStringLiteral("Не удалось открыть %1: %2").arg(path, file.errorString());
-		}
-		return false;
-	}
-
-	file.write(emitter.c_str());
-	file.write("\n");
-	file.close();
-	return true;
-}
-
 } // namespace
 
 class LanguageService::Private {
@@ -402,12 +133,10 @@ public:
 
 	Resources* resources = nullptr;
 	HighlightTheme theme;
-	QString languagesDirectory;
-	QString usersDirectory;
 
-	/// Источник правил (база данных). nullptr — файлы конфигурации.
+	/// Хранилище правил: база данных `highlighting`.
 	std::unique_ptr<ILanguageDefinitionProvider> provider;
-	/// true — языки прочитаны из provider, false — из файлов.
+	/// true — языки прочитаны из подключённого хранилища.
 	bool usingProvider = false;
 
 	/// Все языки: владелец объектов.
@@ -419,9 +148,9 @@ public:
 	std::map<QString, HighlightLanguage*> byId;
 	std::map<QString, HighlightLanguage*> byExtension;
 	std::map<QString, HighlightLanguage*> byMimeType;
-	std::map<QString, ParsedLanguage> parsed;
+	/// Описания языков из базы в исходном виде.
+	std::map<QString, HighlightLanguageSpec> specs;
 
-	QString resolveLanguagesDirectory() const;
 	/// Эталонная конфигурация приложения (может отсутствовать).
 	QString referenceConfigurations() const;
 	std::shared_ptr<IHighlightHandler> createHandler(const HighlightLanguageSpec& spec,
@@ -436,22 +165,6 @@ QString LanguageService::Private::referenceConfigurations() const {
 
 	if (const auto directory = resources->Directories.get(QStringLiteral("path.configurations"))) {
 		return directory->absolutePath();
-	}
-
-	return { };
-}
-
-QString LanguageService::Private::resolveLanguagesDirectory() const {
-	if (!resources) {
-		return { };
-	}
-
-	if (const auto directory = resources->Directories.get(QStringLiteral("path.highlighting"))) {
-		return directory->absolutePath();
-	}
-
-	if (const auto profile = resources->Directories.get(QStringLiteral("path.profile"))) {
-		return profile->filePath(QStringLiteral("highlighting"));
 	}
 
 	return { };
@@ -527,17 +240,18 @@ bool LanguageService::reload() {
 	// эталонные.
 	bool themeLoaded = false;
 	const auto reference = d->referenceConfigurations();
+
 	if (!themeName.isEmpty() && !reference.isEmpty()) {
 		const auto referenceTheme = QDir(reference)
 			.filePath(QStringLiteral("assets/themes/") + themeName);
-		if (QFileInfo::exists(QDir(referenceTheme).filePath(QStringLiteral("highlighting.yaml")))) {
+		if (QFileInfo::exists(QDir(referenceTheme).filePath(kDefaultThemeStyleFile))) {
 			themeLoaded = d->theme.load(referenceTheme);
 		}
 	}
 
 	if (themeDirectory) {
 		const QDir profileTheme(themeDirectory->absolutePath());
-		const auto profileStyles = profileTheme.filePath(QStringLiteral("highlighting.yaml"));
+		const auto profileStyles = profileTheme.filePath(kDefaultThemeStyleFile);
 		const auto profileExtra = profileTheme.filePath(QStringLiteral("highlighting"));
 		const bool hasProfileStyles = QFileInfo::exists(profileStyles)
 			|| !QDir(profileExtra).entryList({ QStringLiteral("*.yaml") }, QDir::Files).isEmpty();
@@ -557,87 +271,41 @@ bool LanguageService::reload() {
 		qWarning() << "LanguageService: path.theme is not configured";
 	}
 
-	d->languagesDirectory = d->resolveLanguagesDirectory();
-	d->usersDirectory = d->languagesDirectory.isEmpty()
-		? QString() : QDir(d->languagesDirectory).filePath(kUsersSubdirectory);
-
-	d->parsed.clear();
+	d->specs.clear();
 	d->usingProvider = false;
 
-	// Основной источник — база данных. Если её нет (старый профиль, ошибка
-	// миграции), читаем YAML: подсветка должна продолжать работать.
-	if (d->provider) {
-		QList<HighlightLanguageSpec> specs;
-		QString error;
-		if (d->provider->isAvailable()
-			&& d->provider->loadLanguages(specs, &error) && !specs.isEmpty()) {
-			const int loadedCount = static_cast<int>(specs.size());
-			for (auto& spec : specs) {
-				ParsedLanguage parsed;
-				parsed.spec = std::move(spec);
-				parsed.user = true;
-				d->parsed[parsed.spec.id] = std::move(parsed);
-			}
-			d->usingProvider = true;
-			qDebug() << "LanguageService: loaded" << loadedCount
-				<< "languages from database";
-		}
-		else if (!error.isEmpty()) {
-			qWarning() << "LanguageService: database languages are not loaded:" << error
-				<< "— используются файлы конфигурации";
-		}
+	// Единственный источник правил — база данных `highlighting`.
+	if (!d->provider) {
+		qWarning() << "LanguageService: language definition provider is not set";
 	}
-
-	if (!d->usingProvider) {
-		auto readDirectory = [this](const QString& directory, bool user) {
-			if (directory.isEmpty()) {
-				return;
-			}
-
-			const QDir dir(directory);
-			if (!dir.exists()) {
-				if (user && !d->languagesDirectory.isEmpty()) {
-					QDir().mkpath(directory);
-				}
-				return;
-			}
-
-			const auto files = dir.entryInfoList({ QStringLiteral("*.yaml") }, QDir::Files,
-				QDir::Name);
-			for (const auto& file : files) {
-				ParsedLanguage parsed;
-				parsed.user = user;
-				parsed.path = file.absoluteFilePath();
-				QString error;
-				if (!parseLanguageFile(parsed.path, parsed, &error)) {
-					qWarning() << "LanguageService:" << error;
+	else if (!d->provider->isAvailable()) {
+		qWarning() << "LanguageService: highlighting database is not available";
+	}
+	else {
+		QList<HighlightLanguageSpec> loaded;
+		QString error;
+		if (d->provider->loadLanguages(loaded, &error)) {
+			for (auto& spec : loaded) {
+				const auto id = spec.id.trimmed().toLower();
+				if (id.isEmpty()) {
 					continue;
 				}
-
-				// Пользовательский вариант перекрывает встроенный с тем же id.
-				d->parsed[parsed.spec.id] = parsed;
+				spec.id = id;
+				d->specs[id] = std::move(spec);
 			}
-		};
-
-		// Сначала встроенные правила эталонной конфигурации: так работают и
-		// языки, добавленные в новой версии приложения, хотя профиль ещё не
-		// обновлён. Затем правила профиля (они важнее) и пользовательские.
-		if (const auto reference = d->referenceConfigurations(); !reference.isEmpty()) {
-			readDirectory(QDir(reference).filePath(QStringLiteral("highlighting/languages")),
-				false);
+			d->usingProvider = true;
+			qDebug() << "LanguageService: loaded" << d->specs.size()
+				<< "languages from database";
 		}
-
-		readDirectory(d->languagesDirectory.isEmpty() ? QString()
-			: QDir(d->languagesDirectory).filePath(kLanguagesSubdirectory), false);
-		readDirectory(d->usersDirectory, true);
+		else {
+			qWarning() << "LanguageService: database languages are not loaded:" << error;
+		}
 	}
 
 	// Обновляем существующие объекты на месте: указатели на языки,
 	// выданные редакторам, не должны стать недействительными.
 	std::map<QString, HighlightLanguage*> updated;
-	for (const auto& [id, parsed] : d->parsed) {
-		const auto& spec = parsed.spec;
-
+	for (const auto& [id, spec] : d->specs) {
 		HighlightLanguage* language = nullptr;
 		auto existing = d->byId.find(id);
 		if (existing != d->byId.end()) {
@@ -662,6 +330,8 @@ bool LanguageService::reload() {
 		auto rules = buildRules(spec, &error);
 		if (!rules) {
 			qWarning() << "LanguageService: language" << id << "is skipped:" << error;
+			language->rules.reset();
+			language->handler.reset();
 			continue;
 		}
 
@@ -670,11 +340,11 @@ bool LanguageService::reload() {
 		updated[id] = language;
 	}
 
-	// Языки, которых больше нет в конфигурации, уходят в отставку: указатели
-	// на них могут ещё использоваться открытыми документами.
+	// Языки, которых больше нет в базе, уходят в отставку: указатели на них
+	// могут ещё использоваться открытыми документами.
 	std::vector<std::unique_ptr<HighlightLanguage>> remaining;
 	for (auto& entry : d->owned) {
-		if (d->parsed.find(entry->info.id) != d->parsed.end()) {
+		if (d->specs.find(entry->info.id) != d->specs.end()) {
 			remaining.push_back(std::move(entry));
 		}
 		else {
@@ -686,7 +356,7 @@ bool LanguageService::reload() {
 	// Обработчики создаются после обновления всех описаний: им нужен
 	// резолвер вложенных языков по всему реестру.
 	for (const auto& [id, language] : updated) {
-		const auto& spec = d->parsed[id].spec;
+		const auto& spec = d->specs[id];
 		language->handler = d->createHandler(spec, language->rules);
 		if (language->handler) {
 			language->handler->setLanguageResolver(
@@ -696,13 +366,9 @@ bool LanguageService::reload() {
 
 	d->rebuildIndexes();
 	if (d->owned.empty()) {
-		qWarning() << "LanguageService: no languages loaded; checked"
-			<< QDir(d->languagesDirectory).filePath(kLanguagesSubdirectory)
-			<< "and reference configuration" << d->referenceConfigurations();
+		qWarning() << "LanguageService: no languages loaded from highlighting database";
 	}
 
-	qDebug() << "LanguageService: loaded" << d->owned.size() << "languages from"
-		<< d->languagesDirectory;
 	return true;
 }
 
@@ -729,14 +395,19 @@ const HighlightLanguage* LanguageService::language(const QString& idOrExtensionO
 
 const HighlightLanguage* LanguageService::languageForFile(const QString& path) const {
 	const QFileInfo info(path);
+	const auto name = info.fileName().toLower();
+
+	// Сначала полное имя: так распознаются CMakeLists.txt, Makefile и файлы
+	// вроде .bashrc, у которых нет обычного расширения.
+	if (!name.isEmpty()) {
+		if (const auto* language = languageForExtension(name)) {
+			return language;
+		}
+	}
 
 	auto extension = info.suffix().toLower();
-	if (extension.isEmpty()) {
-		const auto name = info.fileName().toLower();
-		// Файлы вроде `.bashrc`: расширение — всё имя.
-		if (name.startsWith(QLatin1Char('.'))) {
-			extension = name;
-		}
+	if (extension.isEmpty() && name.startsWith(QLatin1Char('.'))) {
+		extension = name;
 	}
 
 	if (extension.isEmpty()) {
@@ -796,32 +467,17 @@ const IHighlightHandler* LanguageService::handler(const QString& languageId) con
 	return nullptr;
 }
 
-QString LanguageService::languagesDirectory() const {
-	return d->languagesDirectory;
-}
-
-QString LanguageService::userLanguagesDirectory() const {
-	return d->usersDirectory;
-}
-
 std::optional<HighlightLanguageSpec> LanguageService::languageSpec(const QString& id) const {
-	const auto it = d->parsed.find(id);
-	if (it == d->parsed.end()) {
+	const auto it = d->specs.find(id);
+	if (it == d->specs.end()) {
 		return std::nullopt;
 	}
 
-	return it->second.spec;
+	return it->second;
 }
 
 bool LanguageService::isUserLanguage(const QString& id) const {
-	if (d->usingProvider) {
-		// В базе данных нет деления на встроенные и пользовательские языки:
-		// все записи редактируются средствами приложения.
-		return d->parsed.find(id) != d->parsed.end();
-	}
-
-	const auto it = d->parsed.find(id);
-	return it != d->parsed.end() && it->second.user;
+	return d->usingProvider && d->specs.find(id) != d->specs.end();
 }
 
 bool LanguageService::saveUserLanguage(const HighlightLanguageSpec& spec, QString* error) {
@@ -832,16 +488,15 @@ bool LanguageService::saveUserLanguage(const HighlightLanguageSpec& spec, QStrin
 		return false;
 	};
 
+	if (!d->provider || !d->provider->isAvailable()) {
+		return fail(QStringLiteral("База правил подсветки недоступна"));
+	}
+
 	const auto id = spec.id.trimmed().toLower();
 	if (!isValidLanguageId(id)) {
 		return fail(QStringLiteral(
 			"Идентификатор языка может содержать строчные латинские буквы, цифры, "
 			"точку, подчёркивание и дефис"));
-	}
-
-	const bool useProvider = d->provider && d->provider->isAvailable();
-	if (!useProvider && d->usersDirectory.isEmpty()) {
-		return fail(QStringLiteral("Каталог пользовательских правил не настроен"));
 	}
 
 	if (spec.handler != QLatin1String("simple") && spec.handler != QLatin1String("markdown")
@@ -885,21 +540,7 @@ bool LanguageService::saveUserLanguage(const HighlightLanguageSpec& spec, QStrin
 		}
 	}
 
-	if (useProvider) {
-		if (!d->provider->saveLanguage(normalized, error)) {
-			return false;
-		}
-
-		reload();
-		return true;
-	}
-
-	if (!QDir().mkpath(d->usersDirectory)) {
-		return fail(QStringLiteral("Не удалось создать каталог %1").arg(d->usersDirectory));
-	}
-
-	const auto path = QDir(d->usersDirectory).filePath(id + QStringLiteral(".yaml"));
-	if (!writeLanguageFile(path, normalized, error)) {
+	if (!d->provider->saveLanguage(normalized, error)) {
 		return false;
 	}
 
@@ -908,27 +549,21 @@ bool LanguageService::saveUserLanguage(const HighlightLanguageSpec& spec, QStrin
 }
 
 bool LanguageService::removeUserLanguage(const QString& id, QString* error) {
-	if (d->provider && d->usingProvider) {
-		if (!d->provider->removeLanguage(id, error)) {
-			return false;
-		}
-
-		reload();
-		return true;
-	}
-
-	if (!isUserLanguage(id)) {
+	if (!d->provider || !d->provider->isAvailable()) {
 		if (error) {
-			*error = QStringLiteral("Язык «%1» не является пользовательским").arg(id);
+			*error = QStringLiteral("База правил подсветки недоступна");
 		}
 		return false;
 	}
 
-	const auto path = QDir(d->usersDirectory).filePath(id + QStringLiteral(".yaml"));
-	if (!QFile::remove(path)) {
+	if (d->specs.find(id) == d->specs.end()) {
 		if (error) {
-			*error = QStringLiteral("Не удалось удалить %1").arg(path);
+			*error = QStringLiteral("Язык «%1» не найден").arg(id);
 		}
+		return false;
+	}
+
+	if (!d->provider->removeLanguage(id, error)) {
 		return false;
 	}
 

@@ -111,7 +111,7 @@ void HighlightingRulesWidget::Private::setupUi() {
 	listButtons->addWidget(copyButton);
 	leftLayout->addLayout(listButtons);
 
-	deleteButton = new QPushButton(HighlightingRulesWidget::tr("Удалить вариант"), left);
+	deleteButton = new QPushButton(HighlightingRulesWidget::tr("Удалить язык"), left);
 	deleteButton->setObjectName(QStringLiteral("HighlightingRulesDeleteButton"));
 	leftLayout->addWidget(deleteButton);
 
@@ -147,6 +147,9 @@ void HighlightingRulesWidget::Private::setupUi() {
 	handlerCombo->setToolTip(HighlightingRulesWidget::tr(
 		"В базе данных встроенные обработчики markdown и html определяются "
 		"по идентификатору языка"));
+	// Схема базы не хранит обработчик: он выбирается по id языка, поэтому
+	// менять его вручную нельзя.
+	handlerCombo->setEnabled(false);
 	handlerCombo->addItem(HighlightingRulesWidget::tr("Простые правила"),
 		QStringLiteral("simple"));
 	handlerCombo->addItem(HighlightingRulesWidget::tr("Markdown"), QStringLiteral("markdown"));
@@ -251,7 +254,7 @@ void HighlightingRulesWidget::Private::setupUi() {
 	QObject::connect(addButton, &QPushButton::clicked, q, [this] {
 		HighlightLanguageSpec value;
 		value.id = uniqueId(QStringLiteral("my-language"));
-		value.name = HighlightingRulesWidget::tr("Мой язык");
+		value.name = HighlightingRulesWidget::tr("Новый язык");
 		value.handler = QStringLiteral("simple");
 		loadSpec(value);
 		languageList->setCurrentRow(-1);
@@ -262,6 +265,8 @@ void HighlightingRulesWidget::Private::setupUi() {
 		HighlightLanguageSpec value = spec;
 		value.id = uniqueId(value.id + QStringLiteral("-copy"));
 		value.name += HighlightingRulesWidget::tr(" (копия)");
+		// Обработчик в базе выбирается по id, а копия получает новый id.
+		value.handler = QStringLiteral("simple");
 		loadSpec(value);
 		languageList->setCurrentRow(-1);
 		markModified();
@@ -273,8 +278,8 @@ void HighlightingRulesWidget::Private::setupUi() {
 		}
 
 		const auto answer = QMessageBox::question(q,
-			HighlightingRulesWidget::tr("Удаление варианта"),
-			HighlightingRulesWidget::tr("Удалить пользовательский язык «%1»?")
+			HighlightingRulesWidget::tr("Удаление языка"),
+			HighlightingRulesWidget::tr("Удалить язык «%1»?")
 				.arg(currentId));
 		if (answer != QMessageBox::Yes) {
 			return;
