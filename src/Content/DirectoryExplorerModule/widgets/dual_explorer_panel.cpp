@@ -580,21 +580,6 @@ bool DualExplorerPanel::showSearchResults(const DirectorySearchAddress& search,
 	return true;
 }
 
-void DualExplorerPanel::showSearchHighlight(const DirectorySearchAddress& search,
-	const DirectoryEntryList& entries) {
-	if (isShowingSearchResults()) {
-		leaveSearchResults();
-	}
-
-	d->activeSearch = search;
-	d->pendingSearch.reset();
-	if (d->address != search.root) {
-		navigateTo(search.root);
-	}
-	applySearchSource(search);
-	highlightEntries(entries);
-}
-
 int DualExplorerPanel::highlightEntries(const DirectoryEntryList& entries) {
 	QSet<QString> ids;
 	for (const auto& entry : entries) {

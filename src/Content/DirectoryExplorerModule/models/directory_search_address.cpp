@@ -34,12 +34,13 @@ std::optional<DirectorySearchAddress> DirectorySearchAddress::parse(
 	}
 
 	DirectorySearchAddress result;
-	// По умолчанию повторяются настройки панели: поиск по имени, без
-	// содержимого, режим подсветки (как у кнопки поиска).
+	// По умолчанию повторяются настройки поиска: по имени, без содержимого,
+	// без рекурсии, файлы и каталоги.
 	result.query.byName = true;
 	result.query.byContents = false;
 	result.query.recursive = false;
-	result.highlightOnly = true;
+	result.query.byFiles = true;
+	result.query.byDirectories = true;
 
 	const QString rootText = QUrl::fromPercentEncoding(parts.at(0).toUtf8());
 	const auto root = DirectoryAddress::parse(rootText, base);
@@ -82,8 +83,11 @@ std::optional<DirectorySearchAddress> DirectorySearchAddress::parse(
 			else if (key == QLatin1String("recursive")) {
 				result.query.recursive = flag;
 			}
-			else if (key == QLatin1String("highlight")) {
-				result.highlightOnly = flag;
+			else if (key == QLatin1String("files")) {
+				result.query.byFiles = flag;
+			}
+			else if (key == QLatin1String("dirs")) {
+				result.query.byDirectories = flag;
 			}
 		}
 	}
@@ -98,7 +102,8 @@ QString DirectorySearchAddress::toString() const {
 	parameters.append(QStringLiteral("pattern=%1").arg(patternText(query.pattern)));
 	parameters.append(QStringLiteral("case=%1").arg(query.caseSensitive ? 1 : 0));
 	parameters.append(QStringLiteral("recursive=%1").arg(query.recursive ? 1 : 0));
-	parameters.append(QStringLiteral("highlight=%1").arg(highlightOnly ? 1 : 0));
+	parameters.append(QStringLiteral("files=%1").arg(query.byFiles ? 1 : 0));
+	parameters.append(QStringLiteral("dirs=%1").arg(query.byDirectories ? 1 : 0));
 
 	return QStringLiteral("search://%1|%2|%3")
 		.arg(QString::fromUtf8(QUrl::toPercentEncoding(root.toString())),
@@ -125,8 +130,11 @@ QString DirectorySearchAddress::display() const {
 	if (query.recursive) {
 		parameters.append(QStringLiteral("recursive=1"));
 	}
-	if (!highlightOnly) {
-		parameters.append(QStringLiteral("highlight=0"));
+	if (!query.byFiles) {
+		parameters.append(QStringLiteral("files=0"));
+	}
+	if (!query.byDirectories) {
+		parameters.append(QStringLiteral("dirs=0"));
 	}
 
 	QString result = QStringLiteral("%1|%2").arg(root.nativePath(), query.text);

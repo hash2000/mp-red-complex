@@ -164,16 +164,20 @@ void DirectorySearchOperation::step() {
 
 			d->scanned++;
 
-			// Имя проверяется и у каталогов: папка с подходящим именем —
-			// такой же результат поиска (и так же подсвечивается), как файл.
-			// Содержимое каталога не читается: поиск по содержимому — только
-			// для файлов.
-			bool matches = d->query.byName && d->matcher->matchesName(entry.name);
-			if (!matches && d->query.byContents && !entry.isDirectory) {
-				QString readError;
-				const auto data = d->service->readFile(entry.address, readError);
-				if (readError.isEmpty() && data.size() <= d->query.maxContentBytes) {
-					matches = d->matcher->matchesContent(data);
+			// Фильтры типа: файлы и каталоги ищутся независимо. Каталог
+			// проверяется только по имени (его содержимое не читается), но
+			// обход заходит в него при рекурсивном поиске всегда.
+			const bool typeAllowed = entry.isDirectory
+				? d->query.byDirectories : d->query.byFiles;
+			bool matches = false;
+			if (typeAllowed) {
+				matches = d->query.byName && d->matcher->matchesName(entry.name);
+				if (!matches && d->query.byContents && !entry.isDirectory) {
+					QString readError;
+					const auto data = d->service->readFile(entry.address, readError);
+					if (readError.isEmpty() && data.size() <= d->query.maxContentBytes) {
+						matches = d->matcher->matchesContent(data);
+					}
 				}
 			}
 

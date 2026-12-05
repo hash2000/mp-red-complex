@@ -10,14 +10,12 @@
 ///
 /// Каталог и запрос кодируются процентами, чтобы `|` и разделители пути не
 /// ломали разбор. Параметры — пары `ключ=значение`, разделённые `;`:
-/// `name`, `contents`, `pattern`, `case`, `recursive`, `highlight`.
+/// `name`, `contents`, `pattern`, `case`, `recursive`, `files`, `dirs`.
 /// Незаданные параметры берут значения по умолчанию.
 struct DirectorySearchAddress {
 	/// Каталог, откуда начался поиск.
 	DirectoryAddress root;
 	DirectorySearchQuery query;
-	/// true — только подсветка найденного, false — список результатов.
-	bool highlightOnly = false;
 
 	static constexpr const char* kScheme = "search";
 

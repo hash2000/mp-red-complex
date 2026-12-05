@@ -181,7 +181,9 @@ private slots:
 	void testExplorerHighlightIncludesDirectories();
 	void testSearchOperationMatchesDirectories();
 	void testRibbonSearchProperties();
-	void testSearchExclusiveModes();
+	void testSearchAndHighlightSeparate();
+	void testSearchFillsPanelNonRecursive();
+	void testSearchFilesAndDirectoriesFilters();
 	void testSearchAddressParse();
 	void testDirectoryOperation();
 	void testAddressEditingScheme();
@@ -963,8 +965,8 @@ void TestDirectoryExplorer::testExplorerColumnsSettings() {
 	QTest::qWait(30);
 
 	const auto groups = document.createPropertyGroups(&document);
-	QCOMPARE(groups.size(), 3);
-	auto* editor = qobject_cast<ExplorerColumnsEditor*>(groups.at(2).editor);
+	QCOMPARE(groups.size(), 4);
+	auto* editor = qobject_cast<ExplorerColumnsEditor*>(groups.at(3).editor);
 	QVERIFY(editor);
 	auto* list = editor->findChild<QListWidget*>(
 		QStringLiteral("ExplorerColumnsList"));
@@ -1025,11 +1027,12 @@ void TestDirectoryExplorer::testSingleExplorerDocument() {
 	QVERIFY(document.mainPanel()->breadCrumbs());
 
 	const auto groups = document.createPropertyGroups(&document);
-	QCOMPARE(groups.size(), 3);
+	QCOMPARE(groups.size(), 4);
 	QCOMPARE(groups.at(0).id, QStringLiteral("view"));
 	QCOMPARE(groups.at(1).id, QStringLiteral("search"));
-	QCOMPARE(groups.at(2).id, QStringLiteral("columns"));
-	QVERIFY(qobject_cast<ExplorerColumnsEditor*>(groups.at(2).editor));
+	QCOMPARE(groups.at(2).id, QStringLiteral("highlight"));
+	QCOMPARE(groups.at(3).id, QStringLiteral("columns"));
+	QVERIFY(qobject_cast<ExplorerColumnsEditor*>(groups.at(3).editor));
 }
 
 void TestDirectoryExplorer::testDocumentTabSwitching() {
@@ -1124,26 +1127,44 @@ void TestDirectoryExplorer::testDocumentTabSwitching() {
 		QStringLiteral("second.txt"));
 
 	const auto groups = document.createPropertyGroups(&document);
-	QCOMPARE(groups.size(), 3);
+	QCOMPARE(groups.size(), 4);
 	QCOMPARE(groups.at(0).id, QStringLiteral("view"));
 	auto* properties = qobject_cast<PropertiesListWidget*>(groups.at(0).editor);
 	QVERIFY(properties);
 	QVERIFY(properties->propertyIds().contains(QStringLiteral("showHidden")));
 	QVERIFY(properties->propertyIds().contains(QStringLiteral("history.depth")));
 
-	// Группа поиска — те же параметры, что и в строке поиска.
+	// Параметры поиска — те же поля, что и в строке поиска.
 	QCOMPARE(groups.at(1).id, QStringLiteral("search"));
+	QCOMPARE(groups.at(1).title, QStringLiteral("Параметры поиска"));
 	auto* searchProperties = qobject_cast<PropertiesListWidget*>(groups.at(1).editor);
 	QVERIFY(searchProperties);
 	for (const auto& id : { QStringLiteral("search.byName"),
 		QStringLiteral("search.byContents"), QStringLiteral("search.pattern"),
-		QStringLiteral("search.case"), QStringLiteral("search.recursive"),
-		QStringLiteral("search.highlight") }) {
+		QStringLiteral("search.case"), QStringLiteral("search.files"),
+		QStringLiteral("search.dirs"), QStringLiteral("search.recursive") }) {
 		QVERIFY2(searchProperties->propertyIds().contains(id), qPrintable(id));
 	}
+	QVERIFY(!searchProperties->propertyIds().contains(QStringLiteral("search.highlight")));
 
-	QCOMPARE(groups.at(2).id, QStringLiteral("columns"));
-	auto* columnsEditor = qobject_cast<ExplorerColumnsEditor*>(groups.at(2).editor);
+	// Параметры подсветки — отдельная группа с тем же набором, но без
+	// рекурсии: подсветка всегда работает на текущем уровне.
+	QCOMPARE(groups.at(2).id, QStringLiteral("highlight"));
+	QCOMPARE(groups.at(2).title, QStringLiteral("Параметры подсветки"));
+	auto* highlightProperties = qobject_cast<PropertiesListWidget*>(
+		groups.at(2).editor);
+	QVERIFY(highlightProperties);
+	for (const auto& id : { QStringLiteral("highlight.byName"),
+		QStringLiteral("highlight.byContents"), QStringLiteral("highlight.pattern"),
+		QStringLiteral("highlight.case"), QStringLiteral("highlight.files"),
+		QStringLiteral("highlight.dirs") }) {
+		QVERIFY2(highlightProperties->propertyIds().contains(id), qPrintable(id));
+	}
+	QVERIFY(!highlightProperties->propertyIds().contains(
+		QStringLiteral("highlight.recursive")));
+
+	QCOMPARE(groups.at(3).id, QStringLiteral("columns"));
+	auto* columnsEditor = qobject_cast<ExplorerColumnsEditor*>(groups.at(3).editor);
 	QVERIFY(columnsEditor);
 	QVERIFY(!columnsEditor->columns().isEmpty());
 }
@@ -1379,7 +1400,6 @@ void TestDirectoryExplorer::testExplorerSearchPanel() {
 	DirectorySearchAddress search;
 	search.root = panel.currentAddress();
 	search.query = query;
-	search.highlightOnly = false;
 	DirectorySearchService searchService(&service);
 	const auto found = searchService.search(search.root, search.query, {}, error);
 	QVERIFY2(error.isEmpty(), qPrintable(error));
@@ -1447,35 +1467,59 @@ void TestDirectoryExplorer::testRibbonSearchProperties() {
 	DualExplorerDocument document(&service);
 	QVERIFY(document.navigate(0, DirectoryAddress::fromLocalPath(temporary.path()).toString()));
 
-	// Параметры поиска — маленький значок на кнопке поиска, а не отдельная
-	// большая кнопка в ленте.
+	// Параметры поиска и подсветки — маленькие значки на своих кнопках, а не
+	// отдельные большие кнопки в ленте.
 	RibbonButton* searchButton = nullptr;
+	RibbonButton* highlightButton = nullptr;
 	for (auto* button : document.findChildren<RibbonButton*>()) {
 		QVERIFY2(button->label() != QStringLiteral("⚙"),
 			"в ленте не должно быть отдельной кнопки параметров");
 		if (button->propertiesGroup() == QLatin1String("search")) {
 			searchButton = button;
 		}
+		else if (button->propertiesGroup() == QLatin1String("highlight")) {
+			highlightButton = button;
+		}
 	}
 	QVERIFY(searchButton);
+	QVERIFY(highlightButton);
 	QVERIFY(searchButton->propertiesButton());
+	QVERIFY(highlightButton->propertiesButton());
 
-	// Кнопка показывает состояние поиска: подсвечена, пока строка открыта.
+	// Кнопка показывает состояние поиска: подсвечена, пока строка открыта в
+	// её режиме.
 	QVERIFY(searchButton->isCheckable());
+	QVERIFY(highlightButton->isCheckable());
 	document.leftPanel()->tree()->setFocus(Qt::OtherFocusReason);
 	searchButton->setChecked(true);
 	QVERIFY(!document.findChild<SearchBar*>()->isHidden());
 	QVERIFY(searchButton->isChecked());
+	QVERIFY(!highlightButton->isChecked());
 	searchButton->setChecked(false);
 	QVERIFY(document.findChild<SearchBar*>()->isHidden());
 	QVERIFY(!searchButton->isChecked());
+
+	// Кнопка подсветки открывает ту же строку в своём режиме.
+	highlightButton->setChecked(true);
+	QVERIFY(!document.findChild<SearchBar*>()->isHidden());
+	QVERIFY(highlightButton->isChecked());
+	QVERIFY(!searchButton->isChecked());
+	highlightButton->setChecked(false);
+	QVERIFY(document.findChild<SearchBar*>()->isHidden());
+	QVERIFY(!highlightButton->isChecked());
+
 	QSignalSpy requested(searchButton, &RibbonButton::propertiesRequested);
 	searchButton->propertiesButton()->click();
 	QCOMPARE(requested.count(), 1);
 	QCOMPARE(requested.at(0).at(0).toString(), QStringLiteral("search"));
+
+	QSignalSpy highlightRequested(highlightButton, &RibbonButton::propertiesRequested);
+	highlightButton->propertiesButton()->click();
+	QCOMPARE(highlightRequested.count(), 1);
+	QCOMPARE(highlightRequested.at(0).at(0).toString(), QStringLiteral("highlight"));
 }
 
-void TestDirectoryExplorer::testSearchExclusiveModes() {
+void TestDirectoryExplorer::testSearchAndHighlightSeparate() {
 	QTemporaryDir temporary;
 	QVERIFY(temporary.isValid());
 
@@ -1500,42 +1544,240 @@ void TestDirectoryExplorer::testSearchExclusiveModes() {
 
 	auto* bar = document.findChild<SearchBar*>();
 	QVERIFY(bar);
+	QCOMPARE(document.findChildren<SearchBar*>().size(), 1);
 
-	// Рекурсивный поиск: режим результатов, подсветка выключена.
-	DirectorySearchAddress recursiveSearch;
-	recursiveSearch.root = DirectoryAddress::fromLocalPath(temporary.path());
-	recursiveSearch.query.text = QStringLiteral("a");
-	recursiveSearch.query.recursive = true;
-	recursiveSearch.highlightOnly = false;
+	RibbonButton* searchButton = nullptr;
+	RibbonButton* highlightButton = nullptr;
+	for (auto* button : document.findChildren<RibbonButton*>()) {
+		if (button->propertiesGroup() == QLatin1String("search")) {
+			searchButton = button;
+		}
+		else if (button->propertiesGroup() == QLatin1String("highlight")) {
+			highlightButton = button;
+		}
+	}
+	QVERIFY(searchButton);
+	QVERIFY(highlightButton);
+	QVERIFY(searchButton->isCheckable());
+	QVERIFY(highlightButton->isCheckable());
+	QVERIFY(searchButton->label() != highlightButton->label());
 
-	auto* crumbs = document.leftPanel()->breadCrumbs();
-	crumbs->startEditing();
-	crumbs->lineEdit()->setText(recursiveSearch.toString());
-	QTest::keyClick(crumbs->lineEdit(), Qt::Key_Return);
+	// 1. Поиск по умолчанию не рекурсивный: панель заполняется только тем,
+	// что найдено в текущей папке (вложенный b.txt не попадает).
+	searchButton->setChecked(true);
+	QVERIFY(bar->isVisible());
+	QVERIFY(searchButton->isChecked());
+	QVERIFY(!highlightButton->isChecked());
+
+	bar->input()->setText(QStringLiteral("txt"));
 	QTRY_VERIFY_WITH_TIMEOUT(document.leftPanel()->isShowingSearchResults(), 5000);
-	QVERIFY(context->variable(QStringLiteral("search.recursive")).toBool());
-	QVERIFY(!context->variable(QStringLiteral("search.highlight")).toBool());
-
-	// Подсветка: список не меняется, рекурсия выключена.
-	DirectorySearchAddress highlightSearch = recursiveSearch;
-	highlightSearch.query.recursive = false;
-	highlightSearch.highlightOnly = true;
-	crumbs->startEditing();
-	crumbs->lineEdit()->setText(highlightSearch.toString());
-	QTest::keyClick(crumbs->lineEdit(), Qt::Key_Return);
-	QTRY_VERIFY_WITH_TIMEOUT(!document.leftPanel()->isShowingSearchResults(), 5000);
+	QCOMPARE(document.leftPanel()->tree()->model()->rowCount(), 1);
+	QVERIFY(context->variable(QStringLiteral("search.visible")).toBool());
+	QVERIFY(!context->variable(QStringLiteral("highlight.visible")).toBool());
 	QVERIFY(!context->variable(QStringLiteral("search.recursive")).toBool());
-	QVERIFY(context->variable(QStringLiteral("search.highlight")).toBool());
+	QVERIFY(context->variable(QStringLiteral("search.files")).toBool());
+	QVERIFY(context->variable(QStringLiteral("search.dirs")).toBool());
+	QVERIFY(!context->hasVariable(QStringLiteral("search.highlight")));
 
-	// Способы поиска включаются независимо: имя и содержимое вместе.
-	DirectorySearchAddress bothSearch = recursiveSearch;
-	bothSearch.query.byName = true;
-	bothSearch.query.byContents = true;
-	crumbs->startEditing();
-	crumbs->lineEdit()->setText(bothSearch.toString());
-	QTest::keyClick(crumbs->lineEdit(), Qt::Key_Return);
-	QTRY_VERIFY_WITH_TIMEOUT(context->variable(QStringLiteral("search.byName")).toBool(), 5000);
-	QTRY_VERIFY_WITH_TIMEOUT(context->variable(QStringLiteral("search.byContents")).toBool(), 5000);
+	// 2. Рекурсивный поиск добавляет вложенный файл.
+	context->setVariable(QStringLiteral("search.recursive"), true);
+	QTRY_COMPARE_WITH_TIMEOUT(document.leftPanel()->tree()->model()->rowCount(), 2, 5000);
+	QVERIFY(context->variable(QStringLiteral("search.recursive")).toBool());
+
+	// 3. Подсветка — отдельное действие в той же строке: результаты
+	// закрываются, панель возвращается в каталог и помечает найденное.
+	highlightButton->setChecked(true);
+	QVERIFY(bar->isVisible());
+	QVERIFY(!searchButton->isChecked());
+	QVERIFY(highlightButton->isChecked());
+	QVERIFY(!document.leftPanel()->isShowingSearchResults());
+	QTRY_COMPARE_WITH_TIMEOUT(document.leftPanel()->highlightedCount(), 1, 5000);
+	QVERIFY(context->variable(QStringLiteral("highlight.visible")).toBool());
+	QVERIFY(!context->variable(QStringLiteral("search.visible")).toBool());
+
+	// Параметры поиска при этом не изменились: режимы независимы.
+	QVERIFY(context->variable(QStringLiteral("search.recursive")).toBool());
+
+	// 4. Параметры подсветки меняются отдельно от поиска.
+	context->setVariable(QStringLiteral("highlight.files"), false);
+	QTRY_COMPARE_WITH_TIMEOUT(document.leftPanel()->highlightedCount(), 0, 5000);
+	QVERIFY(context->variable(QStringLiteral("search.files")).toBool());
+	context->setVariable(QStringLiteral("highlight.files"), true);
+	QTRY_COMPARE_WITH_TIMEOUT(document.leftPanel()->highlightedCount(), 1, 5000);
+	QVERIFY(context->variable(QStringLiteral("search.byName")).toBool());
+	QVERIFY(!context->variable(QStringLiteral("search.byContents")).toBool());
+
+	// 5. Обратно к поиску: подсветка снимается, результаты — по своим
+	// параметрам (рекурсия осталась включённой).
+	searchButton->setChecked(true);
+	QVERIFY(!highlightButton->isChecked());
+	QCOMPARE(document.leftPanel()->highlightedCount(), 0);
+	QTRY_VERIFY_WITH_TIMEOUT(document.leftPanel()->isShowingSearchResults(), 5000);
+	QTRY_COMPARE_WITH_TIMEOUT(document.leftPanel()->tree()->model()->rowCount(), 2, 5000);
+
+	// 6. Закрытие строки снимает и результаты, и подсветку.
+	searchButton->setChecked(false);
+	QVERIFY(!bar->isVisible());
+	QVERIFY(!document.leftPanel()->isShowingSearchResults());
+	QVERIFY(!context->variable(QStringLiteral("search.visible")).toBool());
+	QVERIFY(!context->variable(QStringLiteral("highlight.visible")).toBool());
+}
+
+void TestDirectoryExplorer::testSearchFillsPanelNonRecursive() {
+	QTemporaryDir temporary;
+	QVERIFY(temporary.isValid());
+
+	QDir root(temporary.path());
+	QVERIFY(root.mkdir(QStringLiteral("sub")));
+	for (const auto& name : { QStringLiteral("alpha.txt"), QStringLiteral("beta.log"),
+		QStringLiteral("sub/gamma.txt") }) {
+		QFile file(root.filePath(name));
+		QVERIFY(file.open(QIODevice::WriteOnly));
+		QVERIFY(file.write("text") > 0);
+		file.close();
+	}
+
+	DirectoryExplorerService service;
+	DualExplorerDocument document(&service);
+	auto global = std::make_shared<CommandContext>(nullptr, nullptr, QStringLiteral("."));
+	auto context = std::make_shared<CommandContext>(nullptr, global, QStringLiteral("doc"));
+	document.setContext(context);
+	document.resize(900, 600);
+	document.show();
+	QTest::qWait(50);
+	QVERIFY(document.navigate(0, DirectoryAddress::fromLocalPath(temporary.path()).toString()));
+
+	auto* bar = document.findChild<SearchBar*>();
+	QVERIFY(bar);
+
+	// Ctrl+F открывает поиск (не подсветку) и заполняет панель найденным.
+	document.leftPanel()->tree()->setFocus(Qt::OtherFocusReason);
+	QTest::keyClick(&document, Qt::Key_F, Qt::ControlModifier);
+	QVERIFY(bar->isVisible());
+	bar->input()->setText(QStringLiteral("txt"));
+
+	QTRY_VERIFY_WITH_TIMEOUT(document.leftPanel()->isShowingSearchResults(), 5000);
+	auto* model = static_cast<DrillDownTreeModel*>(document.leftPanel()->tree()->model());
+	QVERIFY(model);
+	QCOMPARE(model->rowCount(), 1);
+	QVERIFY(model->nodeAt(0));
+	QCOMPARE(model->nodeAt(0)->name(), QStringLiteral("alpha.txt"));
+
+	// Файлы и папки в результатах: запрос по имени каталога тоже попадает
+	// в список.
+	bar->input()->setText(QStringLiteral("sub"));
+	QTRY_VERIFY_WITH_TIMEOUT(static_cast<DrillDownTreeModel*>(
+		document.leftPanel()->tree()->model())->nodeAt(0)
+			&& static_cast<DrillDownTreeModel*>(document.leftPanel()->tree()->model())
+				->nodeAt(0)->name() == QStringLiteral("sub"), 5000);
+	auto* results = static_cast<DrillDownTreeModel*>(
+		document.leftPanel()->tree()->model());
+	QCOMPARE(results->rowCount(), 1);
+	QVERIFY(results->nodeAt(0)->properties().value(
+		DrillDownNodeProperty::isDirectory()).toBool());
+
+	// Строкой можно управлять через контекст: `search.visible` открывает и
+	// закрывает её в режиме поиска.
+	context->setVariable(QStringLiteral("search.visible"), false);
+	QVERIFY(bar->isHidden());
+	QVERIFY(!document.leftPanel()->isShowingSearchResults());
+	context->setVariable(QStringLiteral("search.visible"), true);
+	QVERIFY(bar->isVisible());
+	QTRY_VERIFY_WITH_TIMEOUT(document.leftPanel()->isShowingSearchResults(), 5000);
+}
+
+
+void TestDirectoryExplorer::testSearchFilesAndDirectoriesFilters() {
+	QTemporaryDir temporary;
+	QVERIFY(temporary.isValid());
+
+	QDir root(temporary.path());
+	QVERIFY(root.mkdir(QStringLiteral("docs")));
+	QVERIFY(root.mkdir(QStringLiteral("src")));
+
+	for (const auto& name : { QStringLiteral("root.txt"),
+		QStringLiteral("docs/readme.txt"), QStringLiteral("src/main.cpp") }) {
+		QFile file(root.filePath(name));
+		QVERIFY(file.open(QIODevice::WriteOnly));
+		QVERIFY(file.write("hello") > 0);
+		file.close();
+	}
+
+	// По умолчанию ищутся и файлы, и каталоги.
+	DirectorySearchQuery defaults;
+	QVERIFY(defaults.byFiles);
+	QVERIFY(defaults.byDirectories);
+	defaults.text = QStringLiteral("x");
+	QVERIFY(defaults.isValid());
+	defaults.byDirectories = false;
+	QVERIFY(defaults.isValid());
+	defaults.byFiles = false;
+	QVERIFY(!defaults.isValid());
+
+	DirectoryExplorerService service;
+	DirectorySearchService search(&service);
+	const auto address = DirectoryAddress::fromLocalPath(temporary.path());
+	QString error;
+
+	// Имя `o`: каталог docs и файл root.txt на текущем уровне.
+	DirectorySearchQuery query;
+	query.text = QStringLiteral("o");
+	auto found = search.search(address, query, {}, error);
+	QVERIFY2(error.isEmpty(), qPrintable(error));
+	QCOMPARE(found.size(), 2);
+
+	// Только файлы: каталог из результатов уходит.
+	query.byDirectories = false;
+	found = search.search(address, query, {}, error);
+	QVERIFY2(error.isEmpty(), qPrintable(error));
+	QCOMPARE(found.size(), 1);
+	QCOMPARE(found.first().name, QStringLiteral("root.txt"));
+	QVERIFY(!found.first().isDirectory);
+
+	// Только каталоги: файл из результатов уходит.
+	query.byDirectories = true;
+	query.byFiles = false;
+	found = search.search(address, query, {}, error);
+	QVERIFY2(error.isEmpty(), qPrintable(error));
+	QCOMPARE(found.size(), 1);
+	QCOMPARE(found.first().name, QStringLiteral("docs"));
+	QVERIFY(found.first().isDirectory);
+
+	// Содержимое ищется только у файлов: при выключенных файлах запрос
+	// некорректен, при включённых — каталоги не проверяются.
+	query.byFiles = true;
+	query.byName = false;
+	query.byContents = true;
+	query.recursive = true;
+	query.text = QStringLiteral("hello");
+	found = search.search(address, query, {}, error);
+	QVERIFY2(error.isEmpty(), qPrintable(error));
+	QCOMPARE(found.size(), 3);
+	QVERIFY(std::none_of(found.cbegin(), found.cend(),
+		[](const DirectoryEntry& entry) { return entry.isDirectory; }));
+
+	query.byFiles = false;
+	QVERIFY(!query.isValid());
+
+	// Фоновый обход (тот же набор правил) повторяет фильтры.
+	DirectorySearchOperation operation(&service, nullptr);
+	DirectoryEntryList asyncFound;
+	bool finished = false;
+	QObject::connect(&operation, &DirectorySearchOperation::finished, &operation,
+		[&asyncFound, &finished](const DirectoryEntryList& entries, bool cancelled,
+			const QString&) {
+			asyncFound = entries;
+			finished = !cancelled;
+		});
+
+	DirectorySearchQuery asyncQuery;
+	asyncQuery.text = QStringLiteral("o");
+	asyncQuery.byFiles = false;
+	operation.start(address, asyncQuery);
+	QTRY_VERIFY_WITH_TIMEOUT(finished, 5000);
+	QCOMPARE(asyncFound.size(), 1);
+	QCOMPARE(asyncFound.first().name, QStringLiteral("docs"));
+	QVERIFY(asyncFound.first().isDirectory);
 }
 
 void TestDirectoryExplorer::testSearchAddressParse() {
@@ -1543,7 +1785,7 @@ void TestDirectoryExplorer::testSearchAddressParse() {
 	QVERIFY(temporary.isValid());
 	const auto root = DirectoryAddress::fromLocalPath(temporary.path());
 
-	// Адрес поиска кодирует каталог и запрос и переживает разбор.
+	// Адрес поиска кодирует каталог, запрос и фильтры типа и переживает разбор.
 	DirectorySearchAddress address;
 	address.root = root;
 	address.query.text = QStringLiteral("a b|c");
@@ -1552,7 +1794,7 @@ void TestDirectoryExplorer::testSearchAddressParse() {
 	address.query.pattern = DirectorySearchPattern::Regex;
 	address.query.caseSensitive = true;
 	address.query.recursive = true;
-	address.highlightOnly = false;
+	address.query.byFiles = false;
 
 	const auto text = address.toString();
 	QVERIFY(text.startsWith(QStringLiteral("search://")));
@@ -1565,10 +1807,12 @@ void TestDirectoryExplorer::testSearchAddressParse() {
 	QCOMPARE(parsed->query.pattern, DirectorySearchPattern::Regex);
 	QVERIFY(parsed->query.caseSensitive);
 	QVERIFY(parsed->query.recursive);
-	QVERIFY(!parsed->highlightOnly);
+	QVERIFY(!parsed->query.byFiles);
+	QVERIFY(parsed->query.byDirectories);
 	QCOMPARE(parsed->title(), QStringLiteral("search:%1").arg(root.fileName()));
 
-	// Без параметров — значения по умолчанию: имя, текст, результаты.
+	// Без параметров — значения по умолчанию: имя, текст, файлы и каталоги,
+	// без рекурсии.
 	const auto withoutParameters = text.left(text.lastIndexOf(QLatin1Char('|')));
 	const auto defaults = DirectorySearchAddress::parse(withoutParameters);
 	QVERIFY(defaults);
@@ -1577,7 +1821,8 @@ void TestDirectoryExplorer::testSearchAddressParse() {
 	QCOMPARE(defaults->query.pattern, DirectorySearchPattern::Plain);
 	QVERIFY(!defaults->query.caseSensitive);
 	QVERIFY(!defaults->query.recursive);
-	QVERIFY(defaults->highlightOnly);
+	QVERIFY(defaults->query.byFiles);
+	QVERIFY(defaults->query.byDirectories);
 
 	// Не адрес поиска и неизвестная схема не разбираются.
 	QVERIFY(!DirectorySearchAddress::parse(root.toString()));
@@ -1618,21 +1863,28 @@ void TestDirectoryExplorer::testExplorerSearchBar() {
 	QVERIFY(!document.findChild<QToolButton*>(QStringLiteral("ExplorerSearchCase")));
 	QVERIFY(!document.findChild<QToolButton*>(QStringLiteral("ExplorerSearchRecursive")));
 
-	// Alt+символ открывает поиск, переносит символ в поле и сразу
-	// подсвечивает найденное: по умолчанию включён режим подсветки.
+	// Alt+символ открывает строку в режиме подсветки: символ сразу попадает
+	// в поле, а список панели остаётся прежним.
 	document.leftPanel()->tree()->setFocus(Qt::OtherFocusReason);
 	QTest::keyClick(document.leftPanel()->tree(), Qt::Key_A, Qt::AltModifier);
 	QVERIFY(bar->isVisible());
 	QCOMPARE(bar->input()->text(), QStringLiteral("a"));
 	QTRY_COMPARE_WITH_TIMEOUT(document.leftPanel()->highlightedCount(), 2, 5000);
 	QCOMPARE(bar->counter()->text(), QStringLiteral("-/2"));
-	QVERIFY(context->variable(QStringLiteral("search.highlight")).toBool());
-	QVERIFY(!context->variable(QStringLiteral("search.recursive")).toBool());
+	QVERIFY(context->variable(QStringLiteral("highlight.visible")).toBool());
+	QVERIFY(!context->variable(QStringLiteral("search.visible")).toBool());
+	QVERIFY(!context->hasVariable(QStringLiteral("search.highlight")));
+	QVERIFY(!document.leftPanel()->isShowingSearchResults());
 
-	// Кнопка ленты открывает ту же строку поиска.
+	// Ctrl+F переключает ту же строку в режим поиска: панель заполняется
+	// найденным, подсветка снимается.
 	document.leftPanel()->tree()->setFocus(Qt::OtherFocusReason);
 	QTest::keyClick(&document, Qt::Key_F, Qt::ControlModifier);
 	QVERIFY(bar->isVisible());
+	QTRY_VERIFY_WITH_TIMEOUT(document.leftPanel()->isShowingSearchResults(), 5000);
+	QCOMPARE(document.leftPanel()->highlightedCount(), 0);
+	QVERIFY(context->variable(QStringLiteral("search.visible")).toBool());
+	QVERIFY(!context->variable(QStringLiteral("highlight.visible")).toBool());
 
 	// Адрес `search://...` в адресной строке применяется как поиск вместе
 	// со всеми параметрами, а строка поиска получает запрос.
@@ -1644,19 +1896,24 @@ void TestDirectoryExplorer::testExplorerSearchBar() {
 	search.query.pattern = DirectorySearchPattern::Regex;
 	search.query.caseSensitive = true;
 	search.query.recursive = true;
-	search.highlightOnly = false;
+	search.query.byFiles = false;
 
 	auto* crumbs = document.leftPanel()->breadCrumbs();
 	crumbs->startEditing();
 	crumbs->lineEdit()->setText(search.toString());
 	QTest::keyClick(crumbs->lineEdit(), Qt::Key_Return);
-	QTRY_VERIFY_WITH_TIMEOUT(document.leftPanel()->isShowingSearchResults(), 5000);
+	// Результаты прежнего поиска ещё видны: ждём, пока параметры нового
+	// адреса доедут до контекста.
+	QTRY_VERIFY_WITH_TIMEOUT(!context->variable(QStringLiteral("search.byName")).toBool(),
+		5000);
+	QVERIFY(document.leftPanel()->isShowingSearchResults());
 	QCOMPARE(bar->input()->text(), QStringLiteral(".txt"));
-	QVERIFY(!context->variable(QStringLiteral("search.byName")).toBool());
 	QVERIFY(context->variable(QStringLiteral("search.byContents")).toBool());
 	QCOMPARE(context->variable(QStringLiteral("search.pattern")).toString(),
 		QStringLiteral("regex"));
-	QVERIFY(!context->variable(QStringLiteral("search.highlight")).toBool());
+	QVERIFY(!context->variable(QStringLiteral("search.files")).toBool());
+	QVERIFY(context->variable(QStringLiteral("search.dirs")).toBool());
+	QVERIFY(!context->hasVariable(QStringLiteral("search.highlight")));
 
 	// «Назад» снимает результаты, «Вперёд» возвращает параметры поиска.
 	QVERIFY(document.leftPanel()->goBack());
@@ -1944,7 +2201,6 @@ void TestDirectoryExplorer::testBreadcrumbChildrenPicker() {
 	search.root = DirectoryAddress::fromLocalPath(temporary.path());
 	search.query.text = QStringLiteral("sub");
 	search.query.recursive = true;
-	search.highlightOnly = false;
 
 	QString error;
 	DirectorySearchService searchService(&service);
@@ -2201,6 +2457,15 @@ void TestDirectoryExplorer::testExplorerDocumentContextVariables() {
 	// Имя вкладки — последний каталог пути.
 	QCOMPARE(document.title(), QStringLiteral("one"));
 	QCOMPARE(document.tabToolTip(), one.toString());
+
+	// Параметры поиска и подсветки объявлены в контексте сразу, обе группы
+	// по умолчанию ищут файлы и каталоги.
+	QVERIFY(context->variable(QStringLiteral("search.files")).toBool());
+	QVERIFY(context->variable(QStringLiteral("search.dirs")).toBool());
+	QVERIFY(context->variable(QStringLiteral("highlight.files")).toBool());
+	QVERIFY(context->variable(QStringLiteral("highlight.dirs")).toBool());
+	QVERIFY(!context->variable(QStringLiteral("search.visible")).toBool());
+	QVERIFY(!context->variable(QStringLiteral("highlight.visible")).toBool());
 
 	// Активная панель переезжает — location и title следуют за ней.
 	document.setActivePanel(1, false);
