@@ -28,8 +28,6 @@ tabs:
     # SystemRouter
     Content.SystemRouter.SystemRouterTree: "#e06c75"
     system-router: "#e06c75"
-    Content.SystemRouter.SystemRouterNodeProperties: "#c678dd"
-    system-router-node-properties: "#c678dd"
     Content.SystemRouter.SystemRouterNodeView: "#56b6c2"
     system-router-node-view: "#56b6c2"
     Content.SystemRouter.SystemRouterDatabases: "#e5c07b"
@@ -86,8 +84,6 @@ tabs:
     # SystemRouter
     Content.SystemRouter.SystemRouterTree: "🗂"
     system-router: "🗂"
-    Content.SystemRouter.SystemRouterNodeProperties: "🛠"
-    system-router-node-properties: "🛠"
     Content.SystemRouter.SystemRouterNodeView: "🔍"
     system-router-node-view: "🔍"
     Content.SystemRouter.SystemRouterDatabases: "🗄"

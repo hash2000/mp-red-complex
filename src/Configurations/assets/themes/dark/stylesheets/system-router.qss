@@ -42,6 +42,78 @@ QLabel#SystemRouterNodeViewParameterName {
   font-weight: 600;
 }
 
+/* Кнопка переключения режима редактирования в заголовке узла. */
+QToolButton#SystemRouterNodeViewEditMode {
+  color: #8f8f8f;
+  font-size: 12px;
+  padding: 1px 4px;
+  min-width: 18px;
+  min-height: 18px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+}
+
+QToolButton#SystemRouterNodeViewEditMode:hover {
+  color: #ffffff;
+  background: #3c3c3c;
+}
+
+QToolButton#SystemRouterNodeViewEditMode:checked {
+  color: #e5c07b;
+  border-color: #e5c07b;
+  background: #3a3320;
+}
+
+/* Рамка вокруг кнопок изменения и удаления параметра: цвет рамки и отступы
+   кнопок задаются только здесь. */
+QWidget#SystemRouterNodeViewEditButtons {
+  border: 1px solid #e5c07b;
+  border-radius: 3px;
+  background: transparent;
+}
+
+QToolButton#SystemRouterNodeViewEditParameter,
+QToolButton#SystemRouterNodeViewRemoveParameter {
+  color: #c8c8c8;
+  font-size: 10px;
+  padding: 1px 3px;
+  min-width: 16px;
+  min-height: 16px;
+}
+
+QToolButton#SystemRouterNodeViewEditParameter:hover {
+  color: #ffffff;
+  background: #3c3c3c;
+}
+
+QToolButton#SystemRouterNodeViewRemoveParameter:hover {
+  color: #e06c75;
+  background: #3c3c3c;
+}
+
+QToolButton#SystemRouterNodeViewEditParameter:disabled,
+QToolButton#SystemRouterNodeViewRemoveParameter:disabled {
+  color: #4a4a4a;
+  background: transparent;
+}
+
+/* Кнопка добавления параметра внизу списка (режим редактирования). */
+QToolButton#SystemRouterNodeViewAddParameter {
+  color: #98c379;
+  font-size: 14px;
+  padding: 1px 6px;
+  min-width: 22px;
+  min-height: 22px;
+  border: 1px dashed #4a4a4a;
+  border-radius: 3px;
+}
+
+QToolButton#SystemRouterNodeViewAddParameter:hover {
+  color: #ffffff;
+  background: #3c3c3c;
+  border-color: #98c379;
+}
+
 /* Маленькие кнопки копирования и сворачивания рядом с названием параметра. */
 QToolButton#SystemRouterNodeViewCopyName,
 QToolButton#SystemRouterNodeViewCopyValue,
@@ -174,4 +246,16 @@ QPushButton#SystemRouterScriptViewButton:pressed { background-color: #094771; }
 QPushButton#SystemRouterScriptViewButton:disabled {
   background-color: #2d3748;
   color: #5c6370;
+}
+
+/* ---------- ������ ��������� ���� ---------- */
+
+QLabel#SystemRouterParameterMimeTypes {
+  color: #a0aec0;
+  font-size: 12px;
+}
+
+QLabel#SystemRouterParameterError {
+  color: #e06c75;
+  font-size: 12px;
 }

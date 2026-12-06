@@ -1,6 +1,7 @@
 #include "Content/SystemRouter/widgets/system_router_node_view_widget.h"
 #include "Content/SystemRouter/models/system_router_mime.h"
 #include "Content/SystemRouter/services/system_router_service.h"
+#include "Content/SystemRouter/widgets/system_router_parameter_dialog.h"
 #include "Libs/BaseWidgets/editor/highlights/highlighter.h"
 #include "Libs/BaseWidgets/editor/highlights/highlight_language.h"
 #include "Libs/BaseWidgets/editor/languages/language_service.h"
@@ -13,6 +14,7 @@
 #include <QCheckBox>
 #include <QClipboard>
 #include <QColor>
+#include <QDialog>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QHBoxLayout>
@@ -25,6 +27,7 @@
 #include <QResizeEvent>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QSignalBlocker>
 #include <QTextBlock>
 #include <QTextDocument>
 #include <QTimer>
@@ -41,6 +44,9 @@ constexpr const char* kCopyValueGlyph = "📋";
 constexpr const char* kCollapseGlyph = "▾";
 constexpr const char* kExpandGlyph = "▸";
 constexpr const char* kRunGlyph = "▶";
+constexpr const char* kEditGlyph = "✎";
+constexpr const char* kRemoveGlyph = "🗑";
+constexpr const char* kAddGlyph = "+";
 /// Предел текста для показа в однострочном редакторе: полное значение
 /// остаётся в параметре и копируется кнопкой. Многострочные блоки
 /// показываются целиком.
@@ -329,14 +335,24 @@ public:
 	QLabel* nodeNameLabel = nullptr;
 	QLabel* nodeIdLabel = nullptr;
 	QToolButton* runCommandsButton = nullptr;
+	QToolButton* editButton = nullptr;
 	QLabel* empty = nullptr;
 	QLabel* status = nullptr;
 	QTimer* statusTimer = nullptr;
 	QScrollArea* scroll = nullptr;
 	ReadingContentWidget* content = nullptr;
 	QVBoxLayout* contentLayout = nullptr;
+	QWidget* settingsRow = nullptr;
+	QCheckBox* expandedCheck = nullptr;
+	QLineEdit* glyphEdit = nullptr;
 	QWidget* parameters = nullptr;
 	QVBoxLayout* parametersLayout = nullptr;
+	QWidget* addRow = nullptr;
+
+	/// Режим редактирования: показываются кнопки изменения/удаления и «+».
+	bool editMode = false;
+	bool updatingSettings = false;
+	bool refreshPending = false;
 
 	void setupUi();
 	void loadNode();
@@ -360,6 +376,17 @@ public:
 	QString propertyTooltip(const QStringList& mimeTypes) const;
 	QString propertyClipboardText(const QString& name, const QStringList& mimeTypes) const;
 	void copyToClipboard(const QString& text, const QString& message);
+
+	/// Сохранить узел в сервисе; ошибка уходит в errorOccurred().
+	bool persist();
+	/// Перечитать узел после завершения текущей операции: сигнал сервиса
+	/// приходит из обработчика кнопки, которую нельзя удалять на месте.
+	void scheduleRefresh();
+	/// Предлагаемые mime-типы: служебные пометки и языки подсветки.
+	QStringList suggestedMimeTypes() const;
+	/// Открыть диалог изменения (имя не пустое) или добавления параметра.
+	void openParameterDialog(const QString& name);
+	void applyEditModeVisibility();
 };
 
 void SystemRouterNodeViewWidget::Private::setupUi() {
@@ -427,8 +454,66 @@ void SystemRouterNodeViewWidget::Private::setupUi() {
 	});
 	titleRow->addWidget(runCommandsButton, 0, Qt::AlignVCenter);
 
+	// Переключение режима редактирования: заголовок всегда остаётся на месте,
+	// меняется только набор кнопок у параметров.
+	editButton = new GlyphToolButton(QString::fromUtf8(kEditGlyph),
+		SystemRouterNodeViewWidget::tr("Редактировать параметры"), header);
+	editButton->setObjectName(QStringLiteral("SystemRouterNodeViewEditMode"));
+	editButton->setCheckable(true);
+	editButton->setToolTip(SystemRouterNodeViewWidget::tr(
+		"Редактировать параметры узла"));
+	QObject::connect(editButton, &QToolButton::toggled, q, [this](bool checked) {
+		if (editMode == checked) {
+			return;
+		}
+
+		q->setEditMode(checked);
+	});
+	titleRow->addWidget(editButton, 0, Qt::AlignVCenter);
+
 	headerLayout->addLayout(titleRow);
 	contentLayout->addWidget(header);
+
+	// Настройки представления узла — те же, что были в отдельном документе
+	// параметров: «узел всегда открыт» и глиф. Показываются в режиме
+	// редактирования.
+	settingsRow = new QWidget(content);
+	settingsRow->setObjectName(QStringLiteral("SystemRouterNodeViewNodeSettings"));
+	auto* settingsLayout = new QHBoxLayout(settingsRow);
+	settingsLayout->setContentsMargins(0, 0, 0, 0);
+	settingsLayout->setSpacing(8);
+
+	expandedCheck = new QCheckBox(SystemRouterNodeViewWidget::tr("Узел всегда открыт"),
+		settingsRow);
+	expandedCheck->setObjectName(QStringLiteral("SystemRouterNodeViewAlwaysExpanded"));
+	QObject::connect(expandedCheck, &QCheckBox::toggled, q, [this](bool checked) {
+		if (updatingSettings) {
+			return;
+		}
+
+		q->setAlwaysExpanded(checked);
+	});
+	settingsLayout->addWidget(expandedCheck, 0);
+
+	auto* glyphLabel = new QLabel(SystemRouterNodeViewWidget::tr("Глиф:"), settingsRow);
+	settingsLayout->addWidget(glyphLabel, 0);
+
+	glyphEdit = new QLineEdit(settingsRow);
+	glyphEdit->setObjectName(QStringLiteral("SystemRouterNodeViewGlyphEdit"));
+	glyphEdit->setMaximumWidth(80);
+	glyphEdit->setToolTip(SystemRouterNodeViewWidget::tr(
+		"Символ перед именем узла в дереве; пусто — по умолчанию"));
+	QObject::connect(glyphEdit, &QLineEdit::editingFinished, q, [this]() {
+		if (updatingSettings) {
+			return;
+		}
+
+		q->setGlyph(glyphEdit->text());
+	});
+	settingsLayout->addWidget(glyphEdit, 0);
+	settingsLayout->addStretch(1);
+	settingsRow->hide();
+	contentLayout->addWidget(settingsRow);
 
 	// Блоки параметров вынесены в отдельный контейнер: при обновлении узла
 	// удаляются только они, заголовок остаётся на месте.
@@ -445,6 +530,24 @@ void SystemRouterNodeViewWidget::Private::setupUi() {
 	empty->setWordWrap(true);
 	empty->hide();
 	contentLayout->addWidget(empty);
+
+	// Добавление параметра — внизу списка, только в режиме редактирования.
+	addRow = new QWidget(content);
+	addRow->setObjectName(QStringLiteral("SystemRouterNodeViewAddRow"));
+	auto* addLayout = new QHBoxLayout(addRow);
+	addLayout->setContentsMargins(0, 0, 0, 0);
+	addLayout->setSpacing(0);
+
+	auto* addButton = new GlyphToolButton(QString::fromUtf8(kAddGlyph),
+		SystemRouterNodeViewWidget::tr("Добавить параметр"), addRow);
+	addButton->setObjectName(QStringLiteral("SystemRouterNodeViewAddParameter"));
+	QObject::connect(addButton, &QToolButton::clicked, q, [this]() {
+		openParameterDialog(QString());
+	});
+	addLayout->addWidget(addButton, 0, Qt::AlignLeft);
+	addLayout->addStretch(1);
+	addRow->hide();
+	contentLayout->addWidget(addRow);
 
 	// Распорка забирает свободное место по вертикали: параметры остаются
 	// компактными у верхнего края, а при большом количестве появляется
@@ -505,12 +608,20 @@ void SystemRouterNodeViewWidget::Private::updateHeader() {
 			.arg(node->id().toString()));
 		nodeIdLabel->setVisible(true);
 		runCommandsButton->setVisible(hasCommandProperties(node));
+		editButton->setEnabled(true);
+
+		updatingSettings = true;
+		expandedCheck->setChecked(node->expanded());
+		glyphEdit->setText(TreeNodeGlyph::assigned(node));
+		glyphEdit->setPlaceholderText(TreeNodeGlyph::defaultGlyph());
+		updatingSettings = false;
 		return;
 	}
 
 	glyphLabel->clear();
 	glyphLabel->setVisible(false);
 	runCommandsButton->setVisible(false);
+	editButton->setEnabled(false);
 	nodeNameLabel->setText(nodeId.isValid() && !nodeId.isNull()
 		? SystemRouterNodeViewWidget::tr("Узел не найден")
 		: SystemRouterNodeViewWidget::tr("Узел не выбран"));
@@ -548,6 +659,21 @@ void SystemRouterNodeViewWidget::Private::rebuild() {
 	empty->setText(node
 		? SystemRouterNodeViewWidget::tr("У узла нет параметров")
 		: SystemRouterNodeViewWidget::tr("Параметры не загружены"));
+	applyEditModeVisibility();
+}
+
+void SystemRouterNodeViewWidget::Private::applyEditModeVisibility() {
+	if (addRow) {
+		addRow->setVisible(editMode && node != nullptr);
+	}
+	if (settingsRow) {
+		settingsRow->setVisible(editMode && node != nullptr);
+	}
+
+	for (auto* group : q->findChildren<QWidget*>(
+		QStringLiteral("SystemRouterNodeViewEditButtons"))) {
+		group->setVisible(editMode);
+	}
 }
 
 void SystemRouterNodeViewWidget::Private::addParameter(const QString& name,
@@ -569,14 +695,25 @@ void SystemRouterNodeViewWidget::Private::addParameter(const QString& name,
 	nameLabel->setProperty("propertyName", name);
 	nameLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
 	nameLabel->setToolTip(propertyTooltip(mimeTypes));
-	titleRow->addWidget(nameLabel, 1, Qt::AlignVCenter);
 
-	// Кнопки стоят справа, порядок: копировать имя, копировать значение,
-	// свернуть. Кнопка сворачивания — крайняя справа.
-	auto* buttonRow = new QHBoxLayout();
-	buttonRow->setContentsMargins(0, 0, 0, 0);
-	buttonRow->setSpacing(2);
+	// Запуск команды стоит перед именем: командные параметры отличаются от
+	// обычных уже по расположению кнопки.
+	if (hasMime(mimeTypes, SystemRouterMime::kCommand)) {
+		auto* run = new GlyphToolButton(QString::fromUtf8(kRunGlyph),
+			SystemRouterNodeViewWidget::tr("Запустить команду"), block);
+		run->setObjectName(QStringLiteral("SystemRouterNodeViewRunCommand"));
+		run->setProperty("propertyId", name);
+		QObject::connect(run, &QToolButton::clicked, q, [this, name]() {
+			if (node) {
+				emit q->runCommandRequested(node, name);
+			}
+		});
+		titleRow->addWidget(run, 0, Qt::AlignVCenter);
+	}
 
+	titleRow->addWidget(nameLabel, 0, Qt::AlignVCenter);
+
+	// Копирование имени — сразу за именем параметра.
 	auto* copyName = new GlyphToolButton(QString::fromUtf8(kCopyNameGlyph),
 		SystemRouterNodeViewWidget::tr("Копировать имя параметра"), block);
 	copyName->setObjectName(QStringLiteral("SystemRouterNodeViewCopyName"));
@@ -585,7 +722,41 @@ void SystemRouterNodeViewWidget::Private::addParameter(const QString& name,
 		copyToClipboard(name, SystemRouterNodeViewWidget::tr("Имя параметра скопировано: %1")
 			.arg(name));
 	});
-	buttonRow->addWidget(copyName, 0, Qt::AlignVCenter);
+	titleRow->addWidget(copyName, 0, Qt::AlignVCenter);
+	titleRow->addStretch(1);
+
+	// Кнопки изменения и удаления — отдельной рамкой левее копирования
+	// значения. Рамка и отступы кнопок задаются темой (system-router.qss).
+	auto* editButtons = new QWidget(block);
+	editButtons->setObjectName(QStringLiteral("SystemRouterNodeViewEditButtons"));
+	editButtons->setProperty("propertyId", name);
+	// Рамку и фон рисует тема (system-router.qss), поэтому виджету нужен
+	// стилевой фон.
+	editButtons->setAttribute(Qt::WA_StyledBackground, true);
+	auto* editLayout = new QHBoxLayout(editButtons);
+	editLayout->setContentsMargins(0, 0, 0, 0);
+	editLayout->setSpacing(0);
+
+	auto* edit = new GlyphToolButton(QString::fromUtf8(kEditGlyph),
+		SystemRouterNodeViewWidget::tr("Изменить параметр"), editButtons);
+	edit->setObjectName(QStringLiteral("SystemRouterNodeViewEditParameter"));
+	edit->setProperty("propertyId", name);
+	QObject::connect(edit, &QToolButton::clicked, q, [this, name]() {
+		openParameterDialog(name);
+	});
+	editLayout->addWidget(edit, 0, Qt::AlignVCenter);
+
+	auto* remove = new GlyphToolButton(QString::fromUtf8(kRemoveGlyph),
+		SystemRouterNodeViewWidget::tr("Удалить параметр"), editButtons);
+	remove->setObjectName(QStringLiteral("SystemRouterNodeViewRemoveParameter"));
+	remove->setProperty("propertyId", name);
+	QObject::connect(remove, &QToolButton::clicked, q, [this, name]() {
+		q->removeProperty(name);
+	});
+	editLayout->addWidget(remove, 0, Qt::AlignVCenter);
+
+	editButtons->setVisible(editMode);
+	titleRow->addWidget(editButtons, 0, Qt::AlignVCenter);
 
 	const bool secret = PropertyMime::isSecret(mimeTypes);
 	auto* copyValue = new GlyphToolButton(QString::fromUtf8(kCopyValueGlyph),
@@ -603,28 +774,14 @@ void SystemRouterNodeViewWidget::Private::addParameter(const QString& name,
 				SystemRouterNodeViewWidget::tr("Значение параметра скопировано: %1").arg(name));
 		});
 	}
-	buttonRow->addWidget(copyValue, 0, Qt::AlignVCenter);
+	titleRow->addWidget(copyValue, 0, Qt::AlignVCenter);
 
 	auto* collapse = new GlyphToolButton(QString::fromUtf8(kCollapseGlyph),
 		SystemRouterNodeViewWidget::tr("Свернуть значение"), block);
 	collapse->setObjectName(QStringLiteral("SystemRouterNodeViewCollapse"));
 	collapse->setProperty("propertyId", name);
-	buttonRow->addWidget(collapse, 0, Qt::AlignVCenter);
+	titleRow->addWidget(collapse, 0, Qt::AlignVCenter);
 
-	if (hasMime(mimeTypes, SystemRouterMime::kCommand)) {
-		auto* run = new GlyphToolButton(QString::fromUtf8(kRunGlyph),
-			SystemRouterNodeViewWidget::tr("Запустить команду"), block);
-		run->setObjectName(QStringLiteral("SystemRouterNodeViewRunCommand"));
-		run->setProperty("propertyId", name);
-		QObject::connect(run, &QToolButton::clicked, q, [this, name]() {
-			if (node) {
-				emit q->runCommandRequested(node, name);
-			}
-		});
-		buttonRow->addWidget(run, 0, Qt::AlignVCenter);
-	}
-
-	titleRow->addLayout(buttonRow);
 	blockLayout->addLayout(titleRow);
 
 	auto* valueEditor = createValueEditor(name, mimeTypes);
@@ -908,6 +1065,120 @@ void SystemRouterNodeViewWidget::Private::copyToClipboard(const QString& text,
 	emit q->copied(text);
 }
 
+bool SystemRouterNodeViewWidget::Private::persist() {
+	if (!service || !node) {
+		return false;
+	}
+
+	if (!service->updateItem(node)) {
+		const auto message = service->lastError().isEmpty()
+			? SystemRouterNodeViewWidget::tr("Не удалось сохранить параметры узла")
+			: service->lastError();
+		emit q->errorOccurred(message);
+		return false;
+	}
+
+	return true;
+}
+
+void SystemRouterNodeViewWidget::Private::scheduleRefresh() {
+	if (refreshPending) {
+		return;
+	}
+
+	refreshPending = true;
+	QTimer::singleShot(0, q, [this]() {
+		refreshPending = false;
+		q->refresh();
+	});
+}
+
+QStringList SystemRouterNodeViewWidget::Private::suggestedMimeTypes() const {
+	QStringList result = {
+		QString::fromLatin1(SystemRouterMime::kCommand),
+		QString::fromLatin1(SystemRouterMime::kCommandParameter),
+		QString::fromLatin1(SystemRouterMime::kSecret),
+		QString::fromLatin1(SystemRouterMime::kHidden),
+		QString::fromLatin1(SystemRouterMime::kCollapsed),
+		QString::fromLatin1(SystemRouterMime::kExpanded)
+	};
+
+	if (!languages) {
+		return result;
+	}
+
+	// mime-типы языков из базы подсветки: для них значение показывается и
+	// редактируется в text-editor с подсветкой.
+	QStringList languageMimeTypes;
+	for (const auto* language : languages->languages()) {
+		if (!language) {
+			continue;
+		}
+
+		for (const auto& raw : language->info.mimeTypes) {
+			const auto mime = raw.trimmed();
+			if (!mime.isEmpty()
+				&& !languageMimeTypes.contains(mime, Qt::CaseInsensitive)) {
+				languageMimeTypes.append(mime);
+			}
+		}
+	}
+
+	std::sort(languageMimeTypes.begin(), languageMimeTypes.end(),
+		[](const QString& left, const QString& right) {
+			return QString::localeAwareCompare(left, right) < 0;
+		});
+	result.append(languageMimeTypes);
+	return result;
+}
+
+void SystemRouterNodeViewWidget::Private::openParameterDialog(const QString& name) {
+	if (!node) {
+		return;
+	}
+
+	const bool adding = name.isEmpty();
+	SystemRouterParameterDialog dialog(adding
+		? SystemRouterParameterDialog::Mode::Add
+		: SystemRouterParameterDialog::Mode::Edit, q);
+	dialog.setLanguageService(languages);
+	dialog.setSuggestedMimeTypes(suggestedMimeTypes());
+
+	if (adding) {
+		dialog.setMimeTypes({ QStringLiteral("text/plain") });
+		dialog.setNameValidator([this](const QString& candidate) {
+			return !node->properties().contains(candidate);
+		});
+	}
+	else {
+		const auto mimeTypes = node->propertyMimeTypes(name);
+		const auto primary = PropertyMime::primaryValueMimeType(mimeTypes,
+			ignoredValueMimeTypes());
+		dialog.setName(name);
+		dialog.setMimeTypes(mimeTypes);
+		dialog.setValue(PropertyMime::normalizeValue(
+			node->properties().value(name), primary).toString());
+		dialog.setNameValidator([this, name](const QString& candidate) {
+			return candidate == name || !node->properties().contains(candidate);
+		});
+	}
+
+	if (dialog.exec() != QDialog::Accepted) {
+		return;
+	}
+
+	const auto mimeTypes = dialog.mimeTypes();
+	const auto primary = PropertyMime::primaryValueMimeType(mimeTypes,
+		ignoredValueMimeTypes());
+	const auto value = PropertyMime::normalizeValue(QVariant(dialog.value()), primary);
+	if (adding) {
+		q->addProperty(dialog.name(), mimeTypes, value);
+	}
+	else {
+		q->updateProperty(name, dialog.name(), value, mimeTypes);
+	}
+}
+
 SystemRouterNodeViewWidget::SystemRouterNodeViewWidget(SystemRouterService* service,
 	QWidget* parent)
 	: QWidget(parent)
@@ -946,6 +1217,169 @@ void SystemRouterNodeViewWidget::refresh() {
 
 QStringList SystemRouterNodeViewWidget::propertyNames() const {
 	return d->names;
+}
+
+void SystemRouterNodeViewWidget::setEditMode(bool edit) {
+	if (d->editMode == edit) {
+		if (d->editButton) {
+			const QSignalBlocker block(d->editButton);
+			d->editButton->setChecked(edit);
+		}
+		return;
+	}
+
+	d->editMode = edit;
+	if (d->editButton) {
+		const QSignalBlocker block(d->editButton);
+		d->editButton->setChecked(edit);
+		d->editButton->setToolTip(edit
+			? tr("Закончить редактирование параметров")
+			: tr("Редактировать параметры узла"));
+	}
+
+	d->applyEditModeVisibility();
+	emit editModeChanged(edit);
+}
+
+bool SystemRouterNodeViewWidget::isEditMode() const {
+	return d->editMode;
+}
+
+bool SystemRouterNodeViewWidget::addProperty(const QString& name,
+	const QStringList& mimeTypes, const QVariant& value) {
+	if (!d->node || !d->service) {
+		return false;
+	}
+
+	const auto trimmed = name.trimmed();
+	if (trimmed.isEmpty() || d->node->properties().contains(trimmed)) {
+		emit errorOccurred(tr("Некорректное или уже существующее имя параметра: %1")
+			.arg(trimmed));
+		return false;
+	}
+
+	const auto primary = PropertyMime::primaryValueMimeType(mimeTypes,
+		ignoredValueMimeTypes());
+	const auto actualValue = PropertyMime::normalizeValue(value, primary);
+	if (!d->node->setProperty(trimmed, actualValue)) {
+		return false;
+	}
+	d->node->setPropertyMimeTypes(trimmed, mimeTypes);
+
+	if (!d->persist()) {
+		d->node->removeProperty(trimmed);
+		d->scheduleRefresh();
+		return false;
+	}
+
+	d->scheduleRefresh();
+	return true;
+}
+
+bool SystemRouterNodeViewWidget::updateProperty(const QString& name,
+	const QString& newName, const QVariant& value, const QStringList& mimeTypes) {
+	if (!d->node || !d->service) {
+		return false;
+	}
+
+	const auto properties = d->node->properties();
+	if (!properties.contains(name)) {
+		return false;
+	}
+
+	const auto target = newName.trimmed();
+	if (target.isEmpty()) {
+		emit errorOccurred(tr("Имя параметра не может быть пустым"));
+		return false;
+	}
+	if (target != name && properties.contains(target)) {
+		emit errorOccurred(tr("Параметр с таким именем уже есть: %1").arg(target));
+		return false;
+	}
+
+	const auto oldValue = properties.value(name);
+	const auto oldMimeTypes = d->node->propertyMimeTypes(name);
+	const auto primary = PropertyMime::primaryValueMimeType(mimeTypes,
+		ignoredValueMimeTypes());
+	const auto actualValue = PropertyMime::normalizeValue(value, primary);
+
+	if (target != name) {
+		d->node->removeProperty(name);
+	}
+	d->node->setProperty(target, actualValue);
+	d->node->setPropertyMimeTypes(target, mimeTypes);
+
+	if (!d->persist()) {
+		// Возвращаем прежнее состояние узла: и имя, и значение, и mime-типы.
+		d->node->removeProperty(target);
+		d->node->setProperty(name, oldValue);
+		d->node->setPropertyMimeTypes(name, oldMimeTypes);
+		d->scheduleRefresh();
+		return false;
+	}
+
+	d->scheduleRefresh();
+	return true;
+}
+
+bool SystemRouterNodeViewWidget::removeProperty(const QString& name) {
+	if (!d->node || !d->service) {
+		return false;
+	}
+
+	const auto properties = d->node->properties();
+	if (!properties.contains(name)) {
+		return false;
+	}
+
+	const auto oldValue = properties.value(name);
+	const auto oldMimeTypes = d->node->propertyMimeTypes(name);
+	d->node->removeProperty(name);
+
+	if (!d->persist()) {
+		d->node->setProperty(name, oldValue);
+		d->node->setPropertyMimeTypes(name, oldMimeTypes);
+		d->scheduleRefresh();
+		return false;
+	}
+
+	d->scheduleRefresh();
+	return true;
+}
+
+bool SystemRouterNodeViewWidget::setAlwaysExpanded(bool value) {
+	if (!d->node || !d->service) {
+		return false;
+	}
+
+	if (!d->service->setAlwaysExpanded(d->node->id(), value)) {
+		emit errorOccurred(d->service->lastError().isEmpty()
+			? tr("Не удалось сохранить признак «узел всегда открыт»")
+			: d->service->lastError());
+		d->scheduleRefresh();
+		return false;
+	}
+
+	d->node->setExpanded(value);
+	d->updateHeader();
+	return true;
+}
+
+bool SystemRouterNodeViewWidget::setGlyph(const QString& glyph) {
+	if (!d->node || !d->service) {
+		return false;
+	}
+
+	const auto previous = TreeNodeGlyph::assigned(d->node);
+	TreeNodeGlyph::assign(d->node, glyph);
+	if (!d->persist()) {
+		TreeNodeGlyph::assign(d->node, previous);
+		d->updateHeader();
+		return false;
+	}
+
+	d->scheduleRefresh();
+	return true;
 }
 
 void SystemRouterNodeViewWidget::setLanguageService(const LanguageService* service) {

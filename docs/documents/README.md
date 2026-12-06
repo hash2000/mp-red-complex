@@ -19,7 +19,6 @@
 ```text
 documents action=create, target=system-router, id=router
 info-panels action=create, target=console, id=console
-side-panels action=create, target=system-router-node-properties, id=properties
 ```
 
 Параметры:

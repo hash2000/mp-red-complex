@@ -22,11 +22,15 @@ public:
 
 	LazyTreeWidget* tree() const;
 
-	/// Открыть документ параметров узла (редактирование) из контекстного меню.
-	void openNodeProperties(const TreeNodePtr& node);
-
 	/// Открыть документ просмотра узла (только чтение).
 	void openNodeView(const TreeNodePtr& node);
+
+	/// Открыть тот же документ в режиме редактирования параметров.
+	void openNodeProperties(const TreeNodePtr& node);
+
+	/// Открыть документ узла: просмотр или редактирование (режим переключается
+	/// и у уже открытой вкладки).
+	void openNodeView(const TreeNodePtr& node, bool editMode);
 
 	/// Открыть документ управления базами маршрутизации (синглтон).
 	void openDatabasesManager();
@@ -51,7 +55,7 @@ private:
 	/// Создать документ узла заданного типа; ошибки печатаются в консоль.
 	void openNodeDocument(const TreeNodePtr& node, const QString& documentId,
 		const QString& title, const QString& glyph, const QString& type,
-		const std::function<QWidget*()>& factory);
+		bool editMode, const std::function<QWidget*()>& factory);
 
 	struct Private;
 	std::unique_ptr<Private> d;

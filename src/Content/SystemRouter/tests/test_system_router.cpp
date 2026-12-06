@@ -1,15 +1,16 @@
-#include "Content/SystemRouter/documents/system_router_node_properties_document.h"
 #include "Content/SystemRouter/documents/system_router_node_view_document.h"
 #include "Content/SystemRouter/documents/system_router_tree_document.h"
 #include "Content/SystemRouter/models/system_router_mime.h"
 #include "Content/SystemRouter/models/system_router_script.h"
 #include "Content/SystemRouter/services/system_router_service.h"
 #include "Content/SystemRouter/widgets/system_router_node_view_widget.h"
+#include "Content/SystemRouter/widgets/system_router_parameter_dialog.h"
 #include "Content/SystemRouter/widgets/system_router_save_node_dialog.h"
 #include "Content/SystemRouter/widgets/system_router_script_dialog.h"
 #include "Content/SystemRouter/widgets/system_router_tree_widget.h"
 #include "Content/TextEditorModule/data_providers/language_db_provider.h"
 #include "Libs/BaseWidgets/editor/languages/language_service.h"
+#include "Libs/BaseWidgets/editor/widgets/paged_text_editor.h"
 #include "Libs/BaseWidgets/editor/highlights/highlighter.h"
 #include "Libs/BaseWidgets/editor/highlights/highlight_language.h"
 #include "Libs/BaseWidgets/properties/properties_list_widget.h"
@@ -213,17 +214,17 @@ private slots:
 	void renamesAndMovesItems();
 	void rejectsEmptyNameAndProviderErrors();
 	void documentHostsLazyTreeWidget();
-	void nodePropertiesDocument();
-	void nodePropertiesAlwaysExpanded();
-	void nodePropertiesGlyph();
-	void nodePropertiesSuggestLanguageMimeTypes();
-	void glyphSaveKeepsPropertyEditors();
-	void codeEditorPropertyUsesButton();
+	void nodeViewEditModeShowsEditControls();
+	void nodeViewEditParameterDialog();
+	void nodeViewAddParameterDialog();
+	void nodeViewRemoveParameter();
+	void nodeViewEditModeSettings();
 	void doubleClickEmitsNodeActivated();
 	void doubleClickWithoutParametersOpensView();
 	void doubleClickWithParametersOpensView();
 	void doubleClickWithCommandOpensView();
 	void treeContextMenuOffersCommandRun();
+	void treeOpensViewerInEditMode();
 	void doubleClickWithHiddenParametersOpensView();
 	void nodeViewDocumentShowsSortedParameters();
 	void nodeViewHeaderShowsIdOnNameLine();
@@ -334,211 +335,266 @@ void TestSystemRouter::documentHostsLazyTreeWidget() {
 	QCOMPARE(model->invisibleRootItem()->child(0)->text(), QStringLiteral("Узел"));
 }
 
-void TestSystemRouter::nodePropertiesDocument() {
+void TestSystemRouter::nodeViewEditModeShowsEditControls() {
 	auto item = _service->createItem(QVariant(), QStringLiteral("Узел"));
 	QVERIFY(item);
-
-	item->setProperty(QStringLiteral("count"), 1);
-	item->setPropertyMimeTypes(QStringLiteral("count"),
-		{ QStringLiteral("application/x-integer") });
-	item->setProperty(QStringLiteral("title"), QStringLiteral("Текст"));
-	item->setPropertyMimeTypes(QStringLiteral("title"),
-		{ QStringLiteral("text/plain") });
+	QVERIFY(item->setProperty(QStringLiteral("title"), QStringLiteral("Текст")));
+	QVERIFY(item->setPropertyMimeTypes(QStringLiteral("title"),
+		{ QStringLiteral("text/plain") }));
 	QVERIFY(_service->updateItem(item));
 
-	SystemRouterNodePropertiesDocument document(_service.get(), item->id());
-	auto* list = document.findChild<PropertiesListWidget*>(
-		QStringLiteral("SystemRouterNodePropertiesList"));
-	QVERIFY(list);
-	QCOMPARE(list->propertyCount(), 2);
+	SystemRouterNodeViewDocument document(_service.get(), item->id());
+	auto* view = document.view();
+	QVERIFY(view);
+	QVERIFY(!view->isEditMode());
 
-	QVERIFY(document.addProperty(QStringLiteral("flag"),
-		{ QStringLiteral("application/x-boolean") }));
-	QCOMPARE(list->propertyCount(), 3);
-	QCOMPARE(item->properties().value(QStringLiteral("flag")).toBool(), false);
-	QCOMPARE(item->propertyMimeTypes(QStringLiteral("flag")),
-		QStringList({ QStringLiteral("application/x-boolean") }));
+	auto* editButton = view->findChild<QToolButton*>(
+		QStringLiteral("SystemRouterNodeViewEditMode"));
+	QVERIFY(editButton);
+	QVERIFY(editButton->isCheckable());
+	QVERIFY(!editButton->isChecked());
 
-	QVERIFY(document.addProperty(QStringLiteral("script"),
-		{ QString::fromLatin1(SystemRouterMime::kCommand) }, kScript));
-	QCOMPARE(item->propertyMimeTypes(QStringLiteral("script")),
-		QStringList({ QString::fromLatin1(SystemRouterMime::kCommand) }));
-
-	QVERIFY(document.setPropertyValue(QStringLiteral("count"), 42));
-	QCOMPARE(item->properties().value(QStringLiteral("count")).toInt(), 42);
-
-	QVERIFY(document.setPropertyMimeTypes(QStringLiteral("count"),
-		{ QStringLiteral("text/plain"), QStringLiteral("application/x-integer") }));
-	QCOMPARE(item->propertyMimeTypes(QStringLiteral("count")),
-		QStringList({ QStringLiteral("text/plain"), QStringLiteral("application/x-integer") }));
-
-	QVERIFY(document.removeProperty(QStringLiteral("flag")));
-	QCOMPARE(list->propertyCount(), 3);
-	QVERIFY(!document.removeProperty(QStringLiteral("missing")));
-}
-
-void TestSystemRouter::nodePropertiesAlwaysExpanded() {
-	auto item = _service->createItem(QVariant(), QStringLiteral("Узел"));
-	QVERIFY(item);
-
-	SystemRouterNodePropertiesDocument document(_service.get(), item->id());
-	auto* check = document.findChild<QCheckBox*>(QStringLiteral("SystemRouterAlwaysExpanded"));
-	QVERIFY(check);
-	QVERIFY(check->isEnabled());
-	QVERIFY(!check->isChecked());
-	QVERIFY(!document.alwaysExpanded());
-
-	// Пользователь включает параметр: значение сохраняет поставщик.
-	check->setChecked(true);
-	QCOMPARE(_provider->expandedCalls.size(), 1);
-	QCOMPARE(_provider->expandedCalls.front().first, item->id());
-	QCOMPARE(_provider->expandedCalls.front().second, true);
-	QVERIFY(check->isChecked());
-	QVERIFY(document.alwaysExpanded());
-	QVERIFY(item->expanded());
-
-	// Ошибка сохранения возвращает флажок в прежнее состояние.
-	_provider->expandedResult = false;
-	QVERIFY(!document.setAlwaysExpanded(false));
-	QVERIFY(check->isChecked());
-	QVERIFY(document.alwaysExpanded());
-}
-
-void TestSystemRouter::nodePropertiesGlyph() {
-	auto item = _service->createItem(QVariant(), QStringLiteral("Узел"));
-	QVERIFY(item);
-
-	SystemRouterNodePropertiesDocument document(_service.get(), item->id());
-	auto* glyphEdit = document.findChild<QLineEdit*>(QStringLiteral("SystemRouterGlyphEdit"));
-	QVERIFY(glyphEdit);
-	QVERIFY(glyphEdit->isEnabled());
-	QCOMPARE(glyphEdit->text(), QString());
-	QCOMPARE(document.glyph(), QString());
-
-	// Значение из поля сохраняется в свойство узла.
-	glyphEdit->setText(QStringLiteral("⚙"));
-	QVERIFY(QMetaObject::invokeMethod(glyphEdit, "editingFinished"));
-	QCOMPARE(document.glyph(), QStringLiteral("⚙"));
-	QCOMPARE(TreeNodeGlyph::assigned(item), QStringLiteral("⚙"));
-
-	// Глиф редактируется полем, а не как обычное свойство узла.
-	auto* list = document.findChild<PropertiesListWidget*>(
-		QStringLiteral("SystemRouterNodePropertiesList"));
-	QVERIFY(list);
-	QCOMPARE(list->propertyCount(), 0);
-
-	document.refresh();
-	QCOMPARE(glyphEdit->text(), QStringLiteral("⚙"));
-
-	// Пустое значение возвращает глиф по умолчанию.
-	QVERIFY(document.setGlyph(QString()));
-	QCOMPARE(document.glyph(), QString());
-	QCOMPARE(glyphEdit->text(), QString());
-	QVERIFY(!item->properties().contains(TreeNodeGlyph::propertyName()));
-}
-
-void TestSystemRouter::nodePropertiesSuggestLanguageMimeTypes() {
-	// Given: база подсветки с языками и контроллер, отдающий её сервис
-	TestLanguageDatabase languageDatabase;
-	QVERIFY2(languageDatabase.isValid(), qPrintable(languageDatabase.error()));
-
-	auto languages = std::make_unique<LanguageService>(languageDatabase.resourcesPtr());
-	languages->setDefinitionProvider(std::make_unique<LanguageDbProvider>(
-		languageDatabase.databasesService()));
-	QVERIFY(!languages->languages().isEmpty());
-
-	LanguagesCommandController controller;
-	controller.setLanguageService(std::move(languages));
-
-	auto item = _service->createItem(QVariant(), QStringLiteral("Узел"));
-	QVERIFY(item);
-
-	SystemRouterNodePropertiesDocument document(_service.get(), item->id());
-	document.setContext(controller.globalContext());
-	document.show();
-	QApplication::processEvents();
-
-	// When: открывается диалог mime-типов свойства
-	bool dialogSeen = false;
-	QStringList offered;
-	QTimer::singleShot(0, &document, [&]() {
-		auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
-		if (!dialog) {
-			return;
-		}
-
-		dialogSeen = true;
-		if (auto* list = dialog->findChild<QListWidget*>(
-				QStringLiteral("PropertyDescriptorMimeList"))) {
-			for (int row = 0; row < list->count(); row++) {
-				offered.append(list->item(row)->text());
+	const auto findControl = [view](const QString& objectName,
+		const QString& property) -> QToolButton* {
+		for (auto* button : view->findChildren<QToolButton*>(objectName)) {
+			if (button->property("propertyId").toString() == property) {
+				return button;
 			}
 		}
+		return nullptr;
+	};
+
+	auto* edit = findControl(QStringLiteral("SystemRouterNodeViewEditParameter"),
+		QStringLiteral("title"));
+	auto* remove = findControl(QStringLiteral("SystemRouterNodeViewRemoveParameter"),
+		QStringLiteral("title"));
+	QVERIFY(edit);
+	QVERIFY(remove);
+	QVERIFY(edit->parentWidget());
+	QCOMPARE(edit->parentWidget()->objectName(),
+		QStringLiteral("SystemRouterNodeViewEditButtons"));
+
+	auto* add = view->findChild<QToolButton*>(
+		QStringLiteral("SystemRouterNodeViewAddParameter"));
+	QVERIFY(add);
+	auto* addRow = view->findChild<QWidget*>(
+		QStringLiteral("SystemRouterNodeViewAddRow"));
+	QVERIFY(addRow);
+	auto* settings = view->findChild<QWidget*>(
+		QStringLiteral("SystemRouterNodeViewNodeSettings"));
+	QVERIFY(settings);
+
+	// В просмотре кнопок редактирования нет.
+	QVERIFY(edit->parentWidget()->isHidden());
+	QVERIFY(addRow->isHidden());
+	QVERIFY(settings->isHidden());
+
+	// Кнопка в заголовке включает режим: появляются кнопки и «+».
+	editButton->click();
+	QVERIFY(view->isEditMode());
+	QVERIFY(document.isEditMode());
+	QVERIFY(editButton->isChecked());
+	QCOMPARE(document.title(), QStringLiteral("Редактирование: Узел"));
+	QVERIFY(!edit->parentWidget()->isHidden());
+	QVERIFY(!addRow->isHidden());
+	QVERIFY(!settings->isHidden());
+
+	// Повторное нажатие возвращает просмотр.
+	editButton->click();
+	QVERIFY(!view->isEditMode());
+	QVERIFY(!document.isEditMode());
+	QCOMPARE(document.title(), QStringLiteral("Просмотр: Узел"));
+	QVERIFY(edit->parentWidget()->isHidden());
+	QVERIFY(addRow->isHidden());
+	QVERIFY(settings->isHidden());
+}
+
+void TestSystemRouter::nodeViewEditParameterDialog() {
+	auto item = _service->createItem(QVariant(), QStringLiteral("Узел"));
+	QVERIFY(item);
+	QVERIFY(item->setProperty(QStringLiteral("count"), 3));
+	QVERIFY(item->setPropertyMimeTypes(QStringLiteral("count"),
+		{ QStringLiteral("application/x-integer") }));
+	QVERIFY(item->setProperty(QStringLiteral("title"), QStringLiteral("Текст")));
+	QVERIFY(item->setPropertyMimeTypes(QStringLiteral("title"),
+		{ QStringLiteral("text/plain") }));
+	QVERIFY(_service->updateItem(item));
+
+	SystemRouterNodeViewDocument document(_service.get(), item->id());
+	auto* view = document.view();
+	QVERIFY(view);
+	document.setEditMode(true);
+
+	QToolButton* edit = nullptr;
+	for (auto* button : view->findChildren<QToolButton*>(
+		QStringLiteral("SystemRouterNodeViewEditParameter"))) {
+		if (button->property("propertyId").toString() == QStringLiteral("count")) {
+			edit = button;
+		}
+	}
+	QVERIFY(edit);
+
+	bool dialogSeen = false;
+	QTimer::singleShot(0, [&dialogSeen]() {
+		auto* dialog = qobject_cast<SystemRouterParameterDialog*>(
+			QApplication::activeModalWidget());
+		QVERIFY(dialog);
+		dialogSeen = true;
+		QCOMPARE(dialog->name(), QStringLiteral("count"));
+		QCOMPARE(dialog->mimeTypes(),
+			QStringList({ QStringLiteral("application/x-integer") }));
+		QCOMPARE(dialog->value(), QStringLiteral("3"));
+
+		auto* name = dialog->findChild<QLineEdit*>(
+			QStringLiteral("SystemRouterParameterName"));
+		auto* value = dialog->findChild<PagedTextEditor*>(
+			QStringLiteral("SystemRouterParameterValue"));
+		QVERIFY(name);
+		QVERIFY(value);
+		QVERIFY(!value->isReadOnly());
+
+		// Значение правится в text-editor, имя и mime-набор — в том же диалоге.
+		name->setText(QStringLiteral("total"));
+		value->setText(QStringLiteral("42"));
+		dialog->accept();
+	});
+
+	edit->click();
+	QVERIFY(dialogSeen);
+
+	auto stored = _service->item(item->id());
+	QVERIFY(stored);
+	QVERIFY(!stored->properties().contains(QStringLiteral("count")));
+	QCOMPARE(stored->properties().value(QStringLiteral("total")).toInt(), 42);
+	QCOMPARE(stored->propertyMimeTypes(QStringLiteral("total")),
+		QStringList({ QStringLiteral("application/x-integer") }));
+	QTRY_VERIFY(view->propertyNames().contains(QStringLiteral("total")));
+}
+
+void TestSystemRouter::nodeViewAddParameterDialog() {
+	auto item = _service->createItem(QVariant(), QStringLiteral("Узел"));
+	QVERIFY(item);
+	QVERIFY(item->setProperty(QStringLiteral("title"), QStringLiteral("Текст")));
+	QVERIFY(item->setPropertyMimeTypes(QStringLiteral("title"),
+		{ QStringLiteral("text/plain") }));
+	QVERIFY(_service->updateItem(item));
+
+	SystemRouterNodeViewDocument document(_service.get(), item->id());
+	auto* view = document.view();
+	QVERIFY(view);
+	document.setEditMode(true);
+
+	auto* add = view->findChild<QToolButton*>(
+		QStringLiteral("SystemRouterNodeViewAddParameter"));
+	QVERIFY(add);
+
+	bool dialogSeen = false;
+	QTimer::singleShot(0, [&dialogSeen]() {
+		auto* dialog = qobject_cast<SystemRouterParameterDialog*>(
+			QApplication::activeModalWidget());
+		QVERIFY(dialog);
+		dialogSeen = true;
+		QCOMPARE(dialog->mimeTypes(), QStringList({ QStringLiteral("text/plain") }));
+
+		dialog->findChild<QLineEdit*>(QStringLiteral("SystemRouterParameterName"))
+			->setText(QStringLiteral("note"));
+		dialog->findChild<PagedTextEditor*>(QStringLiteral("SystemRouterParameterValue"))
+			->setText(QStringLiteral("hello"));
+		dialog->accept();
+	});
+
+	add->click();
+	QVERIFY(dialogSeen);
+
+	auto stored = _service->item(item->id());
+	QCOMPARE(stored->properties().value(QStringLiteral("note")).toString(),
+		QStringLiteral("hello"));
+	QTRY_VERIFY(view->propertyNames().contains(QStringLiteral("note")));
+
+	// Повторное имя отклоняется: диалог показывает ошибку и не закрывается.
+	bool duplicateRejected = false;
+	QTimer::singleShot(0, [&duplicateRejected]() {
+		auto* dialog = qobject_cast<SystemRouterParameterDialog*>(
+			QApplication::activeModalWidget());
+		QVERIFY(dialog);
+		dialog->findChild<QLineEdit*>(QStringLiteral("SystemRouterParameterName"))
+			->setText(QStringLiteral("note"));
+		dialog->accept();
+
+		auto* error = dialog->findChild<QLabel*>(
+			QStringLiteral("SystemRouterParameterError"));
+		QVERIFY(error);
+		QVERIFY(error->isVisible());
+		QVERIFY(dialog->isVisible());
+		duplicateRejected = true;
 		dialog->reject();
 	});
 
-	auto* addButton = document.findChild<QToolButton*>(
-		QStringLiteral("SystemRouterAddProperty"));
-	QVERIFY(addButton);
-	addButton->click();
-
-	// Then: в списке есть mime-типы языков из базы подсветки и новые пометки
-	QVERIFY(dialogSeen);
-	QVERIFY2(offered.contains(QStringLiteral("text/x-c++src")),
-		qPrintable(offered.join(QStringLiteral(", "))));
-	QVERIFY2(offered.contains(QStringLiteral("text/markdown")),
-		qPrintable(offered.join(QStringLiteral(", "))));
-	QVERIFY(offered.contains(QString::fromLatin1(SystemRouterMime::kCollapsed)));
-	QVERIFY(offered.contains(QString::fromLatin1(SystemRouterMime::kExpanded)));
+	add->click();
+	QVERIFY(duplicateRejected);
+	QCOMPARE(_service->item(item->id())->properties().size(), 2);
 }
 
-void TestSystemRouter::codeEditorPropertyUsesButton() {
-	auto item = _service->createItem(QVariant(), QStringLiteral("Узел"));
-	QVERIFY(item);
-	item->setProperty(QStringLiteral("script"), kScript);
-	item->setPropertyMimeTypes(QStringLiteral("script"),
-		{ QString::fromLatin1(SystemRouterMime::kCommand),
-			QString::fromLatin1(SystemRouterMime::kCommandParameter),
-			QString::fromLatin1(SystemRouterMime::kContextVariable) });
-	QVERIFY(_service->updateItem(item));
-
-	SystemRouterNodePropertiesDocument document(_service.get(), item->id());
-	QToolButton* editor = nullptr;
-	for (auto* button : document.findChildren<QToolButton*>()) {
-		if (button->property("propertyId").toString() == QStringLiteral("script")) {
-			editor = button;
-			break;
-		}
-	}
-
-	QVERIFY(editor);
-	QCOMPARE(editor->text(), QStringLiteral("..."));
-}
-
-void TestSystemRouter::glyphSaveKeepsPropertyEditors() {
+void TestSystemRouter::nodeViewRemoveParameter() {
 	auto item = _service->createItem(QVariant(), QStringLiteral("Узел"));
 	QVERIFY(item);
 	QVERIFY(item->setProperty(QStringLiteral("count"), 1));
 	QVERIFY(item->setPropertyMimeTypes(QStringLiteral("count"),
 		{ QStringLiteral("application/x-integer") }));
+	QVERIFY(item->setProperty(QStringLiteral("title"), QStringLiteral("Текст")));
+	QVERIFY(item->setPropertyMimeTypes(QStringLiteral("title"),
+		{ QStringLiteral("text/plain") }));
 	QVERIFY(_service->updateItem(item));
 
-	SystemRouterNodePropertiesDocument document(_service.get(), item->id());
-	auto* glyphEdit = document.findChild<QLineEdit*>(QStringLiteral("SystemRouterGlyphEdit"));
-	QVERIFY(glyphEdit);
-	auto* countEditor = findEditorByProperty<QWidget>(&document, QStringLiteral("count"));
-	QVERIFY(countEditor);
+	SystemRouterNodeViewDocument document(_service.get(), item->id());
+	auto* view = document.view();
+	QVERIFY(view);
+	document.setEditMode(true);
 
-	// Сохранение глифа приходит из editingFinished (потеря фокуса полем):
-	// список свойств перестраивать нельзя, иначе редакторы удаляются, пока
-	// фокус переходит на один из них.
-	glyphEdit->setText(QStringLiteral("⚙"));
-	QVERIFY(QMetaObject::invokeMethod(glyphEdit, "editingFinished"));
+	QToolButton* remove = nullptr;
+	for (auto* button : view->findChildren<QToolButton*>(
+		QStringLiteral("SystemRouterNodeViewRemoveParameter"))) {
+		if (button->property("propertyId").toString() == QStringLiteral("count")) {
+			remove = button;
+		}
+	}
+	QVERIFY(remove);
+	remove->click();
 
-	QCOMPARE(TreeNodeGlyph::assigned(item), QStringLiteral("⚙"));
-	QVERIFY(document.findChild<QLineEdit*>(QStringLiteral("SystemRouterGlyphEdit")) == glyphEdit);
-	QVERIFY(findEditorByProperty<QWidget>(&document, QStringLiteral("count")) == countEditor);
-	QCOMPARE(document.glyph(), QStringLiteral("⚙"));
+	auto stored = _service->item(item->id());
+	QVERIFY(!stored->properties().contains(QStringLiteral("count")));
+	QVERIFY(stored->propertyMimeTypes(QStringLiteral("count")).isEmpty());
+	QTRY_VERIFY(!view->propertyNames().contains(QStringLiteral("count")));
+	QVERIFY(view->propertyNames().contains(QStringLiteral("title")));
+}
+
+void TestSystemRouter::nodeViewEditModeSettings() {
+	auto item = _service->createItem(QVariant(), QStringLiteral("Узел"));
+	QVERIFY(item);
+	QVERIFY(_service->updateItem(item));
+
+	SystemRouterNodeViewDocument document(_service.get(), item->id());
+	auto* view = document.view();
+	QVERIFY(view);
+	document.setEditMode(true);
+
+	auto* expanded = view->findChild<QCheckBox*>(
+		QStringLiteral("SystemRouterNodeViewAlwaysExpanded"));
+	QVERIFY(expanded);
+	QVERIFY(!expanded->isChecked());
+	expanded->setChecked(true);
+	QCOMPARE(_provider->expandedCalls.size(), 1);
+	QCOMPARE(_provider->expandedCalls.front().first, item->id());
+	QCOMPARE(_provider->expandedCalls.front().second, true);
+	QVERIFY(item->expanded());
+
+	auto* glyph = view->findChild<QLineEdit*>(
+		QStringLiteral("SystemRouterNodeViewGlyphEdit"));
+	QVERIFY(glyph);
+	glyph->setText(QStringLiteral("⚙"));
+	QVERIFY(QMetaObject::invokeMethod(glyph, "editingFinished"));
+	QCOMPARE(TreeNodeGlyph::assigned(_service->item(item->id())),
+		QStringLiteral("⚙"));
 }
 
 void TestSystemRouter::doubleClickEmitsNodeActivated() {
@@ -681,8 +737,43 @@ void TestSystemRouter::doubleClickWithCommandOpensView() {
 		QStringList({ QStringLiteral("script") }));
 }
 
-void TestSystemRouter::treeContextMenuOffersCommandRun() {
-	auto item = _service->createItem(QVariant(), QStringLiteral("Узел"));
+void TestSystemRouter::treeOpensViewerInEditMode() {
+	auto root = _service->createItem(QVariant(), QStringLiteral("Root"));
+	QVERIFY(root);
+	QVERIFY(root->setProperty(QStringLiteral("title"), QStringLiteral("Текст")));
+	QVERIFY(root->setPropertyMimeTypes(QStringLiteral("title"),
+		{ QStringLiteral("text/plain") }));
+	QVERIFY(_service->updateItem(root));
+	root->setChildren(TreeNodeList());
+	_provider->setChildren(QVariant(), { root });
+
+	TestCommandController controller;
+	MainWindow window(controller.globalContext(), nullptr, false);
+
+	SystemRouterTreeDocument document(_service.get());
+	document.setContext(controller.globalContext()->createScopedContext(
+		QStringLiteral("system-router-edit-view-test")));
+
+	// Пункт «Свойства» открывает тот же документ сразу в режиме правки.
+	document.openNodeProperties(root);
+	const auto documentId = QStringLiteral("system-router-node-view-%1")
+		.arg(root->id().toString());
+	auto* viewDocument = qobject_cast<SystemRouterNodeViewDocument*>(
+		window.document(documentId));
+	QVERIFY(viewDocument);
+	QVERIFY(viewDocument->isEditMode());
+	QVERIFY(viewDocument->view()->isEditMode());
+	QCOMPARE(viewDocument->title(), QStringLiteral("Редактирование: Root"));
+
+	// «Просмотр» переключает открытый документ обратно, не создавая второй.
+	document.openNodeView(root);
+	QCOMPARE(window.document(documentId), viewDocument);
+	QVERIFY(!viewDocument->isEditMode());
+	QVERIFY(!viewDocument->view()->isEditMode());
+	QCOMPARE(viewDocument->title(), QStringLiteral("Просмотр: Root"));
+}
+
+void TestSystemRouter::treeContextMenuOffersCommandRun() {	auto item = _service->createItem(QVariant(), QStringLiteral("Узел"));
 	QVERIFY(item);
 	QVERIFY(item->setProperty(QStringLiteral("script"), kScript));
 	QVERIFY(item->setPropertyMimeTypes(QStringLiteral("script"),
@@ -926,6 +1017,14 @@ void TestSystemRouter::nodeViewButtonsAlignRightAndCollapse() {
 	QVERIFY2(block->width() - collapse->geometry().right() <= 4,
 		"кнопка сворачивания не прижата к правому краю блока");
 
+	// Кнопки редактирования в просмотре скрыты и стоят левее копирования
+	// значения — при включении режима они не сдвигают правые кнопки.
+	auto* editGroup = block->findChild<QWidget*>(
+		QStringLiteral("SystemRouterNodeViewEditButtons"));
+	QVERIFY(editGroup);
+	QVERIFY(editGroup->isHidden());
+	QVERIFY(editGroup->x() < copyValue->x());
+
 	auto* editor = findEditorByProperty<QLineEdit>(view, QStringLiteral("title"));
 	QVERIFY(editor);
 	QVERIFY(editor->isVisible());
@@ -1072,16 +1171,31 @@ void TestSystemRouter::nodeViewRunButtons() {
 	QCOMPARE(commandRuns, 1);
 	QCOMPARE(commandName, QStringLiteral("script"));
 
-	// Кнопка запуска команды — крайняя справа в строке кнопок.
+	// Кнопка запуска команды стоит перед именем параметра — левее остальных
+	// кнопок строки: командные параметры отличаются уже расположением.
 	auto* block = scriptRun->parentWidget();
 	QVERIFY(block);
+	auto* nameLabel = block->findChild<QLabel*>(
+		QStringLiteral("SystemRouterNodeViewParameterName"));
+	auto* copyName = block->findChild<QToolButton*>(
+		QStringLiteral("SystemRouterNodeViewCopyName"));
+	auto* copyValue = block->findChild<QToolButton*>(
+		QStringLiteral("SystemRouterNodeViewCopyValue"));
 	auto* collapse = block->findChild<QToolButton*>(
 		QStringLiteral("SystemRouterNodeViewCollapse"));
+	QVERIFY(nameLabel);
+	QVERIFY(copyName);
+	QVERIFY(copyValue);
 	QVERIFY(collapse);
-	QVERIFY(collapse->property("propertyId").toString() == QStringLiteral("script"));
-	QVERIFY(scriptRun->x() > collapse->x());
-	QVERIFY2(block->width() - scriptRun->geometry().right() <= 4,
-		"кнопка запуска команды не прижата к правому краю блока");
+	QCOMPARE(collapse->property("propertyId").toString(), QStringLiteral("script"));
+
+	QVERIFY(scriptRun->x() < nameLabel->x());
+	// Копирование имени — сразу за именем.
+	QVERIFY(nameLabel->x() < copyName->x());
+	QVERIFY(copyName->x() < copyValue->x());
+	QVERIFY(copyValue->x() < collapse->x());
+	QVERIFY2(block->width() - collapse->geometry().right() <= 4,
+		"кнопка сворачивания не прижата к правому краю блока");
 }
 
 void TestSystemRouter::nodeViewValueBlocksGrowAndUseHighlightedEditor() {
@@ -1349,13 +1463,13 @@ void TestSystemRouter::nodeViewRefreshesOnNodeChange() {
 	QCOMPARE(view->propertyNames(), QStringList({ QStringLiteral("title") }));
 
 	QVERIFY(_service->renameItem(item->id(), QStringLiteral("Новое имя")));
-	QCOMPARE(document.title(), QStringLiteral("Просмотр: Новое имя"));
+	QTRY_COMPARE(document.title(), QStringLiteral("Просмотр: Новое имя"));
 
 	QVERIFY(item->setProperty(QStringLiteral("count"), 5));
 	QVERIFY(item->setPropertyMimeTypes(QStringLiteral("count"),
 		{ QStringLiteral("application/x-integer") }));
 	QVERIFY(_service->updateItem(item));
-	QCOMPARE(view->propertyNames(), QStringList({ QStringLiteral("count"),
+	QTRY_COMPARE(view->propertyNames(), QStringList({ QStringLiteral("count"),
 		QStringLiteral("title") }));
 }
 
