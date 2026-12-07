@@ -11,7 +11,7 @@
 `path.profile` — каталог, который приложение читает при запуске
 (`%LOCALAPPDATA%\Hash2000\red-complex` в переносимой сборке). Каталог
 `profiles` создаётся автоматически; в эталонной конфигурации
-(`src/Configurations`) его нет, поэтому `RedComplex.cmd /update-config` не
+(`src/Configurations`) его нет, поэтому `RedComplex.cmd --system-check-reset` не
 перезаписывает пользовательские настройки.
 
 ## Профиль default
@@ -42,6 +42,29 @@ application:
 берутся из `bootstrap.yaml`. Синтаксическая ошибка YAML или неверный тип
 `theme`/`application` считаются ошибкой конфигурации профиля.
 
+## Параметры запуска
+
+Тема и yaml-приложение из командной строки имеют приоритет над профилем:
+
+```text
+Launcher.exe --theme light --application singletone
+Launcher.exe -t light -a singletone
+```
+
+Параметры применяются после чтения `appearance.yaml` и в него не записываются:
+следующий запуск без параметров снова использует настройки профиля. Подробнее —
+[Параметры запуска](../launch/README.md).
+
+Рабочую копию конфигурации можно обновить, не удаляя пользовательские данные:
+
+```text
+Launcher.exe --system-check-reset   # только файлы из Configurations, без удаления
+Launcher.exe --system-hard-reset    # архив текущей конфигурации + полное обновление
+```
+
+Те же действия доступны командой `system action=check-reset` и
+`system action=hard-reset` в консоли приложения.
+
 ## Доступ к базам данных
 
 Профилю неавторизованного пользователя доступны только открытые
@@ -68,7 +91,10 @@ application:
 - `src/Libs/Resources/resources.*` — `path.profiles`, `path.profiles.current`,
   `currentProfileName()`, `selectProfile()`, `allowsEncryptedStores()`;
 - `src/Libs/Engine/scripting/bootstrap/bootstrap_manager.*` — применение
-  профиля при запуске.
+  профиля при запуске;
+- `src/Libs/Engine/launch/launch_options.*` и
+  `src/Libs/Engine/configuration/configuration_updater.*` — параметры запуска
+  и обновление рабочей копии.
 
 ## Тесты
 

@@ -2,12 +2,18 @@
 rem Portable RedComplex launcher.
 rem
 rem Usage:
-rem   RedComplex.cmd                 start the application
-rem   RedComplex.cmd /update-config  copy the bundled reference configuration
-rem                                  over the working copy in the user profile
+rem   RedComplex.cmd                          start the application
+rem   RedComplex.cmd --theme dark             start with a theme from Configurations
+rem   RedComplex.cmd --application base       start with a yaml application
+rem   RedComplex.cmd --system-check-reset     update the working configuration
+rem                                           without deleting anything
+rem   RedComplex.cmd --system-hard-reset      archive the working configuration
+rem                                           and replace it with Configurations
+rem   RedComplex.cmd /update-config           legacy alias of --system-check-reset
 rem
 rem On the first run the reference configuration (bootstrap.yaml, applications,
 rem assets, stores) is copied to %LOCALAPPDATA%\Hash2000\red-complex.
+rem All arguments are passed through to Launcher.exe.
 setlocal EnableExtensions
 
 set "ROOT=%~dp0"
@@ -21,7 +27,7 @@ if not exist "%PROFILE%\bootstrap.yaml" (
 	if errorlevel 1 goto :copy_failed
 )
 
-start "" "%ROOT%Launcher.exe"
+start "" "%ROOT%Launcher.exe" %*
 exit /b 0
 
 :update

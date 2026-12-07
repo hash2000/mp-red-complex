@@ -264,6 +264,7 @@ private slots:
 	void autoHideHidesSidePanels();
 	void activityBarPinGlyphIsVisible();
 	void shippedSinglePageDescriptionLoads();
+	void applicationOverrideUsesViewportFromDescription();
 
 private:
 	/// Готовит профиль с описанием applications/{name}/main.yaml.
@@ -864,6 +865,45 @@ void TestClassManager::shippedSinglePageDescriptionLoads() {
 	QVERIFY(!window->isZoneEnabled(MainWindow::WidgetKind::SidePanel));
 
 	QVERIFY2(capturedWarnings.isEmpty(), qPrintable(capturedWarnings.join(QLatin1Char('\n'))));
+}
+
+void TestClassManager::applicationOverrideUsesViewportFromDescription() {
+	QDir root;
+	auto directory = makeProfile(QStringLiteral("test"), kSinglePageDescription, &root);
+	QVERIFY(directory);
+
+	Resources resources;
+	resources.Directories.set(QStringLiteral("path.profile"), root);
+
+	TestCommandController controller;
+	controller.widgets()->registerFactory({ "System.Viewport.MainForm", "mainform",
+		/*singletone*/ true, QStringLiteral("Оболочка") },
+		[](const QString&, const WidgetBuildHandler& handler) -> QWidget* {
+			return new MainWindow(handler.context, handler.parent, /*buildDefaultPanels*/ false,
+				MainWindow::Options::fromBuildOptions(handler.options));
+		});
+	controller.widgets()->registerFactory({ "Test.Document", "test-document",
+		/*singletone*/ false },
+		[](const QString&, const WidgetBuildHandler& handler) -> QWidget* {
+			auto* document = new DocumentWidget(handler.parent);
+			document->setTitle(handler.title);
+			return document;
+		});
+
+	ClassManager manager(&resources, &controller);
+	BootstrapConfig::Application application;
+	application.name = QStringLiteral("test");
+	// Перекрытие --application не знает вьюпорт профиля: xtype берётся
+	// из main.yaml самого приложения.
+	application.viewport.clear();
+
+	auto* viewport = manager.createViewport(application);
+	QVERIFY(viewport);
+
+	auto* window = qobject_cast<MainWindow*>(viewport);
+	QVERIFY(window);
+	QCOMPARE(window->documentArea()->documents().size(), 1);
+	QVERIFY(window->widget(QStringLiteral("main")));
 }
 
 QTEST_MAIN(TestClassManager)

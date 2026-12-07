@@ -166,17 +166,24 @@ QWidget* ClassManager::Private::createViewport(const BootstrapConfig::Applicatio
 		Declaration& viewportDeclaration = inserted.first->second;
 		resolve(viewportDeclaration);
 
+		// Пустой xtype вьюпорта означает «взять из описания приложения»:
+		// так работает перекрытие --application, когда профиль настроен на
+		// другое yaml-приложение.
+		const auto viewportName = application.viewport.isEmpty()
+			? viewportDeclaration.xtype
+			: application.viewport;
+
 		Declaration* viewport = nullptr;
-		if (viewportDeclaration.xtype == application.viewport ||
-			viewportDeclaration.name == application.viewport) {
+		if (viewportDeclaration.xtype == viewportName ||
+			viewportDeclaration.name == viewportName) {
 			viewport = &viewportDeclaration;
 		}
 		else {
-			viewport = findDeclarationByType(application.viewport);
+			viewport = findDeclarationByType(viewportName);
 		}
 
 		if (!viewport) {
-			qWarning() << "ClassManager: viewport type is not defined:" << application.viewport;
+			qWarning() << "ClassManager: viewport type is not defined:" << viewportName;
 			return nullptr;
 		}
 

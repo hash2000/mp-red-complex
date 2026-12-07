@@ -56,7 +56,7 @@
    сборки:
 
    ```text
-   RedComplex.cmd /update-config
+   RedComplex.cmd --system-check-reset
    ```
 
 3. Проверьте масштаб Windows (Параметры → Дисплей → Масштаб). При 125/150%

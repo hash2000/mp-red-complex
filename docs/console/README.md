@@ -208,6 +208,7 @@ help name=system-router-routes
 Кратко:
 
 - `help`, `echo`;
+- `system` — check reset и hard reset рабочей конфигурации;
 - `documents`, `info-panels`, `side-panels` — управление зонами;
 - `users` — вход, выход, регистрация, восстановление;
 - `fetch-api` — HTTP-запросы;

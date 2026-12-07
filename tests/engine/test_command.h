@@ -103,4 +103,20 @@ private slots:
 	void testProfile_SelectsProfileDirectory();
 	void testProfile_HidesEncryptedStoresWithoutAccess();
 	void testProfile_BootstrapManagerAppliesProfile();
+	void testProfile_LaunchOverridesHavePriority();
+	void testProfile_LaunchOverridesAreNotPersisted();
+	void testProfile_LaunchOverrideRejectsMissingApplication();
+	void testProfile_LaunchOverrideRejectsMissingTheme();
+
+	// test_launch_options
+	void testLaunchOptions_LongAndShortParameters();
+	void testLaunchOptions_EqualsAndLegacyForms();
+	void testLaunchOptions_ResetActions();
+	void testLaunchOptions_HelpAndInvalidArguments();
+	void testLaunchOptions_RejectsPathNames();
+
+	// test_configuration_updater
+	void testConfigurationUpdater_CheckResetKeepsExtras();
+	void testConfigurationUpdater_HardResetArchivesAndRemovesExtras();
+	void testConfigurationUpdater_RejectsInvalidDirectories();
 };
