@@ -13,6 +13,8 @@ add_executable(TestEngine
     test_command_parsers.cpp
     test_command_parsers_palette.cpp
     test_profile.cpp
+    test_launch_options.cpp
+    test_configuration_updater.cpp
 )
 
 target_include_directories(TestEngine PRIVATE
@@ -27,6 +29,7 @@ target_link_libraries(TestEngine PRIVATE
     Qt6::Widgets
 
     RedComplexConsoleModule
+		RedComplexEngine
 		RedComplexResources
 		RedComplexGraphics
 )

@@ -87,24 +87,34 @@ private:
 	void makeDirectory();
 	void editCurrent();
 
-	/// Показать строку поиска и применить текущие параметры.
+	/// Режим строки поиска: поиск заполняет панель найденным, подсветка
+	/// только помечает элементы текущего уровня.
+	enum class SearchMode {
+		None,
+		Search,
+		Highlight,
+	};
+
+	/// Показать строку поиска и применить параметры поиска.
 	void showSearch();
-	void setSearchVisible(bool visible);
-	void syncSearchButton();
-	void startSearch(const DirectorySearchAddress& search);
+	/// Показать строку подсветки и применить параметры подсветки.
+	void showHighlightSearch();
+	/// Открыть (visible) или закрыть строку в указанном режиме.
+	void setSearchMode(SearchMode mode, bool visible);
+	void syncSearchButtons();
+	void startSearch(SearchMode mode, const DirectorySearchAddress& search);
 	void finishSearch(const DirectoryEntryList& entries, bool cancelled,
 		const QString& error);
-	/// Открыть поиск в режиме подсветки (Alt+символ).
-	void showHighlightSearch();
 	void closeSearch();
 	void applySearch();
-	DirectorySearchQuery currentSearchQuery() const;
-	/// Записать параметры поиска (без строки запроса — она в строке поиска).
-	void setSearchParameters(const DirectorySearchQuery& query, bool highlightOnly);
-	/// Режим поиска: подсветка (true) или результаты (false).
-	bool searchHighlightOnly() const;
+	/// Записать параметры режима (без строки запроса — она в строке поиска).
+	void setSearchParameters(const DirectorySearchQuery& query, SearchMode mode);
+	/// Параметры режима; неизвестный режим — параметры поиска.
+	DirectorySearchQuery& queryForMode(SearchMode mode);
+	const DirectorySearchQuery& queryForMode(SearchMode mode) const;
+	/// Параметры изменились в панели свойств: применить, если режим открыт.
+	void onQueryParametersChanged(SearchMode mode);
 	void openSearchSettings();
-	DirectorySearchAddress currentSearchAddress() const;
 	void applySearchAddress(const DirectorySearchAddress& search);
 	void updateSearchContext();
 

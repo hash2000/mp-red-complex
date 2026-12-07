@@ -205,3 +205,96 @@ application:
 	QCOMPARE(manager.config().appearance.application.name, QStringLiteral("singletone"));
 	QCOMPARE(manager.config().appearance.application.viewport, QStringLiteral("SingletoneViewport"));
 }
+
+void TestEngine::testProfile_LaunchOverridesHavePriority() {
+	QTemporaryDir dir;
+	QVERIFY(dir.isValid());
+
+	Resources resources;
+	resources.Directories.set(QStringLiteral("path.profile"),
+		QDir(QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR)));
+	resources.Directories.set(QStringLiteral("path.profiles"), QDir(dir.path()));
+	QVERIFY(resources.selectProfile(QStringLiteral("default")));
+
+	// Тема профиля намеренно недоступна: параметр запуска должен её заменить.
+	const auto settingsPath = QDir(dir.path()).filePath(QStringLiteral("default/appearance.yaml"));
+	QVERIFY(writeFile(settingsPath, R"(theme: missing
+application:
+  name: base
+  viewport:
+    xtype: BaseViewport
+)"));
+
+	BootstrapManager manager(&resources);
+	manager.setThemeOverride(QStringLiteral("dark"));
+	manager.setApplicationOverride(QStringLiteral("singletone"));
+	QVERIFY2(manager.reload(), "параметры запуска должны перекрыть профиль");
+
+	QCOMPARE(manager.config().appearance.themeName, QStringLiteral("dark"));
+	QCOMPARE(manager.config().appearance.application.name, QStringLiteral("singletone"));
+	// Вьюпорт не берётся из профиля: его определит описание приложения.
+	QVERIFY(manager.config().appearance.application.viewport.isEmpty());
+}
+
+void TestEngine::testProfile_LaunchOverridesAreNotPersisted() {
+	QTemporaryDir dir;
+	QVERIFY(dir.isValid());
+
+	Resources resources;
+	resources.Directories.set(QStringLiteral("path.profile"),
+		QDir(QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR)));
+	resources.Directories.set(QStringLiteral("path.profiles"), QDir(dir.path()));
+	QVERIFY(resources.selectProfile(QStringLiteral("default")));
+
+	const auto settingsPath = QDir(dir.path()).filePath(QStringLiteral("default/appearance.yaml"));
+	QVERIFY(writeFile(settingsPath, R"(theme: dark
+application:
+  name: base
+  viewport:
+    xtype: BaseViewport
+)"));
+
+	BootstrapManager manager(&resources);
+	manager.setThemeOverride(QStringLiteral("dark"));
+	manager.setApplicationOverride(QStringLiteral("singletone"));
+	QVERIFY(manager.reload());
+	QCOMPARE(manager.config().appearance.application.name, QStringLiteral("singletone"));
+
+	// Параметры запуска действуют только на этот запуск.
+	QFile settings(settingsPath);
+	QVERIFY(settings.open(QIODevice::ReadOnly | QIODevice::Text));
+	const auto contents = QString::fromUtf8(settings.readAll());
+	QVERIFY(contents.contains(QStringLiteral("name: base")));
+	QVERIFY(!contents.contains(QStringLiteral("singletone")));
+	QVERIFY(contents.contains(QStringLiteral("theme: dark")));
+}
+
+void TestEngine::testProfile_LaunchOverrideRejectsMissingApplication() {
+	QTemporaryDir dir;
+	QVERIFY(dir.isValid());
+
+	Resources resources;
+	resources.Directories.set(QStringLiteral("path.profile"),
+		QDir(QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR)));
+	resources.Directories.set(QStringLiteral("path.profiles"), QDir(dir.path()));
+	QVERIFY(resources.selectProfile(QStringLiteral("default")));
+
+	BootstrapManager manager(&resources);
+	manager.setApplicationOverride(QStringLiteral("missing"));
+	QVERIFY(!manager.reload());
+}
+
+void TestEngine::testProfile_LaunchOverrideRejectsMissingTheme() {
+	QTemporaryDir dir;
+	QVERIFY(dir.isValid());
+
+	Resources resources;
+	resources.Directories.set(QStringLiteral("path.profile"),
+		QDir(QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR)));
+	resources.Directories.set(QStringLiteral("path.profiles"), QDir(dir.path()));
+	QVERIFY(resources.selectProfile(QStringLiteral("default")));
+
+	BootstrapManager manager(&resources);
+	manager.setThemeOverride(QStringLiteral("missing"));
+	QVERIFY(!manager.reload());
+}

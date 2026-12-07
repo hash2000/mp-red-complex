@@ -1,4 +1,6 @@
 #include "Libs/Engine/application.h"
+#include "Libs/Engine/configuration/configuration_updater.h"
+#include "Libs/Engine/launch/launch_options.h"
 #include "Libs/Engine/scripting/command_controller.h"
 #include "Libs/Engine/scripting/bootstrap/bootstrap_manager.h"
 #include "Libs/Engine/scripting/bootstrap/bootstrap_context_builder.h"
@@ -8,6 +10,8 @@
 #include "Libs/Resources/resources.h"
 #include <QSurfaceFormat>
 #include <QApplication>
+#include <QCoreApplication>
+#include <QMessageBox>
 #include <QAbstractNativeEventFilter>
 #include <QColor>
 #include <QPalette>
@@ -81,6 +85,9 @@ private:
 	void setupQt();
 	void setupAppearance();
 	bool setupResources();
+	bool setupBootstrap(const LaunchOptions& options);
+	int runConfigurationUpdate(LaunchOptions::SystemAction action);
+	void showCliMessage(const QString& title, const QString& text, bool error);
 	CommandController* initializeCommandController();
 	std::unique_ptr<QWidget> createViewport(CommandController* commandController);
 	void registerTypes();
@@ -111,9 +118,29 @@ int Application::Private::tryRun(int& argc, char** argv) {
 	setupQt();
 
 	QApplication app(argc, argv);
+
+	const auto options = LaunchOptions::parse(QCoreApplication::arguments());
+	if (!options.isValid()) {
+		showCliMessage(QStringLiteral("RedComplex"), options.error(), true);
+		return 1;
+	}
+
+	if (options.helpRequested()) {
+		showCliMessage(QStringLiteral("RedComplex"), options.helpText(), false);
+		return 0;
+	}
+
 	setupAppearance();
 
 	if (!setupResources()) {
+		return 1;
+	}
+
+	if (options.systemAction() != LaunchOptions::SystemAction::None) {
+		return runConfigurationUpdate(options.systemAction());
+	}
+
+	if (!setupBootstrap(options)) {
 		return 1;
 	}
 
@@ -236,14 +263,61 @@ bool Application::Private::setupResources() {
 	}
 
 	registerTypes();
+	return true;
+}
 
+bool Application::Private::setupBootstrap(const LaunchOptions& options) {
 	BootstrapManager bootstrap(resources.get());
+	// Параметры командной строки применяются после профиля: они перекрывают
+	// его настройки, но не записываются в appearance.yaml.
+	bootstrap.setThemeOverride(options.theme());
+	bootstrap.setApplicationOverride(options.application());
+
 	if (!bootstrap.reload()) {
 		return false;
 	}
 
 	bootstrapConfig = bootstrap.config();
 	return true;
+}
+
+int Application::Private::runConfigurationUpdate(LaunchOptions::SystemAction action) {
+	const auto reference = resources->Directories.get(QStringLiteral("path.configurations"));
+	if (!reference) {
+		showCliMessage(QStringLiteral("RedComplex"), QStringLiteral(
+			"Каталог эталонной конфигурации Configurations не найден. "
+			"Он должен лежать рядом с Launcher.exe."), true);
+		return 1;
+	}
+
+	const auto working = resources->Directories.get(QStringLiteral("path.profile"));
+	if (!working) {
+		showCliMessage(QStringLiteral("RedComplex"), QStringLiteral(
+			"Каталог рабочей конфигурации профиля не задан."), true);
+		return 1;
+	}
+
+	const auto mode = action == LaunchOptions::SystemAction::HardReset
+		? ConfigurationUpdater::Mode::HardReset
+		: ConfigurationUpdater::Mode::CheckReset;
+
+	ConfigurationUpdater updater(*reference, *working);
+	const auto result = updater.apply(mode);
+	showCliMessage(QStringLiteral("RedComplex"), result.description(), !result.success);
+	return result.success ? 0 : 1;
+}
+
+void Application::Private::showCliMessage(const QString& title, const QString& text, bool error) {
+	if (error) {
+		qCritical().noquote() << text;
+	}
+	else {
+		qInfo().noquote() << text;
+	}
+
+	QMessageBox messageBox(error ? QMessageBox::Critical : QMessageBox::Information,
+		title, text, QMessageBox::Ok);
+	messageBox.exec();
 }
 
 void Application::Private::installMessageHandler() {

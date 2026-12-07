@@ -103,8 +103,8 @@ DualExplorerPanel::DualExplorerPanel(DirectoryExplorerService* service, QWidget*
 			}
 
 			if (scheme == QLatin1String("search")) {
-				// Полный адрес поиска: `каталог|запрос|параметры`.
-				if (text.contains(QLatin1Char('|'))) {
+				// Полный адрес поиска: `каталог?pattern=...&параметры`.
+				if (text.contains(QLatin1Char('?'))) {
 					const auto parsed = DirectorySearchAddress::parse(
 						QStringLiteral("search://") + text, d->address);
 					if (!parsed) {
@@ -559,7 +559,7 @@ bool DualExplorerPanel::showSearchResults(const DirectorySearchAddress& search,
 		return false;
 	}
 
-	// Адрес результатов — `search://каталог|запрос|параметры`: по нему
+	// Адрес результатов — `search://каталог?pattern=...&параметры`: по нему
 	// панель возвращается в то же состояние, и его можно ввести вручную.
 	d->activeSearch = search;
 	d->address = search.root;
@@ -580,21 +580,6 @@ bool DualExplorerPanel::showSearchResults(const DirectorySearchAddress& search,
 	return true;
 }
 
-void DualExplorerPanel::showSearchHighlight(const DirectorySearchAddress& search,
-	const DirectoryEntryList& entries) {
-	if (isShowingSearchResults()) {
-		leaveSearchResults();
-	}
-
-	d->activeSearch = search;
-	d->pendingSearch.reset();
-	if (d->address != search.root) {
-		navigateTo(search.root);
-	}
-	applySearchSource(search);
-	highlightEntries(entries);
-}
-
 int DualExplorerPanel::highlightEntries(const DirectoryEntryList& entries) {
 	QSet<QString> ids;
 	for (const auto& entry : entries) {
@@ -609,7 +594,7 @@ int DualExplorerPanel::highlightEntries(const DirectoryEntryList& entries) {
 
 void DualExplorerPanel::applySearchSource(const DirectorySearchAddress& search) {
 	// Крошки показывают путь каталога, а поле ввода — адрес поиска целиком:
-	// источник `search`, остаток адреса — `каталог|запрос|параметры`.
+	// источник `search`, остаток адреса — `каталог?pattern=...&параметры`.
 	d->breadCrumbs->setAddress(search.root);
 	d->breadCrumbs->setSourceAddress(search.display());
 }

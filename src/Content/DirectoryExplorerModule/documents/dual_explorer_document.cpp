@@ -68,6 +68,60 @@ const QString kHistoryDepth = QStringLiteral("history.depth");
 /// Второе имя `location`: документ находится и по `path`.
 const QString kPathAlias = QStringLiteral("path");
 
+/// Имя шаблона поиска для переменных контекста.
+QString searchPatternName(DirectorySearchPattern pattern) {
+	switch (pattern) {
+	case DirectorySearchPattern::Regex:
+		return QStringLiteral("regex");
+	case DirectorySearchPattern::Simplified:
+		return QStringLiteral("simplified");
+	case DirectorySearchPattern::Plain:
+		break;
+	}
+
+	return QStringLiteral("plain");
+}
+
+/// Подпись шаблона в панели свойств (совпадает с вариантами комбо).
+QString searchPatternLabel(DirectorySearchPattern pattern) {
+	const auto translate = [](const char* text) {
+		return QCoreApplication::translate("DirectoryExplorerDocument", text);
+	};
+	switch (pattern) {
+	case DirectorySearchPattern::Regex:
+		return translate("Regex");
+	case DirectorySearchPattern::Simplified:
+		return translate("Упрощённый");
+	case DirectorySearchPattern::Plain:
+		break;
+	}
+
+	return translate("Текст");
+}
+
+DirectorySearchPattern searchPatternFromLabel(const QString& label) {
+	if (label == searchPatternLabel(DirectorySearchPattern::Regex)) {
+		return DirectorySearchPattern::Regex;
+	}
+	if (label == searchPatternLabel(DirectorySearchPattern::Simplified)) {
+		return DirectorySearchPattern::Simplified;
+	}
+
+	return DirectorySearchPattern::Plain;
+}
+
+/// Обратное преобразование имени шаблона из переменной контекста.
+DirectorySearchPattern searchPatternFromName(const QString& name) {
+	if (name == QLatin1String("regex")) {
+		return DirectorySearchPattern::Regex;
+	}
+	if (name == QLatin1String("simplified")) {
+		return DirectorySearchPattern::Simplified;
+	}
+
+	return DirectorySearchPattern::Plain;
+}
+
 QList<DrillDownColumn> defaultExplorerColumns() {
 	const auto text = [](const char* value) {
 		return QCoreApplication::translate("DirectoryExplorerDocument", value);
@@ -231,16 +285,23 @@ struct DualExplorerDocument::Private {
 	DocumentRibbon* ribbon = nullptr;
 	ExplorerColumnsEditor* columnsEditor = nullptr;
 	SearchBar* searchBar = nullptr;
-	/// Параметры поиска: строка запроса живёт в строке поиска, остальное —
-	/// в панели свойств (группа «Поиск»).
+	/// Режим открытой строки поиска. Строка одна на документ, поэтому
+	/// одновременно открыт ровно один режим: поиск или подсветка.
+	SearchMode searchMode = SearchMode::None;
+	/// Параметры поиска и подсветки независимы: строка запроса живёт в
+	/// строке поиска, остальное — в группах «Параметры поиска» и
+	/// «Параметры подсветки» панели свойств.
 	DirectorySearchQuery searchQuery;
-	/// Режим: только подсветка (true) или результаты (false). Он же задаёт
-	/// «Рекурсивно»: режимы взаимоисключающие.
-	bool searchHighlightOnly = true;
+	DirectorySearchQuery highlightQuery;
 	/// Фоновый поиск: один на документ, новый запуск отменяет прежний.
 	DirectorySearchOperation* searchOperation = nullptr;
-	std::optional<DirectorySearchAddress> runningSearch;
+	struct RunningSearch {
+		SearchMode mode = SearchMode::None;
+		DirectorySearchAddress address;
+	};
+	std::optional<RunningSearch> runningSearch;
 	RibbonButton* searchButton = nullptr;
+	RibbonButton* highlightButton = nullptr;
 	/// Текущая операция над файлами (одна на документ).
 	QPointer<DirectoryOperation> operation;
 	QList<DrillDownColumn> columns;
@@ -360,8 +421,12 @@ DualExplorerDocument::DualExplorerDocument(DirectoryExplorerService* service,
 			[this](const DirectoryAddress& root) {
 				DirectorySearchAddress search;
 				search.root = root;
-				search.query = currentSearchQuery();
-				search.highlightOnly = d->searchHighlightOnly;
+				// Адрес `search://...` — это поиск: берём параметры поиска,
+				// а не подсветки, даже если сейчас открыт режим подсветки.
+				search.query = d->searchQuery;
+				if (d->searchBar) {
+					search.query.text = d->searchBar->input()->text();
+				}
 				applySearchAddress(search);
 			});
 		connect(panel, &DualExplorerPanel::searchAddressParsed, this,
@@ -370,11 +435,11 @@ DualExplorerDocument::DualExplorerDocument(DirectoryExplorerService* service,
 			});
 		connect(panel, &DualExplorerPanel::searchRestoreRequested, this,
 			[this](const DirectorySearchAddress& search) {
-				startSearch(search);
+				applySearchAddress(search);
 			});
 		connect(panel, &DualExplorerPanel::searchApplied, this,
 			[this, panel](const DirectorySearchAddress& search) {
-				setSearchParameters(search.query, search.highlightOnly);
+				setSearchParameters(search.query, SearchMode::Search);
 				if (!d->searchBar->isVisible()) {
 					d->searchBar->show();
 				}
@@ -477,18 +542,30 @@ void DualExplorerDocument::createRibbon() {
 			tr("Копировать в другую панель (Shift+F5)"),
 			[this] { copySelection(); });
 	}
-	// Поиск — отдельная группа в конце ленты. У кнопки есть маленький значок
-	// параметров: он открывает группу «Поиск» в панели свойств, а большая
-	// часть кнопки — саму строку поиска.
+	// Поиск и подсветка — два независимых действия в группе «Поиск».
+	// У каждой кнопки есть маленький значок свойств: он открывает свою
+	// группу («Параметры поиска» или «Параметры подсветки»), а большая
+	// часть кнопки — общую строку поиска в нужном режиме.
 	auto* searchGroup = d->ribbon->addGroup(tr("Поиск"));
-	auto* searchButton = d->ribbon->addButton(searchGroup, QStringLiteral("🔍"),
-		tr("Поиск — найти файлы и папки (Ctrl+F)"), QStringLiteral("search"));
-	if (searchButton) {
-		d->searchButton = searchButton;
-		searchButton->setCheckable(true);
-		connect(searchButton, &RibbonButton::toggled, this,
-			[this](bool checked) { setSearchVisible(checked); });
-	}
+	d->searchButton = d->ribbon->addButton(searchGroup, QStringLiteral("🔍"),
+		tr("Поиск файлов и папок — заполнить панель найденным (Ctrl+F)"),
+		QStringLiteral("search"));
+	d->highlightButton = d->ribbon->addButton(searchGroup, QStringLiteral("🖍"),
+		tr("Подсветка файлов и папок — пометить найденное на текущем уровне "
+			"(Alt+символ)"), QStringLiteral("highlight"));
+
+	const auto bindSearchButton = [this](RibbonButton* button, SearchMode mode) {
+		if (!button) {
+			return;
+		}
+
+		button->setCheckable(true);
+		connect(button, &RibbonButton::toggled, this, [this, mode](bool checked) {
+			setSearchMode(mode, checked);
+		});
+	};
+	bindSearchButton(d->searchButton, SearchMode::Search);
+	bindSearchButton(d->highlightButton, SearchMode::Highlight);
 	connect(d->ribbon, &DocumentRibbon::propertiesRequested, this,
 		[this](const QString& groupId) { showProperties(groupId); });
 }
@@ -998,9 +1075,16 @@ void DualExplorerDocument::showSearch() {
 		return;
 	}
 
+	// Поиск заполняет панель найденным: подсветка прежнего режима снимается.
+	if (auto* panel = activePanel()) {
+		panel->clearHighlight();
+	}
+
+	d->searchMode = SearchMode::Search;
+	d->searchBar->setPlaceholder(tr("Найти файлы и папки"));
 	d->searchBar->show();
 	d->searchBar->focusSearch();
-	syncSearchButton();
+	syncSearchButtons();
 	applySearch();
 }
 
@@ -1009,12 +1093,34 @@ void DualExplorerDocument::showHighlightSearch() {
 		return;
 	}
 
-	d->searchHighlightOnly = true;
-	d->searchQuery.recursive = false;
+	// Подсветка работает поверх текущего уровня: результаты поиска, если они
+	// были открыты, возвращают панель в каталог.
+	if (auto* panel = activePanel()) {
+		if (panel->isShowingSearchResults()) {
+			panel->leaveSearchResults();
+		}
+	}
+
+	d->searchMode = SearchMode::Highlight;
+	d->searchBar->setPlaceholder(tr("Подсветить файлы и папки"));
 	d->searchBar->show();
 	d->searchBar->focusSearch();
-	syncSearchButton();
+	syncSearchButtons();
 	applySearch();
+}
+
+void DualExplorerDocument::setSearchMode(SearchMode mode, bool visible) {
+	if (!visible) {
+		closeSearch();
+		return;
+	}
+
+	if (mode == SearchMode::Highlight) {
+		showHighlightSearch();
+	}
+	else {
+		showSearch();
+	}
 }
 
 void DualExplorerDocument::closeSearch() {
@@ -1026,6 +1132,7 @@ void DualExplorerDocument::closeSearch() {
 		d->searchOperation->cancel();
 	}
 	d->runningSearch.reset();
+	d->searchMode = SearchMode::None;
 	d->searchBar->hide();
 	if (auto* panel = activePanel()) {
 		panel->clearHighlight();
@@ -1034,55 +1141,57 @@ void DualExplorerDocument::closeSearch() {
 		}
 		panel->focusTree();
 	}
+	syncSearchButtons();
 	updateSearchContext();
 	updateContextVariables();
 	emit propertiesChanged();
 }
 
-DirectorySearchQuery DualExplorerDocument::currentSearchQuery() const {
-	auto query = d->searchQuery;
-	query.text = d->searchBar ? d->searchBar->input()->text() : QString();
-	return query;
+DirectorySearchQuery& DualExplorerDocument::queryForMode(SearchMode mode) {
+	return mode == SearchMode::Highlight ? d->highlightQuery : d->searchQuery;
+}
+
+const DirectorySearchQuery& DualExplorerDocument::queryForMode(SearchMode mode) const {
+	return mode == SearchMode::Highlight ? d->highlightQuery : d->searchQuery;
 }
 
 void DualExplorerDocument::setSearchParameters(const DirectorySearchQuery& query,
-	bool highlightOnly) {
-	d->searchQuery = query;
+	SearchMode mode) {
+	auto& stored = queryForMode(mode);
+	stored = query;
 	// Строка запроса — не параметр панели свойств: она живёт в строке поиска.
-	d->searchQuery.text.clear();
-	d->searchHighlightOnly = highlightOnly;
-	d->searchQuery.recursive = !highlightOnly;
+	stored.text.clear();
 
-	if (d->searchBar) {
+	if (d->searchBar && (mode == d->searchMode
+		|| d->searchMode == SearchMode::None)) {
 		const QSignalBlocker block(d->searchBar->input());
 		d->searchBar->input()->setText(query.text);
 	}
 }
 
-bool DualExplorerDocument::searchHighlightOnly() const {
-	return d->searchHighlightOnly;
+void DualExplorerDocument::onQueryParametersChanged(SearchMode mode) {
+	// Параметры можно менять, пока открыт другой режим: контекст и панель
+	// свойств обновляются всегда, поиск — только для открытого режима.
+	updateSearchContext();
+	emit propertiesChanged();
+	if (!d->searchBar || d->searchBar->isHidden() || d->searchMode != mode) {
+		return;
+	}
+
+	applySearch();
 }
 
 void DualExplorerDocument::openSearchSettings() {
-	showProperties(QStringLiteral("search"));
+	showProperties(d->searchMode == SearchMode::Highlight
+		? QStringLiteral("highlight") : QStringLiteral("search"));
 }
 
-DirectorySearchAddress DualExplorerDocument::currentSearchAddress() const {
-	DirectorySearchAddress search;
-	search.query = currentSearchQuery();
-	search.highlightOnly = d->searchHighlightOnly;
-	if (auto* panel = activePanel()) {
-		search.root = panel->currentAddress();
-	}
-
-	return search;
-}
-
-void DualExplorerDocument::startSearch(const DirectorySearchAddress& search) {
+void DualExplorerDocument::startSearch(SearchMode mode,
+	const DirectorySearchAddress& search) {
 	qInfo() << "START SEARCH" << search.toString();
 	auto* panel = activePanel();
 	auto* registry = backgroundTasks();
-	if (!panel || !d->searchBar) {
+	if (!panel || !d->searchBar || mode == SearchMode::None) {
 		return;
 	}
 
@@ -1091,7 +1200,7 @@ void DualExplorerDocument::startSearch(const DirectorySearchAddress& search) {
 		logError(tr("Реестр фоновых задач недоступен"));
 	}
 
-	d->runningSearch = search;
+	d->runningSearch = Private::RunningSearch{ mode, search };
 	d->searchBar->show();
 	d->searchBar->setBusy();
 	d->searchBar->setMessage(QString());
@@ -1105,13 +1214,14 @@ void DualExplorerDocument::startSearch(const DirectorySearchAddress& search) {
 			});
 	}
 
-	// Подсветка всегда идёт по текущему уровню, результаты — по адресу.
+	// Подсветка всегда идёт по текущему уровню, поиск — по адресу и со
+	// своей рекурсией.
 	auto query = search.query;
-	if (search.highlightOnly) {
+	if (mode == SearchMode::Highlight) {
 		query.recursive = false;
 	}
 	d->searchOperation->start(search.root, query);
-	syncSearchButton();
+	syncSearchButtons();
 }
 
 void DualExplorerDocument::finishSearch(const DirectoryEntryList& entries,
@@ -1125,7 +1235,7 @@ void DualExplorerDocument::finishSearch(const DirectoryEntryList& entries,
 		return;
 	}
 
-	const auto search = *d->runningSearch;
+	const auto running = *d->runningSearch;
 	d->runningSearch.reset();
 
 	if (!error.isEmpty()) {
@@ -1139,11 +1249,11 @@ void DualExplorerDocument::finishSearch(const DirectoryEntryList& entries,
 		return;
 	}
 
-	if (search.highlightOnly) {
-		// Список не меняется: помечаем найденное на текущем уровне.
-		panel->showSearchHighlight(search, entries);
+	if (running.mode == SearchMode::Highlight) {
+		// Список и адрес не меняются: помечаем найденное на текущем уровне.
+		panel->highlightEntries(entries);
 	}
-	else if (!panel->showSearchResults(search, entries)) {
+	else if (!panel->showSearchResults(running.address, entries)) {
 		d->searchBar->setMessage(tr("ошибка"));
 		return;
 	}
@@ -1161,9 +1271,17 @@ void DualExplorerDocument::applySearchAddress(const DirectorySearchAddress& sear
 		return;
 	}
 
-	setSearchParameters(search.query, search.highlightOnly);
+	// Адрес `search://...` — всегда результаты поиска: подсветка прежнего
+	// режима снимается, строка поиска переходит в режим поиска.
+	if (auto* panel = activePanel()) {
+		panel->clearHighlight();
+	}
+
+	d->searchMode = SearchMode::Search;
+	d->searchBar->setPlaceholder(tr("Найти файлы и папки"));
+	setSearchParameters(search.query, SearchMode::Search);
 	d->searchBar->show();
-	startSearch(search);
+	startSearch(SearchMode::Search, search);
 }
 
 void DualExplorerDocument::applySearch() {
@@ -1172,12 +1290,22 @@ void DualExplorerDocument::applySearch() {
 		return;
 	}
 
-	const auto query = currentSearchQuery();
+	const auto mode = d->searchMode == SearchMode::None
+		? SearchMode::Search : d->searchMode;
+	auto query = queryForMode(mode);
+	query.text = d->searchBar->input()->text();
+
 	if (!query.isValid()) {
 		if (d->searchOperation && d->searchOperation->isRunning()) {
 			d->searchOperation->cancel();
-				}
-		panel->clearSearch();
+		}
+		d->runningSearch.reset();
+		if (mode == SearchMode::Highlight) {
+			panel->clearHighlight();
+		}
+		else {
+			panel->clearSearch();
+		}
 		d->searchBar->setCount(0);
 		updateSearchContext();
 		updateContextVariables();
@@ -1189,69 +1317,60 @@ void DualExplorerDocument::applySearch() {
 	DirectorySearchAddress search;
 	search.root = panel->currentAddress();
 	search.query = query;
-	search.highlightOnly = d->searchHighlightOnly;
-	startSearch(search);
+	startSearch(mode, search);
 }
 
-void DualExplorerDocument::setSearchVisible(bool visible) {
-	if (!d->searchBar) {
-		return;
+void DualExplorerDocument::syncSearchButtons() {
+	const bool visible = d->searchBar && !d->searchBar->isHidden();
+	if (d->searchButton) {
+		const QSignalBlocker block(d->searchButton);
+		d->searchButton->setChecked(visible
+			&& d->searchMode == SearchMode::Search);
 	}
-
-	if (visible == !d->searchBar->isHidden()) {
-		syncSearchButton();
-		return;
+	if (d->highlightButton) {
+		const QSignalBlocker block(d->highlightButton);
+		d->highlightButton->setChecked(visible
+			&& d->searchMode == SearchMode::Highlight);
 	}
-
-	if (visible) {
-		showSearch();
-	}
-	else {
-		closeSearch();
-	}
-	syncSearchButton();
 }
 
-void DualExplorerDocument::syncSearchButton() {
-	if (!d->searchButton || !d->searchBar) {
-		return;
-	}
-
-	const bool visible = !d->searchBar->isHidden();
-	if (d->searchButton->isChecked() == visible) {
-		return;
-	}
-
-	const QSignalBlocker block(d->searchButton);
-	d->searchButton->setChecked(visible);
-}
 void DualExplorerDocument::updateSearchContext() {
 	if (d->applyingContext) {
 		return;
 	}
 
 	auto context = this->context();
-	if (!context || !d->searchBar) {
+	if (!context) {
 		return;
 	}
 
-	const auto query = currentSearchQuery();
-	QString pattern = QStringLiteral("plain");
-	if (query.pattern == DirectorySearchPattern::Regex) {
-		pattern = QStringLiteral("regex");
-	}
-	else if (query.pattern == DirectorySearchPattern::Simplified) {
-		pattern = QStringLiteral("simplified");
-	}
+	const bool visible = d->searchBar && !d->searchBar->isHidden();
+
+	// Пишутся обе группы: панель свойств и соседние документы должны видеть
+	// параметры независимо от того, какой режим открыт сейчас.
+	const auto writeQuery = [context, visible](const QString& prefix,
+		const DirectorySearchQuery& query, bool includeRecursive,
+		bool groupVisible) {
+		context->setVariable(prefix + QStringLiteral(".visible"), groupVisible);
+		context->setVariable(prefix + QStringLiteral(".byName"), query.byName);
+		context->setVariable(prefix + QStringLiteral(".byContents"),
+			query.byContents);
+		context->setVariable(prefix + QStringLiteral(".pattern"),
+			searchPatternName(query.pattern));
+		context->setVariable(prefix + QStringLiteral(".case"), query.caseSensitive);
+		context->setVariable(prefix + QStringLiteral(".files"), query.byFiles);
+		context->setVariable(prefix + QStringLiteral(".dirs"), query.byDirectories);
+		if (includeRecursive) {
+			context->setVariable(prefix + QStringLiteral(".recursive"),
+				query.recursive);
+		}
+	};
 
 	d->applyingContext = true;
-	context->setVariable(QStringLiteral("search.visible"), d->searchBar->isVisible());
-	context->setVariable(QStringLiteral("search.byName"), query.byName);
-	context->setVariable(QStringLiteral("search.byContents"), query.byContents);
-	context->setVariable(QStringLiteral("search.pattern"), pattern);
-	context->setVariable(QStringLiteral("search.case"), query.caseSensitive);
-	context->setVariable(QStringLiteral("search.recursive"), !d->searchHighlightOnly);
-	context->setVariable(QStringLiteral("search.highlight"), d->searchHighlightOnly);
+	writeQuery(QStringLiteral("search"), d->searchQuery, true,
+		visible && d->searchMode == SearchMode::Search);
+	writeQuery(QStringLiteral("highlight"), d->highlightQuery, false,
+		visible && d->searchMode == SearchMode::Highlight);
 	d->applyingContext = false;
 }
 
@@ -1516,122 +1635,130 @@ QList<DocumentPropertyGroup> DualExplorerDocument::createPropertyGroups(QWidget*
 			applyColumns(columns, false);
 		});
 
-	// Параметры поиска — отдельная группа, как у остальных документов:
-	// те же имена `search.*`, что и в переменных контекста.
-	DocumentPropertyGroup search;
-	search.id = QStringLiteral("search");
-	search.title = tr("Параметры поиска");
-	search.expanded = false;
+	// Параметры поиска и подсветки — две независимые группы: у каждой свой
+	// набор `search.*`/`highlight.*`, общая только строка запроса.
+	const auto createQueryGroup = [this, parent](SearchMode mode,
+		bool includeRecursive) -> DocumentPropertyGroup {
+		const bool highlight = mode == SearchMode::Highlight;
+		const QString prefix = highlight
+			? QStringLiteral("highlight") : QStringLiteral("search");
+		const auto& query = queryForMode(mode);
 
-	auto* searchProperties = new PropertiesListWidget(parent);
-	searchProperties->setObjectName(QStringLiteral("DualExplorerSearchProperties"));
-	searchProperties->setHeaderVisible(false);
-	searchProperties->setScrollable(false);
+		DocumentPropertyGroup group;
+		group.id = prefix;
+		group.title = highlight
+			? tr("Параметры подсветки") : tr("Параметры поиска");
+		group.expanded = false;
 
-	const auto query = currentSearchQuery();
-	PropertyData byName;
-	byName.id = QStringLiteral("search.byName");
-	byName.label = tr("Поиск по имени");
-	byName.type = PropertyType::Boolean;
-	byName.value = query.byName;
-	byName.defaultValue = true;
-	byName.tooltip = tr("Искать по имени файла или каталога");
+		auto* properties = new PropertiesListWidget(parent);
+		properties->setObjectName(highlight
+			? QStringLiteral("DualExplorerHighlightProperties")
+			: QStringLiteral("DualExplorerSearchProperties"));
+		properties->setHeaderVisible(false);
+		properties->setScrollable(false);
 
-	PropertyData byContents;
-	byContents.id = QStringLiteral("search.byContents");
-	byContents.label = tr("Поиск по содержимому");
-	byContents.type = PropertyType::Boolean;
-	byContents.value = query.byContents;
-	byContents.defaultValue = false;
-	byContents.tooltip = tr("Искать текст внутри файлов; способы можно включать вместе");
+		PropertyData byName;
+		byName.id = prefix + QStringLiteral(".byName");
+		byName.label = tr("Поиск по имени");
+		byName.type = PropertyType::Boolean;
+		byName.value = query.byName;
+		byName.defaultValue = true;
+		byName.tooltip = tr("Искать по имени файла или каталога");
 
-	PropertyData pattern;
-	pattern.id = QStringLiteral("search.pattern");
-	pattern.label = tr("Как искать");
-	pattern.type = PropertyType::Combo;
-	pattern.comboOptions = { tr("Текст"), tr("Regex"), tr("Упрощённый") };
-	pattern.value = tr("Текст");
-	switch (query.pattern) {
-	case DirectorySearchPattern::Regex:
-		pattern.value = tr("Regex");
-		break;
-	case DirectorySearchPattern::Simplified:
-		pattern.value = tr("Упрощённый");
-		break;
-	default:
-		break;
-	}
+		PropertyData byContents;
+		byContents.id = prefix + QStringLiteral(".byContents");
+		byContents.label = tr("Поиск по содержимому");
+		byContents.type = PropertyType::Boolean;
+		byContents.value = query.byContents;
+		byContents.defaultValue = false;
+		byContents.tooltip = tr("Искать текст внутри файлов; способы можно включать вместе");
 
-	PropertyData caseSensitive;
-	caseSensitive.id = QStringLiteral("search.case");
-	caseSensitive.label = tr("Учитывать регистр");
-	caseSensitive.type = PropertyType::Boolean;
-	caseSensitive.value = query.caseSensitive;
-	caseSensitive.defaultValue = false;
+		PropertyData pattern;
+		pattern.id = prefix + QStringLiteral(".pattern");
+		pattern.label = tr("Как искать");
+		pattern.type = PropertyType::Combo;
+		pattern.comboOptions = { tr("Текст"), tr("Regex"), tr("Упрощённый") };
+		pattern.value = searchPatternLabel(query.pattern);
 
-	// Режимы взаимоисключающие: включение одного выключает другой.
-	PropertyData recursive;
-	recursive.id = QStringLiteral("search.recursive");
-	recursive.label = tr("Рекурсивно");
-	recursive.type = PropertyType::Boolean;
-	recursive.value = !d->searchHighlightOnly;
-	recursive.defaultValue = false;
-	recursive.tooltip = tr("Искать во вложенных каталогах (выключает «Только подсветка»)");
+		PropertyData caseSensitive;
+		caseSensitive.id = prefix + QStringLiteral(".case");
+		caseSensitive.label = tr("Учитывать регистр");
+		caseSensitive.type = PropertyType::Boolean;
+		caseSensitive.value = query.caseSensitive;
+		caseSensitive.defaultValue = false;
 
-	PropertyData highlight;
-	highlight.id = QStringLiteral("search.highlight");
-	highlight.label = tr("Только подсветка");
-	highlight.type = PropertyType::Boolean;
-	highlight.value = d->searchHighlightOnly;
-	highlight.defaultValue = true;
-	highlight.tooltip = tr("Помечать найденное на текущем уровне (выключает «Рекурсивно»)");
+		PropertyData files;
+		files.id = prefix + QStringLiteral(".files");
+		files.label = tr("Поиск файлов");
+		files.type = PropertyType::Boolean;
+		files.value = query.byFiles;
+		files.defaultValue = true;
+		files.tooltip = tr("Искать файлы: по имени и содержимому");
 
-	searchProperties->setProperties({ byName, byContents, pattern, caseSensitive,
-		recursive, highlight });
-	search.editor = searchProperties;
+		PropertyData directories;
+		directories.id = prefix + QStringLiteral(".dirs");
+		directories.label = tr("Поиск папок");
+		directories.type = PropertyType::Boolean;
+		directories.value = query.byDirectories;
+		directories.defaultValue = true;
+		directories.tooltip = tr("Искать каталоги по имени (содержимое каталога не читается)");
 
-	connect(searchProperties, &PropertiesListWidget::propertyChanged, this,
-		[this](const QString& id, const QVariant& value) {
-			if (!d->searchBar) {
-				return;
-			}
+		QList<PropertyData> propertiesList = { byName, byContents, pattern,
+			caseSensitive, files, directories };
 
-			auto query = currentSearchQuery();
-			bool highlightOnly = d->searchHighlightOnly;
-			if (id == QLatin1String("search.byName")) {
-				query.byName = value.toBool();
-			}
-			else if (id == QLatin1String("search.byContents")) {
-				query.byContents = value.toBool();
-			}
-			else if (id == QLatin1String("search.pattern")) {
-				const auto name = value.toString();
-				query.pattern = name == tr("Regex")
-					? DirectorySearchPattern::Regex
-					: (name == tr("Упрощённый")
-						? DirectorySearchPattern::Simplified
-						: DirectorySearchPattern::Plain);
-			}
-			else if (id == QLatin1String("search.case")) {
-				query.caseSensitive = value.toBool();
-			}
-			else if (id == QLatin1String("search.recursive")) {
-				// Включили рекурсию — режим результатов; выключили — подсветка.
-				highlightOnly = !value.toBool();
-			}
-			else if (id == QLatin1String("search.highlight")) {
-				highlightOnly = value.toBool();
-			}
-			else {
-				return;
-			}
+		if (includeRecursive) {
+			PropertyData recursive;
+			recursive.id = prefix + QStringLiteral(".recursive");
+			recursive.label = tr("Рекурсивно");
+			recursive.type = PropertyType::Boolean;
+			recursive.value = query.recursive;
+			recursive.defaultValue = false;
+			recursive.tooltip = tr("Искать во вложенных каталогах; выключено — "
+				"только текущая папка");
+			propertiesList.append(recursive);
+		}
 
-			setSearchParameters(query, highlightOnly);
-			if (d->searchBar->isVisible()) {
-				applySearch();
-			}
-		});
-	return { view, search, columns };
+		properties->setProperties(propertiesList);
+		group.editor = properties;
+
+		connect(properties, &PropertiesListWidget::propertyChanged, this,
+			[this, mode](const QString& id, const QVariant& value) {
+				auto& query = queryForMode(mode);
+				const auto field = id.section(QLatin1Char('.'), 1);
+				if (field == QLatin1String("byName")) {
+					query.byName = value.toBool();
+				}
+				else if (field == QLatin1String("byContents")) {
+					query.byContents = value.toBool();
+				}
+				else if (field == QLatin1String("pattern")) {
+					query.pattern = searchPatternFromLabel(value.toString());
+				}
+				else if (field == QLatin1String("case")) {
+					query.caseSensitive = value.toBool();
+				}
+				else if (field == QLatin1String("files")) {
+					query.byFiles = value.toBool();
+				}
+				else if (field == QLatin1String("dirs")) {
+					query.byDirectories = value.toBool();
+				}
+				else if (field == QLatin1String("recursive")) {
+					query.recursive = value.toBool();
+				}
+				else {
+					return;
+				}
+
+				onQueryParametersChanged(mode);
+			});
+
+		return group;
+	};
+
+	DocumentPropertyGroup search = createQueryGroup(SearchMode::Search, true);
+	DocumentPropertyGroup highlight = createQueryGroup(SearchMode::Highlight, false);
+	return { view, search, highlight, columns };
 }
 
 void DualExplorerDocument::showEmptyAreaContextMenu(const QPoint& globalPos) {
@@ -2019,6 +2146,7 @@ void DualExplorerDocument::onContextAttached() {
 	}
 
 	updateContextVariables();
+	updateSearchContext();
 }
 
 void DualExplorerDocument::applyDocumentVariable(const QString& name,
@@ -2074,7 +2202,62 @@ void DualExplorerDocument::applyDocumentVariable(const QString& name,
 			d->panels[index]->setHistoryDepth(d->historyDepth);
 		}
 		updateHistoryButtons();
+		return;
 	}
+
+	// Параметры поиска и подсветки — тоже переменные контекста: запись по
+	// `search.*`/`highlight.*` меняет поля панели свойств, а `*.visible`
+	// открывает или закрывает строку в нужном режиме.
+	const auto prefix = name.section(QLatin1Char('.'), 0, 0);
+	if (prefix != QLatin1String("search")
+		&& prefix != QLatin1String("highlight")) {
+		return;
+	}
+
+	const auto mode = prefix == QLatin1String("highlight")
+		? SearchMode::Highlight : SearchMode::Search;
+	const auto field = name.section(QLatin1Char('.'), 1);
+	if (field.isEmpty()) {
+		return;
+	}
+
+	if (field == QLatin1String("visible")) {
+		if (value.toBool()) {
+			setSearchMode(mode, true);
+		}
+		else if (d->searchMode == mode) {
+			closeSearch();
+		}
+		return;
+	}
+
+	auto& query = queryForMode(mode);
+	if (field == QLatin1String("byName")) {
+		query.byName = value.toBool();
+	}
+	else if (field == QLatin1String("byContents")) {
+		query.byContents = value.toBool();
+	}
+	else if (field == QLatin1String("pattern")) {
+		query.pattern = searchPatternFromName(value.toString());
+	}
+	else if (field == QLatin1String("case")) {
+		query.caseSensitive = value.toBool();
+	}
+	else if (field == QLatin1String("files")) {
+		query.byFiles = value.toBool();
+	}
+	else if (field == QLatin1String("dirs")) {
+		query.byDirectories = value.toBool();
+	}
+	else if (field == QLatin1String("recursive")) {
+		query.recursive = value.toBool();
+	}
+	else {
+		return;
+	}
+
+	onQueryParametersChanged(mode);
 }
 
 void DualExplorerDocument::updateContextVariables() {

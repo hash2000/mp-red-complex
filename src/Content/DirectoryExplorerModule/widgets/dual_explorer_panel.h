@@ -25,8 +25,8 @@ class QPoint;
 /// (оформление — в теме).
 ///
 /// Поиск: `showSearchResults()` показывает найденное отдельным уровнем
-/// (список меняется), `highlightMatches()` только подсвечивает совпадения на
-/// текущем уровне, не меняя состав списка.
+/// (список меняется), `highlightEntries()` только подсвечивает совпадения на
+/// текущем уровне, не меняя ни список, ни адрес панели.
 class DualExplorerPanel : public QWidget {
 	Q_OBJECT
 public:
@@ -53,10 +53,8 @@ public:
 	/// Показать результаты поиска отдельным уровнем панели.
 	bool showSearchResults(const DirectorySearchAddress& search,
 		const DirectoryEntryList& entries);
-	/// Показать подсветку найденного по адресу поиска (список не меняется).
-	void showSearchHighlight(const DirectorySearchAddress& search,
-		const DirectoryEntryList& entries);
-	/// Подсветить уже найденные элементы, вернуть их число.
+	/// Подсветить уже найденные элементы, вернуть их число. Адрес и список
+	/// панели не меняются: подсветка работает поверх текущего уровня.
 	int highlightEntries(const DirectoryEntryList& entries);
 	/// Снять поиск (результаты или подсветку); remember — вернуть «Вперёд».
 	bool clearSearch(bool remember = false);

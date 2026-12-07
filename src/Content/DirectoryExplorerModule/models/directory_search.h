@@ -22,13 +22,24 @@ struct DirectorySearchQuery {
 	/// Искать по вложенным каталогам. false — только текущий уровень.
 	bool recursive = false;
 	bool includeHidden = false;
+	/// Искать файлы (по имени и содержимому).
+	bool byFiles = true;
+	/// Искать каталоги (по имени; содержимое каталога не читается).
+	bool byDirectories = true;
 	/// Предел числа найденных элементов (защита от гигантских выборок).
 	int maxResults = 5000;
 	/// Предел размера файла для поиска по содержимому, байт.
 	int maxContentBytes = 5 * 1024 * 1024;
 
 	bool isValid() const {
-		return !text.isEmpty() && (byName || byContents);
+		if (text.isEmpty()) {
+			return false;
+		}
+
+		// Запрос должен иметь цель: имя файла/каталога или содержимое файла.
+		const bool nameTargets = byName && (byFiles || byDirectories);
+		const bool contentTargets = byContents && byFiles;
+		return nameTargets || contentTargets;
 	}
 };
 

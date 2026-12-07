@@ -10,10 +10,13 @@
 #include "Libs/Engine/themes/reading_layout_theme.h"
 #include "Libs/Resources/resources.h"
 
+#include <QTimer>
 #include <QVBoxLayout>
 
 namespace {
 const QString kNodeIdVariable = QStringLiteral("nodeId");
+/// Режим документа: false — просмотр, true — редактирование параметров.
+const QString kEditVariable = QStringLiteral("edit");
 }
 
 class SystemRouterNodeViewDocument::Private {
@@ -25,16 +28,26 @@ public:
 	SystemRouterNodeViewDocument* q;
 	SystemRouterService* service = nullptr;
 	QVariant nodeId;
+	bool editMode = false;
 	SystemRouterNodeViewWidget* view = nullptr;
 	/// Заголовок, который документ сгенерировал сам: если пользователь
 	/// переименовал вкладку, его значение не перезаписывается.
 	QString generatedTitle;
+	/// Перечитывание по сигналу сервиса отложено: сигнал приходит из середины
+	/// правки параметра, когда кнопка, открывшая диалог, ещё обрабатывает
+	/// событие. Немедленная перестройка удалила бы её прямо в обработчике.
+	bool reloadPending = false;
 
 	void setupUi();
 	void applyTheme();
 	void loadNode();
 	void updateTitle();
-	/// Показать диалог запуска команд узла (как раньше по двойному щелчку).
+	/// Применить режим к заголовку и переменной контекста (виджет уже
+	/// переключён или переключается отдельно).
+	void applyEditMode();
+	/// Перечитать узел после завершения текущей операции.
+	void scheduleReload();
+	/// Показать диалог запуска команд узла (кнопка в заголовке).
 	void launchNodeCommands(const TreeNodePtr& node);
 	/// Запустить одну команду-параметр без диалога.
 	void launchNodeCommand(const TreeNodePtr& node, const QString& propertyName);
@@ -60,6 +73,13 @@ void SystemRouterNodeViewDocument::Private::setupUi() {
 	QObject::connect(view, &SystemRouterNodeViewWidget::runCommandRequested, q,
 		[this](const TreeNodePtr& node, const QString& propertyName) {
 			launchNodeCommand(node, propertyName);
+		});
+	// Кнопка в заголовке виджета переключает режим: документ обновляет
+	// заголовок вкладки и переменную контекста.
+	QObject::connect(view, &SystemRouterNodeViewWidget::editModeChanged, q,
+		[this](bool edit) {
+			editMode = edit;
+			applyEditMode();
 		});
 }
 
@@ -95,7 +115,31 @@ void SystemRouterNodeViewDocument::Private::applyTheme() {
 
 void SystemRouterNodeViewDocument::Private::loadNode() {
 	if (view) {
+		view->setEditMode(editMode);
 		view->setNodeId(nodeId);
+	}
+
+	updateTitle();
+}
+
+void SystemRouterNodeViewDocument::Private::scheduleReload() {
+	if (reloadPending) {
+		return;
+	}
+
+	reloadPending = true;
+	QTimer::singleShot(0, q, [this]() {
+		reloadPending = false;
+		loadNode();
+	});
+}
+
+void SystemRouterNodeViewDocument::Private::applyEditMode() {	if (view && view->isEditMode() != editMode) {
+		view->setEditMode(editMode);
+	}
+
+	if (q->context()) {
+		q->setVariable(kEditVariable, editMode);
 	}
 
 	updateTitle();
@@ -152,7 +196,9 @@ void SystemRouterNodeViewDocument::Private::updateTitle() {
 		return;
 	}
 
-	const auto title = SystemRouterNodeViewDocument::tr("Просмотр: %1").arg(node->name());
+	const auto title = (editMode
+		? SystemRouterNodeViewDocument::tr("Редактирование: %1")
+		: SystemRouterNodeViewDocument::tr("Просмотр: %1")).arg(node->name());
 	if (title == q->title()) {
 		generatedTitle = title;
 		return;
@@ -176,29 +222,32 @@ void SystemRouterNodeViewDocument::Private::reportWarning(const QString& message
 }
 
 SystemRouterNodeViewDocument::SystemRouterNodeViewDocument(SystemRouterService* service,
-	const QVariant& nodeId, QWidget* parent)
+	const QVariant& nodeId, QWidget* parent, bool editMode)
 	: DocumentWidget(parent)
 	, d(std::make_unique<Private>(this)) {
 	d->service = service;
 	d->nodeId = nodeId;
+	d->editMode = editMode;
 
 	setObjectName(QStringLiteral("SystemRouterNodeViewDocument"));
 	setGlyph(QStringLiteral("🔍"));
-	setTitle(tr("Просмотр узла"));
+	setTitle(editMode ? tr("Редактирование узла") : tr("Просмотр узла"));
 	d->generatedTitle = title();
 
 	d->setupUi();
 	d->loadNode();
 
 	// Узел мог измениться в документе свойств: просмотр обновляется по
-	// сигналу сервиса. Скрытая связь с this снимается вместе с документом.
+	// сигналу сервиса. Перечитывание откладывается до конца текущей правки,
+	// чтобы не удалять виджет, из обработчика которого пришёл сигнал.
+	// Скрытая связь с this снимается вместе с документом.
 	if (service) {
 		connect(service, &SystemRouterService::itemChanged, this, [this](const QVariant& id) {
 			if (!d->nodeId.isValid() || id != d->nodeId) {
 				return;
 			}
 
-			d->loadNode();
+			d->scheduleReload();
 		});
 	}
 }
@@ -217,12 +266,25 @@ SystemRouterNodeViewWidget* SystemRouterNodeViewDocument::view() const {
 	return d->view;
 }
 
+void SystemRouterNodeViewDocument::setEditMode(bool edit) {
+	if (d->editMode == edit && (!d->view || d->view->isEditMode() == edit)) {
+		return;
+	}
+
+	d->editMode = edit;
+	d->applyEditMode();
+}
+
+bool SystemRouterNodeViewDocument::isEditMode() const {
+	return d->editMode;
+}
+
 void SystemRouterNodeViewDocument::refresh() {
 	d->loadNode();
 }
 
 bool SystemRouterNodeViewDocument::save() {
-	// Документ только читает параметры: сохранять нечего.
+	// Правки параметров сохраняются сразу в сервисе: отдельного сохранения нет.
 	return true;
 }
 
@@ -233,14 +295,30 @@ void SystemRouterNodeViewDocument::onContextAttached() {
 		return;
 	}
 
+	if (hasVariable(kEditVariable)) {
+		d->editMode = variable(kEditVariable).toBool();
+	}
+
+	bool reloaded = false;
 	if (hasVariable(kNodeIdVariable)) {
 		const auto id = variable(kNodeIdVariable);
 		if (id.isValid() && !id.isNull() && id != d->nodeId) {
 			d->nodeId = id;
-			d->loadNode();
+			reloaded = true;
 		}
 	}
 	else if (d->nodeId.isValid() && !d->nodeId.isNull()) {
 		setVariable(kNodeIdVariable, d->nodeId);
+	}
+
+	if (reloaded) {
+		d->loadNode();
+	}
+	else {
+		d->applyEditMode();
+	}
+
+	if (!hasVariable(kEditVariable)) {
+		setVariable(kEditVariable, d->editMode);
 	}
 }

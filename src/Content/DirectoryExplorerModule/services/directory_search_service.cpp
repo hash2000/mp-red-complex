@@ -61,12 +61,20 @@ void DirectorySearchService::walk(const DirectoryAddress& directory, int depth,
 		}
 
 		scanned++;
-		bool matches = query.byName && matcher.matchesName(entry.name);
-		if (!matches && query.byContents && !entry.isDirectory) {
-			QString readError;
-			const auto data = _service->readFile(entry.address, readError);
-			if (readError.isEmpty() && data.size() <= query.maxContentBytes) {
-				matches = matcher.matchesContent(data);
+		// Фильтры типа: файлы и каталоги ищутся независимо. Каталог
+		// проверяется только по имени (его содержимое не читается), но
+		// обход в него заходит при рекурсивном поиске независимо от фильтра.
+		const bool typeAllowed = entry.isDirectory
+			? query.byDirectories : query.byFiles;
+		bool matches = false;
+		if (typeAllowed) {
+			matches = query.byName && matcher.matchesName(entry.name);
+			if (!matches && query.byContents && !entry.isDirectory) {
+				QString readError;
+				const auto data = _service->readFile(entry.address, readError);
+				if (readError.isEmpty() && data.size() <= query.maxContentBytes) {
+					matches = matcher.matchesContent(data);
+				}
 			}
 		}
 

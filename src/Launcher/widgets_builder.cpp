@@ -15,7 +15,6 @@
 #include "Content/FetchApiModule/documents/fetch_api_document_metadata.h"
 #include "Content/FetchApiModule/services/fetch_service.h"
 #include "Content/SystemRouter/documents/system_router_databases_document.h"
-#include "Content/SystemRouter/documents/system_router_node_properties_document.h"
 #include "Content/SystemRouter/documents/system_router_node_view_document.h"
 #include "Content/SystemRouter/documents/system_router_tree_document.h"
 #include "Content/SystemRouter/services/system_router_service.h"
@@ -267,18 +266,8 @@ void WidgetsBuilder::Private::registerAll() {
 			return service ? new SystemRouterTreeDocument(service, handler.parent) : nullptr;
 		});
 
-	// Параметры узла: обычный документ, один на узел (id задаёт вызывающая сторона).
-	registry->registerFactory({ "Content.SystemRouter.SystemRouterNodeProperties",
-		"system-router-node-properties", /*singletone*/ false,
-		QStringLiteral("Параметры узла") },
-		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
-			auto* services = servicesFor(type, handler);
-			auto* service = requiredService<SystemRouterService>(services, type, "SystemRouterService");
-			return service ? new SystemRouterNodePropertiesDocument(service, {},
-				handler.parent) : nullptr;
-		});
-
-	// Просмотр узла: только чтение параметров, один документ на узел.
+	// Просмотр узла: один документ на узел; режим редактирования включается
+	// кнопкой в заголовке или открытием из пункта «Свойства».
 	registry->registerFactory({ "Content.SystemRouter.SystemRouterNodeView",
 		"system-router-node-view", /*singletone*/ false,
 		QStringLiteral("Просмотр узла") },

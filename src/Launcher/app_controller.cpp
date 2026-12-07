@@ -7,6 +7,7 @@
 #include "Libs/Engine/services/services_registry.h"
 
 #include "Libs/Engine/commands/widget_zone_command.h"
+#include "Libs/Engine/commands/system_command.h"
 
 #include "Content/ConsoleModule/commands/help_cmd.h"
 #include "Content/ConsoleModule/commands/variables_command.h"
@@ -61,6 +62,7 @@ void ApplicationController::initContext() {
 	commands->registerCommand(std::make_unique<WidgetZoneCommand>("documents", MainWindow::WidgetKind::Document, this));
 	commands->registerCommand(std::make_unique<WidgetZoneCommand>("info-panels", MainWindow::WidgetKind::BottomPanel, this));
 	commands->registerCommand(std::make_unique<WidgetZoneCommand>("side-panels", MainWindow::WidgetKind::SidePanel, this));
+	commands->registerCommand(std::make_unique<SystemCommand>(this));
 	commands->registerCommand(std::make_unique<UsersCommand>(this));
 	commands->registerCommand(std::make_unique<DirectoryExplorerCommand>(this));
 	commands->registerCommand(std::make_unique<FetchApiCommand>(this));

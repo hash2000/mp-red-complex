@@ -19,6 +19,8 @@ public:
 	Resources* resources;
 	BootstrapConfig::Config config;
 	std::unique_ptr<Profile> profile;
+	QString themeOverride;
+	QString applicationOverride;
 };
 
 BootstrapManager::BootstrapManager(Resources* resources)
@@ -34,6 +36,14 @@ const BootstrapConfig::Config& BootstrapManager::config() const {
 
 QString BootstrapManager::profileName() const {
 	return d->profile ? d->profile->name() : QString();
+}
+
+void BootstrapManager::setThemeOverride(const QString& themeName) {
+	d->themeOverride = themeName;
+}
+
+void BootstrapManager::setApplicationOverride(const QString& applicationName) {
+	d->applicationOverride = applicationName;
 }
 
 bool BootstrapManager::reload() {
@@ -141,6 +151,29 @@ bool BootstrapManager::reload() {
 		}
 
 		d->config.appearance = d->profile->appearance();
+
+		// Параметры запуска имеют наивысший приоритет: перекрывают профиль,
+		// но не записываются в его appearance.yaml.
+		if (!d->themeOverride.isEmpty()) {
+			d->config.appearance.themeName = d->themeOverride;
+			qInfo() << "Theme is overridden from the command line:" << d->themeOverride;
+		}
+
+		if (!d->applicationOverride.isEmpty()) {
+			const auto applicationDescription = basePath->filePath(
+				QStringLiteral("applications/%1/main.yaml").arg(d->applicationOverride));
+			if (!QFileInfo(applicationDescription).isFile()) {
+				throw std::runtime_error("Application description not found: "
+					+ applicationDescription.toStdString());
+			}
+
+			d->config.appearance.application.name = d->applicationOverride;
+			// Вьюпорт берётся из описания самого приложения: у профиля он
+			// мог быть от другого yaml-приложения.
+			d->config.appearance.application.viewport.clear();
+			qInfo() << "Application is overridden from the command line:"
+				<< d->applicationOverride;
+		}
 
 		qDebug() << "Using profile:" << d->profile->name()
 			<< "settings:" << d->profile->settingsPath()

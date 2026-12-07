@@ -1,6 +1,5 @@
 #include "Content/SystemRouter/documents/system_router_tree_document.h"
 #include "Content/SystemRouter/documents/system_router_databases_document.h"
-#include "Content/SystemRouter/documents/system_router_node_properties_document.h"
 #include "Content/SystemRouter/documents/system_router_node_view_document.h"
 #include "Content/DatabaseModule/models/database_info.h"
 #include "Content/DatabaseModule/services/databases_service.h"
@@ -132,7 +131,7 @@ SystemRouterTreeDocument::SystemRouterTreeDocument(SystemRouterService* service,
 	connect(d->tree, &SystemRouterTreeWidget::propertiesRequested, this,
 		&SystemRouterTreeDocument::openNodeProperties);
 	connect(d->tree, &SystemRouterTreeWidget::viewRequested, this,
-		&SystemRouterTreeDocument::openNodeView);
+		[this](const TreeNodePtr& node) { openNodeView(node, false); });
 	connect(d->tree, &SystemRouterTreeWidget::runRequested, this,
 		&SystemRouterTreeDocument::launchNodeScripts);
 	connect(d->tree, &LazyTreeWidget::selectionChanged, this,
@@ -208,28 +207,14 @@ LazyTreeWidget* SystemRouterTreeDocument::tree() const {
 }
 
 void SystemRouterTreeDocument::openNodeProperties(const TreeNodePtr& node) {
-	if (!d->service || !node) {
-		return;
-	}
-
-	const auto nodeId = node->id();
-	if (!nodeId.isValid() || nodeId.isNull()) {
-		return;
-	}
-
-	auto* service = d->service;
-
-	openNodeDocument(node,
-		QStringLiteral("system-router-node-%1").arg(nodeId.toString()),
-		tr("Параметры: %1").arg(node->name()),
-		QStringLiteral("🛠"),
-		QStringLiteral("system-router-node-properties"),
-		[service, nodeId]() {
-			return new SystemRouterNodePropertiesDocument(service, nodeId);
-		});
+	openNodeView(node, true);
 }
 
 void SystemRouterTreeDocument::openNodeView(const TreeNodePtr& node) {
+	openNodeView(node, false);
+}
+
+void SystemRouterTreeDocument::openNodeView(const TreeNodePtr& node, bool editMode) {
 	if (!d->service || !node) {
 		return;
 	}
@@ -243,11 +228,13 @@ void SystemRouterTreeDocument::openNodeView(const TreeNodePtr& node) {
 
 	openNodeDocument(node,
 		QStringLiteral("system-router-node-view-%1").arg(nodeId.toString()),
-		tr("Просмотр: %1").arg(node->name()),
+		editMode ? tr("Редактирование: %1").arg(node->name())
+			: tr("Просмотр: %1").arg(node->name()),
 		QStringLiteral("🔍"),
 		QStringLiteral("system-router-node-view"),
-		[service, nodeId]() {
-			return new SystemRouterNodeViewDocument(service, nodeId);
+		editMode,
+		[service, nodeId, editMode]() {
+			return new SystemRouterNodeViewDocument(service, nodeId, nullptr, editMode);
 		});
 }
 
@@ -291,7 +278,7 @@ void SystemRouterTreeDocument::openDatabasesManager() {
 
 void SystemRouterTreeDocument::openNodeDocument(const TreeNodePtr& node,
 	const QString& documentId, const QString& title, const QString& glyph,
-	const QString& type, const std::function<QWidget*()>& factory) {
+	const QString& type, bool editMode, const std::function<QWidget*()>& factory) {
 	auto context = this->context();
 	auto* controller = context ? context->commandController() : nullptr;
 	auto* window = controller ? controller->mainWindow() : nullptr;
@@ -307,7 +294,8 @@ void SystemRouterTreeDocument::openNodeDocument(const TreeNodePtr& node,
 
 	const QVariantMap variables = {
 		{ QStringLiteral("nodeId"), node->id() },
-		{ QStringLiteral("nodeName"), node->name() }
+		{ QStringLiteral("nodeName"), node->name() },
+		{ QStringLiteral("edit"), editMode }
 	};
 
 	auto* document = window->createWidget(documentId, MainWindow::WidgetKind::Document,
@@ -320,6 +308,13 @@ void SystemRouterTreeDocument::openNodeDocument(const TreeNodePtr& node,
 			controller->printError(message);
 		}
 		emit errorOccurred(message);
+		return;
+	}
+
+	// Документ мог быть уже открыт (повторный вызов активирует вкладку): тогда
+	// начальные переменные не применяются и режим переключается явно.
+	if (auto* viewDocument = qobject_cast<SystemRouterNodeViewDocument*>(document)) {
+		viewDocument->setEditMode(editMode);
 	}
 }
 

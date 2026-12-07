@@ -28,11 +28,6 @@ define:
     - Views.FetchApi
 
   content:
-    - documents:
-        content:
-          - xtype: text-editor
-            name: text-editor
-
     - bottombar:
         default: console
         content:
@@ -58,26 +53,6 @@ define:
             name: system-router
             glyph: "🧭"
             title: Системный маршрутизатор
-
-          - xtype: database-backup
-            name: database-backup
-            glyph: "💾"
-            title: Резервное копирование
-
-          - xtype: explorer
-            name: explorer
-            glyph: "📁"
-            title: Проводник
-
-          - xtype: panel
-            name: search
-            glyph: "🔍"
-            title: Поиск
-
-          - xtype: panel
-            name: git
-            glyph: "🔀"
-            title: Система контроля версий
 
           - xtype: properties
             name: properties

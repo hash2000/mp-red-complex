@@ -1,5 +1,25 @@
 # mp-red-complex
 
+## Запуск
+
+Тема и yaml-приложение на один запуск (перекрывают профиль пользователя):
+
+```text
+Launcher.exe --theme dark --application base
+Launcher.exe -t dark -a singletone
+```
+
+Обслуживание рабочей конфигурации:
+
+```text
+Launcher.exe --system-check-reset   # только файлы из Configurations, без удаления
+Launcher.exe --system-hard-reset    # архив текущей конфигурации + полное обновление
+```
+
+В запущенном приложении те же действия доступны командами
+`system action=check-reset` и `system action=hard-reset`. Подробности —
+[docs/launch/README.md](docs/launch/README.md).
+
 ## Документация
 
 - [docs/README.md](docs/README.md) — контексты, документы, консоль и SystemRouter.

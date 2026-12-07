@@ -15,11 +15,31 @@ RedComplex — переносимая сборка для Windows x64
 
 Вернуть эталонные описания приложения, тему и список миграций из этой сборки:
 
-    RedComplex.cmd /update-config
+    RedComplex.cmd --system-check-reset
+
+Команда копирует в рабочую копию только файлы, которые есть в Configurations,
+и ничего не удаляет. Если такие файлы нужно сначала сохранить в архиве, а
+лишние — удалить, используйте полное обновление:
+
+    RedComplex.cmd --system-hard-reset
+
+Текущая конфигурация архивируется в
+%LOCALAPPDATA%\Hash2000\red-complex\backups\configuration.
+
+Прежний аргумент /update-config оставлен как синоним --system-check-reset.
 
 Базы данных, пользовательские профили и файлы в
 %LOCALAPPDATA%\Hash2000\red-complex\data, users и profiles при этом не
-затрагиваются.
+затрагиваются. Те же операции доступны из консоли приложения:
+
+    system action=check-reset
+    system action=hard-reset
+
+Выбор темы и yaml-приложения на один запуск (параметры перекрывают профиль):
+
+    RedComplex.cmd --theme dark
+    RedComplex.cmd --application base
+    RedComplex.cmd -t dark -a singletone
 
 Состав архива
 -------------

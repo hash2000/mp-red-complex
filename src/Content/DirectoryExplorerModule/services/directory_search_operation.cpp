@@ -162,25 +162,33 @@ void DirectorySearchOperation::step() {
 				continue;
 			}
 
-			if (entry.isDirectory) {
-				if (d->query.recursive) {
-					d->pending.append(entry.address);
-				}
-				continue;
-			}
-
 			d->scanned++;
-			bool matches = d->query.byName && d->matcher->matchesName(entry.name);
-			if (!matches && d->query.byContents) {
-				QString readError;
-				const auto data = d->service->readFile(entry.address, readError);
-				if (readError.isEmpty() && data.size() <= d->query.maxContentBytes) {
-					matches = d->matcher->matchesContent(data);
+
+			// Фильтры типа: файлы и каталоги ищутся независимо. Каталог
+			// проверяется только по имени (его содержимое не читается), но
+			// обход заходит в него при рекурсивном поиске всегда.
+			const bool typeAllowed = entry.isDirectory
+				? d->query.byDirectories : d->query.byFiles;
+			bool matches = false;
+			if (typeAllowed) {
+				matches = d->query.byName && d->matcher->matchesName(entry.name);
+				if (!matches && d->query.byContents && !entry.isDirectory) {
+					QString readError;
+					const auto data = d->service->readFile(entry.address, readError);
+					if (readError.isEmpty() && data.size() <= d->query.maxContentBytes) {
+						matches = d->matcher->matchesContent(data);
+					}
 				}
 			}
 
 			if (matches) {
 				d->results.append(entry);
+			}
+
+			// Совпавший каталог не только попадает в результаты, но и
+			// раскрывается дальше при рекурсивном поиске.
+			if (entry.isDirectory && d->query.recursive) {
+				d->pending.append(entry.address);
 			}
 		}
 	}
