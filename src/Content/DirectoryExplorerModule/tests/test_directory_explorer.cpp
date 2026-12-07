@@ -44,6 +44,7 @@
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QToolButton>
+#include <QUrl>
 
 #include <zlib.h>
 
@@ -1405,9 +1406,9 @@ void TestDirectoryExplorer::testExplorerSearchPanel() {
 	QVERIFY2(error.isEmpty(), qPrintable(error));
 	QVERIFY(panel.showSearchResults(search, found));
 	QVERIFY(panel.isShowingSearchResults());
-	// Адрес результатов — `search://каталог|запрос|параметры`.
+	// Адрес результатов — web-запрос `search://каталог?pattern=...&параметры`.
 	QVERIFY(panel.addressText().startsWith(QStringLiteral("search://")));
-	QVERIFY(panel.addressText().contains(QStringLiteral("|.txt|")));
+	QVERIFY(panel.addressText().contains(QStringLiteral("?pattern=.txt&")));
 	QCOMPARE(panel.searchTitle(), QStringLiteral("search:%1")
 		.arg(DirectoryAddress::fromLocalPath(temporary.path()).fileName()));
 	QVERIFY2(error.isEmpty(), qPrintable(error));
@@ -1784,8 +1785,9 @@ void TestDirectoryExplorer::testSearchAddressParse() {
 	QTemporaryDir temporary;
 	QVERIFY(temporary.isValid());
 	const auto root = DirectoryAddress::fromLocalPath(temporary.path());
+	const auto encodedRoot = QString::fromUtf8(QUrl::toPercentEncoding(root.toString()));
 
-	// Адрес поиска кодирует каталог, запрос и фильтры типа и переживает разбор.
+	// Адрес поиска — web-запрос: каталог, затем `?pattern=...&параметры`.
 	DirectorySearchAddress address;
 	address.root = root;
 	address.query.text = QStringLiteral("a b|c");
@@ -1798,6 +1800,9 @@ void TestDirectoryExplorer::testSearchAddressParse() {
 
 	const auto text = address.toString();
 	QVERIFY(text.startsWith(QStringLiteral("search://")));
+	QVERIFY(text.contains(QStringLiteral("?pattern=a%20b%7Cc&")));
+	QVERIFY(text.contains(QStringLiteral("&mode=regex&")));
+	QVERIFY(text.contains(QStringLiteral("&recursive=1&")));
 	const auto parsed = DirectorySearchAddress::parse(text);
 	QVERIFY(parsed);
 	QCOMPARE(parsed->root.toString(), root.toString());
@@ -1809,13 +1814,15 @@ void TestDirectoryExplorer::testSearchAddressParse() {
 	QVERIFY(parsed->query.recursive);
 	QVERIFY(!parsed->query.byFiles);
 	QVERIFY(parsed->query.byDirectories);
+	QVERIFY(parsed->extraParameters.isEmpty());
 	QCOMPARE(parsed->title(), QStringLiteral("search:%1").arg(root.fileName()));
 
 	// Без параметров — значения по умолчанию: имя, текст, файлы и каталоги,
-	// без рекурсии.
-	const auto withoutParameters = text.left(text.lastIndexOf(QLatin1Char('|')));
-	const auto defaults = DirectorySearchAddress::parse(withoutParameters);
+	// без рекурсии и содержимого.
+	const auto defaults = DirectorySearchAddress::parse(
+		QStringLiteral("search://%1?pattern=q").arg(encodedRoot));
 	QVERIFY(defaults);
+	QCOMPARE(defaults->query.text, QStringLiteral("q"));
 	QVERIFY(defaults->query.byName);
 	QVERIFY(!defaults->query.byContents);
 	QCOMPARE(defaults->query.pattern, DirectorySearchPattern::Plain);
@@ -1824,9 +1831,38 @@ void TestDirectoryExplorer::testSearchAddressParse() {
 	QVERIFY(defaults->query.byFiles);
 	QVERIFY(defaults->query.byDirectories);
 
-	// Не адрес поиска и неизвестная схема не разбираются.
+	// Флаги можно писать без значения, а неизвестные параметры и массивы
+	// сохраняются и переживают повторную сборку адреса.
+	const auto custom = DirectorySearchAddress::parse(
+		QStringLiteral("search://%1?pattern=a%26b*&name&contents=0&mode=simplified"
+			"&case=true&recursive&files=0&dirs&param1=val&param2"
+			"&list[0]=x&list[1]=y").arg(encodedRoot));
+	QVERIFY(custom);
+	QCOMPARE(custom->query.text, QStringLiteral("a&b*"));
+	QVERIFY(custom->query.byName);
+	QVERIFY(!custom->query.byContents);
+	QCOMPARE(custom->query.pattern, DirectorySearchPattern::Simplified);
+	QVERIFY(custom->query.caseSensitive);
+	QVERIFY(custom->query.recursive);
+	QVERIFY(!custom->query.byFiles);
+	QVERIFY(custom->query.byDirectories);
+	QCOMPARE(custom->extraParameters.value(QStringLiteral("param1")),
+		QStringList({ QStringLiteral("val") }));
+	QCOMPARE(custom->extraParameters.value(QStringLiteral("param2")),
+		QStringList({ QString() }));
+	QCOMPARE(custom->extraParameters.value(QStringLiteral("list")),
+		QStringList({ QStringLiteral("x"), QStringLiteral("y") }));
+
+	const auto roundTrip = DirectorySearchAddress::parse(custom->toString());
+	QVERIFY(roundTrip);
+	QCOMPARE(roundTrip->query.text, custom->query.text);
+	QCOMPARE(roundTrip->extraParameters.value(QStringLiteral("list")),
+		QStringList({ QStringLiteral("x"), QStringLiteral("y") }));
+	QVERIFY(custom->toString().contains(QStringLiteral("&list[0]=x&list[1]=y")));
+
+	// Не адрес поиска и адрес без каталога не разбираются.
 	QVERIFY(!DirectorySearchAddress::parse(root.toString()));
-	QVERIFY(!DirectorySearchAddress::parse(QStringLiteral("search://|q")));
+	QVERIFY(!DirectorySearchAddress::parse(QStringLiteral("search://?pattern=q")));
 }
 
 void TestDirectoryExplorer::testExplorerSearchBar() {
@@ -1941,7 +1977,7 @@ void TestDirectoryExplorer::testExplorerSearchBar() {
 	QCOMPARE(scheme->currentText(), QStringLiteral("search"));
 	QVERIFY(crumbs->lineEdit()->text().startsWith(
 		DirectoryAddress::fromLocalPath(temporary.path()).nativePath()));
-	QVERIFY(crumbs->lineEdit()->text().contains(QStringLiteral("|.txt|")));
+	QVERIFY(crumbs->lineEdit()->text().contains(QStringLiteral("?pattern=.txt")));
 
 	// Смена источника не выключает режим правки.
 	const int fileIndex = scheme->findText(QStringLiteral("file"));

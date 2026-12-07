@@ -935,7 +935,7 @@ QString BreadCrumbsTree::sourceName() const {
 }
 
 QString BreadCrumbsTree::pathText() const {
-	// Адрес поиска вводится целиком (путь|запрос|параметры): источник
+	// Адрес поиска вводится целиком (`каталог?pattern=...&параметры`): источник
 	// выбирается комбобоксом, поэтому префикс не пишется.
 	if (!d->sourceAddress.isEmpty()) {
 		return d->sourceAddress;
