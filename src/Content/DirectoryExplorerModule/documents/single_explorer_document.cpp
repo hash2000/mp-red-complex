@@ -3,7 +3,8 @@
 SingleExplorerDocument::SingleExplorerDocument(DirectoryExplorerService* service,
 	QWidget* parent)
 	: DualExplorerDocument(service, 1, parent) {
-	setTitle(tr("Проводник (одна панель)"));
+	// Заголовок вкладки — имя каталога активной панели (см.
+	// updateTitleFromActivePanel): отдельного «однопанельного» имени нет.
 }
 
 SingleExplorerDocument::~SingleExplorerDocument() = default;

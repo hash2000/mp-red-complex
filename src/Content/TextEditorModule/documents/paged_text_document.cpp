@@ -1,5 +1,6 @@
 #include "Content/TextEditorModule/documents/paged_text_document.h"
 #include "Content/TextEditorModule/documents/text_document_options.h"
+#include "Content/TextEditorModule/services/text_cache_service.h"
 #include "Libs/BaseWidgets/editor/formatters/formatter_plugin_manager.h"
 #include "Libs/BaseWidgets/editor/highlights/highlight_language.h"
 #include "Libs/BaseWidgets/editor/languages/language_info.h"
@@ -9,18 +10,24 @@
 #include "Libs/BaseWidgets/editor/widgets/editor_settings_builder.h"
 #include "Libs/BaseWidgets/editor/widgets/encoding_dialog.h"
 #include "Libs/BaseWidgets/editor/widgets/paged_text_editor.h"
+#include "Libs/BaseWidgets/editor/widgets/replace_dialog.h"
 #include "Libs/BaseWidgets/editor/widgets/search_bar.h"
+#include "Libs/BaseWidgets/properties/elided_path_field.h"
 #include "Libs/BaseWidgets/ribbon/document_ribbon.h"
 #include "Libs/BaseWidgets/ribbon/ribbon_button.h"
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_context/context_buffer.h"
 #include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/Engine/services/services_registry.h"
+#include "Libs/Engine/themes/reading_layout_theme.h"
 #include "Libs/Engine/ui/main_window.h"
+#include "Libs/Resources/resources.h"
 
 #include <QAction>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QCompleter>
+#include <QCoreApplication>
 #include <QDialog>
 #include <QDir>
 #include <QFileDialog>
@@ -32,10 +39,14 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
+#include <QPointer>
 #include <QPushButton>
 #include <QSignalBlocker>
+#include <QScrollBar>
 #include <QSpinBox>
+#include <QTimer>
 #include <QToolButton>
+#include <QUuid>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -53,6 +64,8 @@ struct PagedTextDocument::Private {
 	PagedTextEditor* editor = nullptr;
 	DocumentRibbon* ribbon = nullptr;
 	RibbonButton* searchButton = nullptr;
+	RibbonButton* replaceButton = nullptr;
+	ReplaceDialog* replaceDialog = nullptr;
 	RibbonButton* formatButton = nullptr;
 	RibbonButton* highlightButton = nullptr;
 	RibbonButton* saveButton = nullptr;
@@ -73,6 +86,7 @@ struct PagedTextDocument::Private {
 	QLabel* linesLabel = nullptr;
 	QLabel* statusLabel = nullptr;
 	QLabel* cursorLabel = nullptr;
+	ElidedPathField* pathField = nullptr;
 	QLabel* encodingLabel = nullptr;
 	QLabel* maxLineLabel = nullptr;
 	QLabel* sizeLabel = nullptr;
@@ -82,11 +96,34 @@ struct PagedTextDocument::Private {
 	QCheckBox* caseSensitiveCheck = nullptr;
 	QCheckBox* lineNumbersCheck = nullptr;
 	QCheckBox* cursorLineHighlightCheck = nullptr;
+	QCheckBox* readingCheck = nullptr;
+
+	/// Режим чтения: поля и максимальная ширина колонки из темы
+	/// (`assets/themes/{theme}/reading.yaml`), как в просмотре узлов.
+	bool readingMode = false;
+	QMargins readingMargins = ReadingLayoutTheme::defaultContentMargins();
+	int readingMaxWidth = ReadingLayoutTheme::defaultContentMaxWidth();
+	/// Перенос строк до включения режима чтения: выключаем его обратно.
+	bool wordWrapBeforeReading = false;
 	QComboBox* fontSizeCombo = nullptr;
 	QComboBox* wordWrapCombo = nullptr;
 	QComboBox* highlightingCombo = nullptr;
 
 	QString path;
+
+	/// Кеш в базе: страницы, история отмены и состояние сессии. Сервис
+	/// берётся из контекста; nullptr — база недоступна, работает temp.
+	/// QPointer: сервис принадлежит реестру и может быть уничтожен раньше
+	/// документа при завершении приложения.
+	QPointer<TextCacheService> cache;
+	QTimer* autosaveTimer = nullptr;
+	/// Идёт восстановление из кеша: автосохранение не должно перезаписать
+	/// состояние до того, как выставлены курсоры и прокрутка.
+	bool restoring = false;
+	/// Пользователь отказался от несохранённых правок: сессию не сохранять.
+	bool discarded = false;
+	/// Состояние, загруженное из кеша при привязке контекста.
+	std::optional<TextCacheSession> cachedSession;
 
 	/// Режим данных: содержимое берётся из переменной контекста `data` и
 	/// возвращается в неё при сохранении, файл при этом не обязателен. Так
@@ -110,6 +147,21 @@ struct PagedTextDocument::Private {
 	void createRibbon();
 	QWidget* createSearchBar();
 	void setSearchVisible(bool visible);
+	/// Открыть диалог «Поиск и замена», синхронизированный с поиском.
+	void showReplaceDialog();
+	/// Открыть блок в новом редакторе (с маркерами start/end или без них).
+	void openBlockInEditor(int startLine, int endLine, bool includeMarkers);
+
+	// ------------------------------------------------ кеш и автовосстановление
+	/// Идентификатор сессии в кеше — namespace контекста документа.
+	QString sessionId() const;
+	void setupCache();
+	void scheduleAutosave();
+	/// Сохранить состояние в кеш; removeWhenClean — удалить сессию, если
+	/// сохранять нечего.
+	void saveSessionNow(bool saveEvenIfClean = false);
+	/// Загрузить состояние из кеша в уже открытый редактор.
+	void restoreCacheState(const TextCacheSession& session);
 	void syncEncodingLabel();
 	void syncFontSize(int size);
 	void syncWordWrap(bool enabled);
@@ -120,6 +172,10 @@ struct PagedTextDocument::Private {
 	void updateEditButtons();
 	void updateInfoLabels();
 	QWidget* createInfoWidget(QWidget* parent);
+	/// Отступы и ширина колонки чтения из темы (при наличии ресурсов).
+	void loadReadingTheme();
+	/// Применить или снять режим чтения у редактора.
+	void applyReadingMode();
 	void formatDocument();
 	void saveDocument();
 	/// Спросить подтверждение, если правки будут потеряны.
@@ -277,6 +333,13 @@ void PagedTextDocument::Private::createRibbon() {
 		setSearchVisible(checked);
 	});
 
+	replaceButton = ribbon->addButton(searchGroup, QStringLiteral("⇋"),
+		PagedTextDocument::tr("Замена — найти и заменить в диалоге"));
+	replaceButton->setObjectName(QStringLiteral("PagedReplaceButton"));
+	connect(replaceButton, &RibbonButton::clicked, q, [this] {
+		showReplaceDialog();
+	});
+
 	connect(ribbon, &DocumentRibbon::propertiesRequested, q,
 		[this](const QString& groupId) {
 			q->showProperties(groupId);
@@ -289,6 +352,11 @@ QWidget* PagedTextDocument::Private::createSearchBar() {
 
 	connect(search, &SearchBar::queryChanged, q, [this](const QString& text) {
 		editor->setSearchQuery(text);
+		// Диалог замены — второе представление того же поиска.
+		if (replaceDialog && replaceDialog->isVisible()
+			&& replaceDialog->query() != text) {
+			replaceDialog->setQuery(text);
+		}
 	});
 	connect(search, &SearchBar::previousRequested, q, [this] {
 		editor->searchPrevious();
@@ -336,6 +404,74 @@ void PagedTextDocument::Private::setSearchVisible(bool visible) {
 		const QSignalBlocker blocker(searchButton);
 		searchButton->setChecked(false);
 	}
+}
+
+void PagedTextDocument::Private::openBlockInEditor(int startLine, int endLine,
+	bool includeMarkers) {
+	if (!editor) {
+		return;
+	}
+
+	const int first = includeMarkers ? startLine : startLine + 1;
+	const int last = includeMarkers ? endLine : endLine - 1;
+	if (first > last) {
+		return;
+	}
+
+	QStringList lines;
+	for (int line = first; line <= last; line++) {
+		lines.append(editor->lineText(line));
+	}
+
+	auto context = q->context();
+	auto* controller = context ? context->commandController() : nullptr;
+	if (!controller) {
+		return;
+	}
+
+	const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+	const QMap<QString, QString> arguments = {
+		{ QStringLiteral("action"), QStringLiteral("create") },
+		{ QStringLiteral("target"), QStringLiteral("text-editor") },
+		{ QStringLiteral("id"), id },
+		{ QStringLiteral("title"), includeMarkers
+			? PagedTextDocument::tr("Блок %1–%2").arg(startLine + 1).arg(endLine + 1)
+			: PagedTextDocument::tr("Блок %1–%2 (без маркеров)")
+				.arg(startLine + 1).arg(endLine + 1) },
+		{ QStringLiteral("data"), lines.join(QLatin1Char('\n')) },
+	};
+	if (!controller->executeCommand(QStringLiteral("documents"), arguments)) {
+		controller->printError(
+			PagedTextDocument::tr("Не удалось открыть блок в редакторе"));
+	}
+}
+
+void PagedTextDocument::Private::showReplaceDialog() {
+	if (!replaceDialog) {
+		replaceDialog = new ReplaceDialog(editor, q);
+		// Поиск диалога и общий поиск документа — одно состояние: строка
+		// поиска документа получает тот же запрос, а редактор не запускает
+		// вторую задачу, если запрос не изменился.
+		replaceDialog->setSearchHandler([this](const QString& query) {
+			if (search) {
+				const QSignalBlocker blocker(search->input());
+				search->input()->setText(query);
+			}
+			editor->setSearchQuery(query);
+		});
+	}
+
+	// Строка поиска копируется из открытой строки документа, иначе берётся
+	// последний выполненный запрос.
+	const QString active = search && searchBar && !searchBar->isHidden()
+		? search->input()->text() : editor->searchQuery();
+	if (!active.isEmpty()) {
+		replaceDialog->setQuery(active);
+	}
+
+	replaceDialog->show();
+	replaceDialog->raise();
+	replaceDialog->activateWindow();
 }
 
 void PagedTextDocument::Private::syncHighlightingCombo() {
@@ -627,6 +763,9 @@ bool PagedTextDocument::Private::persistData() {
 	q->setVariable(QStringLiteral("data"), text);
 	editor->markContentSaved();
 	q->setModified(false);
+	if (cache) {
+		cache->removeSession(sessionId());
+	}
 	if (statusLabel) {
 		statusLabel->setText(PagedTextDocument::tr("Сохранено в data"));
 	}
@@ -679,6 +818,11 @@ bool PagedTextDocument::Private::saveToPath(const QString& targetPath) {
 	updateInfoLabels();
 	emit q->propertiesChanged();
 
+	// Файл записан: восстанавливать из кеша нечего.
+	if (cache) {
+		cache->removeSession(sessionId());
+	}
+
 	if (auto context = q->context()) {
 		context->fireEvent(CommandContext::documentSaveCompleteEvent());
 	}
@@ -705,7 +849,17 @@ bool PagedTextDocument::Private::confirmDiscard() {
 		PagedTextDocument::tr("В документе есть несохранённые изменения. "
 			"Они будут потеряны. Продолжить?"),
 		QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
-	return answer == QMessageBox::Yes;
+	if (answer != QMessageBox::Yes) {
+		return false;
+	}
+
+	// Правки осознанно отброшены: сессия не должна восстановиться при
+	// следующем запуске.
+	discarded = true;
+	if (cache) {
+		cache->removeSession(sessionId());
+	}
+	return true;
 }
 
 void PagedTextDocument::Private::applyTextDefaults() {
@@ -721,6 +875,9 @@ void PagedTextDocument::Private::applyTextDefaults() {
 	}
 
 	editor->setWordWrap(options.wordWrap);
+	// Блоки start/end сворачиваются по умолчанию; выключается в свойствах
+	// документа, группа «Блоки текста».
+	editor->setFoldingEnabled(true);
 	editor->setMemoryBudget(qint64(options.bufferLimitMb) * 1024 * 1024);
 	editor->setTabWidth(options.tabSpaces);
 	editor->setTabMode(options.tabEdit);
@@ -739,6 +896,193 @@ void PagedTextDocument::Private::applyTextDefaults() {
 	syncFontSize(editor->fontSize());
 	syncEncodingLabel();
 	updateInfoLabels();
+}
+
+QString PagedTextDocument::Private::sessionId() const {
+	const auto context = q->context();
+	if (!context) {
+		return QString();
+	}
+
+	// При восстановлении после перезапуска документ создаётся в другом
+	// месте дерева контекстов: идентификатор сессии передаётся переменной
+	// и важнее namespace.
+	const auto restored = context->variable(QStringLiteral("text.session"));
+	if (restored.isValid() && !restored.toString().isEmpty()) {
+		return restored.toString();
+	}
+
+	return context->nameSpace();
+}
+
+void PagedTextDocument::Private::setupCache() {
+	if (cache) {
+		return;
+	}
+
+	const auto context = q->context();
+	CommandController* controller = context ? context->commandController() : nullptr;
+	auto* services = controller ? controller->services() : nullptr;
+	if (!services) {
+		return;
+	}
+
+	cache = services->get<TextCacheService>();
+	if (!cache) {
+		return;
+	}
+
+	// Страницы, не поместившиеся в память, уходят в базу, а не в temp.
+	if (cache->defaultBufferStorage() == QLatin1String("database")
+		&& cache->isDatabaseAvailable()) {
+		editor->setSpillStore(cache->createSpillStore(sessionId()));
+	}
+
+	autosaveTimer = new QTimer(q);
+	autosaveTimer->setSingleShot(true);
+	autosaveTimer->setInterval(1200);
+	QObject::connect(autosaveTimer, &QTimer::timeout, q, [this] {
+		saveSessionNow();
+	});
+
+	// Перед завершением приложения сервисы ещё живы: сохраняем последнее
+	// состояние, даже если таймер не успел сработать.
+	if (auto* application = QCoreApplication::instance()) {
+		QObject::connect(application, &QCoreApplication::aboutToQuit, q,
+			[this] { saveSessionNow(); });
+	}
+}
+
+void PagedTextDocument::Private::scheduleAutosave() {
+	if (!cache || restoring || discarded || !autosaveTimer) {
+		return;
+	}
+	// Пока файл индексируется или ждёт восстановления из кеша, состояние
+	// модели ещё не готово: автосохранение перезаписало бы сессию пустым
+	// буфером.
+	if (editor && (editor->isIndexing() || cachedSession.has_value())) {
+		return;
+	}
+	autosaveTimer->start();
+}
+
+void PagedTextDocument::Private::saveSessionNow(bool saveEvenIfClean) {
+	if (!cache || restoring || discarded || sharedBuffer) {
+		return;
+	}
+	if (!editor || editor->isIndexing() || cachedSession.has_value()) {
+		return;
+	}
+
+	const QString id = sessionId();
+	if (id.isEmpty()) {
+		return;
+	}
+
+	// Сохранённый файл без правок восстанавливать не нужно: в кеше нет
+	// ничего, чего не было бы на диске.
+	const bool hasText = editor->lineCount() > 1
+		|| !editor->lineText(0).isEmpty();
+	if (!saveEvenIfClean && !editor->isModified() && !path.isEmpty()) {
+		cache->removeSession(id);
+		return;
+	}
+	if (!saveEvenIfClean && !editor->isModified() && path.isEmpty() && !hasText) {
+		cache->removeSession(id);
+		return;
+	}
+
+	TextCacheSession session;
+	session.id = id;
+	session.path = path;
+	session.encoding = editor->encoding();
+	session.title = q->title();
+	session.modified = editor->isModified();
+	session.bufferState = editor->exportBufferState();
+	session.historyState = editor->exportHistoryState();
+	// Не затираем ранее сохранённую сессию неполным состоянием: например,
+	// если выгруженная страница недоступна из хранилища.
+	if (editor->isModified() && session.bufferState.isEmpty()) {
+		return;
+	}
+	session.cursorLine = editor->cursorLine();
+	session.cursorColumn = editor->cursorColumn();
+	session.anchorLine = editor->cursorLine();
+	session.anchorColumn = editor->cursorColumn();
+	session.scroll = editor->verticalScrollBar()->value();
+	cache->saveSession(session);
+}
+
+void PagedTextDocument::Private::restoreCacheState(
+	const TextCacheSession& session) {
+	if (!editor) {
+		return;
+	}
+
+	restoring = true;
+	QString error;
+	const bool restored = editor->restoreCachedState(session.bufferState,
+		session.historyState, &error);
+	if (restored) {
+		const int line = qBound(0, session.cursorLine,
+			qMax(0, editor->lineCount() - 1));
+		const int column = qBound(0, session.cursorColumn,
+			editor->lineText(line).size());
+		editor->setCursorPosition(line, column);
+		editor->verticalScrollBar()->setValue(qMax(0, session.scroll));
+		q->setModified(editor->isModified());
+		syncEncodingLabel();
+		syncHighlightingCombo();
+		updateFormatButton();
+		updateHighlightButton();
+		updateEditButtons();
+		updateInfoLabels();
+		emit q->propertiesChanged();
+	}
+	else if (!error.isEmpty()) {
+		qWarning() << "PagedTextDocument: не удалось восстановить сессию"
+			<< session.id << error;
+	}
+
+	restoring = false;
+	cachedSession.reset();
+
+	if (restored) {
+		// Восстановление — не повод сразу писать то же состояние обратно.
+		scheduleAutosave();
+	}
+}
+
+void PagedTextDocument::Private::loadReadingTheme() {
+	ReadingLayoutTheme theme;
+	const auto context = q->context();
+	CommandController* controller = context ? context->commandController() : nullptr;
+	Resources* resources = controller ? controller->resources() : nullptr;
+	if (resources) {
+		const auto themeDir = resources->Directories.get(QStringLiteral("path.theme"));
+		if (themeDir) {
+			theme = ReadingLayoutTheme::loadFromThemeDirectory(themeDir->absolutePath());
+		}
+	}
+
+	readingMargins = theme.contentMargins();
+	readingMaxWidth = theme.contentMaxWidth();
+	applyReadingMode();
+}
+
+void PagedTextDocument::Private::applyReadingMode() {
+	if (!editor) {
+		return;
+	}
+
+	if (readingMode) {
+		editor->setContentMargins(readingMargins);
+		editor->setContentMaxWidth(readingMaxWidth);
+	}
+	else {
+		editor->setContentMargins(QMargins());
+		editor->setContentMaxWidth(0);
+	}
 }
 
 void PagedTextDocument::Private::formatDocument() {
@@ -774,6 +1118,11 @@ void PagedTextDocument::Private::formatDocument() {
 }
 
 void PagedTextDocument::Private::syncEncodingLabel() {
+	if (pathField) {
+		pathField->setText(path.isEmpty()
+			? QString() : QDir::toNativeSeparators(path));
+	}
+
 	if (!encodingLabel) {
 		return;
 	}
@@ -905,9 +1254,21 @@ PagedTextDocument::PagedTextDocument(const LanguageService* languages,
 			d->updateHighlightButton();
 			d->updateEditButtons();
 			d->updateInfoLabels();
+
+			// Файл проиндексирован — можно наложить несохранённое состояние
+			// из кеша (если документ восстанавливается после перезапуска).
+			if (success && d->cachedSession
+				&& d->cachedSession->path == d->editor->filePath()) {
+				d->restoreCacheState(*d->cachedSession);
+			}
 		});
+	connect(d->editor, &PagedTextEditor::contentChanged, this,
+		[this] { d->scheduleAutosave(); });
+	connect(d->editor, &PagedTextEditor::modifiedChanged, this,
+		[this](bool) { d->scheduleAutosave(); });
 	connect(d->editor, &PagedTextEditor::cursorPositionChanged, this,
 		[this](int line, int column) {
+			d->scheduleAutosave();
 			if (d->cursorLabel) {
 				d->cursorLabel->setText(QStringLiteral("%1:%2")
 					.arg(line + 1).arg(column + 1));
@@ -989,6 +1350,10 @@ PagedTextDocument::PagedTextDocument(const LanguageService* languages,
 				d->cursorLineHighlightCheck->setChecked(enabled);
 			}
 		});
+	connect(d->editor, &PagedTextEditor::openBlockRequested, this,
+		[this](int startLine, int endLine, bool includeMarkers) {
+			d->openBlockInEditor(startLine, endLine, includeMarkers);
+		});
 	connect(d->editor, &PagedTextEditor::highlightingChanged, this, [this] {
 		d->syncHighlightingCombo();
 		d->updateFormatButton();
@@ -1024,7 +1389,13 @@ PagedTextDocument::PagedTextDocument(const LanguageService* languages,
 	d->updateBufferAccess();
 }
 
-PagedTextDocument::~PagedTextDocument() = default;
+PagedTextDocument::~PagedTextDocument() {
+	// Последний шанс сохранить несохранённое состояние: таймер мог ещё не
+	// сработать. Ошибки базы при завершении приложения не фатальны.
+	if (d->cache && !d->restoring && !d->discarded) {
+		d->saveSessionNow();
+	}
+}
 
 PagedTextEditor* PagedTextDocument::editor() const {
 	return d->editor;
@@ -1034,10 +1405,14 @@ QWidget* PagedTextDocument::createPropertiesEditor(QWidget* parent) {
 	auto* widget = new QWidget(parent);
 	auto* form = new QFormLayout(widget);
 
-	auto* pathLabel = new QLabel(
-		d->path.isEmpty() ? tr("<не задан>") : QDir::toNativeSeparators(d->path), widget);
-	pathLabel->setWordWrap(true);
-	pathLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+	// Путь показывается сокращённо (эллипсис по центру), полный доступен
+	// в подсказке и по кнопке копирования: длинный путь не растягивает
+	// панель свойств по горизонтали.
+	d->pathField = new ElidedPathField(widget);
+	d->pathField->setObjectName(QStringLiteral("PagedDocumentPath"));
+	d->pathField->setHint(tr("Путь к файлу документа"));
+	d->pathField->setText(d->path.isEmpty()
+		? QString() : QDir::toNativeSeparators(d->path));
 
 	d->encodingLabel = new QLabel(widget);
 	d->syncEncodingLabel();
@@ -1092,7 +1467,7 @@ QWidget* PagedTextDocument::createPropertiesEditor(QWidget* parent) {
 		d->syncHighlightingCombo();
 	}
 
-	form->addRow(tr("Файл:"), pathLabel);
+	form->addRow(tr("Файл:"), d->pathField);
 	if (d->highlightingCombo) {
 		form->addRow(tr("Язык:"), d->highlightingCombo);
 	}
@@ -1115,6 +1490,33 @@ QWidget* PagedTextDocument::createPropertiesEditor(QWidget* parent) {
 		[this](bool checked) {
 			d->editor->setLineNumbersVisible(checked);
 		});
+
+	// Режим чтения: поля и максимальная ширина колонки из темы. Тот же вид,
+	// что у просмотра узлов SystemRouter; перенос строк включается на время
+	// режима и возвращается к прежнему значению при выключении.
+	d->readingCheck = new QCheckBox(
+		tr("Отступы и ограниченная ширина колонки"), widget);
+	d->readingCheck->setObjectName(QStringLiteral("PagedReadingMode"));
+	d->readingCheck->setToolTip(tr(
+		"Читать документ колонкой: отступы слева и справа и максимальная "
+		"ширина из темы (assets/themes/<тема>/reading.yaml)"));
+	d->readingCheck->setChecked(d->readingMode);
+	connect(d->readingCheck, &QCheckBox::toggled, this, [this](bool checked) {
+		if (d->readingMode == checked) {
+			return;
+		}
+
+		d->readingMode = checked;
+		if (checked) {
+			d->wordWrapBeforeReading = d->editor->wordWrap();
+			d->editor->setWordWrap(true);
+		}
+		else {
+			d->editor->setWordWrap(d->wordWrapBeforeReading);
+		}
+		d->applyReadingMode();
+	});
+	form->addRow(tr("Режим чтения:"), d->readingCheck);
 
 	d->cursorLineHighlightCheck = new QCheckBox(widget);
 	d->cursorLineHighlightCheck->setObjectName(QStringLiteral("PagedCursorLineHighlight"));
@@ -1212,10 +1614,44 @@ QList<DocumentPropertyGroup> PagedTextDocument::createPropertyGroups(QWidget* pa
 	layout->addStretch();
 
 	search.editor = editor;
-	return { info, search };
+
+	DocumentPropertyGroup blocks;
+	blocks.id = QStringLiteral("blocks");
+	blocks.title = tr("Блоки текста");
+	blocks.expanded = false;
+
+	auto* blocksEditor = new QWidget(parent);
+	auto* blocksLayout = new QVBoxLayout(blocksEditor);
+	blocksLayout->setContentsMargins(0, 0, 0, 0);
+	blocksLayout->setSpacing(4);
+
+	auto* foldCheck = new QCheckBox(
+		tr("Сворачивать блоки start/end"), blocksEditor);
+	foldCheck->setObjectName(QStringLiteral("PagedFoldBlocks"));
+	foldCheck->setChecked(d->editor->isFoldingEnabled());
+	foldCheck->setToolTip(tr("Многострочные блоки правил языка (start/end) "
+		"сворачиваются кнопками слева от текста"));
+	connect(foldCheck, &QCheckBox::toggled, this, [this](bool checked) {
+		d->editor->setFoldingEnabled(checked);
+	});
+	blocksLayout->addWidget(foldCheck);
+
+	auto* blocksHint = new QLabel(tr("Слева от блока — кнопка меню и кнопка "
+		"сворачивания; у свёрнутого блока остаётся только «развернуть»."),
+		blocksEditor);
+	blocksHint->setWordWrap(true);
+	blocksLayout->addWidget(blocksHint);
+	blocksLayout->addStretch();
+	blocks.editor = blocksEditor;
+
+	return { info, search, blocks };
 }
 
 void PagedTextDocument::newFile() {
+	d->discarded = false;
+	if (d->cache) {
+		d->cache->removeSession(d->sessionId());
+	}
 	d->detachSharedBuffer();
 	d->path.clear();
 	d->dataFromFile = false;
@@ -1233,6 +1669,7 @@ void PagedTextDocument::newFile() {
 	d->updateEditButtons();
 	d->updateInfoLabels();
 	emit propertiesChanged();
+	d->scheduleAutosave();
 }
 
 void PagedTextDocument::openFile(const QString& path) {
@@ -1241,6 +1678,7 @@ void PagedTextDocument::openFile(const QString& path) {
 	}
 
 	d->detachSharedBuffer();
+	d->discarded = false;
 	d->path = path;
 	// Файл, открытый явно, становится источником истины: data не меняется.
 	d->dataFromFile = d->dataMode;
@@ -1253,6 +1691,36 @@ void PagedTextDocument::openFile(const QString& path) {
 	d->updateFormatButton();
 	d->updateEditButtons();
 	emit propertiesChanged();
+	d->scheduleAutosave();
+}
+
+bool PagedTextDocument::maybeClose() {
+	if (!isModified()) {
+		// Сохранённый документ нечего восстанавливать.
+		if (d->cache) {
+			d->cache->removeSession(d->sessionId());
+		}
+		return true;
+	}
+
+	const auto answer = QMessageBox::question(this,
+		tr("Несохранённые изменения"),
+		tr("Сохранить изменения в «%1»?").arg(title()),
+		QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel,
+		QMessageBox::Save);
+	if (answer == QMessageBox::Cancel) {
+		return false;
+	}
+	if (answer == QMessageBox::Save) {
+		return save();
+	}
+
+	// Правки отброшены осознанно: сессия не должна восстановиться.
+	d->discarded = true;
+	if (d->cache) {
+		d->cache->removeSession(d->sessionId());
+	}
+	return true;
 }
 
 bool PagedTextDocument::save() {
@@ -1407,6 +1875,32 @@ void PagedTextDocument::onContextAttached() {
 	// документа: шрифт, перенос строк, кодировка и предел буфера.
 	d->applyTextDefaults();
 
+	// Отступы режима чтения — оформление из темы текущего профиля.
+	d->loadReadingTheme();
+
+	// Кеш в базе: состояние несохранённых документов переживает перезапуск.
+	d->setupCache();
+	if (d->cache) {
+		d->cachedSession = d->cache->loadSession(d->sessionId());
+		if (d->cachedSession) {
+			const QString currentPath = hasVariable(QStringLiteral("path"))
+				? variable(QStringLiteral("path")).toString() : QString();
+			if (!d->cachedSession->path.isEmpty()) {
+				if (!currentPath.isEmpty()
+					&& currentPath != d->cachedSession->path) {
+					// Тот же id открыт с другим файлом: старая сессия не
+					// относится к этому документу.
+					d->cache->removeSession(d->sessionId());
+					d->cachedSession.reset();
+				}
+				else if (currentPath.isEmpty()) {
+					setVariable(QStringLiteral("path"),
+						d->cachedSession->path);
+				}
+			}
+		}
+	}
+
 	if (d->bufferConnection) {
 		QObject::disconnect(d->bufferConnection);
 		d->bufferConnection = { };
@@ -1487,14 +1981,23 @@ void PagedTextDocument::onContextAttached() {
 			d->syncEncodingLabel();
 			d->syncHighlightingCombo();
 			d->updateFormatButton();
+			if (d->cachedSession && d->cachedSession->path.isEmpty()) {
+				d->restoreCacheState(*d->cachedSession);
+			}
 			return;
 		}
 
 		d->applyDataText(data);
+		if (d->cachedSession && d->cachedSession->path.isEmpty()) {
+			d->restoreCacheState(*d->cachedSession);
+		}
 		return;
 	}
 
 	if (path.isEmpty()) {
+		if (d->cachedSession && d->cachedSession->path.isEmpty()) {
+			d->restoreCacheState(*d->cachedSession);
+		}
 		return;
 	}
 

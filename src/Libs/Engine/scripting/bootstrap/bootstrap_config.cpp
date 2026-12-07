@@ -158,6 +158,15 @@ DatabaseType loadDatabaseType(const QString& name, const QDir& configDir) {
 	}
 	loadMigrations(body["migrations"], configDir, databaseType);
 
+	// Параметры хранения/кеширования: для модулей, которые пишут данные в
+	// базу, тип описывает и способ хранения. Сейчас это `buffer.storage`
+	// (database или temp); неизвестные ключи просто становятся переменными.
+	const auto& buffer = body["buffer"];
+	if (buffer && buffer.IsMap() && buffer["storage"]) {
+		databaseType.settings.insert_or_assign(QStringLiteral("buffer.storage"),
+			QString::fromStdString(buffer["storage"].as<std::string>()));
+	}
+
 	const auto& wal = body["wal"];
 	if (!wal) {
 		return databaseType;

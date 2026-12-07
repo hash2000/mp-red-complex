@@ -119,4 +119,14 @@ private slots:
 	void testConfigurationUpdater_CheckResetKeepsExtras();
 	void testConfigurationUpdater_HardResetArchivesAndRemovesExtras();
 	void testConfigurationUpdater_RejectsInvalidDirectories();
+
+	// test_text_cache
+	void testTextCache_BufferStateRoundTrip();
+	void testTextCache_BufferStateKeepsDirtyPages();
+	void testTextCache_BufferStateRejectsCorruption();
+	void testTextCache_HistoryStateRoundTrip();
+	void testTextCache_DatabaseSpillAndSessions();
+	void testTextCache_CommandContextBufferStorage();
+	void testTextCache_EditorStateRoundTrip();
+	void testTextCache_DocumentAutosaveRestore();
 };

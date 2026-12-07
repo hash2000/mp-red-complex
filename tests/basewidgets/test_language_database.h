@@ -73,16 +73,16 @@ public:
 		auto databaseContext = controller->globalContext()->createScopedContext(
 			QStringLiteral("database"));
 		auto typesContext = databaseContext->createScopedContext(QStringLiteral("types"));
-		auto highlightingContext = typesContext->createScopedContext(
-			QStringLiteral("highlighting"));
+		auto textChunksContext = typesContext->createScopedContext(
+			QStringLiteral("text_chunks"));
 		contexts.push_back(databaseContext);
 		contexts.push_back(typesContext);
-		contexts.push_back(highlightingContext);
+		contexts.push_back(textChunksContext);
 
 		const auto rootPath = QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR);
 		const auto readMigration = [&rootPath](const QString& name) {
 			QFile file(rootPath
-				+ QStringLiteral("/database_types/migrations/highlighting/") + name);
+				+ QStringLiteral("/database_types/migrations/text_chunks/") + name);
 			if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
 				return QString();
 			}
@@ -109,10 +109,10 @@ public:
 			readMigration(QStringLiteral("20261203120000-up-Add-javascript-typescript.sql")),
 			readMigration(QStringLiteral("20261203120000-down.sql")));
 
-		highlightingContext->setVariable(QStringLiteral("encrypted"), false);
-		highlightingContext->setVariable(QStringLiteral("migrations"), migrations);
-		highlightingContext->setVariable(QStringLiteral("wal.checkInterval"), 60000);
-		highlightingContext->setVariable(QStringLiteral("wal.maxSizeMb"), 10);
+		textChunksContext->setVariable(QStringLiteral("encrypted"), false);
+		textChunksContext->setVariable(QStringLiteral("migrations"), migrations);
+		textChunksContext->setVariable(QStringLiteral("wal.checkInterval"), 60000);
+		textChunksContext->setVariable(QStringLiteral("wal.maxSizeMb"), 10);
 
 		databases = std::make_unique<DatabasesService>(
 			&resources, controller->globalContext());

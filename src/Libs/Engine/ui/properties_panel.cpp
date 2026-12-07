@@ -1,6 +1,7 @@
 #include "Libs/Engine/ui/properties_panel.h"
 #include "Libs/Engine/ui/glyph_tool_button.h"
 #include "Libs/Engine/ui/doc_widget.h"
+#include "Libs/BaseWidgets/properties/elided_path_field.h"
 #include "Libs/BaseWidgets/properties/properties_group_widget.h"
 #include "Libs/BaseWidgets/properties/properties_list_widget.h"
 #include "Libs/BaseWidgets/properties/property_mime.h"
@@ -15,10 +16,11 @@
 #include "Libs/Engine/scripting/documents_active_context.h"
 #include "Libs/Engine/services/services_registry.h"
 
-#include <QClipboard>
+#include <QAbstractButton>
+#include <QAbstractSpinBox>
 #include <QColor>
+#include <QComboBox>
 #include <QFormLayout>
-#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QHash>
 #include <QJsonDocument>
@@ -29,6 +31,7 @@
 #include <QScrollArea>
 #include <QSet>
 #include <QShowEvent>
+#include <QTextEdit>
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -148,13 +151,84 @@ bool editorIsEmpty(QWidget* editor) {
 	return !layout || layout->count() == 0;
 }
 
+/// Снимает с виджета-значения зависимость минимальной ширины от содержимого.
+///
+/// Длинный путь, заголовок или адрес не должны растягивать панель свойств:
+/// значение получает политику QSizePolicy::Ignored по горизонтали. Метка
+/// вдобавок переносит текст, поэтому не требует ширины по самой длинной
+/// строке, а строка-контейнер (значение и кнопка) обрабатывается рекурсивно.
+///
+/// Исключения:
+/// - `ElidedPathField` сам управляет шириной и обрезает текст эллипсисом;
+/// - кнопки, счётчики и многострочные редакторы сохраняют свою политику:
+///   их ширина не зависит от текста значения.
+void relaxFieldWidth(QWidget* field) {
+	if (!field || qobject_cast<ElidedPathField*>(field)) {
+		return;
+	}
+
+	auto* label = qobject_cast<QLabel*>(field);
+	const bool isLineEdit = qobject_cast<QLineEdit*>(field) != nullptr;
+	// Длинные пункты списка (например, названия кодировок) тоже не должны
+	// задавать ширину панели.
+	const bool isComboBox = qobject_cast<QComboBox*>(field) != nullptr;
+	const bool isPlainContainer = field->layout() != nullptr
+		&& !qobject_cast<QAbstractButton*>(field)
+		&& !qobject_cast<QComboBox*>(field)
+		&& !qobject_cast<QAbstractSpinBox*>(field)
+		&& !qobject_cast<QTextEdit*>(field);
+
+	if (!label && !isLineEdit && !isComboBox && !isPlainContainer) {
+		return;
+	}
+
+	auto policy = field->sizePolicy();
+	if (policy.horizontalPolicy() != QSizePolicy::Ignored) {
+		policy.setHorizontalPolicy(QSizePolicy::Ignored);
+		field->setSizePolicy(policy);
+	}
+	field->setMinimumWidth(0);
+
+	if (label) {
+		// Перенос строки: метка не задаёт ширину по самому длинному слову.
+		label->setWordWrap(true);
+		return;
+	}
+
+	// Строка-контейнер (поле и кнопка рядом): внутри действуют те же правила.
+	if (isPlainContainer) {
+		for (int index = 0; index < field->layout()->count(); index++) {
+			if (auto* item = field->layout()->itemAt(index)) {
+				relaxFieldWidth(item->widget());
+			}
+		}
+	}
+}
+
+/// Поля всех форм внутри содержимого панели не задают её минимальную ширину.
+void relaxFormFields(QWidget* root) {
+	if (!root) {
+		return;
+	}
+
+	const auto forms = root->findChildren<QFormLayout*>();
+	for (auto* form : forms) {
+		for (int row = 0; row < form->rowCount(); row++) {
+			auto* item = form->itemAt(row, QFormLayout::FieldRole);
+			if (item) {
+				relaxFieldWidth(item->widget());
+			}
+		}
+	}
+}
+
 } // namespace
 
 struct PropertiesPanel::Private {
 	PropertiesPanel* q = nullptr;
 	QPointer<DocumentWidget> doc;
 
-	QLabel* header = nullptr;
+	ElidedPathField* header = nullptr;
 	QToolButton* saveNodeBtn = nullptr;
 	QToolButton* pasteNodeBtn = nullptr;
 	QToolButton* refreshBtn = nullptr;
@@ -175,8 +249,7 @@ struct PropertiesPanel::Private {
 	QString pendingReveal;
 
 	// Содержимое группы «Параметры контекста».
-	QLineEdit* contextName = nullptr;
-	QToolButton* contextCopy = nullptr;
+	ElidedPathField* contextName = nullptr;
 	/// Список переменных создаётся при первом раскрытии вложенной группы.
 	QPointer<PropertiesListWidget> contextVariables = nullptr;
 	QMetaObject::Connection contextConnection;
@@ -188,6 +261,8 @@ struct PropertiesPanel::Private {
 	/// Перечитывает имя контекста и его переменные (после их изменения).
 	void updateContext();
 	void connectContext();
+	/// Применяет к содержимому меры против растягивания панели по ширине.
+	void relaxContentWidths();
 
 	PropertiesGroupWidget* addGroup(QWidget* parent, QVBoxLayout* layout,
 		const QString& id, const QString& title, bool expanded,
@@ -220,7 +295,6 @@ void PropertiesPanel::Private::buildNow() {
 	groups.clear();
 	groupParents.clear();
 	contextName = nullptr;
-	contextCopy = nullptr;
 	contextVariables = nullptr;
 
 	updateHeader();
@@ -239,6 +313,10 @@ void PropertiesPanel::Private::buildNow() {
 
 	auto* content = new QWidget(scroll);
 	content->setObjectName(QStringLiteral("PropertiesPanelContent"));
+	// Содержимое не задаёт минимальную ширину панели: длинные значения
+	// сокращаются внутри строк, а ширину панели определяет её владелец.
+	content->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+	content->setMinimumWidth(0);
 	auto* layout = new QVBoxLayout(content);
 	layout->setContentsMargins(0, 0, 0, 0);
 	layout->setSpacing(6);
@@ -291,8 +369,13 @@ void PropertiesPanel::Private::buildNow() {
 
 	layout->addStretch(1);
 	scroll->setWidget(content);
+	relaxContentWidths();
 	empty->hide();
 	scroll->show();
+}
+
+void PropertiesPanel::Private::relaxContentWidths() {
+	relaxFormFields(scroll ? scroll->widget() : nullptr);
 }
 
 PropertiesGroupWidget* PropertiesPanel::Private::addGroup(QWidget* parent,
@@ -309,6 +392,9 @@ PropertiesGroupWidget* PropertiesPanel::Private::addGroup(QWidget* parent,
 		[this, id](bool value) {
 			expandedStates.insert(id, value);
 			if (value) {
+				// Ленивое содержимое построено только что: применяем к нему
+				// меры против растягивания панели по ширине.
+				relaxContentWidths();
 				emit q->groupExpanded(id);
 			}
 		});
@@ -337,33 +423,16 @@ QWidget* PropertiesPanel::Private::createContextSection(QWidget* parent) {
 	layout->setContentsMargins(0, 0, 0, 0);
 	layout->setSpacing(4);
 
-	// Полное имя контекста, в котором выполняется документ: только для чтения
-	// и с кнопкой копирования.
-	auto* nameRow = new QWidget(content);
-	auto* nameLayout = new QHBoxLayout(nameRow);
-	nameLayout->setContentsMargins(0, 0, 0, 0);
-	nameLayout->setSpacing(4);
-
-	contextName = new QLineEdit(context->nameSpace(), nameRow);
+	// Полное имя контекста, в котором выполняется документ: только для чтения,
+	// с эллипсисом и кнопкой копирования полного имени.
+	contextName = new ElidedPathField(content);
 	contextName->setObjectName(QStringLiteral("PropertiesContextName"));
-	contextName->setReadOnly(true);
-	contextName->setCursorPosition(0);
-	contextName->setToolTip(PropertiesPanel::tr(
+	contextName->setHint(PropertiesPanel::tr(
 		"Полное имя контекста, в котором выполняется документ"));
-
-	contextCopy = new GlyphToolButton(QStringLiteral("⧉"),
-		PropertiesPanel::tr("Копировать имя контекста"), nameRow);
-	contextCopy->setObjectName(QStringLiteral("PropertiesContextCopy"));
-
-	QObject::connect(contextCopy, &QToolButton::clicked, contextName, [name = contextName] {
-		if (auto* clipboard = QGuiApplication::clipboard()) {
-			clipboard->setText(name->text());
-		}
-	});
-
-	nameLayout->addWidget(contextName, 1);
-	nameLayout->addWidget(contextCopy);
-	layout->addWidget(nameRow);
+	contextName->copyButton()->setObjectName(QStringLiteral("PropertiesContextCopy"));
+	contextName->copyButton()->setToolTip(PropertiesPanel::tr("Копировать имя контекста"));
+	contextName->setText(context->nameSpace());
+	layout->addWidget(contextName);
 
 	// Список переменных не загружается заранее: он строится при раскрытии.
 	auto* variablesGroup = addGroup(content, layout, kContextVariablesGroup,
@@ -466,11 +535,13 @@ void PropertiesPanel::Private::updateContext() {
 
 	if (contextName) {
 		contextName->setText(context->nameSpace());
-		contextName->setCursorPosition(0);
 	}
 
 	if (contextVariables) {
 		contextVariables->setProperties(contextProperties());
+		// Значения переменных могли стать длиннее: снова снимаем зависимость
+		// ширины списка от содержимого.
+		relaxContentWidths();
 	}
 }
 
@@ -502,8 +573,13 @@ PropertiesPanel::PropertiesPanel(QWidget* parent)
 	root->setSpacing(8);
 
 	auto* top = new QHBoxLayout;
-	d->header = new QLabel(this);
-	d->header->setObjectName(QStringLiteral("PropertiesPanelHeader"));
+	// Заголовок активного документа: длинное название сокращается эллипсисом
+	// и не задаёт ширину панели. Кнопка копирования заголовку не нужна.
+	d->header = new ElidedPathField(this);
+	d->header->setObjectName(QStringLiteral("PropertiesHeaderField"));
+	d->header->setCopyButtonVisible(false);
+	d->header->setPlaceholderText(QString());
+	d->header->label()->setObjectName(QStringLiteral("PropertiesPanelHeader"));
 
 	// Сохранение состояния документа в узел SystemRouter и восстановление
 	// переменных контекста из буфера обмена.
@@ -525,11 +601,17 @@ PropertiesPanel::PropertiesPanel(QWidget* parent)
 	d->scroll = new QScrollArea(this);
 	d->scroll->setObjectName(QStringLiteral("PropertiesScroll"));
 	d->scroll->setWidgetResizable(true);
+	// Панель прокручивается только по вертикали: длинные значения полей
+	// сокращаются, а не растягивают содержимое по горизонтали.
+	d->scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+	d->scroll->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
 
 	d->empty = new QLabel(this);
 	d->empty->setObjectName(QStringLiteral("EmptyHint"));
 	d->empty->setAlignment(Qt::AlignCenter);
 	d->empty->setWordWrap(true);
+	d->empty->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+	d->empty->setMinimumWidth(0);
 
 	root->addLayout(top);
 	root->addWidget(d->scroll, 1);

@@ -4,6 +4,7 @@
 #include "Libs/BaseWidgets/editor/formatters/formatter_plugin_manager.h"
 #include "Libs/BaseWidgets/editor/highlights/highlighter.h"
 #include "Libs/BaseWidgets/editor/highlights/highlight_language.h"
+#include "Libs/BaseWidgets/editor/highlights/highlight_rules.h"
 #include "Libs/BaseWidgets/editor/languages/language_info.h"
 #include "Libs/BaseWidgets/editor/languages/language_service.h"
 #include "Libs/DataStream/paged_text/text_layout.h"
@@ -20,6 +21,7 @@
 #include <QAction>
 #include <QClipboard>
 #include <QContextMenuEvent>
+#include <QCursor>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -36,6 +38,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPointer>
+#include <QRegularExpression>
 #include <QResizeEvent>
 #include <QScrollBar>
 #include <QSaveFile>
@@ -69,6 +72,104 @@ constexpr int kMergeDelete = 3;
 /// каждое нажатие клавиши.
 constexpr int kSearchRefreshDelayMs = 150;
 
+/// Задержка пересчёта сворачиваемых блоков после правки.
+constexpr int kFoldRefreshDelayMs = 400;
+
+/// Ширина колонки кнопок блоков: меню и сворачивание.
+constexpr int kFoldButtonWidth = 16;
+constexpr int kFoldGutterWidth = 2 * kFoldButtonWidth;
+
+/// Блок текста от `start` до `end` включительно.
+struct PagedFoldRange {
+	int startLine = 0;
+	int endLine = 0;
+};
+
+/// Результат фонового поиска блоков.
+struct PagedFoldScanResult {
+	QVector<PagedFoldRange> blocks;
+};
+
+/// Правило сворачивания: пара шаблонов start/end.
+struct PagedFoldRule {
+	QRegularExpression start;
+	QRegularExpression end;
+};
+
+/// Убрать перекрытия: вложенные и пересекающиеся блоки сворачиваются как
+/// один диапазон, иначе скрытые строки посчитались бы дважды.
+QVector<PagedFoldRange> normalizedFoldRanges(QVector<PagedFoldRange> ranges) {
+	std::sort(ranges.begin(), ranges.end(),
+		[](const PagedFoldRange& left, const PagedFoldRange& right) {
+			if (left.startLine != right.startLine) {
+				return left.startLine < right.startLine;
+			}
+			return left.endLine < right.endLine;
+		});
+
+	QVector<PagedFoldRange> result;
+	for (const PagedFoldRange& range : ranges) {
+		if (range.endLine <= range.startLine) {
+			continue;
+		}
+		if (!result.isEmpty() && range.startLine <= result.last().endLine + 1) {
+			result.last().endLine = qMax(result.last().endLine, range.endLine);
+			continue;
+		}
+		result.append(range);
+	}
+	return result;
+}
+
+/// Пройти по тексту и найти блоки `start`/`end`. Простые правила языка
+/// держат не больше одного открытого блока одновременно, поэтому состояние —
+/// по одному открытому блоку на правило.
+PagedFoldScanResult scanFoldBlocks(PagedDocumentBuffer buffer,
+	const QVector<PagedFoldRule>& rules, int lineCount,
+	const std::shared_ptr<std::atomic_bool>& cancel) {
+	PagedFoldScanResult result;
+	if (rules.isEmpty() || lineCount <= 0) {
+		return result;
+	}
+
+	QVector<int> openStarts(rules.size(), -1);
+	for (int line = 0; line < lineCount; line++) {
+		if (cancel && cancel->load()) {
+			return result;
+		}
+
+		const QString text = buffer.lineAt(line);
+		for (int index = 0; index < rules.size(); index++) {
+			const PagedFoldRule& rule = rules.at(index);
+			if (openStarts[index] >= 0) {
+				if (rule.end.match(text).hasMatch()) {
+					result.blocks.append({ openStarts[index], line });
+					openStarts[index] = -1;
+				}
+				continue;
+			}
+
+			const auto startMatch = rule.start.match(text);
+			if (!startMatch.hasMatch()) {
+				continue;
+			}
+
+			const auto endMatch = rule.end.match(text,
+				startMatch.capturedEnd());
+			if (endMatch.hasMatch()) {
+				result.blocks.append({ line, line });
+			}
+			else {
+				openStarts[index] = line;
+			}
+		}
+	}
+
+	// Незакрытые блоки не показываем: у них нет конца.
+	result.blocks = normalizedFoldRanges(result.blocks);
+	return result;
+}
+
 } // namespace
 
 struct PagedTextEditor::Private {
@@ -84,6 +185,11 @@ struct PagedTextEditor::Private {
 	bool ready = false;
 	bool wrapLines = false;
 	bool showLineNumbers = true;
+	/// Поля режима чтения и фактически применённые поля viewport.
+	QMargins contentMargins;
+	int contentMaxWidth = 0;
+	QMargins appliedViewportMargins;
+	bool applyingViewportMargins = false;
 	bool readOnly = false;
 	bool cursorLineHighlightEnabled = true;
 	QString error;
@@ -104,6 +210,9 @@ struct PagedTextEditor::Private {
 	PagedEditHistory history;
 	PagedLineChunks chunks;
 	PagedTextHighlighter highlighter;
+	/// Размер шрифта при создании редактора: точка отсчёта для масштаба
+	/// размеров подсветки (заголовки Markdown и т. п.).
+	int baseFontPointSize = 10;
 	bool highlightingEnabled = true;
 	const LanguageService* languageService = nullptr;
 	FormatterPluginManager* formatterManager = nullptr;
@@ -185,6 +294,16 @@ struct PagedTextEditor::Private {
 	quint64 searchActiveGeneration = 0;
 	QTimer* searchRefreshTimer = nullptr;
 
+	/// Сворачивание блоков start/end.
+	bool foldingEnabled = false;
+	QVector<PagedFoldRange> foldBlocks;
+	QSet<int> foldedStarts;
+	QFutureWatcher<PagedFoldScanResult>* foldWatcher = nullptr;
+	QTimer* foldRefreshTimer = nullptr;
+	std::shared_ptr<std::atomic_bool> foldCancel;
+	quint64 foldGeneration = 0;
+	quint64 foldResultGeneration = 0;
+
 	void clearPages();
 	const QString& indexTaskId() const;
 	const QString& searchTaskId() const;
@@ -253,6 +372,21 @@ struct PagedTextEditor::Private {
 	void startSearch(const QString& query, bool jump);
 	void scheduleSearchRefresh();
 	void syncSpillState();
+
+	// Сворачивание блоков.
+	void startFoldScan();
+	void scheduleFoldScan();
+	/// Только свёрнутые диапазоны, без перекрытий.
+	QVector<PagedFoldRange> activeFoldRanges() const;
+	int displayLineCount() const;
+	int hiddenLinesBefore(int line) const;
+	int logicalForDisplay(int display) const;
+	int displayForLogical(int line) const;
+	int nextVisibleLine(int line) const;
+	bool isHidden(int line) const;
+	/// Диапазон блока, начинающегося на строке.
+	bool foldRangeAtStart(int line, PagedFoldRange& range) const;
+	int foldGutterWidth() const;
 
 	// Многокурсорный режим.
 	bool cursorHasSelection(const PagedCursorState& cursor) const;
@@ -584,12 +718,13 @@ QString PagedTextEditor::Private::selectedToken() const {
 }
 
 int PagedTextEditor::Private::gutterWidth() const {
+	const int fold = foldGutterWidth();
 	if (!showLineNumbers) {
-		return 0;
+		return fold;
 	}
 
 	const int digits = qMax(2, QString::number(qMax(1, lines)).size());
-	return q->fontMetrics().horizontalAdvance(QLatin1Char('9')) * digits + 14;
+	return fold + q->fontMetrics().horizontalAdvance(QLatin1Char('9')) * digits + 14;
 }
 
 int PagedTextEditor::Private::logicalLineAtY(int y) const {
@@ -597,10 +732,10 @@ int PagedTextEditor::Private::logicalLineAtY(int y) const {
 		return 0;
 	}
 
-	const int first = q->verticalScrollBar()->value();
+	const int first = logicalForDisplay(q->verticalScrollBar()->value());
 	const int layoutWidth = qMax(1, q->viewport()->width() - gutterWidth() - 8);
 	int top = -rowOffsetPx;
-	for (int i = first; i < lines; i++) {
+	for (int i = first; i < lines; i = nextVisibleLine(i)) {
 		TextLayout layout = layoutForLine(i, layoutWidth);
 		const int count = qMax(1, layout.lineCount());
 		for (int visual = 0; visual < count; visual++) {
@@ -624,13 +759,13 @@ bool PagedTextEditor::Private::positionAt(int x, int y, int& line, int& column) 
 		return false;
 	}
 
-	const int first = q->verticalScrollBar()->value();
+	const int first = logicalForDisplay(q->verticalScrollBar()->value());
 	const int gutter = gutterWidth();
 	const qreal contentX = x - gutter
 		+ (wrapLines ? 0 : q->horizontalScrollBar()->value());
 	const int layoutWidth = qMax(1, q->viewport()->width() - gutter - 8);
 	int top = -rowOffsetPx;
-	for (int i = first; i < lines; i++) {
+	for (int i = first; i < lines; i = nextVisibleLine(i)) {
 		const QString text = visibleText(i);
 		TextLayout layout = layoutForLine(i, layoutWidth);
 		int visual = 0;
@@ -659,6 +794,14 @@ void PagedTextEditor::Private::ensureCursorVisible() {
 		return;
 	}
 
+	// Свёрнутый блок не может содержать курсор: показываем его начало.
+	if (foldingEnabled && isHidden(cursorLine)) {
+		cursorLine = logicalForDisplay(displayForLogical(cursorLine));
+		cursorColumn = qMin(cursorColumn, lineAt(cursorLine).size());
+		anchorLine = cursorLine;
+		anchorColumn = cursorColumn;
+	}
+
 	auto* vertical = q->verticalScrollBar();
 	int cursorY = 0;
 	int cursorHeight = 0;
@@ -668,11 +811,12 @@ void PagedTextEditor::Private::ensureCursorVisible() {
 
 	const int viewportHeight = q->viewport()->height();
 	const int pageStep = qMax(1, vertical->pageStep());
-	if (cursorLine < vertical->value()
-		|| cursorLine >= vertical->value() + pageStep) {
+	const int cursorDisplay = displayForLogical(cursorLine);
+	if (cursorDisplay < vertical->value()
+		|| cursorDisplay >= vertical->value() + pageStep) {
 		// Далёкий переход не считаем построчно: сразу ставим строку
 		// началом области и при необходимости прокручиваем внутри неё.
-		vertical->setValue(cursorLine);
+		vertical->setValue(cursorDisplay);
 		rowOffsetPx = qMax(0, cursorY + cursorHeight - viewportHeight);
 		if (cursorY < rowOffsetPx) {
 			rowOffsetPx = cursorY;
@@ -684,7 +828,8 @@ void PagedTextEditor::Private::ensureCursorVisible() {
 	int visibleY = -rowOffsetPx + cursorY;
 	int previousHeight = 0;
 	const int layoutWidth = qMax(1, q->viewport()->width() - gutterWidth() - 8);
-	for (int i = vertical->value(); i < cursorLine; i++) {
+	for (int i = logicalForDisplay(vertical->value()); i < cursorLine;
+		i = nextVisibleLine(i)) {
 		TextLayout layout = layoutForLine(i, layoutWidth);
 		for (int visual = 0; visual < layout.lineCount(); visual++) {
 			previousHeight += qMax(1, qCeil(layout.lineAt(visual).height()));
@@ -698,7 +843,7 @@ void PagedTextEditor::Private::ensureCursorVisible() {
 
 	// Строку с найденным фрагментом ставим началом видимой области, а
 	// внутри неё оставляем нужную экранную строку.
-	vertical->setValue(cursorLine);
+	vertical->setValue(cursorDisplay);
 	rowOffsetPx = qMax(0, cursorY + cursorHeight - viewportHeight);
 	if (cursorY < rowOffsetPx) {
 		rowOffsetPx = cursorY;
@@ -720,6 +865,19 @@ bool PagedTextEditor::Private::cursorRowGeometry(int line, int& y, int& height) 
 
 void PagedTextEditor::Private::moveCursorVertically(int delta, bool keepAnchor) {
 	if (!ready || lines <= 0) {
+		return;
+	}
+
+	// Со свёрнутыми блоками двигаемся по видимым строкам: скрытые строки
+	// не должны попадать под курсор.
+	if (!foldedStarts.isEmpty()) {
+		const int display = displayForLogical(cursorLine);
+		const int target = qBound(0, display + delta, qMax(0, displayLineCount() - 1));
+		const int targetLine = logicalForDisplay(target);
+		if (targetLine != cursorLine) {
+			q->setCursorPosition(targetLine,
+				qMin(cursorColumn, lineAt(targetLine).size()), keepAnchor);
+		}
 		return;
 	}
 
@@ -955,7 +1113,8 @@ void PagedTextEditor::Private::updateScrollBars() {
 	const int pageStep = qMax(1, q->viewport()->height() / lineHeight);
 
 	auto* vertical = q->verticalScrollBar();
-	vertical->setRange(0, qMax(0, lines - 1));
+	const int visibleLines = foldingEnabled ? displayLineCount() : lines;
+	vertical->setRange(0, qMax(0, visibleLines - 1));
 	vertical->setPageStep(pageStep);
 	vertical->setSingleStep(1);
 
@@ -2502,9 +2661,17 @@ void PagedTextEditor::Private::afterEdit() {
 	notifySourceChanged();
 	syncModel();
 	ensureCursorVisible();
+	// Диапазоны блоков могли сдвинуться: до фонового пересчёта не показываем
+	// кнопки и не скрываем строки по устаревшим диапазонам.
+	if (foldingEnabled && !foldBlocks.isEmpty()) {
+		foldBlocks.clear();
+		foldedStarts.clear();
+		updateScrollBars();
+	}
 	emit q->cursorPositionChanged(cursorLine, cursorColumn);
 	emit q->contentChanged();
 	scheduleSearchRefresh();
+	scheduleFoldScan();
 }
 
 void PagedTextEditor::Private::applyHistoryState(const PagedCursorState& cursor,
@@ -2555,6 +2722,12 @@ void PagedTextEditor::Private::applyHistoryState(const PagedCursorState& cursor,
 	emit q->contentChanged();
 	syncSpillState();
 	scheduleSearchRefresh();
+	if (foldingEnabled && !foldBlocks.isEmpty()) {
+		foldBlocks.clear();
+		foldedStarts.clear();
+		updateScrollBars();
+	}
+	scheduleFoldScan();
 }
 
 bool PagedTextEditor::Private::replaceRange(int startLine, int startColumn,
@@ -2718,6 +2891,157 @@ void PagedTextEditor::Private::scheduleSearchRefresh() {
 	searchRefreshTimer->start();
 }
 
+QVector<PagedFoldRange> PagedTextEditor::Private::activeFoldRanges() const {
+	QVector<PagedFoldRange> ranges;
+	for (const PagedFoldRange& block : foldBlocks) {
+		if (foldedStarts.contains(block.startLine)) {
+			ranges.append(block);
+		}
+	}
+	return normalizedFoldRanges(ranges);
+}
+
+int PagedTextEditor::Private::displayLineCount() const {
+	int hidden = 0;
+	for (const PagedFoldRange& range : activeFoldRanges()) {
+		hidden += range.endLine - range.startLine;
+	}
+	return qMax(1, lines - hidden);
+}
+
+int PagedTextEditor::Private::hiddenLinesBefore(int line) const {
+	int hidden = 0;
+	for (const PagedFoldRange& range : activeFoldRanges()) {
+		if (line <= range.startLine + 1) {
+			break;
+		}
+		hidden += qMin(line - 1, range.endLine) - range.startLine;
+	}
+	return hidden;
+}
+
+int PagedTextEditor::Private::logicalForDisplay(int display) const {
+	const int bounded = qBound(0, display, qMax(0, displayLineCount() - 1));
+	int logical = bounded;
+	int removed = 0;
+	for (const PagedFoldRange& range : activeFoldRanges()) {
+		const int displayStart = range.startLine - removed;
+		if (bounded <= displayStart) {
+			break;
+		}
+		const int hidden = range.endLine - range.startLine;
+		logical += hidden;
+		removed += hidden;
+	}
+	return qBound(0, logical, qMax(0, lines - 1));
+}
+
+int PagedTextEditor::Private::displayForLogical(int line) const {
+	const int bounded = qBound(0, line, qMax(0, lines - 1));
+	int removed = 0;
+	for (const PagedFoldRange& range : activeFoldRanges()) {
+		if (bounded <= range.startLine) {
+			break;
+		}
+		// Строка внутри свёрнутого блока показывается на его первой строке.
+		if (bounded <= range.endLine) {
+			return range.startLine - removed;
+		}
+		removed += range.endLine - range.startLine;
+	}
+	return qMax(0, bounded - removed);
+}
+
+int PagedTextEditor::Private::nextVisibleLine(int line) const {
+	for (const PagedFoldRange& range : activeFoldRanges()) {
+		if (line >= range.startLine && line < range.endLine) {
+			return range.endLine + 1;
+		}
+	}
+	return line + 1;
+}
+
+bool PagedTextEditor::Private::isHidden(int line) const {
+	for (const PagedFoldRange& range : activeFoldRanges()) {
+		if (line > range.startLine && line <= range.endLine) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool PagedTextEditor::Private::foldRangeAtStart(int line,
+	PagedFoldRange& range) const {
+	for (const PagedFoldRange& block : foldBlocks) {
+		if (block.startLine == line) {
+			range = block;
+			return true;
+		}
+	}
+	return false;
+}
+
+int PagedTextEditor::Private::foldGutterWidth() const {
+	// Колонка кнопок нужна только когда в документе действительно есть
+	// блоки: иначе она отнимала бы место у текста и номеров строк.
+	return foldingEnabled && !foldBlocks.isEmpty() ? kFoldGutterWidth : 0;
+}
+
+void PagedTextEditor::Private::startFoldScan() {
+	foldGeneration++;
+	if (foldCancel) {
+		foldCancel->store(true);
+	}
+
+	foldBlocks.clear();
+	foldedStarts.clear();
+
+	const HighlightLanguage* language = highlighter.language();
+	const bool hasRules = foldingEnabled && ready && language
+		&& language->rules && language->rules->hasBlockRules();
+	if (!hasRules) {
+		updateScrollBars();
+		q->viewport()->update();
+		return;
+	}
+
+	QVector<PagedFoldRule> rules;
+	for (const HighlightRule& rule : language->rules->rules()) {
+		if (rule.kind == HighlightRule::Kind::Block && rule.isValid()) {
+			rules.append({ rule.start, rule.end });
+		}
+	}
+	// Markdown-блоки кода обслуживает встроенный обработчик, простых правил
+	// start/end у него нет: добавляем ограждение ``` как сворачиваемый блок
+	// (открывающая строка с языком и закрывающая ```).
+	if (language->id() == QLatin1String("markdown")) {
+		const QRegularExpression fence(QStringLiteral("^```"));
+		rules.append({ fence, fence });
+	}
+	if (rules.isEmpty()) {
+		updateScrollBars();
+		q->viewport()->update();
+		return;
+	}
+
+	auto cancel = std::make_shared<std::atomic_bool>(false);
+	foldCancel = cancel;
+	const PagedDocumentBuffer snapshot = *buffer;
+	const int count = lines;
+	foldResultGeneration = foldGeneration;
+	foldWatcher->setFuture(QtConcurrent::run(
+		[snapshot, rules, count, cancel] {
+			return scanFoldBlocks(snapshot, rules, count, cancel);
+		}));
+}
+
+void PagedTextEditor::Private::scheduleFoldScan() {
+	if (!foldingEnabled || !foldRefreshTimer) {
+		return;
+	}
+	foldRefreshTimer->start();
+}
+
 void PagedTextEditor::Private::startSearch(const QString& query, bool jump) {
 	searchText = query;
 	searchJumpOnFinish = jump;
@@ -2813,6 +3137,8 @@ bool PagedTextEditor::attachBuffer(const std::shared_ptr<IPagedTextBuffer>& buff
 
 	d->chunks.clear();
 	d->history.clear();
+	d->foldedStarts.clear();
+	d->foldBlocks.clear();
 	d->lines = 0;
 	d->maxLineLength = 0;
 	d->highlighter.setLineCount(0);
@@ -3076,6 +3402,7 @@ void PagedTextEditor::Private::refreshFromSource() {
 	emit q->cursorPositionChanged(cursorLine, cursorColumn);
 	syncSpillState();
 	scheduleSearchRefresh();
+	scheduleFoldScan();
 }
 
 bool PagedTextEditor::Private::replaceAllText(const QString& text) {
@@ -3119,6 +3446,10 @@ PagedTextEditor::PagedTextEditor(QWidget* parent)
 	d->formatId = QStringLiteral("paged-format:%1").arg(widgetId, 0, 16);
 
 	setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+	// Шрифт может быть задан в пикселях (pointSize == -1): тогда за точку
+	// отсчёта берём типичный размер, а не 1 пункт.
+	d->baseFontPointSize = font().pointSize() > 0 ? font().pointSize() : 10;
+	d->highlighter.setFontScale(1.0);
 	setFocusPolicy(Qt::StrongFocus);
 	setFrameShape(QFrame::NoFrame);
 	viewport()->setAttribute(Qt::WA_OpaquePaintEvent, true);
@@ -3182,6 +3513,7 @@ PagedTextEditor::PagedTextEditor(QWidget* parent)
 		viewport()->update();
 		emit lineCountChanged(d->lines);
 		emit cursorPositionChanged(d->cursorLine, d->cursorColumn);
+		d->scheduleFoldScan();
 		emit indexingFinished(true, QString());
 	});
 
@@ -3233,6 +3565,41 @@ PagedTextEditor::PagedTextEditor(QWidget* parent)
 		d->startSearch(d->searchText, false);
 	});
 
+	// Сворачиваемые блоки: пересчёт в фоне, чтобы не читать весь файл на
+	// каждое нажатие клавиши.
+	d->foldWatcher = new QFutureWatcher<PagedFoldScanResult>(this);
+	connect(d->foldWatcher, &QFutureWatcher<PagedFoldScanResult>::finished, this,
+		[this] {
+			if (!d) {
+				return;
+			}
+
+			if (d->foldResultGeneration != d->foldGeneration) {
+				return;
+			}
+			const PagedFoldScanResult result = d->foldWatcher->result();
+			d->foldBlocks = result.blocks;
+			// Свёрнутыми остаются только блоки, которые ещё существуют.
+			QSet<int> starts;
+			for (const PagedFoldRange& block : d->foldBlocks) {
+				if (d->foldedStarts.contains(block.startLine)) {
+					starts.insert(block.startLine);
+				}
+			}
+			d->foldedStarts = starts;
+			d->updateScrollBars();
+			viewport()->update();
+		});
+
+	d->foldRefreshTimer = new QTimer(this);
+	d->foldRefreshTimer->setSingleShot(true);
+	d->foldRefreshTimer->setInterval(kFoldRefreshDelayMs);
+	connect(d->foldRefreshTimer, &QTimer::timeout, this, [this] {
+		if (d) {
+			d->startFoldScan();
+		}
+	});
+
 	connect(verticalScrollBar(), &QScrollBar::valueChanged, this, [this] {
 		d->rowOffsetPx = 0;
 	});
@@ -3248,6 +3615,9 @@ PagedTextEditor::PagedTextEditor(QWidget* parent)
 }
 
 PagedTextEditor::~PagedTextEditor() {
+	if (d->foldCancel) {
+		d->foldCancel->store(true);
+	}
 	if (d->source) {
 		d->source->removeObserver(this);
 		d->source->releaseWriteAccess(this);
@@ -3267,6 +3637,9 @@ PagedTextEditor::~PagedTextEditor() {
 	if (d->searchWatcher) {
 		d->searchWatcher->waitForFinished();
 	}
+	if (d->foldWatcher) {
+		d->foldWatcher->waitForFinished();
+	}
 }
 
 void PagedTextEditor::openFile(const QString& path, const QString& encoding) {
@@ -3281,6 +3654,15 @@ void PagedTextEditor::openFile(const QString& path, const QString& encoding) {
 	d->clearPages();
 	d->chunks.clear();
 	d->history.clear();
+	d->foldGeneration++;
+	if (d->foldRefreshTimer) {
+		d->foldRefreshTimer->stop();
+	}
+	if (d->foldCancel) {
+		d->foldCancel->store(true);
+	}
+	d->foldBlocks.clear();
+	d->foldedStarts.clear();
 	d->ready = false;
 	d->indexing = false;
 	d->error.clear();
@@ -3366,6 +3748,15 @@ void PagedTextEditor::closeFile() {
 	d->clearPages();
 	d->chunks.clear();
 	d->history.clear();
+	d->foldGeneration++;
+	if (d->foldRefreshTimer) {
+		d->foldRefreshTimer->stop();
+	}
+	if (d->foldCancel) {
+		d->foldCancel->store(true);
+	}
+	d->foldBlocks.clear();
+	d->foldedStarts.clear();
 	d->ready = false;
 	d->indexing = false;
 	d->path.clear();
@@ -3394,6 +3785,15 @@ void PagedTextEditor::newDocument() {
 	d->generation++;
 	d->chunks.clear();
 	d->history.clear();
+	d->foldGeneration++;
+	if (d->foldRefreshTimer) {
+		d->foldRefreshTimer->stop();
+	}
+	if (d->foldCancel) {
+		d->foldCancel->store(true);
+	}
+	d->foldBlocks.clear();
+	d->foldedStarts.clear();
 	d->searchGeneration++;
 	if (d->searchRefreshTimer) {
 		d->searchRefreshTimer->stop();
@@ -3477,6 +3877,8 @@ bool PagedTextEditor::setText(const QString& text) {
 	d->setPrimaryState({ 0, 0, 0, 0 });
 	d->searchSelectionActive = false;
 	d->history.clear();
+	d->foldedStarts.clear();
+	d->foldBlocks.clear();
 	if (d->undoAvailable) {
 		d->undoAvailable = false;
 		emit undoAvailableChanged(false);
@@ -3493,6 +3895,7 @@ bool PagedTextEditor::setText(const QString& text) {
 	d->highlighter.invalidateAll();
 	d->updateScrollBars();
 	d->ensureCursorVisible();
+	d->scheduleFoldScan();
 	viewport()->update();
 	emit cursorPositionChanged(d->cursorLine, d->cursorColumn);
 	return true;
@@ -3763,6 +4166,55 @@ void PagedTextEditor::setReadOnly(bool readOnly) {
 	d->readOnly = readOnly;
 }
 
+QByteArray PagedTextEditor::exportBufferState() const {
+	return d->buffer ? d->buffer->exportState() : QByteArray();
+}
+
+QByteArray PagedTextEditor::exportHistoryState() const {
+	return d->history.exportState();
+}
+
+bool PagedTextEditor::restoreCachedState(const QByteArray& bufferState,
+	const QByteArray& historyState, QString* error) {
+	if (!d->buffer || bufferState.isEmpty()) {
+		return false;
+	}
+
+	if (!d->buffer->importState(bufferState, error)) {
+		return false;
+	}
+
+	d->history.clear();
+	if (!historyState.isEmpty()
+		&& !d->history.importState(historyState, error)) {
+		return false;
+	}
+
+	d->path = d->buffer->path();
+	d->encodingName = QString::fromLatin1(d->buffer->encodingName());
+	d->codec = QTextCodec::codecForName(d->encodingName.toLatin1());
+	if (!d->codec) {
+		d->codec = QTextCodec::codecForName("UTF-8");
+	}
+	d->fileSize = d->buffer->sourceFileSize();
+	d->contentSaved = false;
+	d->ready = true;
+	d->indexing = false;
+	d->error.clear();
+	d->chunks.clear();
+	d->foldGeneration++;
+	d->foldBlocks.clear();
+	d->foldedStarts.clear();
+	d->highlighter.setLineCount(d->buffer->lineCount());
+	d->highlighter.invalidateAll();
+	d->syncModel();
+	d->updateScrollBars();
+	d->ensureCursorVisible();
+	viewport()->update();
+	d->scheduleFoldScan();
+	return true;
+}
+
 bool PagedTextEditor::isModified() const {
 	if (!d->source) {
 		if (d->contentSaved) {
@@ -3828,6 +4280,16 @@ qint64 PagedTextEditor::bufferedBytes() const {
 
 int PagedTextEditor::spilledPageCount() const {
 	return d->buffer->spilledPageCount();
+}
+
+void PagedTextEditor::setSpillStore(
+	const std::shared_ptr<IPagedSpillStore>& store) {
+	if (d->buffer) {
+		d->buffer->setSpillStore(store);
+	}
+	if (d->source && d->source->document()) {
+		d->source->document()->setSpillStore(store);
+	}
 }
 
 QString PagedTextEditor::spillFilePath() const {
@@ -4114,6 +4576,8 @@ bool PagedTextEditor::setHighlightingLanguage(const HighlightLanguage* language)
 		d->highlightingEnabled = enabled;
 		emit highlightingEnabledChanged(enabled);
 	}
+	// Набор блоков start/end зависит от языка: пересчитать в фоне.
+	d->scheduleFoldScan();
 	viewport()->update();
 	emit highlightingChanged();
 	return true;
@@ -4338,6 +4802,10 @@ void PagedTextEditor::setFontSize(int size) {
 	QFont current = font();
 	current.setPointSize(size);
 	setFont(current);
+	// Форматы подсветки с явным pointSize (заголовки Markdown) растут и
+	// уменьшаются вместе с остальным текстом.
+	const int base = qMax(1, d->baseFontPointSize);
+	d->highlighter.setFontScale(qreal(size) / base);
 	d->rowOffsetPx = 0;
 	d->updateScrollBars();
 	verticalScrollBar()->setValue(qMin(first, verticalScrollBar()->maximum()));
@@ -4362,6 +4830,112 @@ void PagedTextEditor::setWordWrap(bool enabled) {
 	verticalScrollBar()->setValue(qMin(first, verticalScrollBar()->maximum()));
 	viewport()->update();
 	emit wordWrapChanged(enabled);
+}
+
+QMargins PagedTextEditor::contentMargins() const {
+	return d->contentMargins;
+}
+
+void PagedTextEditor::setContentMargins(const QMargins& margins) {
+	if (d->contentMargins == margins) {
+		return;
+	}
+
+	d->contentMargins = margins;
+	updateViewportMargins();
+}
+
+int PagedTextEditor::contentMaxWidth() const {
+	return d->contentMaxWidth;
+}
+
+void PagedTextEditor::setContentMaxWidth(int width) {
+	const int bounded = qMax(0, width);
+	if (d->contentMaxWidth == bounded) {
+		return;
+	}
+
+	d->contentMaxWidth = bounded;
+	updateViewportMargins();
+}
+
+bool PagedTextEditor::isFoldingEnabled() const {
+	return d->foldingEnabled;
+}
+
+void PagedTextEditor::setFoldingEnabled(bool enabled) {
+	if (d->foldingEnabled == enabled) {
+		return;
+	}
+
+	d->foldingEnabled = enabled;
+	if (!enabled) {
+		d->foldGeneration++;
+		if (d->foldCancel) {
+			d->foldCancel->store(true);
+		}
+		d->foldBlocks.clear();
+		d->foldedStarts.clear();
+	}
+	else {
+		d->scheduleFoldScan();
+	}
+
+	d->updateScrollBars();
+	viewport()->update();
+	emit foldingEnabledChanged(enabled);
+}
+
+QVector<QPair<int, int>> PagedTextEditor::foldableBlocks() const {
+	QVector<QPair<int, int>> result;
+	for (const PagedFoldRange& block : d->foldBlocks) {
+		result.append(qMakePair(block.startLine, block.endLine));
+	}
+	return result;
+}
+
+bool PagedTextEditor::toggleFold(int startLine) {
+	PagedFoldRange range;
+	if (!d->foldRangeAtStart(startLine, range)) {
+		return false;
+	}
+
+	if (d->foldedStarts.contains(startLine)) {
+		d->foldedStarts.remove(startLine);
+	}
+	else {
+		d->foldedStarts.insert(startLine);
+		// Курсор не должен остаться в скрытой части блока.
+		if (d->isHidden(d->cursorLine)) {
+			setCursorPosition(range.startLine, d->cursorColumn, false);
+		}
+		for (int index = d->extraCursors.size() - 1; index >= 0; index--) {
+			if (d->isHidden(d->extraCursors.at(index).line)) {
+				d->extraCursors.removeAt(index);
+			}
+		}
+	}
+
+	d->updateScrollBars();
+	d->ensureCursorVisible();
+	viewport()->update();
+	return true;
+}
+
+void PagedTextEditor::showBlockMenu(int startLine, int endLine) {
+	QMenu menu(this);
+	auto* open = menu.addMenu(tr("Открыть в другом редакторе"));
+	auto* withMarkers = open->addAction(tr("С началом и концом"));
+	auto* withoutMarkers = open->addAction(tr("Без начала и конца"));
+	connect(withMarkers, &QAction::triggered, this,
+		[this, startLine, endLine] {
+			emit openBlockRequested(startLine, endLine, true);
+		});
+	connect(withoutMarkers, &QAction::triggered, this,
+		[this, startLine, endLine] {
+			emit openBlockRequested(startLine, endLine, false);
+		});
+	menu.exec(QCursor::pos());
 }
 
 bool PagedTextEditor::lineNumbersVisible() const {
@@ -4463,6 +5037,88 @@ int PagedTextEditor::searchMatchCount() const {
 
 int PagedTextEditor::currentSearchIndex() const {
 	return d->searchCurrent;
+}
+
+bool PagedTextEditor::isSearching() const {
+	return d->searching;
+}
+
+const QVector<PagedSearchMatch>& PagedTextEditor::searchMatches() const {
+	return d->searchMatches;
+}
+
+bool PagedTextEditor::activateSearchMatch(int index) {
+	if (index < 0 || index >= d->searchMatches.size()) {
+		return false;
+	}
+
+	d->selectMatch(index);
+	return true;
+}
+
+bool PagedTextEditor::replaceSearchMatch(int index, const QString& replacement) {
+	if (!d->canWrite() || index < 0 || index >= d->searchMatches.size()) {
+		return false;
+	}
+
+	const PagedSearchMatch match = d->searchMatches.at(index);
+	if (match.line < 0 || match.start < 0 || match.length <= 0) {
+		return false;
+	}
+
+	return d->replaceRange(match.line, match.start, match.line,
+		match.start + match.length, replacement, 0);
+}
+
+int PagedTextEditor::replaceAllSearchMatches(const QString& query,
+	const QString& replacement) {
+	if (!d->canWrite() || query.isEmpty() || d->searchText != query) {
+		return 0;
+	}
+
+	// Снимок совпадений: правка очищает и пересчитывает список поиска.
+	const QVector<PagedSearchMatch> matches = d->searchMatches;
+	QVector<PagedTextEditor::Private::EditRange> edits;
+	edits.reserve(matches.size());
+	for (const PagedSearchMatch& match : matches) {
+		if (match.line < 0 || match.start < 0 || match.length <= 0) {
+			continue;
+		}
+		edits.append({ match.line, match.start, match.line,
+			match.start + match.length, replacement });
+	}
+	if (edits.isEmpty()) {
+		return 0;
+	}
+
+	// Вся замена — одна запись истории: applyEdits() снимает страницы один
+	// раз и применяет все диапазоны за один проход. Иначе undo отменял бы
+	// замену по одному совпадению.
+	const PagedSearchMatch& first = matches.first();
+	int caretLine = first.line;
+	int caretColumn = first.start;
+	for (const QChar ch : replacement) {
+		if (ch == QLatin1Char('\n')) {
+			caretLine++;
+			caretColumn = 0;
+		}
+		else {
+			caretColumn++;
+		}
+	}
+	PagedCursorState caret;
+	caret.line = caretLine;
+	caret.column = caretColumn;
+	caret.anchorLine = caretLine;
+	caret.anchorColumn = caretColumn;
+
+	const int replaced = edits.size();
+	if (!d->applyEdits(edits, { caret }, 0)) {
+		return 0;
+	}
+
+	d->startSearch(query, false);
+	return replaced;
 }
 
 void PagedTextEditor::searchNext() {
@@ -4585,11 +5241,12 @@ void PagedTextEditor::paintEvent(QPaintEvent* event) {
 	model.viewport = viewport()->rect();
 	model.palette = palette();
 	model.font = font();
-	model.firstLine = verticalScrollBar()->value();
+	model.firstLine = d->logicalForDisplay(verticalScrollBar()->value());
 	model.lineCount = d->lines;
 	model.horizontalScroll = d->wrapLines ? 0 : horizontalScrollBar()->value();
 	model.rowOffsetPx = d->rowOffsetPx;
 	model.gutterWidth = d->gutterWidth();
+	model.foldGutterWidth = d->foldGutterWidth();
 	model.tabWidth = d->tabWidth;
 	model.wrapped = d->wrapLines;
 	model.lineNumbers = d->showLineNumbers;
@@ -4608,13 +5265,69 @@ void PagedTextEditor::paintEvent(QPaintEvent* event) {
 		}
 		return d->highlighter.spansForLine(line, d->visibleText(line));
 	};
+	model.nextLine = [this](int line) { return d->nextVisibleLine(line); };
+	model.foldMarker = [this](int line) {
+		PagedFoldMarker marker;
+		if (!d->foldingEnabled) {
+			return marker;
+		}
+
+		PagedFoldRange range;
+		if (d->foldRangeAtStart(line, range)) {
+			marker.valid = true;
+			marker.start = true;
+			marker.end = range.endLine == line;
+			marker.folded = d->foldedStarts.contains(line);
+			return marker;
+		}
+
+		for (const PagedFoldRange& block : d->foldBlocks) {
+			if (block.endLine == line) {
+				marker.valid = true;
+				marker.end = true;
+				return marker;
+			}
+		}
+		return marker;
+	};
 
 	PagedTextRenderer::paint(painter, model);
 }
 
 void PagedTextEditor::resizeEvent(QResizeEvent* event) {
 	QAbstractScrollArea::resizeEvent(event);
+	updateViewportMargins();
 	d->updateScrollBars();
+}
+
+void PagedTextEditor::updateViewportMargins() {
+	if (d->applyingViewportMargins) {
+		return;
+	}
+
+	// Сначала отступы темы, затем центрирование колонки: freeSpace — то, что
+	// осталось сверх максимальной ширины. Остаток от деления отдаём правой
+	// стороне, чтобы колонка не смещалась больше чем на пиксель.
+	QMargins margins = d->contentMargins;
+	if (d->contentMaxWidth > 0) {
+		const int freeSpace = width() - d->contentMaxWidth;
+		if (freeSpace > 0) {
+			const int leftSide = freeSpace / 2;
+			margins.setLeft(margins.left() + leftSide);
+			margins.setRight(margins.right() + (freeSpace - leftSide));
+		}
+	}
+
+	if (margins == d->appliedViewportMargins) {
+		return;
+	}
+
+	d->appliedViewportMargins = margins;
+	d->applyingViewportMargins = true;
+	setViewportMargins(margins.left(), margins.top(), margins.right(), margins.bottom());
+	d->applyingViewportMargins = false;
+	d->updateScrollBars();
+	viewport()->update();
 }
 
 void PagedTextEditor::scrollContentsBy(int dx, int dy) {
@@ -4647,6 +5360,37 @@ void PagedTextEditor::mousePressEvent(QMouseEvent* event) {
 	const int clickX = int(event->position().x());
 	const int clickY = int(event->position().y());
 	const bool alt = (event->modifiers() & Qt::AltModifier) != 0;
+
+	// Кнопки блоков слева от текста: меню и сворачивание.
+	const int foldWidth = d->foldGutterWidth();
+	if (foldWidth > 0 && clickX < foldWidth) {
+		const int line = d->logicalLineAtY(clickY);
+		PagedFoldRange range;
+		if (d->foldRangeAtStart(line, range)) {
+			if (d->foldedStarts.contains(line)) {
+				toggleFold(line);
+				event->accept();
+				return;
+			}
+
+			if (clickX >= foldWidth / 2) {
+				toggleFold(line);
+			}
+			else {
+				showBlockMenu(range.startLine, range.endLine);
+			}
+			event->accept();
+			return;
+		}
+
+		for (const PagedFoldRange& block : d->foldBlocks) {
+			if (block.endLine == line && clickX >= foldWidth / 2) {
+				toggleFold(block.startLine);
+				event->accept();
+				return;
+			}
+		}
+	}
 	const bool shift = (event->modifiers() & Qt::ShiftModifier) != 0;
 	const bool control = (event->modifiers() & Qt::ControlModifier) != 0;
 

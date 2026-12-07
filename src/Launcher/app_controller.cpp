@@ -23,6 +23,10 @@
 #include "Content/TextEditorModule/commands/buffer_cursor_command.h"
 #include "Content/TextEditorModule/commands/buffer_edit_command.h"
 #include "Content/TextEditorModule/commands/buffer_read_command.h"
+#include "Content/TextEditorModule/services/text_cache_service.h"
+
+#include <QTimer>
+#include <QUuid>
 
 class ApplicationController::Private {
 public:
@@ -72,6 +76,39 @@ void ApplicationController::initContext() {
 	commands->registerCommand(std::make_unique<BufferCursorCommand>(this));
 	commands->registerCommand(std::make_unique<BufferEditCommand>(this));
 	commands->registerCommand(std::make_unique<BufferReadCommand>(this));
+
+	// Восстановление несохранённых редакторов — после того, как оболочка
+	// построена: команда создания документа найдёт главное окно.
+	QTimer::singleShot(0, this, [this] {
+		auto* registry = services();
+		auto* cache = registry ? registry->get<TextCacheService>() : nullptr;
+		if (!cache) {
+			return;
+		}
+
+		for (const QString& sessionId : cache->sessionIds()) {
+			const auto session = cache->loadSession(sessionId);
+			if (!session) {
+				continue;
+			}
+
+			QMap<QString, QString> arguments = {
+				{ QStringLiteral("action"), QStringLiteral("create") },
+				{ QStringLiteral("target"), QStringLiteral("text-editor") },
+				{ QStringLiteral("id"), QStringLiteral("restored-%1")
+					.arg(QUuid::createUuid().toString(QUuid::WithoutBraces)) },
+				{ QStringLiteral("text.session"), sessionId },
+			};
+			if (!session->path.isEmpty()) {
+				arguments.insert(QStringLiteral("path"), session->path);
+			}
+			if (!session->title.isEmpty()) {
+				arguments.insert(QStringLiteral("title"), session->title);
+			}
+
+			executeCommand(QStringLiteral("documents"), arguments);
+		}
+	});
 }
 
 CommandProcessor* ApplicationController::commandProcessor() const {

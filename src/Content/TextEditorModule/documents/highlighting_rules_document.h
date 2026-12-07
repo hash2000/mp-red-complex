@@ -6,11 +6,12 @@
 class LanguageService;
 class HighlightingRulesWidget;
 
-/// Документ «Подсветка».
+/// Документ «Правила частей текста» (xtype `text-chunks`).
 ///
-/// Редактирует правила подсветки: язык, расширения, mime-тип и простые
-/// правила разбора. Сохранение пишет язык в базу данных `highlighting` и
-/// сразу применяет его через LanguageService.
+/// Редактирует правила поиска частей текста: язык, расширения, mime-тип и
+/// простые правила разбора (pattern или блок start/end). Сохранение пишет
+/// язык в базу данных `text_chunks` и сразу применяет его через
+/// LanguageService.
 class HighlightingRulesDocument final : public DocumentWidget {
 	Q_OBJECT
 public:

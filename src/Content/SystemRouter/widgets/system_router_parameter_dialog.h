@@ -49,6 +49,12 @@ public:
 	void setLanguageService(const LanguageService* service);
 	const LanguageService* languageService() const;
 
+	/// Ширина табуляции в text-editor значения (в символах). Документ
+	/// передаёт системный параметр `documents.text.tab.spaces`, чтобы
+	/// редактор значения совпадал с просмотром узла.
+	void setTabSpaces(int spaces);
+	int tabSpaces() const;
+
 	/// Подтвердить диалог: проверяет имя (пустое/дубликат отклоняются и
 	/// показывают ошибку), затем закрывает его.
 	void accept() override;

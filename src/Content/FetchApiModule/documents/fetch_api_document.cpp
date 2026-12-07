@@ -5,17 +5,19 @@
 #include "Content/FetchApiModule/widgets/fetch_api_widget.h"
 
 #include "Libs/BaseWidgets/editor/languages/language_service.h"
+#include "Libs/BaseWidgets/properties/elided_path_field.h"
 #include "Libs/BaseWidgets/properties/properties_list_widget.h"
 #include "Libs/BaseWidgets/ribbon/document_ribbon.h"
 #include "Libs/BaseWidgets/ribbon/ribbon_button.h"
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/Engine/scripting/system_options/system_option.h"
 #include "Libs/Engine/services/services_registry.h"
 
-#include <QFontMetrics>
 #include <QFormLayout>
+#include <QKeySequence>
 #include <QLabel>
-#include <QResizeEvent>
+#include <QShortcut>
 #include <QVBoxLayout>
 
 #include <utility>
@@ -38,36 +40,28 @@ constexpr double kTimeoutStep = 1000;
 /// «Отправить».
 const QString kRequestGroup = QStringLiteral("request");
 
-/// Метка с однострочным текстом, которая не растягивает панель: длинный адрес
-/// обрезается по центру. Правило системы — контент документа не задаёт
-/// минимальную ширину главного окна.
-class ElidedLabel final : public QLabel {
-public:
-	explicit ElidedLabel(QWidget* parent = nullptr)
-		: QLabel(parent) {
-		setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-	}
+/// Группы параметров встроенных text-editor'ов запроса и ответа. По умолчанию
+/// свёрнуты (как и остальные группы панели «Свойства»), чтобы длинный список
+/// параметров не занимал место.
+const QString kRequestEditorGroup = QStringLiteral("request-editor");
+const QString kResponseEditorGroup = QStringLiteral("response-editor");
 
-	void setFullText(const QString& text) {
-		fullText = text;
-		setToolTip(text);
-		updateElidedText();
-	}
+/// Свойства редактора запроса.
+const QString kRequestWordWrapProperty = QStringLiteral("request-wordwrap");
+const QString kRequestFontSizeProperty = QStringLiteral("request-font-size");
+const QString kRequestTabWidthProperty = QStringLiteral("request-tab-width");
 
-protected:
-	void resizeEvent(QResizeEvent* event) override {
-		QLabel::resizeEvent(event);
-		updateElidedText();
-	}
+/// Свойства редактора ответа.
+const QString kResponseWordWrapProperty = QStringLiteral("response-wordwrap");
+const QString kResponseFontSizeProperty = QStringLiteral("response-font-size");
+const QString kResponseTabWidthProperty = QStringLiteral("response-tab-width");
+const QString kResponseLineNumbersProperty = QStringLiteral("response-line-numbers");
 
-private:
-	void updateElidedText() {
-		QLabel::setText(fontMetrics().elidedText(fullText, Qt::ElideMiddle,
-			qMax(0, width())));
-	}
-
-	QString fullText;
-};
+/// Пределы параметров редактора.
+constexpr double kEditorFontSizeMin = 6;
+constexpr double kEditorFontSizeMax = 72;
+constexpr double kEditorTabWidthMin = 1;
+constexpr double kEditorTabWidthMax = 16;
 
 /// Прочитать метод запроса из контекста; некорректное значение игнорируется.
 std::optional<FetchApiMethod> methodFromContext(const QVariant& value) {
@@ -122,14 +116,29 @@ struct FetchApiDocument::Private {
 	FetchApiWidget* widget = nullptr;
 	DocumentRibbon* ribbon = nullptr;
 	RibbonButton* sendButton = nullptr;
+	ElidedPathField* requestField = nullptr;
 
 	/// true — документ сам обновляет виджет или контекст: обратная реакция
 	/// на изменение переменных в это время не нужна.
 	bool applying = false;
 
+	/// Параметры встроенных редакторов (запрос и ответ). Загружаются из
+	/// `documents.text.*` при привязке контекста и меняются в свойствах.
+	FetchApiEditorSettings requestEditorSettings;
+	FetchApiEditorSettings responseEditorSettings;
+
 	QWidget* createRequestPropertiesEditor(QWidget* parent);
+	QWidget* createRequestEditorPropertiesEditor(QWidget* parent);
+	QWidget* createResponseEditorPropertiesEditor(QWidget* parent);
 	QList<PropertyData> requestProperties() const;
+	QList<PropertyData> requestEditorProperties() const;
+	QList<PropertyData> responseEditorProperties() const;
 	void applyRequestProperty(const QString& id, const QVariant& value);
+	void applyRequestEditorProperty(const QString& id, const QVariant& value);
+	void applyResponseEditorProperty(const QString& id, const QVariant& value);
+	/// Читает значения `documents.text.*` из контекста и применяет их к
+	/// редакторам запроса и ответа.
+	void loadEditorSettings();
 	void writeContextVariable(const char* name, const QVariant& value);
 	/// Подключает сервисы, которые виджет берёт из контекста: подсветку
 	/// (язык ответа) и справочник известных заголовков.
@@ -150,7 +159,7 @@ FetchApiDocument::FetchApiDocument(FetchApiService* service, QWidget* parent)
 	d->ribbon = new DocumentRibbon(this);
 	auto* requestGroup = d->ribbon->addGroup(tr("Запрос"));
 	d->sendButton = d->ribbon->addButton(requestGroup, QStringLiteral("📨"),
-		tr("Отправить запрос"), kRequestGroup);
+		tr("Отправить запрос (Ctrl+Enter)"), kRequestGroup);
 	connect(d->sendButton, &RibbonButton::clicked, this, [this] {
 		if (d->widget) {
 			d->widget->sendRequest();
@@ -160,6 +169,21 @@ FetchApiDocument::FetchApiDocument(FetchApiService* service, QWidget* parent)
 		[this](const QString& groupId) {
 			showProperties(groupId);
 		});
+
+	// Лента документа по умолчанию свёрнута: она занимает вертикальное
+	// место, а её действия остаются доступны через кнопку-переключатель в
+	// правом углу и горячую клавишу Ctrl+Enter.
+	d->ribbon->setCollapsed(true);
+	auto* sendShortcut = new QShortcut(QKeySequence(QStringLiteral("Ctrl+Return")),
+		this);
+	// Клавиша работает, только когда фокус внутри документа: иначе она
+	// перехватывала бы Ctrl+Enter в консоли или другом документе.
+	sendShortcut->setContext(Qt::WidgetWithChildrenShortcut);
+	connect(sendShortcut, &QShortcut::activated, this, [this] {
+		if (d->widget) {
+			d->widget->sendRequest();
+		}
+	});
 
 	auto* layout = new QVBoxLayout(this);
 	layout->setContentsMargins(0, 0, 0, 0);
@@ -175,6 +199,13 @@ FetchApiDocument::FetchApiDocument(FetchApiService* service, QWidget* parent)
 	// всегда актуально (UI → контекст).
 	connect(d->widget, &FetchApiWidget::requestEdited,
 		this, &FetchApiDocument::writeRequestToContext);
+	connect(d->widget, &FetchApiWidget::requestEdited, this, [this] {
+		if (d->requestField) {
+			d->requestField->setText(QStringLiteral("%1 %2")
+				.arg(Format<FetchApiMethod>::format(d->widget->method()),
+					d->widget->location()));
+		}
+	});
 	connect(d->widget, &FetchApiWidget::requestStarted, this, [this] {
 		if (d->sendButton) {
 			d->sendButton->setEnabled(false);
@@ -308,6 +339,144 @@ QList<PropertyData> FetchApiDocument::Private::requestProperties() const {
 	return result;
 }
 
+QList<PropertyData> FetchApiDocument::Private::requestEditorProperties() const {
+	QList<PropertyData> result;
+	if (!widget) {
+		return result;
+	}
+
+	// До привязки контекста значения ещё не загружены: показываем те, с
+	// которыми редакторы созданы.
+	const FetchApiEditorSettings current = requestEditorSettings.fontSize > 0
+		? requestEditorSettings : widget->requestEditorSettings();
+
+	PropertyData wordWrap;
+	wordWrap.id = kRequestWordWrapProperty;
+	wordWrap.label = q->tr("Перенос строк");
+	wordWrap.type = PropertyType::Boolean;
+	wordWrap.value = current.wordWrap;
+	wordWrap.tooltip = q->tr("Переносить длинные строки в теле, заголовках и "
+		"параметрах запроса.");
+	result << wordWrap;
+
+	PropertyData fontSize;
+	fontSize.id = kRequestFontSizeProperty;
+	fontSize.label = q->tr("Размер шрифта");
+	fontSize.type = PropertyType::Number;
+	fontSize.value = current.fontSize;
+	fontSize.defaultValue = current.fontSize;
+	fontSize.minVal = kEditorFontSizeMin;
+	fontSize.maxVal = kEditorFontSizeMax;
+	fontSize.step = 1;
+	fontSize.tooltip = q->tr("Размер шрифта редакторов запроса, пункты.");
+	result << fontSize;
+
+	PropertyData tabWidth;
+	tabWidth.id = kRequestTabWidthProperty;
+	tabWidth.label = q->tr("Ширина табуляции");
+	tabWidth.type = PropertyType::Number;
+	tabWidth.value = current.tabWidth;
+	tabWidth.defaultValue = 2;
+	tabWidth.minVal = kEditorTabWidthMin;
+	tabWidth.maxVal = kEditorTabWidthMax;
+	tabWidth.step = 1;
+	tabWidth.tooltip = q->tr("Ширина табуляции и отступа в символах.");
+	result << tabWidth;
+
+	return result;
+}
+
+QList<PropertyData> FetchApiDocument::Private::responseEditorProperties() const {
+	QList<PropertyData> result;
+	if (!widget) {
+		return result;
+	}
+
+	const FetchApiEditorSettings current = responseEditorSettings.fontSize > 0
+		? responseEditorSettings : widget->responseEditorSettings();
+
+	PropertyData wordWrap;
+	wordWrap.id = kResponseWordWrapProperty;
+	wordWrap.label = q->tr("Перенос строк");
+	wordWrap.type = PropertyType::Boolean;
+	wordWrap.value = current.wordWrap;
+	wordWrap.tooltip = q->tr("Переносить длинные строки в теле ответа.");
+	result << wordWrap;
+
+	PropertyData fontSize;
+	fontSize.id = kResponseFontSizeProperty;
+	fontSize.label = q->tr("Размер шрифта");
+	fontSize.type = PropertyType::Number;
+	fontSize.value = current.fontSize;
+	fontSize.defaultValue = current.fontSize;
+	fontSize.minVal = kEditorFontSizeMin;
+	fontSize.maxVal = kEditorFontSizeMax;
+	fontSize.step = 1;
+	fontSize.tooltip = q->tr("Размер шрифта редактора ответа, пункты.");
+	result << fontSize;
+
+	PropertyData tabWidth;
+	tabWidth.id = kResponseTabWidthProperty;
+	tabWidth.label = q->tr("Ширина табуляции");
+	tabWidth.type = PropertyType::Number;
+	tabWidth.value = current.tabWidth;
+	tabWidth.defaultValue = 2;
+	tabWidth.minVal = kEditorTabWidthMin;
+	tabWidth.maxVal = kEditorTabWidthMax;
+	tabWidth.step = 1;
+	tabWidth.tooltip = q->tr("Ширина табуляции и отступа в символах.");
+	result << tabWidth;
+
+	PropertyData lineNumbers;
+	lineNumbers.id = kResponseLineNumbersProperty;
+	lineNumbers.label = q->tr("Номера строк");
+	lineNumbers.type = PropertyType::Boolean;
+	lineNumbers.value = current.lineNumbers;
+	lineNumbers.tooltip = q->tr("Показывать номера строк в теле ответа.");
+	result << lineNumbers;
+
+	return result;
+}
+
+void FetchApiDocument::Private::loadEditorSettings() {
+	if (!widget) {
+		return;
+	}
+
+	const auto ctx = q->context();
+	const auto option = [&ctx](const char* name, const QVariant& fallback) {
+		return ctx ? ctx->variable(QString::fromLatin1(name), fallback) : fallback;
+	};
+
+	// Значения `documents.text.*` — те же, что применяет обычный text-editor
+	// при открытии документа. У FetchApi нет файла и кодировки, поэтому
+	// берутся общие параметры отображения: перенос, шрифт и ширина таба.
+	FetchApiEditorSettings request = widget->requestEditorSettings();
+	request.wordWrap = option(SystemOptions::kDocumentsTextWordWrap,
+		request.wordWrap).toBool();
+	request.tabWidth = qMax(1, option(SystemOptions::kDocumentsTextTabSpaces,
+		request.tabWidth).toInt());
+	const int fontSize = option(SystemOptions::kDocumentsTextFontSize, 0).toInt();
+	if (fontSize > 0) {
+		request.fontSize = fontSize;
+	}
+	widget->setRequestEditorSettings(request);
+	requestEditorSettings = widget->requestEditorSettings();
+
+	// Ответ показывается тем же text-editor; его параметры совпадают с
+	// параметрами запроса, кроме номеров строк (в ответе их по умолчанию нет).
+	// Размер шрифта применяется, только если он задан в `documents.text.*`:
+	// иначе у каждого редактора остаётся собственный системный шрифт.
+	FetchApiEditorSettings response = widget->responseEditorSettings();
+	response.wordWrap = requestEditorSettings.wordWrap;
+	response.tabWidth = requestEditorSettings.tabWidth;
+	if (fontSize > 0) {
+		response.fontSize = fontSize;
+	}
+	widget->setResponseEditorSettings(response);
+	responseEditorSettings = widget->responseEditorSettings();
+}
+
 QWidget* FetchApiDocument::Private::createRequestPropertiesEditor(QWidget* parent) {
 	auto* properties = new PropertiesListWidget(parent);
 	properties->setObjectName(QStringLiteral("FetchRequestProperties"));
@@ -318,6 +487,36 @@ QWidget* FetchApiDocument::Private::createRequestPropertiesEditor(QWidget* paren
 	connect(properties, &PropertiesListWidget::propertyChanged, q,
 		[this](const QString& id, const QVariant& value) {
 			applyRequestProperty(id, value);
+		});
+
+	return properties;
+}
+
+QWidget* FetchApiDocument::Private::createRequestEditorPropertiesEditor(QWidget* parent) {
+	auto* properties = new PropertiesListWidget(parent);
+	properties->setObjectName(QStringLiteral("FetchRequestEditorProperties"));
+	properties->setHeaderVisible(false);
+	properties->setScrollable(false);
+	properties->setProperties(requestEditorProperties());
+
+	connect(properties, &PropertiesListWidget::propertyChanged, q,
+		[this](const QString& id, const QVariant& value) {
+			applyRequestEditorProperty(id, value);
+		});
+
+	return properties;
+}
+
+QWidget* FetchApiDocument::Private::createResponseEditorPropertiesEditor(QWidget* parent) {
+	auto* properties = new PropertiesListWidget(parent);
+	properties->setObjectName(QStringLiteral("FetchResponseEditorProperties"));
+	properties->setHeaderVisible(false);
+	properties->setScrollable(false);
+	properties->setProperties(responseEditorProperties());
+
+	connect(properties, &PropertiesListWidget::propertyChanged, q,
+		[this](const QString& id, const QVariant& value) {
+			applyResponseEditorProperty(id, value);
 		});
 
 	return properties;
@@ -377,6 +576,55 @@ void FetchApiDocument::Private::applyRequestProperty(const QString& id, const QV
 	}
 }
 
+void FetchApiDocument::Private::applyRequestEditorProperty(const QString& id,
+	const QVariant& value) {
+	if (!widget) {
+		return;
+	}
+
+	if (id == kRequestWordWrapProperty) {
+		requestEditorSettings.wordWrap = value.toBool();
+	}
+	else if (id == kRequestFontSizeProperty) {
+		requestEditorSettings.fontSize = value.toInt();
+	}
+	else if (id == kRequestTabWidthProperty) {
+		requestEditorSettings.tabWidth = value.toInt();
+	}
+	else {
+		return;
+	}
+
+	widget->setRequestEditorSettings(requestEditorSettings);
+	requestEditorSettings = widget->requestEditorSettings();
+}
+
+void FetchApiDocument::Private::applyResponseEditorProperty(const QString& id,
+	const QVariant& value) {
+	if (!widget) {
+		return;
+	}
+
+	if (id == kResponseWordWrapProperty) {
+		responseEditorSettings.wordWrap = value.toBool();
+	}
+	else if (id == kResponseFontSizeProperty) {
+		responseEditorSettings.fontSize = value.toInt();
+	}
+	else if (id == kResponseTabWidthProperty) {
+		responseEditorSettings.tabWidth = value.toInt();
+	}
+	else if (id == kResponseLineNumbersProperty) {
+		responseEditorSettings.lineNumbers = value.toBool();
+	}
+	else {
+		return;
+	}
+
+	widget->setResponseEditorSettings(responseEditorSettings);
+	responseEditorSettings = widget->responseEditorSettings();
+}
+
 void FetchApiDocument::applyContextToWidget() {
 	if (!context() || !d->widget) {
 		return;
@@ -390,9 +638,11 @@ void FetchApiDocument::applyContextToWidget() {
 		}
 	}
 
-	// Адрес строки ввода — стандартная переменная `title`: по ней называется
-	// вкладка, и она не меняется от добавленных параметров. Документ,
-	// созданный с одним `location`, берёт его как адрес строки ввода.
+	// Введённый адрес — стандартная переменная `title`: по ней называется
+	// вкладка, и она не меняется от добавленных параметров. Именно `title`
+	// входит в набор восстановления (`restoreVariables`). `location` —
+	// вычисляемый документом собранный адрес; его читаем только как запасной
+	// вариант для документа, созданного старым способом с одним `location`.
 	if (hasVariable(FetchApiVariables::kTitle)) {
 		d->widget->setLocation(variable(FetchApiVariables::kTitle).toString());
 	}
@@ -400,6 +650,8 @@ void FetchApiDocument::applyContextToWidget() {
 		d->widget->setLocation(variable(FetchApiVariables::kLocation).toString());
 	}
 
+	// Тело запроса — такое же состояние документа, как адрес и метод: оно
+	// сохраняется и восстанавливается (`body` входит в набор восстановления).
 	if (hasVariable(FetchApiVariables::kBody)) {
 		d->widget->setBodyText(variable(FetchApiVariables::kBody).toString());
 	}
@@ -462,8 +714,10 @@ void FetchApiDocument::writeRequestToContext() {
 
 	// setDocumentVariable() поднимает защиту от обратной связи: применение
 	// этих же значений к полям не вызовет повторную запись.
-	// `title` — введённый адрес (он же имя вкладки), `location` — собранный
-	// адрес запроса с query-параметрами (он же подсказка вкладки).
+	// `title` — введённый адрес (он же имя вкладки) и участник набора
+	// восстановления; `location` — вычисляемый собранный адрес запроса с
+	// query-параметрами (он же подсказка вкладки), в набор восстановления не
+	// входит. `body` — состояние запроса, тоже восстанавливается.
 	setDocumentVariable(FetchApiVariables::kTitle, d->widget->location());
 	setDocumentVariable(FetchApiVariables::kLocation, d->widget->requestUrl());
 	setDocumentVariable(FetchApiVariables::kMethod,
@@ -517,6 +771,10 @@ void FetchApiDocument::printError(const QString& message) {
 void FetchApiDocument::onContextAttached() {
 	d->applyServices();
 
+	// Параметры встроенных text-editor'ов — значения `documents.text.*` (как
+	// у обычного text-editor): применяются до заполнения полей запроса.
+	d->loadEditorSettings();
+
 	// Стандартные имена запроса: `title` — введённый адрес, `location` —
 	// собранный адрес с query. `url` — второе имя адреса ответа, поэтому оно
 	// тоже видно в списке переменных документа с самого начала.
@@ -528,8 +786,8 @@ void FetchApiDocument::onContextAttached() {
 	applyContextToWidget();
 
 	// Состояние запроса записывается сразу: у только что созданного документа
-	// в контексте уже есть `title`, `location` и остальные переменные, а не
-	// только те, что передал диалог создания.
+	// в контексте уже есть `title`, `body`, `location` и остальные
+	// переменные, а не только те, что передал диалог создания.
 	writeRequestToContext();
 }
 
@@ -551,6 +809,13 @@ void FetchApiDocument::applyDocumentVariable(const QString& name, const QVariant
 
 	if (name == QLatin1String(FetchApiVariables::kTitle)) {
 		d->widget->setLocation(value.toString());
+		return;
+	}
+
+	if (name == QLatin1String(FetchApiVariables::kLocation)) {
+		// `location` — вычисляемая переменная (собранный адрес с query).
+		// В набор восстановления она не входит, адрес строки ввода задаёт
+		// `title`, поэтому внешнее изменение `location` поле не переписывает.
 		return;
 	}
 
@@ -617,6 +882,7 @@ void FetchApiDocument::applyDocumentVariable(const QString& name, const QVariant
 		return;
 	}
 }
+
 QWidget* FetchApiDocument::createPropertiesEditor(QWidget* parent) {
 	auto* editor = DocumentWidget::createPropertiesEditor(parent);
 	auto* form = qobject_cast<QFormLayout*>(editor->layout());
@@ -624,9 +890,12 @@ QWidget* FetchApiDocument::createPropertiesEditor(QWidget* parent) {
 		return editor;
 	}
 
-	auto* requestLabel = new ElidedLabel(editor);
-	requestLabel->setObjectName(QStringLiteral("FetchRequestLocation"));
-	requestLabel->setFullText(QStringLiteral("%1 %2")
+	// Адрес показывается сокращённо: длинный URL не растягивает панель
+	// свойств, полный адрес доступен в подсказке и по кнопке копирования.
+	d->requestField = new ElidedPathField(editor);
+	d->requestField->setObjectName(QStringLiteral("FetchRequestLocation"));
+	d->requestField->setHint(tr("Полный адрес запроса"));
+	d->requestField->setText(QStringLiteral("%1 %2")
 		.arg(Format<FetchApiMethod>::format(d->widget->method()),
 			d->widget->location()));
 
@@ -644,7 +913,7 @@ QWidget* FetchApiDocument::createPropertiesEditor(QWidget* parent) {
 			sizeLabel->setText(QStringLiteral("%1 B").arg(result.size));
 		});
 
-	form->insertRow(0, tr("Запрос:"), requestLabel);
+	form->insertRow(0, tr("Запрос:"), d->requestField);
 	form->addRow(tr("Статус:"), statusLabel);
 	form->addRow(tr("Время:"), timeLabel);
 	form->addRow(tr("Размер:"), sizeLabel);
@@ -656,7 +925,26 @@ QList<DocumentPropertyGroup> FetchApiDocument::createPropertyGroups(QWidget* par
 	request.id = kRequestGroup;
 	request.title = tr("Параметры отправки");
 	request.editor = d->createRequestPropertiesEditor(parent);
-	return { request };
+	// Все группы параметров FetchApi свёрнуты по умолчанию: состояния
+	// документа под рукой в полях, а настройки раскрываются по мере нужды.
+	request.expanded = false;
+
+	// Параметры встроенных text-editor'ов — отдельная группа на каждый
+	// редактор: у запроса и ответа они независимы. Группы свёрнуты по
+	// умолчанию, чтобы длинный список не занимал панель «Свойства».
+	DocumentPropertyGroup requestEditor;
+	requestEditor.id = kRequestEditorGroup;
+	requestEditor.title = tr("Параметры редактора запроса");
+	requestEditor.editor = d->createRequestEditorPropertiesEditor(parent);
+	requestEditor.expanded = false;
+
+	DocumentPropertyGroup responseEditor;
+	responseEditor.id = kResponseEditorGroup;
+	responseEditor.title = tr("Параметры редактора ответа");
+	responseEditor.editor = d->createResponseEditorPropertiesEditor(parent);
+	responseEditor.expanded = false;
+
+	return { request, requestEditor, responseEditor };
 }
 
 void FetchApiDocument::refresh() {

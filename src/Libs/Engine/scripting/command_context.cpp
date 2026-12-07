@@ -3,6 +3,7 @@
 #include "Libs/Engine/scripting/command_context/context_interceptor.h"
 #include "Libs/Engine/scripting/command_context/context_interceptor_factory.h"
 #include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/Engine/scripting/i_text_buffer_storage.h"
 #include "Libs/Engine/services/services_registry.h"
 
 #include <QDebug>
@@ -18,7 +19,52 @@ constexpr const char* kOptionsScope = "options";
 constexpr const char* kVariablesBatchComplete = "variables.batch.complete";
 /// Имя глобального контекста
 constexpr const char* kGlobalContextScope = ".";
+
+/// Идентификатор сессии кеша для буфера: namespace контекста плюс имя буфера.
+QString bufferSessionId(const CommandContext& context, const QString& name) {
+	const QString nameSpace = context.nameSpace();
+	// У глобального контекста namespace — точка: идентификатор не должен
+	// начинаться с разделителя.
+	if (nameSpace.isEmpty() || nameSpace == QLatin1String(kGlobalContextScope)) {
+		return name;
+	}
+	return nameSpace + QLatin1Char('.') + name;
 }
+
+/// Подключить хранилище подкачки к буферу по выбранному режиму.
+///
+/// Temporary и отсутствие сервиса ничего не меняют: буфер остаётся на
+/// временном файле (поведение по умолчанию). Database при недоступной базе
+/// тоже откатывается к временному файлу — терять возможность правки нельзя.
+void applyBufferStorage(CommandContext& context, const QString& name,
+	const std::shared_ptr<ContextBuffer>& buffer,
+	CommandContext::BufferStorage storage) {
+	if (!buffer || storage == CommandContext::BufferStorage::Temporary) {
+		return;
+	}
+
+	CommandController* controller = context.commandController();
+	ServicesRegistry* services = controller ? controller->services() : nullptr;
+	auto* service = services ? services->get<ITextBufferStorage>() : nullptr;
+	if (!service) {
+		return;
+	}
+
+	QString target = QStringLiteral("database");
+	if (storage == CommandContext::BufferStorage::Default) {
+		target = service->defaultBufferStorage().trimmed().toLower();
+	}
+	if (target != QLatin1String("database") || !service->isDatabaseAvailable()) {
+		return;
+	}
+
+	auto store = service->createSpillStore(bufferSessionId(context, name));
+	if (store) {
+		buffer->setSpillStore(std::move(store));
+	}
+}
+
+} // namespace
 
 class CommandContext::Private {
 public:
@@ -665,6 +711,11 @@ QStringList CommandContext::variableMimeTypes(const QString& name) const {
 }
 
 bool CommandContext::setBuffer(const QString& name, const std::shared_ptr<ContextBuffer>& buffer) {
+	return setBuffer(name, buffer, BufferStorage::Default);
+}
+
+bool CommandContext::setBuffer(const QString& name, const std::shared_ptr<ContextBuffer>& buffer,
+	BufferStorage storage) {
 	// Пустой указатель не создаёт запись: для удаления есть removeBuffer().
 	if (!buffer) {
 		qWarning() << "CommandContext::setBuffer: null buffer" << name
@@ -687,11 +738,13 @@ bool CommandContext::setBuffer(const QString& name, const std::shared_ptr<Contex
 	}
 
 	// Mutable: меняем общую запись базового контекста, если буфер там есть.
+	// Режим хранилища передаётся дальше: сессия кеша принадлежит контексту,
+	// который действительно владеет буфером.
 	if (d->variablesMode == VariablesMode::Mutable &&
 		!d->buffers.contains(name) &&
 		d->parentContext &&
 		d->parentContext->hasBuffer(name)) {
-		return d->parentContext->setBuffer(name, buffer);
+		return d->parentContext->setBuffer(name, buffer, storage);
 	}
 
 	// Одна запись на все имена: замена буфера видна под каждым именем.
@@ -704,6 +757,10 @@ bool CommandContext::setBuffer(const QString& name, const std::shared_ptr<Contex
 	for (const auto& alias : d->namesOf(slot)) {
 		emit bufferChanged(d->nameSpace, alias);
 	}
+
+	// Хранилище кеша подключается после записи: замена буфера не должна
+	// оставлять прежний буфер с чужим хранилищем.
+	applyBufferStorage(*this, name, buffer, storage);
 	return true;
 }
 

@@ -14,6 +14,7 @@
 #include "Libs/BaseWidgets/editor/highlights/highlighter.h"
 #include "Libs/BaseWidgets/editor/highlights/highlight_language.h"
 #include "Libs/BaseWidgets/properties/properties_list_widget.h"
+#include "Libs/BaseWidgets/properties/property_descriptor_dialog.h"
 #include "Libs/BaseWidgets/tree_view/tree_node_glyph.h"
 #include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_view.h"
 #include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_widget.h"
@@ -21,6 +22,7 @@
 #include "Libs/Engine/scripting/command_controller.h"
 #include "Libs/Engine/scripting/command_processor.h"
 #include "Libs/Engine/scripting/i_command.h"
+#include "Libs/Engine/scripting/system_options/system_option.h"
 #include "Libs/Engine/services/services_registry.h"
 #include "Libs/Engine/scripting/widgets/i_document_metadata.h"
 #include "Libs/Engine/scripting/widgets/widget_registry.h"
@@ -35,6 +37,7 @@
 #include <QDialog>
 #include <QDir>
 #include <QFile>
+#include <QFontMetricsF>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -51,6 +54,7 @@
 #include <QVBoxLayout>
 #include <QtTest/QtTest>
 
+#include <algorithm>
 #include <memory>
 
 namespace {
@@ -233,6 +237,8 @@ private slots:
 	void nodeViewHonoursCollapsedAndExpanded();
 	void nodeViewRunButtons();
 	void nodeViewValueBlocksGrowAndUseHighlightedEditor();
+	void nodeViewTextEditorsUseTabSpacesOption();
+	void mimeTypesDialogFiltersAndSorts();
 	void nodeViewKeepsRowsAtTopAndScrolls();
 	void nodeViewReadingInsetsComeFromTheme();
 	void nodeViewRefreshesOnNodeChange();
@@ -394,7 +400,7 @@ void TestSystemRouter::nodeViewEditModeShowsEditControls() {
 	QVERIFY(view->isEditMode());
 	QVERIFY(document.isEditMode());
 	QVERIFY(editButton->isChecked());
-	QCOMPARE(document.title(), QStringLiteral("Редактирование: Узел"));
+	QCOMPARE(document.title(), QStringLiteral("*Узел"));
 	QVERIFY(!edit->parentWidget()->isHidden());
 	QVERIFY(!addRow->isHidden());
 	QVERIFY(!settings->isHidden());
@@ -403,7 +409,8 @@ void TestSystemRouter::nodeViewEditModeShowsEditControls() {
 	editButton->click();
 	QVERIFY(!view->isEditMode());
 	QVERIFY(!document.isEditMode());
-	QCOMPARE(document.title(), QStringLiteral("Просмотр: Узел"));
+	// Просмотр — режим по умолчанию: заголовок вкладки — просто имя узла.
+	QCOMPARE(document.title(), QStringLiteral("Узел"));
 	QVERIFY(edit->parentWidget()->isHidden());
 	QVERIFY(addRow->isHidden());
 	QVERIFY(settings->isHidden());
@@ -452,6 +459,10 @@ void TestSystemRouter::nodeViewEditParameterDialog() {
 		QVERIFY(name);
 		QVERIFY(value);
 		QVERIFY(!value->isReadOnly());
+		// Значение правится в text-editor: перенос строк включён всегда,
+		// а ширина табуляции — та же, что у блоков просмотра.
+		QVERIFY(value->wordWrap());
+		QCOMPARE(value->tabWidth(), SystemOptions::kDocumentsTextTabSpacesDefault);
 
 		// Значение правится в text-editor, имя и mime-набор — в том же диалоге.
 		name->setText(QStringLiteral("total"));
@@ -699,7 +710,7 @@ void TestSystemRouter::doubleClickWithParametersOpensView() {
 	QVERIFY(viewDocument->view());
 	QCOMPARE(viewDocument->view()->propertyNames(),
 		QStringList({ QStringLiteral("title") }));
-	QCOMPARE(viewDocument->title(), QStringLiteral("Просмотр: Root"));
+	QCOMPARE(viewDocument->title(), QStringLiteral("Root"));
 }
 
 void TestSystemRouter::doubleClickWithCommandOpensView() {
@@ -763,14 +774,15 @@ void TestSystemRouter::treeOpensViewerInEditMode() {
 	QVERIFY(viewDocument);
 	QVERIFY(viewDocument->isEditMode());
 	QVERIFY(viewDocument->view()->isEditMode());
-	QCOMPARE(viewDocument->title(), QStringLiteral("Редактирование: Root"));
+	// Редактирование отмечается звёздочкой перед именем узла.
+	QCOMPARE(viewDocument->title(), QStringLiteral("*Root"));
 
 	// «Просмотр» переключает открытый документ обратно, не создавая второй.
 	document.openNodeView(root);
 	QCOMPARE(window.document(documentId), viewDocument);
 	QVERIFY(!viewDocument->isEditMode());
 	QVERIFY(!viewDocument->view()->isEditMode());
-	QCOMPARE(viewDocument->title(), QStringLiteral("Просмотр: Root"));
+	QCOMPARE(viewDocument->title(), QStringLiteral("Root"));
 }
 
 void TestSystemRouter::treeContextMenuOffersCommandRun() {	auto item = _service->createItem(QVariant(), QStringLiteral("Узел"));
@@ -900,7 +912,7 @@ void TestSystemRouter::nodeViewDocumentShowsSortedParameters() {
 	QVERIFY(view);
 	QCOMPARE(view->propertyNames(), QStringList({ QStringLiteral("count"),
 		QStringLiteral("script"), QStringLiteral("title"), QStringLiteral("token") }));
-	QCOMPARE(document.title(), QStringLiteral("Просмотр: Узел"));
+	QCOMPARE(document.title(), QStringLiteral("Узел"));
 
 	// Информация об узле: глиф, название и идентификатор — отдельными метками.
 	auto* glyphLabel = view->findChild<QLabel*>(QStringLiteral("SystemRouterNodeViewGlyph"));
@@ -1235,14 +1247,28 @@ void TestSystemRouter::nodeViewValueBlocksGrowAndUseHighlightedEditor() {
 	auto* script = findEditorByProperty<QPlainTextEdit>(view, QStringLiteral("script"));
 	QVERIFY(script);
 	QVERIFY(script->isReadOnly());
-	QCOMPARE(script->lineWrapMode(), QPlainTextEdit::NoWrap);
+	// В просмотре текст всегда переносится по ширине блока: горизонтальной
+	// прокрутки нет, высота растёт вместе с числом экранных строк.
+	QCOMPARE(script->lineWrapMode(), QPlainTextEdit::WidgetWidth);
 	QCOMPARE(script->verticalScrollBarPolicy(), Qt::ScrollBarAlwaysOff);
+	QCOMPARE(script->horizontalScrollBarPolicy(), Qt::ScrollBarAlwaysOff);
 	QCOMPARE(script->verticalScrollBar()->maximum(), 0);
 	QVERIFY(script->height() > 300);
 
+	// Ширина табуляции — из системного параметра documents.text.tab.spaces
+	// (по умолчанию 2), как у PagedTextDocument.
+	const qreal tabStop = QFontMetricsF(script->font()).horizontalAdvance(QLatin1Char('M'))
+		* SystemOptions::kDocumentsTextTabSpacesDefault;
+	QVERIFY2(qAbs(script->tabStopDistance() - tabStop) < 0.5,
+		"ширина табуляции не из системного параметра");
+
+	// Длинная строка переносится, а не прокручивается по горизонтали.
 	auto* longEditor = findEditorByProperty<QPlainTextEdit>(view, QStringLiteral("long"));
 	QVERIFY(longEditor);
-	QVERIFY(longEditor->horizontalScrollBar()->maximum() > 0);
+	QCOMPARE(longEditor->lineWrapMode(), QPlainTextEdit::WidgetWidth);
+	QCOMPARE(longEditor->horizontalScrollBarPolicy(), Qt::ScrollBarAlwaysOff);
+	QVERIFY2(longEditor->height() > longEditor->fontMetrics().lineSpacing() * 2,
+		"длинная строка не переносится по ширине блока");
 
 	auto* jsonEditor = findEditorByProperty<QPlainTextEdit>(view, QStringLiteral("json"));
 	QVERIFY(jsonEditor);
@@ -1255,6 +1281,115 @@ void TestSystemRouter::nodeViewValueBlocksGrowAndUseHighlightedEditor() {
 	QCOMPARE(highlighter->language()->id(), QStringLiteral("json"));
 	QCOMPARE(jsonEditor->verticalScrollBar()->maximum(), 0);
 	QVERIFY(jsonEditor->height() > 30);
+}
+
+void TestSystemRouter::nodeViewTextEditorsUseTabSpacesOption() {
+	auto item = _service->createItem(QVariant(), QStringLiteral("Узел"));
+	QVERIFY(item);
+	QVERIFY(item->setProperty(QStringLiteral("script"),
+		QStringLiteral("\tindent\n\tindent")));
+	QVERIFY(item->setPropertyMimeTypes(QStringLiteral("script"),
+		{ QStringLiteral("text/x-multiline") }));
+	QVERIFY(_service->updateItem(item));
+
+	// Given: без контекста действует значение по умолчанию.
+	SystemRouterNodeViewDocument document(_service.get(), item->id());
+	auto* view = document.view();
+	QVERIFY(view);
+	QCOMPARE(view->tabSpaces(), SystemOptions::kDocumentsTextTabSpacesDefault);
+
+	// When: документу назначается контекст, который видит системный параметр
+	// ширины табуляции (Lazy читает переменную глобального контекста).
+	TestCommandController controller;
+	QVERIFY(controller.globalContext()->setVariable(
+		QString::fromLatin1(SystemOptions::kDocumentsTextTabSpaces), 6));
+	document.setContext(controller.globalContext()->createScopedContext(
+		QStringLiteral("system-router-tab-spaces-test")));
+
+	// Then: значение применено и к виджету, и к уже созданному text-editor.
+	QCOMPARE(view->tabSpaces(), 6);
+	auto* editor = findEditorByProperty<QPlainTextEdit>(view, QStringLiteral("script"));
+	QVERIFY(editor);
+	QCOMPARE(editor->lineWrapMode(), QPlainTextEdit::WidgetWidth);
+	const qreal expected = QFontMetricsF(editor->font())
+		.horizontalAdvance(QLatin1Char('M')) * 6;
+	QVERIFY2(qAbs(editor->tabStopDistance() - expected) < 0.5,
+		"ширина табуляции не из системного параметра documents.text.tab.spaces");
+}
+
+void TestSystemRouter::mimeTypesDialogFiltersAndSorts() {
+	PropertyDescriptorDialog dialog;
+	dialog.setMimeTypes({ QStringLiteral("text/plain"),
+		QStringLiteral("application/x-mp-secret") });
+	dialog.setAdditionalMimeTypes({ QStringLiteral("application/x-zeta"),
+		QStringLiteral("application/x-alpha") });
+
+	auto* list = dialog.findChild<QListWidget*>(
+		QStringLiteral("PropertyDescriptorMimeList"));
+	QVERIFY(list);
+	auto* search = dialog.findChild<QLineEdit*>(
+		QStringLiteral("PropertyDescriptorMimeSearch"));
+	QVERIFY(search);
+
+	const auto rows = [list]() {
+		QStringList result;
+		for (int row = 0; row < list->count(); row++) {
+			result.append(list->item(row)->text());
+		}
+		return result;
+	};
+	const auto checkedRows = [list]() {
+		QStringList result;
+		for (int row = 0; row < list->count(); row++) {
+			if (list->item(row)->checkState() == Qt::Checked) {
+				result.append(list->item(row)->text());
+			}
+		}
+		return result;
+	};
+
+	// Then: отмеченные типы — сверху, внутри групп — по имени.
+	QCOMPARE(checkedRows(), QStringList({ QStringLiteral("application/x-mp-secret"),
+		QStringLiteral("text/plain") }));
+	const auto visibleRows = rows();
+	QVERIFY(visibleRows.size() > 2);
+	for (int row = 0; row < visibleRows.size(); row++) {
+		QVERIFY2((list->item(row)->checkState() == Qt::Checked) == (row < 2),
+			"отмеченные типы не стоят в начале списка");
+	}
+	QStringList sortedRows = visibleRows.mid(2);
+	std::sort(sortedRows.begin(), sortedRows.end(),
+		[](const QString& left, const QString& right) {
+			return QString::compare(left, right, Qt::CaseInsensitive) < 0;
+		});
+	QCOMPARE(visibleRows.mid(2), sortedRows);
+
+	// Поиск фильтрует по подстроке без учёта регистра; отмеченные типы
+	// остаются видимыми и отмеченными.
+	search->setText(QStringLiteral("ALPHA"));
+	QVERIFY(rows().contains(QStringLiteral("application/x-alpha")));
+	QVERIFY(!rows().contains(QStringLiteral("application/x-zeta")));
+	QCOMPARE(checkedRows(), QStringList({ QStringLiteral("application/x-mp-secret"),
+		QStringLiteral("text/plain") }));
+
+	// Отметка, поставленная при активном фильтре, не сбрасывается.
+	QListWidgetItem* alpha = nullptr;
+	for (int row = 0; row < list->count(); row++) {
+		if (list->item(row)->text() == QStringLiteral("application/x-alpha")) {
+			alpha = list->item(row);
+		}
+	}
+	QVERIFY(alpha);
+	alpha->setCheckState(Qt::Checked);
+	search->clear();
+
+	QTRY_COMPARE(checkedRows(), QStringList({ QStringLiteral("application/x-alpha"),
+		QStringLiteral("application/x-mp-secret"), QStringLiteral("text/plain") }));
+	// Порядок вывода — порядок набора: первый mime-тип остаётся основным,
+	// несмотря на алфавитную сортировку строк списка.
+	QCOMPARE(dialog.mimeTypes(), QStringList({ QStringLiteral("text/plain"),
+		QStringLiteral("application/x-mp-secret"),
+		QStringLiteral("application/x-alpha") }));
 }
 
 void TestSystemRouter::nodeViewCopyButtonsCopyNameAndValue() {
@@ -1463,7 +1598,16 @@ void TestSystemRouter::nodeViewRefreshesOnNodeChange() {
 	QCOMPARE(view->propertyNames(), QStringList({ QStringLiteral("title") }));
 
 	QVERIFY(_service->renameItem(item->id(), QStringLiteral("Новое имя")));
-	QTRY_COMPARE(document.title(), QStringLiteral("Просмотр: Новое имя"));
+	QTRY_COMPARE(document.title(), QStringLiteral("Новое имя"));
+
+	// В редактировании заголовок — то же имя узла с отметкой '*': он
+	// обновляется и при переключении режима, и при переименовании.
+	document.setEditMode(true);
+	QCOMPARE(document.title(), QStringLiteral("*Новое имя"));
+	QVERIFY(_service->renameItem(item->id(), QStringLiteral("Ещё имя")));
+	QTRY_COMPARE(document.title(), QStringLiteral("*Ещё имя"));
+	document.setEditMode(false);
+	QCOMPARE(document.title(), QStringLiteral("Ещё имя"));
 
 	QVERIFY(item->setProperty(QStringLiteral("count"), 5));
 	QVERIFY(item->setPropertyMimeTypes(QStringLiteral("count"),

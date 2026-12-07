@@ -656,7 +656,7 @@ void TestEngine::testContext_ReferenceBootstrap() {
 	QCOMPARE(config.appearance.themeName, QStringLiteral("dark"));
 	QCOMPARE(config.appearance.application.name, QStringLiteral("base"));
 	QCOMPARE(config.appearance.application.viewport, QStringLiteral("BaseViewport"));
-	QCOMPARE(config.databaseTypes.size(), size_t(6));
+	QCOMPARE(config.databaseTypes.size(), size_t(7));
 	QVERIFY(config.databases.empty());
 
 	const auto findStore = [&config](const QString& name) -> const BootstrapConfig::DatabaseType* {
@@ -668,18 +668,19 @@ void TestEngine::testContext_ReferenceBootstrap() {
 		return nullptr;
 	};
 
-	// Тип базы подсветки: языки и простые правила, одна миграция с seed-данными.
-	const auto* highlighting = findStore(QStringLiteral("highlighting"));
-	QVERIFY(highlighting);
-	QCOMPARE(highlighting->migrations.size(), size_t(3));
-	QVERIFY(highlighting->migrations.front().up.contains(
+	// Тип базы правил частей текста: языки и простые правила start/end,
+	// миграции с seed-данными.
+	const auto* textChunks = findStore(QStringLiteral("text_chunks"));
+	QVERIFY(textChunks);
+	QCOMPARE(textChunks->migrations.size(), size_t(3));
+	QVERIFY(textChunks->migrations.front().up.contains(
 		QStringLiteral("CREATE TABLE languages")));
-	QVERIFY(highlighting->migrations.front().up.contains(
+	QVERIFY(textChunks->migrations.front().up.contains(
 		QStringLiteral("INSERT INTO rules")));
-	auto secondMigration = highlighting->migrations.begin();
+	auto secondMigration = textChunks->migrations.begin();
 	std::advance(secondMigration, 1);
 	QVERIFY(secondMigration->up.contains(QStringLiteral("'sql'")));
-	QVERIFY(highlighting->migrations.back().up.contains(
+	QVERIFY(textChunks->migrations.back().up.contains(
 		QStringLiteral("javascript")));
 
 	// Настройки вынесены в database_types/<имя>.yaml и читаются по списку database-types.items.
@@ -714,6 +715,22 @@ void TestEngine::testContext_ReferenceBootstrap() {
 	QVERIFY(game);
 	QVERIFY(game->encrypted);
 	QCOMPARE(game->migrations.size(), size_t(1));
+
+	// Кеш текстовых редакторов: одна база на все открытые файлы — таблица
+	// выгруженных страниц и таблица сессий для автовосстановления.
+	const auto* textEditor = findStore(QStringLiteral("text_editor"));
+	QVERIFY(textEditor);
+	QVERIFY(!textEditor->encrypted);
+	QCOMPARE(textEditor->migrations.size(), size_t(1));
+	QVERIFY(textEditor->migrations.front().up.contains(
+		QStringLiteral("CREATE TABLE IF NOT EXISTS \"spill\"")));
+	QVERIFY(textEditor->migrations.front().up.contains(
+		QStringLiteral("CREATE TABLE IF NOT EXISTS \"sessions\"")));
+
+	// Способ хранения буферов задаётся в описании типа и по умолчанию — база.
+	const auto storage = textEditor->settings.find(QStringLiteral("buffer.storage"));
+	QVERIFY(storage != textEditor->settings.end());
+	QCOMPARE(storage->second, QStringLiteral("database"));
 }
 
 void TestEngine::testContext_RemoveVariable() {

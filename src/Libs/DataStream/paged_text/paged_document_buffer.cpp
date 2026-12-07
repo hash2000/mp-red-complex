@@ -1,10 +1,11 @@
 #include "Libs/DataStream/paged_text/paged_document_buffer.h"
+#include "Libs/DataStream/paged_text/paged_spill_store.h"
+#include "Libs/DataStream/paged_text/paged_state_io.h"
 
 #include <QDataStream>
-#include <QDir>
 #include <QFile>
+#include <QIODevice>
 #include <QSaveFile>
-#include <QTemporaryFile>
 #include <QTextCodec>
 #include <QtGlobal>
 
@@ -17,9 +18,6 @@ constexpr qint64 kFactsProbeSize = 8192;
 
 /// Размер порции при копировании неизменённой страницы в новый файл.
 constexpr qint64 kCopyChunk = 1 << 20;
-
-/// Версия формата записи страницы в файле подкачки.
-constexpr qint32 kSpillRecordVersion = 1;
 
 QString platformNewline() {
 #ifdef Q_OS_WIN
@@ -45,113 +43,6 @@ qint64 memoryOf(const QStringList& lines) {
 
 } // namespace
 
-/// Файл подкачки изменённых страниц.
-///
-/// Создаёт временный файл в системном каталоге (`QDir::tempPath()`) и
-/// удаляет его автоматически при уничтожении: `QTemporaryFile` с
-/// `setAutoRemove(true)` — стандартный механизм Qt, не зависящий от ОС.
-/// Если приложение аварийно завершится, файл останется в системном каталоге
-/// временных файлов и будет убран штатной очисткой ОС.
-///
-/// Запись идёт в открытый `QTemporaryFile`, чтение — отдельным `QFile` по
-/// пути: так копия модели для фонового поиска может читать страницы, пока
-/// редактор дописывает новые записи (файл только растёт).
-class PagedSpillStore {
-public:
-	PagedSpillStore() {
-		const QString pattern = QDir(QDir::tempPath()).filePath(
-			QStringLiteral("redcomplex-paged-XXXXXX"));
-		file.setFileTemplate(pattern);
-		file.setAutoRemove(true);
-		valid = file.open();
-	}
-
-	~PagedSpillStore() = default;
-
-	bool isValid() const {
-		return valid;
-	}
-
-	QString path() const {
-		return valid ? file.fileName() : QString();
-	}
-
-	bool write(const QStringList& lines, qint64& offset, qint64& size) {
-		if (!valid || !file.isOpen() || !file.seek(file.size())) {
-			return false;
-		}
-
-		const qint64 start = file.pos();
-		{
-			QDataStream out(&file);
-			out.setVersion(QDataStream::Qt_6_0);
-			out << kSpillRecordVersion;
-			out << static_cast<qint32>(lines.size());
-			for (const QString& line : lines) {
-				out << line;
-			}
-			if (out.status() != QDataStream::Ok) {
-				return false;
-			}
-		}
-		// Данные должны быть видны читателю, который откроет файл отдельно.
-		file.flush();
-
-		offset = start;
-		size = file.pos() - start;
-		return size > 0;
-	}
-
-	bool read(qint64 offset, qint64 size, QStringList& lines) const {
-		lines.clear();
-		if (!valid || size <= 0) {
-			return valid;
-		}
-
-		QFile reader(path());
-		if (!reader.open(QIODevice::ReadOnly)) {
-			return false;
-		}
-		if (!reader.seek(offset)) {
-			return false;
-		}
-
-		QDataStream in(&reader);
-		in.setVersion(QDataStream::Qt_6_0);
-		qint32 version = 0;
-		qint32 count = 0;
-		in >> version >> count;
-		// Каждая строка в записи занимает минимум 4 байта длины: счётчик,
-		// который не может уложиться в размер записи, — признак порчи.
-		if (in.status() != QDataStream::Ok
-			|| version != kSpillRecordVersion || count < 0
-			|| static_cast<qint64>(count) * 4 > size + 16) {
-			return false;
-		}
-
-		QStringList result;
-		result.reserve(count);
-		for (qint32 i = 0; i < count; i++) {
-			QString line;
-			in >> line;
-			if (in.status() != QDataStream::Ok) {
-				return false;
-			}
-			result.append(line);
-		}
-
-		if (in.status() != QDataStream::Ok) {
-			return false;
-		}
-		lines = result;
-		return true;
-	}
-
-private:
-	QTemporaryFile file;
-	bool valid = false;
-};
-
 void PagedDocumentBuffer::reset(const QString& path, const QByteArray& encodingName,
 	const QVector<qint64>& starts, qint64 size, int baseMaxLineLength) {
 	filePath = path;
@@ -167,7 +58,7 @@ void PagedDocumentBuffer::reset(const QString& path, const QByteArray& encodingN
 	dirtyPages = 0;
 	dirtyMemory = 0;
 	accessCounter = 0;
-	spillStore.reset();
+	resetSpillStore();
 	pages.clear();
 	prefix.clear();
 	prefixDirty = true;
@@ -213,7 +104,7 @@ void PagedDocumentBuffer::clear() {
 	dirtyPages = 0;
 	dirtyMemory = 0;
 	accessCounter = 0;
-	spillStore.reset();
+	resetSpillStore();
 	pages.clear();
 	prefix.clear();
 	prefixDirty = true;
@@ -379,11 +270,11 @@ void PagedDocumentBuffer::loadPage(int pageIndex) const {
 	QStringList lines;
 	QString newline;
 
-	if (page.dirty && page.spillOffset >= 0 && spillStore) {
-		// Страница лежит в файле подкачки: возвращаем её в память.
+	if (page.dirty && page.spillToken >= 0 && spillStore) {
+		// Страница лежит в хранилище подкачки: возвращаем её в память.
 		// При ошибке чтения lines останется пустым и ниже заполнится
 		// пустыми строками — модель не должна терять число строк.
-		static_cast<void>(spillStore->read(page.spillOffset, page.spillBytes, lines));
+		static_cast<void>(spillStore->read(page.spillToken, lines));
 		newline = page.newline;
 	}
 	else if (!filePath.isEmpty() && page.originalCount > 0) {
@@ -669,10 +560,10 @@ PagedPageSnapshot PagedDocumentBuffer::pageSnapshot(int page) const {
 	if (source.loaded) {
 		lines = source.lines;
 	}
-	else if (source.spillOffset >= 0 && spillStore) {
+	else if (source.spillToken >= 0 && spillStore) {
 		// Страница выгружена: для истории её содержимое нужно вернуть,
 		// иначе отмена не сможет восстановить текст.
-		if (!spillStore->read(source.spillOffset, source.spillBytes, lines)) {
+		if (!spillStore->read(source.spillToken, lines)) {
 			lines.clear();
 		}
 	}
@@ -698,8 +589,7 @@ void PagedDocumentBuffer::restorePage(int page, const PagedPageSnapshot& snapsho
 		target.newline = snapshot.newline;
 		target.loaded = true;
 		target.dirty = true;
-		target.spillOffset = -1;
-		target.spillBytes = 0;
+		target.spillToken = -1;
 		refreshPageMemory(page);
 	}
 	else {
@@ -710,8 +600,7 @@ void PagedDocumentBuffer::restorePage(int page, const PagedPageSnapshot& snapsho
 		target.newline = defaultNewline;
 		target.loaded = false;
 		target.dirty = false;
-		target.spillOffset = -1;
-		target.spillBytes = 0;
+		target.spillToken = -1;
 		target.currentCount = target.originalCount;
 		refreshPageMemory(page);
 	}
@@ -771,9 +660,10 @@ qint64 PagedDocumentBuffer::bufferedBytes() const {
 int PagedDocumentBuffer::spilledPageCount() const {
 	int count = 0;
 	for (const Page& page : pages) {
-		// Страница может быть уже возвращена в память, но запись в файле
-		// подкачки у неё осталась — для пользователя это та же выгрузка.
-		if (page.dirty && page.spillOffset >= 0) {
+		// Страница может быть уже возвращена в память, но запись в
+		// хранилище подкачки у неё осталась — для пользователя это та же
+		// выгрузка.
+		if (page.dirty && page.spillToken >= 0) {
 			count++;
 		}
 	}
@@ -781,7 +671,25 @@ int PagedDocumentBuffer::spilledPageCount() const {
 }
 
 QString PagedDocumentBuffer::spillFilePath() const {
-	return spillStore ? spillStore->path() : QString();
+	return spillStore ? spillStore->description() : QString();
+}
+
+void PagedDocumentBuffer::setSpillStore(std::shared_ptr<IPagedSpillStore> store) {
+	spillStore = std::move(store);
+	externalSpillStore = spillStore != nullptr;
+}
+
+bool PagedDocumentBuffer::hasExternalSpillStore() const {
+	return externalSpillStore;
+}
+
+void PagedDocumentBuffer::resetSpillStore() {
+	// Внешнее хранилище — кеш вызывающей стороны (например, базы данных):
+	// перечитывание файла и смена кодировки не должны его терять.
+	if (externalSpillStore) {
+		return;
+	}
+	spillStore.reset();
 }
 
 void PagedDocumentBuffer::enforceMemoryBudget() const {
@@ -822,19 +730,17 @@ bool PagedDocumentBuffer::spillPage(int pageIndex) const {
 		spillStore = std::make_shared<PagedSpillStore>();
 	}
 	if (!spillStore->isValid()) {
-		// Нет временного файла — оставляем страницу в памяти: терять
-		// данные из-за недоступного каталога нельзя.
+		// Хранилище недоступно — оставляем страницу в памяти: терять
+		// данные из-за недоступного каталога или базы нельзя.
 		return false;
 	}
 
-	qint64 offset = -1;
-	qint64 size = 0;
-	if (!spillStore->write(page.lines, offset, size)) {
+	qint64 token = -1;
+	if (!spillStore->write(page.lines, token)) {
 		return false;
 	}
 
-	page.spillOffset = offset;
-	page.spillBytes = size;
+	page.spillToken = token;
 	page.lines.clear();
 	page.loaded = false;
 	dirtyMemory -= page.memoryBytes;
@@ -936,14 +842,14 @@ bool PagedDocumentBuffer::saveTo(const QString& targetPath, QString* error,
 		if (page.loaded) {
 			lines = page.lines;
 		}
-		else if (page.spillOffset >= 0 && spillStore) {
-			if (!spillStore->read(page.spillOffset, page.spillBytes, lines)) {
+		else if (page.spillToken >= 0 && spillStore) {
+			if (!spillStore->read(page.spillToken, lines)) {
 				failed = true;
 				break;
 			}
 		}
 		else {
-			// Изменённая страница ни в памяти, ни в файле подкачки —
+			// Изменённая страница ни в памяти, ни в хранилище подкачки —
 			// это ошибка состояния, писать пустоту нельзя.
 			failed = true;
 			break;
@@ -1067,5 +973,229 @@ bool PagedDocumentBuffer::saveWithTransform(const QString& targetPath,
 		return false;
 	}
 
+	return true;
+}
+
+QByteArray PagedDocumentBuffer::exportState() const {
+	QByteArray state;
+	QDataStream out(&state, QIODevice::WriteOnly);
+	out.setVersion(QDataStream::Qt_6_0);
+
+	out << QByteArray(paged_state::bufferMagic()) << paged_state::kVersion;
+	out << filePath << codecName << lineStarts << fileSize << defaultNewline
+		<< bom << static_cast<qint32>(maxLength);
+	out << static_cast<qint32>(pages.size());
+
+	for (int i = 0; i < pages.size(); i++) {
+		const Page& page = pages.at(i);
+		out << static_cast<qint32>(page.originalFirst)
+			<< static_cast<qint32>(page.originalCount)
+			<< static_cast<qint32>(page.currentCount)
+			<< page.newline << page.dirty;
+
+		if (!page.dirty) {
+			// Чистая страница восстанавливается чтением из файла: её текст
+			// в состоянии не нужен.
+			continue;
+		}
+
+		// Изменённая страница может быть выгружена в хранилище подкачки.
+		const PagedPageSnapshot snapshot = pageSnapshot(i);
+		if (snapshot.lines.size() != page.currentCount) {
+			// Содержимое недоступно: собрать полное состояние нельзя, а
+			// записать страницу без текста — значит потерять правки.
+			return QByteArray();
+		}
+		paged_state::writeLines(out, snapshot.lines);
+	}
+
+	if (out.status() != QDataStream::Ok) {
+		return QByteArray();
+	}
+	return state;
+}
+
+namespace {
+
+/// Разобранная страница состояния: применяется после полной проверки,
+/// поэтому неудачный импорт не оставляет модель наполовину заполненной.
+struct ParsedPage {
+	int originalFirst = 0;
+	int originalCount = 0;
+	int currentCount = 0;
+	QString newline;
+	bool dirty = false;
+	QStringList lines;
+};
+
+bool failImport(QString* error, const QString& message) {
+	if (error) {
+		*error = message;
+	}
+	return false;
+}
+
+/// Индекс строк должен быть неубывающим: по нему модель ищет страницу.
+bool validLineStarts(const QVector<qint64>& starts) {
+	for (int i = 0; i < starts.size(); i++) {
+		if (starts.at(i) < 0 || (i > 0 && starts.at(i) < starts.at(i - 1))) {
+			return false;
+		}
+	}
+	return true;
+}
+
+} // namespace
+
+bool PagedDocumentBuffer::importState(const QByteArray& state, QString* error) {
+	if (error) {
+		error->clear();
+	}
+	if (state.isEmpty()) {
+		return failImport(error, QStringLiteral("Состояние буфера пусто"));
+	}
+
+	QDataStream in(state);
+	in.setVersion(QDataStream::Qt_6_0);
+
+	QByteArray magic;
+	qint32 version = 0;
+	in >> magic >> version;
+	if (in.status() != QDataStream::Ok
+		|| magic != QByteArray(paged_state::bufferMagic())) {
+		return failImport(error, QStringLiteral("Неизвестный формат состояния буфера"));
+	}
+	if (version != paged_state::kVersion) {
+		return failImport(error, QStringLiteral(
+			"Несовместимая версия состояния буфера: %1").arg(version));
+	}
+
+	QString path;
+	QByteArray codec;
+	QVector<qint64> starts;
+	qint64 size = 0;
+	QString newline;
+	bool hasBom = false;
+	qint32 maxLength = 0;
+	qint32 pageCount = 0;
+	in >> path >> codec >> starts >> size >> newline >> hasBom >> maxLength
+		>> pageCount;
+	if (in.status() != QDataStream::Ok) {
+		return failImport(error, QStringLiteral("Состояние буфера обрывается"));
+	}
+	if (!validLineStarts(starts)) {
+		return failImport(error, QStringLiteral("Повреждён индекс строк буфера"));
+	}
+
+	// Раскладка страниц однозначно следует из индекса строк: число страниц
+	// состояния должно совпадать с тем, что даст reset().
+	const int expectedPages = starts.isEmpty()
+		? 1 : qMax(1, (starts.size() + kPageLines - 1) / kPageLines);
+	if (pageCount != expectedPages) {
+		return failImport(error, QStringLiteral(
+			"Раскладка страниц не совпадает с индексом строк: %1 вместо %2")
+			.arg(pageCount).arg(expectedPages));
+	}
+
+	QVector<ParsedPage> parsed;
+	parsed.reserve(pageCount);
+	for (qint32 i = 0; i < pageCount; i++) {
+		ParsedPage page;
+		qint32 first = 0;
+		qint32 count = 0;
+		qint32 current = 0;
+		in >> first >> count >> current >> page.newline >> page.dirty;
+		if (in.status() != QDataStream::Ok) {
+			return failImport(error, QStringLiteral(
+				"Состояние буфера обрывается на странице %1").arg(i));
+		}
+		if (first != i * kPageLines) {
+			return failImport(error, QStringLiteral(
+				"Нарушена раскладка страниц: страница %1 начинается со строки %2")
+				.arg(i).arg(first));
+		}
+		if (count < 0 || count > kPageLines
+			|| static_cast<qint64>(first) + count > starts.size()) {
+			return failImport(error, QStringLiteral(
+				"Недопустимое число исходных строк страницы %1: %2")
+				.arg(i).arg(count));
+		}
+		if (current < 0) {
+			return failImport(error, QStringLiteral(
+				"Недопустимое число строк страницы %1: %2").arg(i).arg(current));
+		}
+
+		page.originalFirst = first;
+		page.originalCount = count;
+		page.currentCount = current;
+
+		if (!page.dirty) {
+			// Чистая страница не менялась: число строк равно исходному.
+			if (current != count) {
+				return failImport(error, QStringLiteral(
+					"Чистая страница %1 заявляет %2 строк вместо %3")
+					.arg(i).arg(current).arg(count));
+			}
+		}
+		else if (!paged_state::readLines(in, page.lines, error)) {
+			return false;
+		}
+		else if (page.lines.size() != current) {
+			return failImport(error, QStringLiteral(
+				"Страница %1 содержит %2 строк вместо %3")
+				.arg(i).arg(page.lines.size()).arg(current));
+		}
+
+		parsed.append(page);
+	}
+
+	if (in.status() != QDataStream::Ok) {
+		return failImport(error, QStringLiteral("Состояние буфера обрывается"));
+	}
+
+	// Проверки пройдены — можно менять модель. Внешнее хранилище подкачки
+	// reset() не сбрасывает: кеш базы данных остаётся подключённым.
+	if (path.isEmpty() && starts.size() <= 1) {
+		// Документ без файла: одна страница, индекс из одной нулевой строки.
+		resetEmpty(codec);
+	}
+	else {
+		reset(path, codec, starts, size, maxLength);
+	}
+
+	dirtyPages = 0;
+	dirtyMemory = 0;
+	accessCounter = 0;
+	loadedOrder.clear();
+	bom = hasBom;
+	defaultNewline = newline;
+	maxLength = qMax(0, static_cast<int>(maxLength));
+
+	for (int i = 0; i < parsed.size() && i < pages.size(); i++) {
+		const ParsedPage& source = parsed.at(i);
+		Page& target = pages[i];
+		target.originalFirst = source.originalFirst;
+		target.originalCount = source.originalCount;
+		target.currentCount = source.currentCount;
+		target.newline = source.newline;
+		target.lines.clear();
+		target.loaded = false;
+		target.dirty = false;
+		target.spillToken = -1;
+		target.memoryBytes = 0;
+
+		PagedPageSnapshot snapshot;
+		snapshot.newline = source.newline;
+		snapshot.loaded = true;
+		snapshot.dirty = source.dirty;
+		snapshot.lines = source.lines;
+		restorePage(i, snapshot);
+		if (source.dirty) {
+			loadedOrder.append(i);
+		}
+	}
+
+	invalidateCounts();
+	enforceMemoryBudget();
 	return true;
 }

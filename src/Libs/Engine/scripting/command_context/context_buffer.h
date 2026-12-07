@@ -9,6 +9,7 @@
 #include <memory>
 
 class PagedDocumentBuffer;
+class IPagedSpillStore;
 
 /// Курсор буфера контекста: каретка и якорь выделения.
 ///
@@ -201,6 +202,14 @@ public:
 	qint64 bufferedBytes() const;
 	int spilledPageCount() const;
 	QString spillFilePath() const;
+
+	/// Подменить хранилище выгруженных страниц модели.
+	///
+	/// Буфер, подключённый к кешу базы данных, сохраняет изменённые страницы
+	/// (и, значит, несохранённое содержимое) между перезапусками приложения.
+	/// Пустой указатель возвращает временный файл. Хранилище принадлежит
+	/// вызывающей стороне: `clear()`/`reset()` модели его не сбрасывают.
+	void setSpillStore(std::shared_ptr<IPagedSpillStore> store);
 
 private:
 	struct Private;

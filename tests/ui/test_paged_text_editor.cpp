@@ -3,11 +3,13 @@
 #include "Libs/BaseWidgets/editor/formatters/formatter_plugin.h"
 #include "Libs/BaseWidgets/editor/formatters/formatter_plugin_manager.h"
 #include "Libs/BaseWidgets/editor/highlights/highlight_language.h"
+#include "Libs/BaseWidgets/editor/highlights/highlight_rules.h"
 #include "Libs/BaseWidgets/editor/languages/language_info.h"
 #include "Libs/BaseWidgets/editor/languages/language_service.h"
 #include "Libs/DataStream/paged_text/text_layout.h"
 #include "Libs/BaseWidgets/editor/navigation/text_navigation.h"
 #include "Libs/BaseWidgets/editor/widgets/paged_text_editor.h"
+#include "Libs/BaseWidgets/editor/widgets/replace_dialog.h"
 #include "Libs/BaseWidgets/editor/widgets/paged_text_editor/paged_text_highlighter.h"
 #include "Libs/BaseWidgets/editor/widgets/paged_text_editor/paged_text_renderer.h"
 #include "Libs/Engine/scripting/command_context.h"
@@ -27,8 +29,10 @@
 #include <QGuiApplication>
 #include <QImage>
 #include <QLabel>
+#include <QPushButton>
 #include <QLineEdit>
 #include <QPainter>
+#include <QRegularExpression>
 #include <QScrollBar>
 #include <QApplication>
 #include <QSignalSpy>
@@ -36,6 +40,7 @@
 #include <QTextBlock>
 #include <QTextCodec>
 #include <QTextDocument>
+#include <QTreeWidget>
 #include <QVBoxLayout>
 #include <QWidget>
 #include <QWheelEvent>
@@ -95,6 +100,13 @@ private slots:
 	void formatsUnsavedDocumentInMemory();
 	void formatsModifiedDocumentWithoutTouchingFile();
 	void formatsSavedDocumentInPlace();
+	void restoresCachedStateAndHistory();
+	void readingMarginsConstrainContent();
+	void foldingCollapsesBlock();
+	void replaceDialogDoesNotBuildAllLargeResults();
+	void replaceDialogPaginatesResults();
+	void replaceDialogSearchFromDialogBuildsFirstPage();
+	void replaceAllIsSingleUndoStep();
 	void formatsSharedBufferInMemory();
 	void globalTextOptionsApply();
 	void tabSettingsAndSaveConversion();
@@ -441,11 +453,14 @@ void TestPagedTextEditor::searchFindsAfterTabs() {
 void TestPagedTextEditor::exposesSearchProperties() {
 	PagedTextDocument document;
 	const auto groups = document.createPropertyGroups(nullptr);
-	QCOMPARE(groups.size(), 2);
+	QCOMPARE(groups.size(), 3);
 	QCOMPARE(groups.at(0).id, QStringLiteral("info"));
 	QCOMPARE(groups.at(1).id, QStringLiteral("search"));
 	QCOMPARE(groups.at(1).title, QStringLiteral("Параметры поиска"));
 	QVERIFY(groups.at(1).editor);
+	QCOMPARE(groups.at(2).id, QStringLiteral("blocks"));
+	QCOMPARE(groups.at(2).title, QStringLiteral("Блоки текста"));
+	QVERIFY(groups.at(2).editor);
 }
 
 void TestPagedTextEditor::fontSizeAndWordWrap() {
@@ -512,15 +527,18 @@ void TestPagedTextEditor::gutterClickSelectsLine() {
 	QCOMPARE(editor.cursorLine(), 0);
 	QVERIFY(editor.cursorColumn() > 10);
 
-	// Стрелки вверх/вниз ходят по экранным строкам переноса.
+	// Стрелки вверх/вниз ходят по экранным строкам переноса. Число строк
+	// зависит от метрик шрифта, поэтому проверяем переход относительно
+	// фактической строки, а не фиксированный индекс.
 	editor.setCursorPosition(0, 30);
-	QCOMPARE(editor.cursorVisualRow(), 1);
+	const int rowAtColumn = editor.cursorVisualRow();
+	QVERIFY(rowAtColumn > 0);
 	QTest::keyClick(&editor, Qt::Key_Up);
 	QCOMPARE(editor.cursorLine(), 0);
-	QCOMPARE(editor.cursorVisualRow(), 0);
+	QCOMPARE(editor.cursorVisualRow(), rowAtColumn - 1);
 	QTest::keyClick(&editor, Qt::Key_Down);
 	QCOMPARE(editor.cursorLine(), 0);
-	QCOMPARE(editor.cursorVisualRow(), 1);
+	QCOMPARE(editor.cursorVisualRow(), rowAtColumn);
 }
 
 void TestPagedTextEditor::longLineLoadsHorizontally() {
@@ -3025,5 +3043,179 @@ void TestPagedTextEditor::documentPathHasLocationAliasAndTitle() {
 	QCOMPARE(presetContext->variable(QStringLiteral("location")).toString(), other);
 	QCOMPARE(preset.title(), QStringLiteral("other.txt"));
 }
+void TestPagedTextEditor::restoresCachedStateAndHistory() {
+	PagedTextEditor source;
+	source.setText(QStringLiteral("one\ntwo"));
+	source.setCursorPosition(0, 0);
+	QVERIFY(source.insertText(QStringLiteral("zero\n")));
+
+	const QByteArray bufferState = source.exportBufferState();
+	const QByteArray historyState = source.exportHistoryState();
+	QVERIFY(!bufferState.isEmpty());
+	QVERIFY(!historyState.isEmpty());
+
+	PagedTextEditor restored;
+	QVERIFY(restored.restoreCachedState(bufferState, historyState));
+	QCOMPARE(restored.text(), source.text());
+	QVERIFY(restored.canUndo());
+	QVERIFY(restored.undo());
+	QCOMPARE(restored.text(), QStringLiteral("one\ntwo"));
+}
+
+void TestPagedTextEditor::readingMarginsConstrainContent() {
+	PagedTextEditor editor;
+	editor.resize(400, 200);
+	editor.setText(QStringLiteral("text"));
+	editor.show();
+	QCoreApplication::processEvents();
+
+	const int wideWidth = editor.viewport()->width();
+	editor.setContentMargins(QMargins(10, 6, 10, 6));
+	editor.setContentMaxWidth(200);
+	QCoreApplication::processEvents();
+
+	QVERIFY(editor.viewport()->width() < wideWidth);
+	QVERIFY(editor.viewport()->width() <= 200);
+	QCOMPARE(editor.contentMargins(), QMargins(10, 6, 10, 6));
+	QCOMPARE(editor.contentMaxWidth(), 200);
+}
+
+void TestPagedTextEditor::foldingCollapsesBlock() {
+	PagedTextEditor editor;
+	editor.resize(300, 200);
+	editor.setText(QStringLiteral("a\n/* start\nmiddle\nend */\nb"));
+
+	auto rules = std::make_shared<SimpleHighlightRules>();
+	HighlightRule rule;
+	rule.kind = HighlightRule::Kind::Block;
+	rule.startText = QStringLiteral("/\\*");
+	rule.endText = QStringLiteral("\\*/");
+	rule.start = QRegularExpression(QStringLiteral("/\\*"));
+	rule.end = QRegularExpression(QStringLiteral("\\*/"));
+	rule.style = QStringLiteral("comment");
+	QVERIFY(rules->addRule(rule));
+
+	auto language = std::make_shared<HighlightLanguage>();
+	language->info.id = QStringLiteral("test");
+	language->rules = rules;
+	editor.setHighlightingLanguage(language.get());
+	editor.setFoldingEnabled(true);
+
+	QTRY_VERIFY_WITH_TIMEOUT(!editor.foldableBlocks().isEmpty(), 5000);
+	const auto blocks = editor.foldableBlocks();
+	QCOMPARE(blocks.first().first, 1);
+	QCOMPARE(blocks.first().second, 3);
+
+	const int maximum = editor.verticalScrollBar()->maximum();
+	QVERIFY(editor.toggleFold(1));
+	QVERIFY(editor.verticalScrollBar()->maximum() < maximum);
+	QVERIFY(editor.toggleFold(1));
+	QCOMPARE(editor.verticalScrollBar()->maximum(), maximum);
+}
+
+void TestPagedTextEditor::replaceDialogDoesNotBuildAllLargeResults() {
+	PagedTextEditor editor;
+	QString data;
+	for (int line = 0; line < 10000; line++) {
+		data += QStringLiteral("match\n");
+	}
+	editor.setText(data);
+	editor.setSearchQuery(QStringLiteral("match"));
+	QTRY_COMPARE_WITH_TIMEOUT(editor.searchMatchCount(), 10000, 10000);
+
+	// Диалог не должен создавать по элементу и кнопке на каждое совпадение:
+	// это и вешало приложение на больших файлах.
+	ReplaceDialog dialog(&editor);
+	dialog.setQuery(QStringLiteral("match"));
+	dialog.refreshResults();
+
+	auto* results = dialog.findChild<QTreeWidget*>(QStringLiteral("ReplaceResults"));
+	QVERIFY(results);
+	QCOMPARE(results->topLevelItemCount(), 200);
+}
+
+void TestPagedTextEditor::replaceDialogPaginatesResults() {
+	PagedTextEditor editor;
+	QString data;
+	for (int line = 0; line < 450; line++) {
+		data += QStringLiteral("match\n");
+	}
+	editor.setText(data);
+	editor.setSearchQuery(QStringLiteral("match"));
+	QTRY_COMPARE_WITH_TIMEOUT(editor.searchMatchCount(), 450, 10000);
+
+	ReplaceDialog dialog(&editor);
+	dialog.setQuery(QStringLiteral("match"));
+	dialog.refreshResults();
+
+	auto* results = dialog.findChild<QTreeWidget*>(QStringLiteral("ReplaceResults"));
+	auto* next = dialog.findChild<QPushButton*>(QStringLiteral("ReplaceNextPage"));
+	auto* previous = dialog.findChild<QPushButton*>(QStringLiteral("ReplacePreviousPage"));
+	auto* label = dialog.findChild<QLabel*>(QStringLiteral("ReplacePageLabel"));
+	QVERIFY(results && next && previous && label);
+
+	QCOMPARE(results->topLevelItemCount(), 200);
+	QCOMPARE(results->topLevelItem(0)->data(0, Qt::UserRole).toInt(), 0);
+	QVERIFY(next->isEnabled());
+	QVERIFY(!previous->isEnabled());
+
+	next->click();
+	QCOMPARE(results->topLevelItemCount(), 200);
+	QCOMPARE(results->topLevelItem(0)->data(0, Qt::UserRole).toInt(), 200);
+	QVERIFY(label->text().contains(QStringLiteral("2")));
+
+	next->click();
+	QCOMPARE(results->topLevelItemCount(), 50);
+	QCOMPARE(results->topLevelItem(0)->data(0, Qt::UserRole).toInt(), 400);
+	QVERIFY(!next->isEnabled());
+
+	previous->click();
+	QCOMPARE(results->topLevelItemCount(), 200);
+	QCOMPARE(results->topLevelItem(0)->data(0, Qt::UserRole).toInt(), 200);
+}
+
+void TestPagedTextEditor::replaceDialogSearchFromDialogBuildsFirstPage() {
+	PagedTextEditor editor;
+	QString data;
+	for (int line = 0; line < 450; line++) {
+		data += QStringLiteral("match\n");
+	}
+	editor.setText(data);
+
+	ReplaceDialog dialog(&editor);
+	auto* searchEdit = dialog.findChild<QLineEdit*>(
+		QStringLiteral("ReplaceSearchEdit"));
+	auto* searchButton = dialog.findChild<QPushButton*>(
+		QStringLiteral("ReplaceSearchButton"));
+	auto* results = dialog.findChild<QTreeWidget*>(
+		QStringLiteral("ReplaceResults"));
+	QVERIFY(searchEdit && searchButton && results);
+
+	// Поиск запускается из диалога; до завершения список не строится, после
+	// завершения появляется только первая страница.
+	searchEdit->setText(QStringLiteral("match"));
+	searchButton->click();
+	QTRY_COMPARE_WITH_TIMEOUT(editor.searchMatchCount(), 450, 10000);
+	QTRY_COMPARE_WITH_TIMEOUT(results->topLevelItemCount(), 200, 10000);
+}
+
+void TestPagedTextEditor::replaceAllIsSingleUndoStep() {
+	PagedTextEditor editor;
+	editor.setText(QStringLiteral("one one one"));
+	editor.setSearchQuery(QStringLiteral("one"));
+	QTRY_COMPARE_WITH_TIMEOUT(editor.searchMatchCount(), 3, 10000);
+
+	QCOMPARE(editor.replaceAllSearchMatches(QStringLiteral("one"),
+		QStringLiteral("two")), 3);
+	QCOMPARE(editor.text(), QStringLiteral("two two two"));
+
+	// Один undo возвращает весь результат массовой замены, а не последнее
+	// совпадение; redo так же применяет его целиком.
+	QVERIFY(editor.undo());
+	QCOMPARE(editor.text(), QStringLiteral("one one one"));
+	QVERIFY(editor.redo());
+	QCOMPARE(editor.text(), QStringLiteral("two two two"));
+}
+
 QTEST_MAIN(TestPagedTextEditor)
 #include "test_paged_text_editor.moc"

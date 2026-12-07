@@ -226,10 +226,15 @@ void SystemRouterTreeDocument::openNodeView(const TreeNodePtr& node, bool editMo
 
 	auto* service = d->service;
 
+	// Заголовок вкладки узла: просмотр — имя узла, редактирование — '*' перед
+	// именем. Режим по умолчанию (просмотр) словами не подписывается.
+	const auto title = editMode
+		? QStringLiteral("*") + node->name()
+		: node->name();
+
 	openNodeDocument(node,
 		QStringLiteral("system-router-node-view-%1").arg(nodeId.toString()),
-		editMode ? tr("Редактирование: %1").arg(node->name())
-			: tr("Просмотр: %1").arg(node->name()),
+		title,
 		QStringLiteral("🔍"),
 		QStringLiteral("system-router-node-view"),
 		editMode,

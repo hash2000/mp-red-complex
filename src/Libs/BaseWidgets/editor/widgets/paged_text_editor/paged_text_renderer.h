@@ -28,6 +28,14 @@ struct PagedTextSelection {
 	int endColumn = 0;
 };
 
+/// Кнопки блока текста в левой колонке.
+struct PagedFoldMarker {
+	bool valid = false;
+	bool folded = false;
+	bool start = false;
+	bool end = false;
+};
+
 /// Всё, что нужно для отрисовки видимой области paged-редактора.
 struct PagedTextPaintModel {
 	QRect viewport;
@@ -38,6 +46,8 @@ struct PagedTextPaintModel {
 	int horizontalScroll = 0;
 	int rowOffsetPx = 0;
 	int gutterWidth = 0;
+	/// Ширина колонки кнопок блоков внутри gutter (слева от номеров строк).
+	int foldGutterWidth = 0;
 	int tabWidth = TextLayout::kDefaultTabWidth;
 	bool wrapped = false;
 	bool lineNumbers = true;
@@ -58,6 +68,10 @@ struct PagedTextPaintModel {
 	std::function<QString(int)> rawLine;
 	std::function<QString(int)> displayLine;
 	std::function<QVector<PagedTextSpan>(int)> highlightSpans;
+	/// Следующая видимая строка (свёрнутые блоки пропускаются).
+	std::function<int(int)> nextLine;
+	/// Кнопки блока для строки (меню, сворачивание, разворачивание).
+	std::function<PagedFoldMarker(int)> foldMarker;
 };
 
 /// Отрисовка текста, выделения, поиска и gutter.

@@ -1,10 +1,13 @@
 #pragma once
 #include "Libs/BaseWidgets/extensions/text_edit_extensions.h"
 #include "Libs/DataStream/paged_text/i_paged_text_buffer.h"
+#include "Libs/DataStream/paged_text/paged_search.h"
 
 #include <QAbstractScrollArea>
 #include <QByteArray>
 #include <QList>
+#include <QMargins>
+#include <QPair>
 #include <QPoint>
 #include <QString>
 #include <QVector>
@@ -18,6 +21,7 @@ class BackgroundTaskRegistry;
 class FormatterPlugin;
 class FormatterPluginManager;
 class HighlightLanguage;
+class IPagedSpillStore;
 class LanguageService;
 class ITextNavigationStrategy;
 
@@ -168,6 +172,16 @@ public:
 
 	/// Есть ли несохранённые изменения (изменённые страницы в памяти).
 	bool isModified() const;
+
+	/// Состояние страничной модели и истории отмены для кеша/восстановления.
+	/// Модель несёт только изменённые страницы, история — снимки правок.
+	QByteArray exportBufferState() const;
+	QByteArray exportHistoryState() const;
+	/// Восстановить содержимое и историю из кеша (после открытия файла или
+	/// для документа без файла). Курсор и прокрутку выставляет вызывающая
+	/// сторона. false — состояние повреждено.
+	bool restoreCachedState(const QByteArray& bufferState,
+		const QByteArray& historyState, QString* error = nullptr);
 	/// Зафиксировать текущее содержимое как сохранённое без записи файла:
 	/// следующие правки снова дают modified. Нужен документам, которые
 	/// держат текст в контексте (`data`) или в общем буфере, а не в файле.
@@ -186,6 +200,9 @@ public:
 	int spilledPageCount() const;
 	/// Путь временного файла подкачки; пустая строка — файл ещё не создан.
 	QString spillFilePath() const;
+	/// Подменить хранилище выгруженных страниц (например, базой данных).
+	/// Пустой указатель возвращает временный файл.
+	void setSpillStore(const std::shared_ptr<IPagedSpillStore>& store);
 
 	/// Записать изменения в текущий файл. false — файла нет или ошибка
 	/// записи (подробности в сигнале saved()).
@@ -239,6 +256,16 @@ public:
 	bool lineNumbersVisible() const;
 	void setLineNumbersVisible(bool visible);
 
+	/// Режим чтения: поле вокруг текста и максимальная ширина колонки.
+	///
+	/// Пустые отступы и `maxWidth <= 0` — обычный редактор во всю ширину.
+	/// Как в просмотре узлов SystemRouter: содержимое отступает от краёв,
+	/// а при широком окне колонка центрируется и не растягивается.
+	QMargins contentMargins() const;
+	void setContentMargins(const QMargins& margins);
+	int contentMaxWidth() const;
+	void setContentMaxWidth(int width);
+
 	/// Подсвечивать строки, на которых стоят курсоры. По умолчанию включено.
 	/// Подсветка — фон строки во всю ширину области текста; каретка рисуется
 	/// поверх неё.
@@ -265,10 +292,35 @@ public:
 	QString searchQuery() const;
 	int searchMatchCount() const;
 	int currentSearchIndex() const;
+	/// Фоновая задача поиска ещё выполняется.
+	bool isSearching() const;
 	void searchNext();
 	void searchPrevious();
 	void setSearchCaseSensitive(bool enabled);
 	bool searchCaseSensitive() const;
+
+	/// Сворачивать многострочные блоки `start`/`end` из правил языка.
+	/// Слева от блока рисуются кнопки: меню блока и сворачивание; у
+	/// свёрнутого блока остаётся одна кнопка «развернуть».
+	bool isFoldingEnabled() const;
+	void setFoldingEnabled(bool enabled);
+	/// Найденные блоки `start`/`end` (начальная и конечная строки, включительно).
+	QVector<QPair<int, int>> foldableBlocks() const;
+	/// Свернуть/развернуть блок, начинающийся на строке. false — блока нет.
+	bool toggleFold(int startLine);
+
+	/// Все совпадения текущего поиска (для диалога замены). Ссылка живёт до
+	/// следующего поиска/правки; копировать многотысячный список не нужно.
+	const QVector<PagedSearchMatch>& searchMatches() const;
+	/// Перейти к совпадению и выделить его.
+	bool activateSearchMatch(int index);
+	/// Заменить одно совпадение текущего поиска; после правки поиск
+	/// перезапускается сам.
+	bool replaceSearchMatch(int index, const QString& replacement);
+	/// Заменить все совпадения текущего поиска. Замены идут от конца к
+	/// началу, поэтому координаты ещё не заменённых совпадений не сдвигаются.
+	/// Возвращает число выполненных замен.
+	int replaceAllSearchMatches(const QString& query, const QString& replacement);
 
 signals:
 	/// Индексация завершилась; false — файл не открыт или кодировка не та.
@@ -279,6 +331,11 @@ signals:
 	/// Программная замена (`setText`) сигнал не отправляет.
 	void contentChanged();
 	void searchCountChanged(int matches);
+	/// Включение/выключение сворачивания блоков текста.
+	void foldingEnabledChanged(bool enabled);
+	/// Из меню блока: открыть блок в другом редакторе. includeMarkers —
+	/// включить строки `start` и `end` в новый документ.
+	void openBlockRequested(int startLine, int endLine, bool includeMarkers);
 	/// Промежуточное количество найденных совпадений во время фонового поиска.
 	void searchProgressChanged(int matches);
 	void searchCurrentChanged(int current, int total);
@@ -318,6 +375,10 @@ protected:
 	void contextMenuEvent(QContextMenuEvent* event) override;
 
 private:
+	void updateViewportMargins();
+	/// Меню блока: открыть блок в другом редакторе с маркерами или без них.
+	void showBlockMenu(int startLine, int endLine);
+
 	struct Private;
 	std::unique_ptr<Private> d;
 };

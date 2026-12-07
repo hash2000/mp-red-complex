@@ -125,18 +125,25 @@ QToolButton#TabColorReset:disabled { background: #333333; color: #666666; }
    Список переменных — PropertiesListWidget внутри вложенной группы.
    ------------------------------------------------------------------ */
 
-QLineEdit#PropertiesContextName {
+QWidget#PropertiesContextName QLabel#ElidedPathFieldLabel {
   background: #252526;
   color: #808080;
   border: 1px solid transparent;
   padding: 2px 4px;
-  selection-background-color: #555555;
 }
 
-QToolButton#PropertiesContextCopy {
+QWidget#PagedDocumentPath QLabel#ElidedPathFieldLabel,
+QWidget#FetchRequestLocation QLabel#ElidedPathFieldLabel {
+  color: #D4D4D4;
+  padding: 2px 4px;
+}
+
+QToolButton#PropertiesContextCopy,
+QToolButton#ElidedPathFieldCopy {
   background: #3E3E42;
   color: white;
   border: none;
   padding: 2px 6px;
 }
-QToolButton#PropertiesContextCopy:hover { background: #007ACC; }
+QToolButton#PropertiesContextCopy:hover,
+QToolButton#ElidedPathFieldCopy:hover { background: #007ACC; }

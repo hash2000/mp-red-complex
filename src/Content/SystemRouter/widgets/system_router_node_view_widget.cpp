@@ -7,6 +7,7 @@
 #include "Libs/BaseWidgets/editor/languages/language_service.h"
 #include "Libs/BaseWidgets/properties/property_mime.h"
 #include "Libs/BaseWidgets/tree_view/tree_node_glyph.h"
+#include "Libs/Engine/scripting/system_options/system_option.h"
 #include "Libs/Engine/themes/reading_layout_theme.h"
 #include "Libs/Engine/ui/glyph_tool_button.h"
 
@@ -16,6 +17,7 @@
 #include <QColor>
 #include <QDialog>
 #include <QFileInfo>
+#include <QFontMetricsF>
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QJsonDocument>
@@ -26,7 +28,6 @@
 #include <QPlainTextEdit>
 #include <QResizeEvent>
 #include <QScrollArea>
-#include <QScrollBar>
 #include <QSignalBlocker>
 #include <QTextBlock>
 #include <QTextDocument>
@@ -53,6 +54,30 @@ constexpr const char* kAddGlyph = "+";
 constexpr int kMaxDisplayTextLength = 4000;
 constexpr int kImagePreviewWidth = 320;
 constexpr int kImagePreviewHeight = 240;
+/// Свойство редактора: ширина табуляции в символах. Хранится на виджете,
+/// чтобы пересчитать её при смене шрифта темой.
+constexpr const char* kTabSpacesProperty = "tabSpaces";
+
+/// Применить ширину табуляции к многострочному блоку значения.
+///
+/// Ширина считается так же, как в виртуальном редакторе
+/// (TextLayout/PagedTextEditor): ширина символа «M» умножается на число
+/// пробелов из системного параметра `documents.text.tab.spaces`.
+void applyTabStops(QPlainTextEdit* editor) {
+	if (!editor) {
+		return;
+	}
+
+	const int spaces = qMax(1, editor->property(kTabSpacesProperty).toInt());
+	const qreal characterWidth = qMax<qreal>(1.0,
+		QFontMetricsF(editor->font()).horizontalAdvance(QLatin1Char('M')));
+	const qreal distance = characterWidth * spaces;
+	// Значение применяется только при изменении: смена ширины табуляции
+	// запускает пересчёт раскладки, а он снова вызывает этот код.
+	if (qAbs(editor->tabStopDistance() - distance) > 0.01) {
+		editor->setTabStopDistance(distance);
+	}
+}
 
 /// Служебные mime-типы маршрутизатора не определяют вид значения.
 QStringList ignoredValueMimeTypes() {
@@ -218,24 +243,21 @@ private:
 
 /// Растягивает многострочный редактор по высоте документа.
 ///
-/// В просмотре узла текст параметра должен быть виден целиком: вертикальная
-/// прокрутка у блока не нужна, высота растёт вместе с числом строк. Длинные
-/// строки не переносятся — вместо переноса у редактора появляется
-/// горизонтальная прокрутка.
+/// Текст значения всегда переносится по ширине блока: горизонтальной
+/// прокрутки у просмотра нет, высота растёт вместе с числом экранных строк.
+/// Вертикальная прокрутка при этом не нужна — значение видно целиком.
 class AutoHeightTextEditController final : public QObject {
 public:
 	explicit AutoHeightTextEditController(QPlainTextEdit* editor)
 		: QObject(editor)
 		, editor(editor) {
-		editor->setLineWrapMode(QPlainTextEdit::NoWrap);
+		editor->setLineWrapMode(QPlainTextEdit::WidgetWidth);
 		editor->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-		editor->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+		editor->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 		editor->setTabChangesFocus(true);
 
 		QObject::connect(editor->document()->documentLayout(),
 			&QAbstractTextDocumentLayout::documentSizeChanged,
-			this, &AutoHeightTextEditController::scheduleUpdate);
-		QObject::connect(editor->horizontalScrollBar(), &QScrollBar::rangeChanged,
 			this, &AutoHeightTextEditController::scheduleUpdate);
 		QObject::connect(editor, &QPlainTextEdit::textChanged,
 			this, &AutoHeightTextEditController::scheduleUpdate);
@@ -246,11 +268,13 @@ public:
 
 protected:
 	bool eventFilter(QObject* watched, QEvent* event) override {
-		// Тема меняет шрифт после создания виджета: пересчитываем высоту,
-		// когда стиль или шрифт применились.
+		// Тема меняет шрифт после создания виджета, а ширина блока — при
+		// изменении размера документа: высота зависит от обоих, поэтому
+		// перенос строк пересчитывается после их применения.
 		if (watched == editor
 			&& (event->type() == QEvent::FontChange
 				|| event->type() == QEvent::StyleChange
+				|| event->type() == QEvent::Resize
 				|| event->type() == QEvent::Polish)) {
 			scheduleUpdate();
 		}
@@ -276,12 +300,13 @@ private:
 			return;
 		}
 
+		// Шрифт мог сменить тему: вместе с ним меняется и ширина табуляции.
+		applyTabStops(editor);
+
 		const int frame = 2 * editor->frameWidth();
-		const int horizontal = editor->horizontalScrollBar()->isVisible()
-			? editor->horizontalScrollBar()->sizeHint().height() : 0;
 		const int content = contentHeight();
 		const int minimum = editor->fontMetrics().height() + frame + 2;
-		const int height = qMax(minimum, content + frame + 2 + horizontal);
+		const int height = qMax(minimum, content + frame + 2);
 		if (editor->height() != height) {
 			editor->setFixedHeight(height);
 		}
@@ -330,6 +355,9 @@ public:
 	QMargins contentMargins = ReadingLayoutTheme::defaultContentMargins();
 	/// Предел ширины колонки чтения: документ передаёт значение из темы.
 	int contentMaxWidth = ReadingLayoutTheme::defaultContentMaxWidth();
+	/// Ширина табуляции в символах для многострочных блоков значений:
+	/// документ передаёт системный параметр `documents.text.tab.spaces`.
+	int tabSpaces = SystemOptions::kDocumentsTextTabSpacesDefault;
 
 	QLabel* glyphLabel = nullptr;
 	QLabel* nodeNameLabel = nullptr;
@@ -961,6 +989,8 @@ QWidget* SystemRouterNodeViewWidget::Private::createMultilineEditor(const QStrin
 	editor->setObjectName(QStringLiteral("SystemRouterNodeViewValue"));
 	editor->setReadOnly(true);
 	editor->setPlainText(text);
+	editor->setProperty(kTabSpacesProperty, tabSpaces);
+	applyTabStops(editor);
 	new AutoHeightTextEditController(editor);
 	return editor;
 }
@@ -974,6 +1004,8 @@ QWidget* SystemRouterNodeViewWidget::Private::createHighlightedEditor(const QStr
 	editor->setObjectName(QStringLiteral("SystemRouterNodeViewValue"));
 	editor->setReadOnly(true);
 	editor->setPlainText(text);
+	editor->setProperty(kTabSpacesProperty, tabSpaces);
+	applyTabStops(editor);
 
 	if (languages) {
 		auto* highlighter = new Highlighter(languages, editor->document());
@@ -1143,6 +1175,9 @@ void SystemRouterNodeViewWidget::Private::openParameterDialog(const QString& nam
 		: SystemRouterParameterDialog::Mode::Edit, q);
 	dialog.setLanguageService(languages);
 	dialog.setSuggestedMimeTypes(suggestedMimeTypes());
+	// Значение в диалоге правится тем же text-editor: ширина табуляции у него
+	// такая же, как у многострочных блоков просмотра.
+	dialog.setTabSpaces(tabSpaces);
 
 	if (adding) {
 		dialog.setMimeTypes({ QStringLiteral("text/plain") });
@@ -1420,4 +1455,24 @@ void SystemRouterNodeViewWidget::setContentMaxWidth(int maxWidth) {
 
 int SystemRouterNodeViewWidget::contentMaxWidth() const {
 	return d->contentMaxWidth;
+}
+
+void SystemRouterNodeViewWidget::setTabSpaces(int spaces) {
+	const int normalized = qMax(1, spaces);
+	if (d->tabSpaces == normalized) {
+		return;
+	}
+
+	d->tabSpaces = normalized;
+
+	// Уже созданные блоки значений пересчитывать не нужно: ширина табуляции
+	// меняется у них на месте, без перестройки списка параметров.
+	for (auto* editor : findChildren<QPlainTextEdit*>()) {
+		editor->setProperty(kTabSpacesProperty, normalized);
+		applyTabStops(editor);
+	}
+}
+
+int SystemRouterNodeViewWidget::tabSpaces() const {
+	return d->tabSpaces;
 }

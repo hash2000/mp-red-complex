@@ -118,7 +118,7 @@ void addHighlightingDatabaseType(TestController& controller,
 	const auto root = QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR);
 	const auto readMigration = [&root](const QString& fileName) {
 		return readTextFile(root
-			+ QStringLiteral("/database_types/migrations/highlighting/") + fileName);
+			+ QStringLiteral("/database_types/migrations/text_chunks/") + fileName);
 	};
 	const auto addMigration = [](QVariantList& migrations, qint64 version,
 		const QString& description, const QString& up, const QString& down) {
@@ -150,7 +150,7 @@ void addHighlightingDatabaseType(TestController& controller,
 	auto databaseContext = controller.globalContext()->createScopedContext(
 		QStringLiteral("database"));
 	auto typesContext = databaseContext->createScopedContext(QStringLiteral("types"));
-	auto context = typesContext->createScopedContext(QStringLiteral("highlighting"));
+	auto context = typesContext->createScopedContext(QStringLiteral("text_chunks"));
 	keepAlive.push_back(databaseContext);
 	keepAlive.push_back(typesContext);
 	keepAlive.push_back(context);
@@ -795,7 +795,7 @@ void TestHighlighters::languagesAreLoadedFromDatabase() {
 	QVERIFY2(service.saveUserLanguage(updated, &error), qPrintable(error));
 	QCOMPARE(service.language(QStringLiteral("css"))->info.name, QStringLiteral("CSS DB"));
 
-	auto* database = databases.connection(QStringLiteral("highlighting"));
+	auto* database = databases.connection(QStringLiteral("text_chunks"));
 	QVERIFY(database);
 	auto reader = database->prepare(
 		QStringLiteral("SELECT name FROM languages WHERE id = 'css'"));
@@ -821,7 +821,7 @@ void TestHighlighters::oldProfileGetsHighlightingDatabase() {
 	const QDir profile(directory.path());
 	const QDir configurations(configurationsDirectory());
 
-	// Профиль предыдущей версии: старый bootstrap без типа highlighting,
+	// Профиль предыдущей версии: старый bootstrap без типа text_chunks,
 	// старые database_types и тема.
 	QVERIFY(QDir().mkpath(profile.filePath(QStringLiteral("assets/themes"))));
 	QVERIFY(copyDirectoryContents(configurations.filePath(QStringLiteral("assets/themes/dark")),
@@ -831,8 +831,8 @@ void TestHighlighters::oldProfileGetsHighlightingDatabase() {
 	const QDir referenceTypes(configurations.filePath(QStringLiteral("database_types")));
 	for (const auto& entry : referenceTypes.entryInfoList(
 		QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot)) {
-		if (entry.fileName() == QLatin1String("highlighting")
-			|| entry.fileName() == QLatin1String("highlighting.yaml")) {
+		if (entry.fileName() == QLatin1String("text_chunks")
+			|| entry.fileName() == QLatin1String("text_chunks.yaml")) {
 			continue;
 		}
 
@@ -877,14 +877,14 @@ void TestHighlighters::oldProfileGetsHighlightingDatabase() {
 	BootstrapManager bootstrap(&resources);
 	QVERIFY(bootstrap.reload());
 
-	bool hasHighlightingType = false;
+	bool hasTextChunksType = false;
 	for (const auto& type : bootstrap.config().databaseTypes) {
-		if (type.name == QLatin1String("highlighting")) {
-			hasHighlightingType = true;
+		if (type.name == QLatin1String("text_chunks")) {
+			hasTextChunksType = true;
 		}
 	}
-	QVERIFY2(hasHighlightingType,
-		"старый профиль не получил тип базы highlighting из эталона");
+	QVERIFY2(hasTextChunksType,
+		"старый профиль не получил тип базы text_chunks из эталона");
 
 	TestController controller(&resources);
 	BootstrapContextBuilder builder(&controller);
@@ -914,16 +914,16 @@ void TestHighlighters::oldHighlightingDescriptionGetsNewMigration() {
 	// Описание типа осталось от предыдущей версии: в нём только первая
 	// миграция. Вторая должна прийти из эталонной конфигурации.
 	const auto oldDescription = QStringLiteral(
-		"name: highlighting\n"
-		"description: Языки и простые правила подсветки\n"
+		"name: text_chunks\n"
+		"description: Правила поиска частей текста\n"
 		"migrations:\n"
 		"  - version: 20261201120000\n"
-		"    description: Initialize highlighting database\n"
-		"    up: database_types/migrations/highlighting/"
+		"    description: Initialize text chunks database\n"
+		"    up: database_types/migrations/text_chunks/"
 		"20261201120000-up-Initialize-highlighting.sql\n"
-		"    down: database_types/migrations/highlighting/"
+		"    down: database_types/migrations/text_chunks/"
 		"20261201120000-down.sql\n");
-	QVERIFY(writeTextFile(profile.filePath(QStringLiteral("database_types/highlighting.yaml")),
+	QVERIFY(writeTextFile(profile.filePath(QStringLiteral("database_types/text_chunks.yaml")),
 		oldDescription));
 
 	Resources resources;
@@ -939,15 +939,15 @@ void TestHighlighters::oldHighlightingDescriptionGetsNewMigration() {
 	BootstrapManager bootstrap(&resources);
 	QVERIFY(bootstrap.reload());
 
-	const BootstrapConfig::DatabaseType* highlighting = nullptr;
+	const BootstrapConfig::DatabaseType* textChunks = nullptr;
 	for (const auto& type : bootstrap.config().databaseTypes) {
-		if (type.name == QLatin1String("highlighting")) {
-			highlighting = &type;
+		if (type.name == QLatin1String("text_chunks")) {
+			textChunks = &type;
 		}
 	}
-	QVERIFY(highlighting);
-	QCOMPARE(highlighting->migrations.size(), size_t(3));
-	QCOMPARE(highlighting->migrations.back().version, qint64(20261203120000));
+	QVERIFY(textChunks);
+	QCOMPARE(textChunks->migrations.size(), size_t(3));
+	QCOMPARE(textChunks->migrations.back().version, qint64(20261203120000));
 
 	// Старое описание в профиле не мешает применить вторую миграцию:
 	// после открытия базы в ней есть и популярные форматы.
