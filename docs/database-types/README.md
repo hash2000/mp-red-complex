@@ -16,9 +16,15 @@ database-types:
   items:
     - accounts
     - fetch_api
-    - highlighting
+    - text_chunks
+    - text_editor
     - system_router
 ```
+
+Тип `text_chunks` хранит языки и правила поиска частей текста (включая блоки
+`start/end`, по которым сворачивается редактор). Тип `text_editor` — кеш
+открытых текстовых редакторов: выгруженные страницы, история undo и сессии
+для автовосстановления. Одна база `text_editor` обслуживает все файлы.
 
 Описание типа — `Configurations/database_types/<тип>.yaml`:
 
@@ -34,11 +40,24 @@ migrations:
     down: database_types/migrations/system_router/20261128090000-down.sql
 ```
 
+Дополнительные параметры хранения можно задать в описании типа; они
+становятся переменными контекста `.database.types.<тип>` с тем же именем.
+Например, тип кеша редакторов выбирает, где хранить буферы:
+
+```yaml
+# database_types/text_editor.yaml
+buffer:
+  storage: database   # или temp
+```
+
+Значение доступно как `database.types.text_editor.buffer.storage`;
+`database` — база (по умолчанию), `temp` — временный файл.
+
 Путь к файлу в тип не входит. Старые профили с каталогом `stores/` и блоком
 `stores.items` читаются как запасной вариант.
 
 Схему хранилища задаёт первая миграция (`Initialize database`); данные —
-сиды — добавляются отдельными миграциями. Так сделано у `highlighting`
+сиды — добавляются отдельными миграциями. Так сделано у `text_chunks`
 (базовая схема + популярные языки) и у `fetch_api` (дерево запросов + таблица
 `headers` с известными HTTP-заголовками, миграция `Add known headers`).
 

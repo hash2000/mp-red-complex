@@ -1,0 +1,27 @@
+# Описание типа базы text_editor (модуль TextEditorModule).
+#
+# Одна база обслуживает кеш всех открытых текстовых редакторов: выгруженные
+# страницы модели (spill) и состояние сессий для автовосстановления после
+# перезапуска приложения (sessions). Отдельная база на файл не создаётся.
+#
+# Тип загружается, пока его имя есть в database-types.items в bootstrap.yaml.
+name: text_editor
+description: Кеш текстовых редакторов, история правок и буферы
+
+encrypted: false
+
+wal:
+  checkInterval: 60000
+  maxSizeMb: 20
+
+# Где хранить кеш буферов: database (по умолчанию) или temp (временный файл).
+# Значение становится переменной database.types.text_editor.buffer.storage.
+buffer:
+  storage: database
+
+# Миграций одна: схема описана целиком, истории изменений ещё нет.
+migrations:
+  - version: 20261207120000
+    description: Initialize database
+    up: database_types/migrations/text_editor/20261207120000-up-Initialize-database.sql
+    down: database_types/migrations/text_editor/20261207120000-down.sql

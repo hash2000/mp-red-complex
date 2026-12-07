@@ -1,3 +1,4 @@
+#include "Libs/BaseWidgets/properties/elided_path_field.h"
 #include "Libs/BaseWidgets/properties/properties_group_widget.h"
 #include "Libs/BaseWidgets/properties/properties_list_widget.h"
 #include "Libs/BaseWidgets/properties/tab_color_editor.h"
@@ -247,7 +248,7 @@ void TestPropertiesPanel::emptyPanelShowsHint() {
 	auto* hint = panel.findChild<QLabel*>(QStringLiteral("EmptyHint"));
 	QVERIFY(hint);
 	QCOMPARE(hint->text(), QStringLiteral("Нет выбранного документа"));
-	QVERIFY(!panel.findChild<QLineEdit*>(QStringLiteral("PropertiesContextName")));
+	QVERIFY(!panel.findChild<ElidedPathField*>(QStringLiteral("PropertiesContextName")));
 	QVERIFY(panel.groupIds().isEmpty());
 }
 
@@ -262,10 +263,10 @@ void TestPropertiesPanel::showsDocumentContextName() {
 	PropertiesPanel panel;
 	panel.setDocument(&document);
 
-	auto* name = panel.findChild<QLineEdit*>(QStringLiteral("PropertiesContextName"));
+	auto* name = panel.findChild<ElidedPathField*>(QStringLiteral("PropertiesContextName"));
 	QVERIFY(name);
 	QCOMPARE(name->text(), QStringLiteral(".documents.notes"));
-	QVERIFY(name->isReadOnly());
+	QVERIFY(name->label());
 
 	auto* hint = panel.findChild<QLabel*>(QStringLiteral("EmptyHint"));
 	QVERIFY(hint);

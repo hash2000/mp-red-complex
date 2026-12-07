@@ -25,6 +25,7 @@
 #include <QSplitter>
 #include <QStyle>
 #include <QTabWidget>
+#include <QTextOption>
 #include <QVBoxLayout>
 
 namespace {
@@ -85,6 +86,11 @@ public:
 	int connectionTimeoutMsValue = -1;
 	bool verboseValue = false;
 
+	/// Параметры встроенных редакторов: запроса и ответа. Значения приходят
+	/// от документа (`documents.text.*`) и меняются в панели «Свойства».
+	FetchApiEditorSettings requestEditorSettings;
+	FetchApiEditorSettings responseEditorSettings;
+
 	/// Сервис подсветки и справочник заголовков: приходят от документа.
 	const LanguageService* languages = nullptr;
 	FetchApiHeadersService* headersService = nullptr;
@@ -116,6 +122,13 @@ public:
 	void setBusy(bool value);
 	/// (Пере)создаёт text-editor ответа: нужен при появлении сервиса подсветки.
 	void createResponseBody();
+	/// Применяет параметры к редакторам запроса (тело и текстовый вид пар).
+	void applyRequestEditorSettings();
+	/// Применяет параметры к редактору ответа (`PagedTextEditor`).
+	void applyResponseEditorSettings();
+	/// Задаёт параметры встроенному text-editor'у KeyValueEditorWidget.
+	static void applyKeyValueEditorSettings(KeyValueEditorWidget* editor,
+		const FetchApiEditorSettings& settings);
 	/// Диалог известных заголовков для кнопки «+»; false — ничего не выбрано.
 	bool pickHeaders();
 
@@ -333,6 +346,17 @@ void FetchApiWidget::Private::setupUi() {
 		[notifyEdited](int) { notifyEdited(); });
 
 	updateAuthControls();
+
+	// Начальные параметры редакторов — те, с которыми они созданы. Документ
+	// при привязке контекста заменит их значениями `documents.text.*`.
+	requestEditorSettings.wordWrap = bodyEdit->wordWrapMode() != QTextOption::NoWrap;
+	requestEditorSettings.fontSize = bodyEdit->font().pointSize() > 0
+		? bodyEdit->font().pointSize() : 11;
+	requestEditorSettings.tabWidth = 2;
+	responseEditorSettings.wordWrap = responseBody->wordWrap();
+	responseEditorSettings.fontSize = responseBody->fontSize();
+	responseEditorSettings.tabWidth = responseBody->tabWidth();
+	responseEditorSettings.lineNumbers = responseBody->lineNumbersVisible();
 }
 
 void FetchApiWidget::Private::createResponseBody() {
@@ -362,6 +386,62 @@ void FetchApiWidget::Private::createResponseBody() {
 	}
 
 	responseBody = editor;
+}
+
+void FetchApiWidget::Private::applyKeyValueEditorSettings(KeyValueEditorWidget* editor,
+	const FetchApiEditorSettings& settings) {
+	if (!editor) {
+		return;
+	}
+
+	// KeyValueEditorWidget создаёт встроенный PagedTextEditor сам и
+	// пересоздаёт его при смене сервиса подсветки, поэтому редактор ищем по
+	// объектному имени при каждом применении параметров.
+	auto* textEditor = editor->findChild<PagedTextEditor*>(
+		QStringLiteral("KeyValueTextEditor"));
+	if (!textEditor) {
+		return;
+	}
+
+	textEditor->setWordWrap(settings.wordWrap);
+	if (settings.fontSize > 0) {
+		textEditor->setFontSize(settings.fontSize);
+	}
+	textEditor->setTabWidth(settings.tabWidth);
+}
+
+void FetchApiWidget::Private::applyRequestEditorSettings() {
+	// Тело запроса — QPlainTextEdit: перенос, шрифт и ширина табуляции
+	// задаются его собственными средствами.
+	if (bodyEdit) {
+		bodyEdit->setWordWrapMode(requestEditorSettings.wordWrap
+			? QTextOption::WrapAtWordBoundaryOrAnywhere
+			: QTextOption::NoWrap);
+		if (requestEditorSettings.fontSize > 0) {
+			QFont font = bodyEdit->font();
+			font.setPointSize(requestEditorSettings.fontSize);
+			bodyEdit->setFont(font);
+		}
+		Extensions::TextEdit::setTabDistance(bodyEdit,
+			requestEditorSettings.tabWidth);
+	}
+
+	// Текстовый вид заголовков и параметров — тот же text-editor.
+	applyKeyValueEditorSettings(headersEditor, requestEditorSettings);
+	applyKeyValueEditorSettings(paramsEditor, requestEditorSettings);
+}
+
+void FetchApiWidget::Private::applyResponseEditorSettings() {
+	if (!responseBody) {
+		return;
+	}
+
+	responseBody->setWordWrap(responseEditorSettings.wordWrap);
+	if (responseEditorSettings.fontSize > 0) {
+		responseBody->setFontSize(responseEditorSettings.fontSize);
+	}
+	responseBody->setTabWidth(responseEditorSettings.tabWidth);
+	responseBody->setLineNumbersVisible(responseEditorSettings.lineNumbers);
 }
 
 bool FetchApiWidget::Private::pickHeaders() {
@@ -730,6 +810,35 @@ void FetchApiWidget::setVerbose(bool value) {
 	d->verboseValue = value;
 }
 
+FetchApiEditorSettings FetchApiWidget::requestEditorSettings() const {
+	return d->requestEditorSettings;
+}
+
+void FetchApiWidget::setRequestEditorSettings(const FetchApiEditorSettings& settings) {
+	d->requestEditorSettings = settings;
+	if (d->requestEditorSettings.fontSize <= 0 && d->bodyEdit) {
+		d->requestEditorSettings.fontSize = d->bodyEdit->font().pointSize() > 0
+			? d->bodyEdit->font().pointSize() : 11;
+	}
+	d->requestEditorSettings.tabWidth =
+		qMax(1, d->requestEditorSettings.tabWidth);
+	d->applyRequestEditorSettings();
+}
+
+FetchApiEditorSettings FetchApiWidget::responseEditorSettings() const {
+	return d->responseEditorSettings;
+}
+
+void FetchApiWidget::setResponseEditorSettings(const FetchApiEditorSettings& settings) {
+	d->responseEditorSettings = settings;
+	if (d->responseEditorSettings.fontSize <= 0 && d->responseBody) {
+		d->responseEditorSettings.fontSize = d->responseBody->fontSize();
+	}
+	d->responseEditorSettings.tabWidth =
+		qMax(1, d->responseEditorSettings.tabWidth);
+	d->applyResponseEditorSettings();
+}
+
 void FetchApiWidget::setLanguageService(const LanguageService* service) {
 	if (d->languages == service) {
 		return;
@@ -737,12 +846,16 @@ void FetchApiWidget::setLanguageService(const LanguageService* service) {
 
 	d->languages = service;
 	d->createResponseBody();
+	d->applyResponseEditorSettings();
 	if (d->headersEditor) {
 		d->headersEditor->setLanguageService(service);
 	}
 	if (d->paramsEditor) {
 		d->paramsEditor->setLanguageService(service);
 	}
+	// KeyValueEditorWidget пересоздаёт встроенный text-editor при смене
+	// сервиса: параметры редакторов запроса применяются заново.
+	d->applyRequestEditorSettings();
 }
 
 const LanguageService* FetchApiWidget::languageService() const {

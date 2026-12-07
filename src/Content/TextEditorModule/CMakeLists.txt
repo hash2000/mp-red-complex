@@ -12,6 +12,7 @@ list(FILTER SRCS EXCLUDE REGEX "/tests/")
 set(TextEditorModule-Headers
 	${TextEditorModule-Sources}/documents/highlighting_rules_document.h
 	${TextEditorModule-Sources}/documents/paged_text_document.h
+	${TextEditorModule-Sources}/services/text_cache_service.h
 	${TextEditorModule-Sources}/widgets/highlighting_rules_widget.h
 )
 

@@ -28,6 +28,7 @@ public:
 	QList<DocumentPropertyGroup> createPropertyGroups(QWidget* parent) override;
 	void refresh() override;
 	bool save() override;
+	bool maybeClose() override;
 
 	/// Открыть файл и записать путь в контекст документа.
 	void openFile(const QString& path);

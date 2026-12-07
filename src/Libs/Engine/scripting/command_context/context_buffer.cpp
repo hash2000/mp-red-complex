@@ -1,4 +1,5 @@
 #include "Libs/Engine/scripting/command_context/context_buffer.h"
+#include "Libs/DataStream/paged_text/i_paged_spill_store.h"
 #include "Libs/DataStream/paged_text/paged_document_buffer.h"
 #include "Libs/DataStream/paged_text/paged_file_indexer.h"
 
@@ -1062,4 +1063,10 @@ int ContextBuffer::spilledPageCount() const {
 
 QString ContextBuffer::spillFilePath() const {
 	return d->document ? d->document->spillFilePath() : QString();
+}
+
+void ContextBuffer::setSpillStore(std::shared_ptr<IPagedSpillStore> store) {
+	if (d->document) {
+		d->document->setSpillStore(std::move(store));
+	}
 }

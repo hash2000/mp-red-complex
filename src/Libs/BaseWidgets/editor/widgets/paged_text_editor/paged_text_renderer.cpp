@@ -75,6 +75,8 @@ void PagedTextRenderer::paint(QPainter& painter, const PagedTextPaintModel& mode
 	/// Подписи номеров строк: они рисуются поверх текста и вне прижима,
 	/// чтобы горизонтальная прокрутка не заезжала в область номеров.
 	QVector<QPair<QRectF, QString>> gutterLabels;
+	/// Кнопки блоков: рисуются после текста, в колонке слева от номеров.
+	QVector<QPair<QRectF, PagedFoldMarker>> foldButtons;
 	/// Каретки: рисуются последними, поверх gutter.
 	QVector<PagedCaretLine> carets;
 
@@ -86,10 +88,13 @@ void PagedTextRenderer::paint(QPainter& painter, const PagedTextPaintModel& mode
 			viewportHeight));
 	}
 	int y = -model.rowOffsetPx;
-	for (int line = model.firstLine; line < model.lineCount && y < viewportHeight; line++) {
+	for (int line = model.firstLine; line < model.lineCount && y < viewportHeight;
+		line = model.nextLine ? model.nextLine(line) : line + 1) {
 		const QString raw = model.rawLine ? model.rawLine(line) : QString();
 		const QString text = model.displayLine ? model.displayLine(line) : raw;
 		const bool cursorLine = cursorLines.contains(line);
+		const PagedFoldMarker marker = model.foldMarker
+			? model.foldMarker(line) : PagedFoldMarker();
 
 		QVector<QTextLayout::FormatRange> formats;
 		if (model.highlightSpans) {
@@ -117,10 +122,15 @@ void PagedTextRenderer::paint(QPainter& painter, const PagedTextPaintModel& mode
 				}
 				if (firstVisual && gutter > 0 && model.lineNumbers) {
 					gutterLabels.append(qMakePair(
-						QRectF(0, y, gutter - 8, visualHeight),
+						QRectF(model.foldGutterWidth, y,
+							gutter - model.foldGutterWidth - 8, visualHeight),
 						QString::number(line + 1)));
-					firstVisual = false;
 				}
+				if (firstVisual && marker.valid) {
+					foldButtons.append(qMakePair(
+						QRectF(0, y, model.foldGutterWidth, visualHeight), marker));
+				}
+				firstVisual = false;
 
 				// Пустая строка: каретка всё равно должна быть видна.
 				if (model.hasFocus) {
@@ -228,9 +238,15 @@ void PagedTextRenderer::paint(QPainter& painter, const PagedTextPaintModel& mode
 			}
 
 			if (firstVisual && gutter > 0 && model.lineNumbers) {
-				gutterLabels.append(qMakePair(QRectF(0, y, gutter - 8, visualHeight),
+				gutterLabels.append(qMakePair(
+					QRectF(model.foldGutterWidth, y,
+						gutter - model.foldGutterWidth - 8, visualHeight),
 					QString::number(line + 1)));
 				firstVisual = false;
+			}
+			if (firstVisual && marker.valid) {
+				foldButtons.append(qMakePair(
+					QRectF(0, y, model.foldGutterWidth, visualHeight), marker));
 			}
 
 			y += visualHeight;
@@ -246,6 +262,32 @@ void PagedTextRenderer::paint(QPainter& painter, const PagedTextPaintModel& mode
 		for (const auto& label : gutterLabels) {
 			painter.drawText(label.first, Qt::AlignRight | Qt::AlignVCenter,
 				label.second);
+		}
+	}
+
+	// Кнопки блоков: в свёрнутом состоянии остаётся одна кнопка «развернуть».
+	if (model.foldGutterWidth > 0) {
+		const int half = model.foldGutterWidth / 2;
+		painter.setPen(model.palette.text().color());
+		for (const auto& button : foldButtons) {
+			const PagedFoldMarker& marker = button.second;
+			const QRectF area = button.first;
+			if (marker.folded) {
+				painter.drawText(QRectF(area.left() + half, area.top(),
+					half, area.height()), Qt::AlignCenter, QStringLiteral("▸"));
+				continue;
+			}
+
+			if (marker.start) {
+				painter.setPen(model.palette.placeholderText().color());
+				painter.drawText(QRectF(area.left(), area.top(), half, area.height()),
+					Qt::AlignCenter, QStringLiteral("⋯"));
+			}
+			painter.setPen(model.palette.text().color());
+			const QString glyph = marker.end && !marker.start
+				? QStringLiteral("▴") : QStringLiteral("▾");
+			painter.drawText(QRectF(area.left() + half, area.top(),
+				area.width() - half, area.height()), Qt::AlignCenter, glyph);
 		}
 	}
 

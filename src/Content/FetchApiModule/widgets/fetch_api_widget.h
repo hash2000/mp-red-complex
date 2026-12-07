@@ -11,6 +11,21 @@ class FetchApiService;
 class FetchApiHeadersService;
 class LanguageService;
 
+/// Параметры встроенных текстовых редакторов FetchApi: тело запроса и
+/// текстовый вид заголовков/параметров, а также тело ответа. Это те же
+/// параметры, что у документов text-editor (`documents.text.*`): перенос
+/// строк, размер шрифта и ширина табуляции.
+struct FetchApiEditorSettings {
+	/// Перенос длинных строк.
+	bool wordWrap = false;
+	/// Размер шрифта в пунктах; 0 — оставить текущий.
+	int fontSize = 0;
+	/// Ширина табуляции в символах.
+	int tabWidth = 2;
+	/// Показывать номера строк (использует только редактор ответа).
+	bool lineNumbers = false;
+};
+
 /// Виджет «аналог Postman»: редактор REST-запроса и просмотр ответа.
 ///
 /// Виджет самостоятелен: он не знает о документе и его контексте. Параметры
@@ -73,6 +88,17 @@ public:
 	/// Подробный вывод запроса в лог.
 	bool verbose() const;
 	void setVerbose(bool value);
+
+	// --------------------------------------- параметры встроенных редакторов
+	/// Параметры редакторов запроса: тело, текстовый вид заголовков и
+	/// параметров. Документ берёт значения из `documents.text.*` и даёт
+	/// менять их в панели «Свойства».
+	FetchApiEditorSettings requestEditorSettings() const;
+	void setRequestEditorSettings(const FetchApiEditorSettings& settings);
+
+	/// Параметры редактора ответа (`PagedTextEditor`).
+	FetchApiEditorSettings responseEditorSettings() const;
+	void setResponseEditorSettings(const FetchApiEditorSettings& settings);
 
 	// ---------------------------------------------------------- состояние ответа
 	void showResult(const FetchApiResult& result);

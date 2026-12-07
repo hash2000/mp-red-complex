@@ -15,6 +15,7 @@ add_executable(TestEngine
     test_profile.cpp
     test_launch_options.cpp
     test_configuration_updater.cpp
+		test_text_cache.cpp
 )
 
 target_include_directories(TestEngine PRIVATE
@@ -29,6 +30,9 @@ target_link_libraries(TestEngine PRIVATE
     Qt6::Widgets
 
     RedComplexConsoleModule
+		RedComplexTextEditorModule
+		RedComplexDatabaseModule
+		RedComplexDataStream
 		RedComplexEngine
 		RedComplexResources
 		RedComplexGraphics

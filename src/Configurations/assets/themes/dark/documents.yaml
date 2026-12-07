@@ -23,7 +23,7 @@ tabs:
     Content.TextEditor.PagedText: "#61afef"
     text-editor: "#61afef"
     Content.TextEditor.HighlightingRules: "#e5c07b"
-    highlighting-rules: "#e5c07b"
+    text-chunks: "#e5c07b"
 
     # SystemRouter
     Content.SystemRouter.SystemRouterTree: "#e06c75"
@@ -79,7 +79,7 @@ tabs:
     Content.TextEditor.PagedText: "📝"
     text-editor: "📝"
     Content.TextEditor.HighlightingRules: "🎨"
-    highlighting-rules: "🎨"
+    text-chunks: "🎨"
 
     # SystemRouter
     Content.SystemRouter.SystemRouterTree: "🗂"

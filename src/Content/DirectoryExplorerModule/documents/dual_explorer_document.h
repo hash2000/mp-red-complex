@@ -24,13 +24,16 @@ class QPoint;
 ///
 /// Каждая панель — DualExplorerPanel с адресной строкой BreadCrumbsTree и
 /// пошаговым списком DrillDownTree. Документ выполняет команды Total
-/// Commander: F5 — копировать, F6 — переместить, F7 — создать папку,
-/// F8 — удалить, F2 — переименовать, F3/F4 — просмотр и правка, Tab —
-/// переключение панелей. Все команды продублированы кнопками ленты.
+/// Commander: F5 — копировать в буфер обмена, Ctrl+X — вырезать,
+/// F6 — переместить, F7 — создать папку, F8 — удалить, F2 — переименовать,
+/// F3/F4 — просмотр и правка, Tab — переключение панелей. Все команды
+/// продублированы кнопками ленты; группы ленты идут в порядке «Навигация»,
+/// «Действия», «Поиск», «Панели» (последняя — только у двухпанельного).
 ///
 /// Состояние хранится в переменных контекста документа: `leftAddress`,
-/// `location.left`, `location.right`, `panel.active` и `location` (активная
-/// (адрес активной панели для подсказки вкладки).
+/// `location.left`, `location.right`, `panel.active` и `location` (адрес
+/// активной панели для подсказки вкладки). Заголовок вкладки — имя каталога
+/// активной панели, если контекст не задал `title` явно.
 class DualExplorerDocument : public DocumentWidget {
 	Q_OBJECT
 public:
@@ -50,6 +53,28 @@ public:
 
 	/// Перейти в панели по адресу (относительный разрешается от её адреса).
 	bool navigate(int index, const QString& address);
+
+	/// Скопировать адрес активной панели в неактивную: открыть там тот же
+	/// каталог. На диск ничего не копируется. false — второй панели нет или
+	/// адрес активной панели невалиден.
+	bool copyAddressToOtherPanel();
+
+	/// Поменять адреса панелей местами (левая открывает адрес правой и
+	/// наоборот). false — панелей меньше двух или адрес невалиден.
+	bool swapPanelAddresses();
+
+	/// Вырезать выбранные локальные файлы в буфер обмена (Ctrl+X): QUrl,
+	/// текст и собственный mime-тип `application/x-mp-cut-files` со списком
+	/// путей UTF-8. Вставка из такого буфера выполняется перемещением.
+	bool cutToSystemClipboard();
+
+	/// Скопировать выбранные элементы в неактивную панель. `confirmed` —
+	/// пользователь уже подтвердил операцию; иначе показывается диалог.
+	void copySelection(bool confirmed = false);
+
+	/// Переместить выбранные элементы в неактивную панель. `confirmed` —
+	/// пользователь уже подтвердил операцию; иначе показывается диалог.
+	void moveSelection(bool confirmed = false);
 
 	void refresh() override;
 	bool save() override;
@@ -80,8 +105,6 @@ private:
 	void focusAddress();
 	void toggleHidden();
 
-	void copySelection();
-	void moveSelection();
 	void removeSelection();
 	void renameCurrent();
 	void makeDirectory();
@@ -137,11 +160,17 @@ private:
 	void copyNameToClipboard();
 	void copyToSystemClipboard();
 	void pasteFromSystemClipboard();
+	/// Положить локальные пути в буфер обмена: QUrl, текст и (для вырезания)
+	/// собственный mime-тип. false — записать буфер не удалось.
+	bool putPathsToSystemClipboard(const QStringList& paths, bool cut);
 	QList<TreeNodePtr> localOperationNodes() const;
 
 	QList<TreeNodePtr> operationNodes(int index) const;
 	std::optional<DirectoryAddress> nodeAddress(const TreeNodePtr& node) const;
 
+	/// Заголовок вкладки по каталогу активной панели. Явно заданный в
+	/// контексте непустой `title` (например, командой) не перекрывается.
+	void updateTitleFromActivePanel();
 	void updateContextVariables();
 	void updateHistoryButtons();
 	void setHistoryDepth(int depth);

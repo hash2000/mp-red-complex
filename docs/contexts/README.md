@@ -237,6 +237,11 @@ auto existing = context->documentContext("notes");
 - `setBuffer(name, shared_ptr<ContextBuffer>)`, `buffer(name)`,
   `hasBuffer()`, `removeBuffer()` — как у переменных; `bufferNames()` и
   `ownBufferNames()` показывают видимые и собственные имена.
+- Третьим параметром `setBuffer` можно выбрать хранилище буфера:
+  `BufferStorage::Default` (по настройке `database.types.text_editor.buffer.storage`),
+  `Database` или `Temporary`. По умолчанию страницы выгружаются в общую базу
+  `text_editor`; при `Temporary` остаётся временный файл. Явный выбор
+  действует и для буфера, созданного командой `buffer action=create`.
 - Буферы передаются **по ссылке**: `buffer()` возвращает тот же `shared_ptr`,
   поэтому правка видна всем контекстам-владельцам. Независимую копию создаёт
   `copyBuffer(from, to)` (или `ContextBuffer::clone()`); если собственный
@@ -259,7 +264,9 @@ auto existing = context->documentContext("notes");
   `copySelectionTo()`. `text()` и `lines()` читают буфер целиком.
 - Данные хранит `PagedDocumentBuffer`, поэтому файл не читается целиком:
   `loadFile()/saveFile()` работают через индекс строк, а изменённые страницы
-  при необходимости выгружаются в файл подкачки.
+  при необходимости выгружаются в `IPagedSpillStore` — по умолчанию в базу
+  `text_editor`, без неё — во временный файл. Внешнее хранилище переживает
+  `reset()`/`clear()`, поэтому перечитывание файла не теряет кеш.
 - Доступ к содержимому — **один писатель, много читателей**:
   `requestWriteAccess(owner)`, `releaseWriteAccess(owner)`,
   `hasWriteAccess(owner)`, `isWriteAccessFree()`, `writeAccessOwner()`.

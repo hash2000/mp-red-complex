@@ -511,61 +511,18 @@ void TestDocumentTabs::panelContextMenuClosesAndCopiesVariables() {
 	}));
 	QCOMPARE(closeOthers.count(), 1);
 
-	QStringList variableNames;
-	QVERIFY(openMenu([&variableNames](QMenu* menu) {
+	// Меню копирования переменных убрано: в контекстном меню вкладки
+	// остаются только действия закрытия.
+	bool hasVariableMenus = false;
+	QVERIFY(openMenu([&hasVariableMenus](QMenu* menu) {
 		for (auto* action : menu->actions()) {
 			if (action->text() == QStringLiteral("Копировать значение переменной")
-				&& action->menu()) {
-				for (auto* child : action->menu()->actions()) {
-					variableNames << child->text();
-				}
-				return;
+				|| action->text() == QStringLiteral("Копировать имя переменной")) {
+				hasVariableMenus = true;
 			}
 		}
 	}));
-	QVERIFY(variableNames.contains(QStringLiteral("alpha")));
-	QVERIFY(variableNames.contains(QStringLiteral("zeta")));
-	QVERIFY(variableNames.contains(QStringLiteral("baseVar")));
-	QVERIFY(variableNames.indexOf(QStringLiteral("alpha"))
-		< variableNames.indexOf(QStringLiteral("baseVar")));
-	QVERIFY(variableNames.indexOf(QStringLiteral("zeta"))
-		< variableNames.indexOf(QStringLiteral("baseVar")));
-
-	auto* clipboard = QGuiApplication::clipboard();
-	QVERIFY(clipboard);
-
-	const auto copyAction = [&](const QString& menuTitle,
-		const QString& expected) {
-		for (int attempt = 0; attempt < 5; attempt++) {
-			clipboard->clear();
-			const bool opened = openMenu([&menuTitle](QMenu* menu) {
-				for (auto* action : menu->actions()) {
-					if (action->text() != menuTitle || !action->menu()) {
-						continue;
-					}
-					for (auto* child : action->menu()->actions()) {
-						if (child->text() == QStringLiteral("alpha")) {
-							child->trigger();
-							return;
-						}
-					}
-				}
-			});
-			if (!opened) {
-				return false;
-			}
-			QTest::qWait(50);
-			if (clipboard->text() == expected) {
-				return true;
-			}
-		}
-		return false;
-	};
-
-	QVERIFY(copyAction(QStringLiteral("Копировать значение переменной"),
-		QStringLiteral("A")));
-	QVERIFY(copyAction(QStringLiteral("Копировать имя переменной"),
-		QStringLiteral("alpha")));
+	QVERIFY(!hasVariableMenus);
 }
 
 void TestDocumentTabs::panelMovesDocument() {

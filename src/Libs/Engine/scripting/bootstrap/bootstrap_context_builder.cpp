@@ -94,6 +94,9 @@ void BootstrapContextBuilder::reload(const BootstrapConfig::Config& config) {
 			databaseType.wal.checkInterval);
 		context->setVariable(QString::fromLatin1(kWalMaxSizeMbVariable),
 			databaseType.wal.maxSizeMb);
+		for (const auto& [name, value] : databaseType.settings) {
+			context->setVariable(name, value);
+		}
 		context->setVariablesMode(CommandContext::VariablesMode::ReadOnly);
 
 		actualTypes[databaseType.name] = context;

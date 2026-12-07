@@ -13,6 +13,11 @@ QList<DocumentVariable> FetchApiDocumentMetadata::variables() const {
 		{ QStringLiteral("params"), { QString::fromLatin1(DocumentVariableMime::kMultiline) } },
 		{ QStringLiteral("headers"), { QString::fromLatin1(DocumentVariableMime::kMultiline) } },
 		{ QStringLiteral("ssl-policy"), { QString::fromLatin1(DocumentVariableMime::kText) } },
+		// Файл CA нужен политике trust-custom-ca; в набор восстановления он
+		// не входит (путь к локальному файлу), но документ его читает и
+		// пишет, поэтому имя объявлено.
+		{ QStringLiteral("ssl-ca-file"),
+			{ QString::fromLatin1(DocumentVariableMime::kFilePath) } },
 		{ QStringLiteral("handler"), { QString::fromLatin1(DocumentVariableMime::kText) } },
 		{ QStringLiteral("timeout-ms"),
 			{ QString::fromLatin1(DocumentVariableMime::kInteger) } },
@@ -24,15 +29,18 @@ QList<DocumentVariable> FetchApiDocumentMetadata::variables() const {
 }
 
 QStringList FetchApiDocumentMetadata::restoreVariables() const {
-	// Только параметры запроса: адрес, метод, тайм-ауты, SSL, лог и
-	// заголовки. `title` (введённый адрес), `body`/`params` и ответ (`data`,
-	// `response-headers`, `status-code`, ...) сюда не входят: их можно
-	// сохранить вручную, но без признака восстановления — узел не должен
+	// Параметры запроса, по которым документ восстанавливается: введённый
+	// адрес (`title`), метод, заголовки, тело, тип обработчика, тайм-ауты,
+	// политика TLS и подробный лог. `location` — вычисляемый документом
+	// собранный адрес с query-параметрами (документ восстанавливает его из
+	// `title`), поэтому в наборе его нет. Результат ответа (`data`,
+	// `response-headers`, `status-code`, ...) сюда не входит: узел не должен
 	// хранить результат запроса.
 	return {
-		QString::fromLatin1(FetchApiVariables::kLocation),
+		QString::fromLatin1(FetchApiVariables::kTitle),
 		QString::fromLatin1(FetchApiVariables::kMethod),
 		QString::fromLatin1(FetchApiVariables::kHeaders),
+		QString::fromLatin1(FetchApiVariables::kBody),
 		QString::fromLatin1(FetchApiVariables::kTimeoutMs),
 		QString::fromLatin1(FetchApiVariables::kConnectionTimeoutMs),
 		QString::fromLatin1(FetchApiVariables::kSslPolicy),

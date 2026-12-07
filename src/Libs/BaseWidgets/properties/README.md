@@ -73,3 +73,29 @@ props.append({
 		QColor("#3A7BD5"), QVariant(), false
 	});
 ```
+
+# Поле значения с эллипсисом и копированием
+Длинный путь или адрес не должен растягивать панель «Свойства» по горизонтали.
+Для таких значений используется `ElidedPathField`: текст сокращается по центру,
+полный текст показывается в подсказке и копируется кнопкой в буфер обмена.
+
+```cpp
+#include "Libs/BaseWidgets/properties/elided_path_field.h"
+
+auto* path = new ElidedPathField(widget);
+path->setObjectName(QStringLiteral("PagedDocumentPath"));
+path->setHint(tr("Путь к файлу документа"));
+path->setText(QDir::toNativeSeparators(d->path));
+form->addRow(tr("Файл:"), path);
+```
+
+API: `setText()`/`text()` (полный текст), `setPlaceholderText()` (текст пустого
+значения, по умолчанию «—»), `setHint()` (пояснение в подсказке),
+`setCopyButtonVisible(false)` (поле-подпись без копирования), `label()` и
+`copyButton()` (для стилей и тестов), сигнал `textCopied(const QString&)`.
+
+Поле только показывает значение: редактирование выполняет владелец. Для
+переиспользования в другой панели достаточно одной строки в `QFormLayout` —
+виджет сам имеет `QSizePolicy::Ignored` по горизонтали и не задаёт минимальную
+ширину. Заголовок панели свойств использует тот же виджет без кнопки
+копирования.

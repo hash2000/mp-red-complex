@@ -94,7 +94,7 @@ void HighlightingRulesWidget::Private::setupUi() {
 	auto* leftLayout = new QVBoxLayout(left);
 	leftLayout->setContentsMargins(8, 8, 8, 8);
 
-	auto* listTitle = new QLabel(HighlightingRulesWidget::tr("Языки подсветки"), left);
+	auto* listTitle = new QLabel(HighlightingRulesWidget::tr("Языки и правила"), left);
 	listTitle->setObjectName(QStringLiteral("HighlightingRulesListTitle"));
 	leftLayout->addWidget(listTitle);
 

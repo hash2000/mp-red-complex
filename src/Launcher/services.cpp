@@ -28,8 +28,12 @@
 
 // LanguageService
 #include "Content/TextEditorModule/data_providers/language_db_provider.h"
+#include "Content/TextEditorModule/services/text_cache_service.h"
 #include "Libs/BaseWidgets/editor/languages/language_service.h"
 #include "Libs/BaseWidgets/editor/formatters/formatter_plugin_manager.h"
+
+// Кеш текстовых буферов: интерфейс Engine, реализуется TextEditorModule.
+#include "Libs/Engine/scripting/i_text_buffer_storage.h"
 
 #include <mutex>
 #include <utility>
@@ -128,6 +132,22 @@ public:
 		registerFactory<FormatterPluginManager>([this] {
 			return std::make_unique<FormatterPluginManager>(
 				resources);
+		});
+
+		// Кеш текстовых редакторов: одна база text_editor на все открытые
+		// файлы (несохранённые страницы и история отмены). Документ работает
+		// с конкретным сервисом (сессии восстановления), а CommandContext —
+		// через интерфейс Engine. Оба получают один и тот же тип базы, а
+		// соединение кэширует DatabasesService.
+		registerFactory<TextCacheService>([this] {
+			return std::make_unique<TextCacheService>(
+				databasesService.get(),
+				globalContext);
+		});
+		registerFactory<ITextBufferStorage>([this] {
+			return std::make_unique<TextCacheService>(
+				databasesService.get(),
+				globalContext);
 		});
 	}
 };

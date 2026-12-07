@@ -11,12 +11,14 @@
 #include "Libs/BaseWidgets/editor/widgets/paged_text_editor.h"
 #include "Libs/BaseWidgets/key_value/key_value_editor_widget.h"
 #include "Libs/BaseWidgets/properties/properties_list_widget.h"
+#include "Libs/BaseWidgets/ribbon/document_ribbon.h"
 #include "Libs/BaseWidgets/ribbon/ribbon_button.h"
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_controller.h"
 #include "Libs/Engine/scripting/command_processor.h"
 #include "Libs/Resources/resources.h"
 
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDir>
 #include <QFile>
@@ -27,10 +29,12 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSignalSpy>
+#include <QSpinBox>
 #include <QTableWidget>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QTextOption>
 #include <QToolButton>
 #include <QUrlQuery>
 #include <QtTest/QtTest>
@@ -70,6 +74,24 @@ RibbonButton* findRibbonButton(QWidget* root, const QString& label) {
 	}
 
 	return nullptr;
+}
+
+/// Группа свойств по идентификатору (nullptr — группы нет).
+const DocumentPropertyGroup* findPropertyGroup(
+	const QList<DocumentPropertyGroup>& groups, const QString& id) {
+	for (const auto& group : groups) {
+		if (group.id == id) {
+			return &group;
+		}
+	}
+
+	return nullptr;
+}
+
+/// Флажок внутри редактора свойства типа Boolean.
+QCheckBox* findPropertyCheckBox(QWidget* root, const QString& id) {
+	auto* container = findPropertyEditor(root, id);
+	return container ? container->findChild<QCheckBox*>() : nullptr;
 }
 
 /// Контроллер без команд и сервисов: нужен только глобальный контекст
@@ -231,6 +253,10 @@ private slots:
 	void documentRequestPropertiesWriteContext();
 	void documentHeadersBidirectional();
 	void documentTitleIsAddressAndLocationIsAssembledUrl();
+	void documentRestoresTitleAndBody();
+	void documentWritesTitleAndBody();
+	void documentEditorPropertyGroups();
+	void documentRibbonCollapsedByDefault();
 	void metadataContainsHeaders();
 	void metadataRestoreVariables();
 	void documentRibbonSendsRequest();
@@ -689,12 +715,14 @@ void TestFetchApi::documentExposesSendProperties() {
 	QWidget host;
 	const auto groups = document.createPropertyGroups(&host);
 
-	// «Параметры отправки» — группа свойств кнопки «Отправить».
-	QCOMPARE(groups.size(), 1);
-	QCOMPARE(groups.first().id, QStringLiteral("request"));
-	QCOMPARE(groups.first().title, QStringLiteral("Параметры отправки"));
+	// «Параметры отправки» — группа свойств кнопки «Отправить»; рядом —
+	// параметры редакторов запроса и ответа.
+	QCOMPARE(groups.size(), 3);
+	const auto* requestGroup = findPropertyGroup(groups, QStringLiteral("request"));
+	QVERIFY(requestGroup);
+	QCOMPARE(requestGroup->title, QStringLiteral("Параметры отправки"));
 
-	auto* properties = qobject_cast<PropertiesListWidget*>(groups.first().editor);
+	auto* properties = qobject_cast<PropertiesListWidget*>(requestGroup->editor);
 	QVERIFY(properties);
 	QVERIFY(!properties->isScrollable());
 	QCOMPARE(properties->propertyCount(), 6);
@@ -809,30 +837,48 @@ void TestFetchApi::metadataContainsHeaders() {
 	QVERIFY(names.contains(QStringLiteral("headers")));
 	QVERIFY(names.contains(QStringLiteral("body")));
 	QVERIFY(names.contains(QStringLiteral("title")));
+	QVERIFY(names.contains(QStringLiteral("method")));
+	QVERIFY(names.contains(QStringLiteral("params")));
+	QVERIFY(names.contains(QStringLiteral("ssl-policy")));
+	QVERIFY(names.contains(QStringLiteral("ssl-ca-file")));
+	QVERIFY(names.contains(QStringLiteral("handler")));
 	QVERIFY(names.contains(QStringLiteral("timeout-ms")));
 	QVERIFY(names.contains(QStringLiteral("connection-timeout-ms")));
 	QVERIFY(names.contains(QStringLiteral("verbose")));
-	// `location` — собранный адрес: документ находится и по нему.
+	// `location` — вычисляемый собранный адрес: документ находится и по нему.
 	QVERIFY(names.contains(QStringLiteral("location")));
+
+	// Каждая переменная восстановления объявлена в метаданных: иначе
+	// двунаправленная связь документа не применяла бы её при привязке.
+	for (const auto& name : metadata.restoreVariables()) {
+		QVERIFY2(names.contains(name), qPrintable(name));
+	}
 }
 
 void TestFetchApi::metadataRestoreVariables() {
 	FetchApiDocumentMetadata metadata;
 	const auto names = metadata.restoreVariables();
 
-	// Для корректного восстановления нужны только параметры запроса.
-	QVERIFY(names.contains(QStringLiteral("location")));
-	QVERIFY(names.contains(QStringLiteral("method")));
-	QVERIFY(names.contains(QStringLiteral("timeout-ms")));
-	QVERIFY(names.contains(QStringLiteral("connection-timeout-ms")));
-	QVERIFY(names.contains(QStringLiteral("ssl-policy")));
-	QVERIFY(names.contains(QStringLiteral("verbose")));
-	QVERIFY(names.contains(QStringLiteral("headers")));
+	// Набор восстановления — параметры запроса, включая введённый адрес
+	// (`title`) и тело (`body`).
+	const QStringList expected = {
+		QStringLiteral("title"),
+		QStringLiteral("method"),
+		QStringLiteral("headers"),
+		QStringLiteral("body"),
+		QStringLiteral("timeout-ms"),
+		QStringLiteral("connection-timeout-ms"),
+		QStringLiteral("ssl-policy"),
+		QStringLiteral("verbose"),
+		QStringLiteral("handler"),
+	};
+	QCOMPARE(names, expected);
 
-	// Введённый адрес и результат ответа не восстанавливаются автоматически.
-	QVERIFY(!names.contains(QStringLiteral("title")));
-	QVERIFY(!names.contains(QStringLiteral("body")));
+	// `location` — вычисляемый документом адрес; query-параметры и результат
+	// ответа автоматически не восстанавливаются.
+	QVERIFY(!names.contains(QStringLiteral("location")));
 	QVERIFY(!names.contains(QStringLiteral("params")));
+	QVERIFY(!names.contains(QStringLiteral("ssl-ca-file")));
 	QVERIFY(!names.contains(QStringLiteral("data")));
 	QVERIFY(!names.contains(QStringLiteral("response-headers")));
 	QVERIFY(!names.contains(QStringLiteral("status-code")));
@@ -1061,6 +1107,180 @@ void TestFetchApi::documentTitleIsAddressAndLocationIsAssembledUrl() {
 	QCOMPARE(document.tabToolTip(),
 		QStringLiteral("https://api.example.com/items?page=2"));
 }
+
+void TestFetchApi::documentRestoresTitleAndBody() {
+	auto global = makeGlobalContext();
+	auto context = std::make_shared<CommandContext>(nullptr, global, QStringLiteral("doc"));
+
+	// Состояние, сохранённое в узле SystemRouter: title и body входят в
+	// набор восстановления.
+	context->setVariable(QStringLiteral("title"),
+		QStringLiteral("https://api.example.com/items"));
+	context->setVariable(QStringLiteral("method"), QStringLiteral("POST"));
+	context->setVariable(QStringLiteral("body"), QStringLiteral(R"({"a":1})"));
+	context->setVariable(QStringLiteral("headers"), QStringLiteral("X-Test: 1"));
+
+	FetchApiDocument document(nullptr);
+	document.setContext(context);
+
+	QCOMPARE(document.widget()->location(),
+		QStringLiteral("https://api.example.com/items"));
+	QCOMPARE(document.widget()->method(), FetchApiMethod::Post);
+	QCOMPARE(document.widget()->bodyText(), QStringLiteral(R"({"a":1})"));
+	QCOMPARE(document.widget()->headersFormatted(), QStringLiteral("X-Test: 1"));
+
+	// location — вычисляемый адрес с query-параметрами, а не сохранённый
+	// ввод; после привязки контекста он собирается из title и params.
+	QCOMPARE(context->variable(QStringLiteral("title")).toString(),
+		QStringLiteral("https://api.example.com/items"));
+	QCOMPARE(context->variable(QStringLiteral("location")).toString(),
+		QStringLiteral("https://api.example.com/items"));
+}
+
+void TestFetchApi::documentWritesTitleAndBody() {
+	auto global = makeGlobalContext();
+	auto context = std::make_shared<CommandContext>(nullptr, global, QStringLiteral("doc"));
+
+	FetchApiDocument document(nullptr);
+	document.setContext(context);
+
+	// UI → контекст: введённый адрес пишется в `title`, тело — в `body`,
+	// собранный адрес — в вычисляемый `location`.
+	document.widget()->setLocation(QStringLiteral("https://api.example.com/v1"));
+	document.widget()->setBodyText(QStringLiteral("payload"));
+
+	QCOMPARE(context->variable(QStringLiteral("title")).toString(),
+		QStringLiteral("https://api.example.com/v1"));
+	QCOMPARE(context->variable(QStringLiteral("body")).toString(),
+		QStringLiteral("payload"));
+	QCOMPARE(context->variable(QStringLiteral("location")).toString(),
+		QStringLiteral("https://api.example.com/v1"));
+}
+
+void TestFetchApi::documentEditorPropertyGroups() {
+	auto global = makeGlobalContext();
+	// Параметры обычного text-editor: их же применяет FetchApi.
+	global->setVariable(QStringLiteral("documents.text.wordwrap"), true);
+	global->setVariable(QStringLiteral("documents.text.font.size"), 14);
+	global->setVariable(QStringLiteral("documents.text.tab.spaces"), 4);
+
+	auto context = std::make_shared<CommandContext>(nullptr, global, QStringLiteral("doc"));
+
+	FetchApiDocument document(nullptr);
+	document.setContext(context);
+	QVERIFY(document.widget());
+
+	auto* body = document.widget()->findChild<QPlainTextEdit*>(
+		QStringLiteral("FetchBodyEdit"));
+	auto* response = document.widget()->findChild<PagedTextEditor*>(
+		QStringLiteral("FetchResponseBody"));
+	auto* headers = document.widget()->findChild<KeyValueEditorWidget*>(
+		QStringLiteral("FetchRequestHeaders"));
+	auto* params = document.widget()->findChild<KeyValueEditorWidget*>(
+		QStringLiteral("FetchRequestParams"));
+	QVERIFY(body);
+	QVERIFY(response);
+	QVERIFY(headers);
+	QVERIFY(params);
+
+	// Параметры `documents.text.*` применены к редакторам запроса и ответа.
+	QCOMPARE(static_cast<int>(body->wordWrapMode()),
+		static_cast<int>(QTextOption::WrapAtWordBoundaryOrAnywhere));
+	QCOMPARE(body->font().pointSize(), 14);
+	QVERIFY(body->tabStopDistance() > 0);
+
+	QCOMPARE(response->wordWrap(), true);
+	QCOMPARE(response->fontSize(), 14);
+	QCOMPARE(response->tabWidth(), 4);
+	QCOMPARE(response->lineNumbersVisible(), false);
+
+	for (auto* editor : { headers, params }) {
+		auto* text = editor->findChild<PagedTextEditor*>(
+			QStringLiteral("KeyValueTextEditor"));
+		QVERIFY(text);
+		QCOMPARE(text->wordWrap(), true);
+		QCOMPARE(text->fontSize(), 14);
+		QCOMPARE(text->tabWidth(), 4);
+	}
+
+	// В свойствах — отдельная группа на каждый редактор; группы свёрнуты.
+	QWidget host;
+	const auto groups = document.createPropertyGroups(&host);
+	QCOMPARE(groups.size(), 3);
+
+	const auto* requestEditor = findPropertyGroup(groups,
+		QStringLiteral("request-editor"));
+	const auto* responseEditor = findPropertyGroup(groups,
+		QStringLiteral("response-editor"));
+	QVERIFY(requestEditor);
+	QVERIFY(responseEditor);
+	QCOMPARE(requestEditor->title, QStringLiteral("Параметры редактора запроса"));
+	QCOMPARE(responseEditor->title, QStringLiteral("Параметры редактора ответа"));
+	QVERIFY(!requestEditor->expanded);
+	QVERIFY(!responseEditor->expanded);
+
+	auto* requestProperties = qobject_cast<PropertiesListWidget*>(
+		requestEditor->editor);
+	auto* responseProperties = qobject_cast<PropertiesListWidget*>(
+		responseEditor->editor);
+	QVERIFY(requestProperties);
+	QVERIFY(responseProperties);
+	QCOMPARE(requestProperties->propertyCount(), 3);
+	QCOMPARE(responseProperties->propertyCount(), 4);
+
+	auto* requestWrap = findPropertyCheckBox(requestProperties,
+		QStringLiteral("request-wordwrap"));
+	QVERIFY(requestWrap);
+	QCOMPARE(requestWrap->isChecked(), true);
+	auto* requestFont = qobject_cast<QSpinBox*>(findPropertyEditor(requestProperties,
+		QStringLiteral("request-font-size")));
+	auto* requestTab = qobject_cast<QSpinBox*>(findPropertyEditor(requestProperties,
+		QStringLiteral("request-tab-width")));
+	QVERIFY(requestFont);
+	QVERIFY(requestTab);
+	QCOMPARE(requestFont->value(), 14);
+	QCOMPARE(requestTab->value(), 4);
+
+	auto* responseLineNumbers = findPropertyCheckBox(responseProperties,
+		QStringLiteral("response-line-numbers"));
+	QVERIFY(responseLineNumbers);
+	QCOMPARE(responseLineNumbers->isChecked(), false);
+
+	// Изменения в свойствах сразу применяются к своему редактору.
+	requestWrap->setChecked(false);
+	QCOMPARE(static_cast<int>(body->wordWrapMode()),
+		static_cast<int>(QTextOption::NoWrap));
+	for (auto* editor : { headers, params }) {
+		auto* text = editor->findChild<PagedTextEditor*>(
+			QStringLiteral("KeyValueTextEditor"));
+		QVERIFY(text);
+		QCOMPARE(text->wordWrap(), false);
+	}
+
+	responseLineNumbers->setChecked(true);
+	QCOMPARE(response->lineNumbersVisible(), true);
+
+	auto* responseFont = qobject_cast<QSpinBox*>(findPropertyEditor(responseProperties,
+		QStringLiteral("response-font-size")));
+	QVERIFY(responseFont);
+	responseFont->setValue(18);
+	QCOMPARE(response->fontSize(), 18);
+}
+
+void TestFetchApi::documentRibbonCollapsedByDefault() {
+	FetchApiDocument document(nullptr);
+
+	auto* ribbon = document.findChild<DocumentRibbon*>();
+	QVERIFY(ribbon);
+	QVERIFY(ribbon->isCollapsed());
+
+	// Лента разворачивается переключателем и снова сворачивается.
+	ribbon->setCollapsed(false);
+	QVERIFY(!ribbon->isCollapsed());
+	ribbon->setCollapsed(true);
+	QVERIFY(ribbon->isCollapsed());
+}
+
 void TestFetchApi::documentRibbonSendsRequest() {
 	FetchApiDocument document(nullptr);
 	QVERIFY(document.widget());
@@ -1070,8 +1290,8 @@ void TestFetchApi::documentRibbonSendsRequest() {
 	QCOMPARE(send->propertiesGroup(), QStringLiteral("request"));
 	QVERIFY(send->propertiesButton());
 
-	// Без HTTP-сервиса отправка сообщает об ошибке, но кнопка ленты — её
-	// единственная точка запуска.
+	// Без HTTP-сервиса отправка сообщает об ошибке; кнопка ленты остаётся
+	// точкой запуска и при свёрнутой по умолчанию ленте.
 	QSignalSpy failed(document.widget(), &FetchApiWidget::requestFailed);
 	send->mainButton()->click();
 	QCOMPARE(failed.count(), 1);

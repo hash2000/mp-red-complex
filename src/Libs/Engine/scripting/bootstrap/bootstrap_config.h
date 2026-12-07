@@ -2,6 +2,7 @@
 #include <QString>
 #include <QtGlobal>
 #include <list>
+#include <map>
 
 namespace BootstrapConfig {
 
@@ -38,6 +39,11 @@ struct DatabaseType {
 		int checkInterval = 60000;
 		int maxSizeMb = 20;
 	} wal;
+
+	/// Дополнительные параметры хранения из описания типа (например,
+	/// `buffer.storage`: `database` или `temp`). Становятся переменными
+	/// контекста `.database.types.<тип>` с тем же именем.
+	std::map<QString, QString> settings;
 };
 
 /// Системный алиас базы: имя, путь и тип. Пока системных алиасов нет,

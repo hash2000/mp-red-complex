@@ -6,6 +6,7 @@
 #include "Libs/BaseWidgets/editor/languages/language_service.h"
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/Engine/scripting/system_options/system_option.h"
 #include "Libs/Engine/services/services_registry.h"
 #include "Libs/Engine/themes/reading_layout_theme.h"
 #include "Libs/Resources/resources.h"
@@ -109,6 +110,18 @@ void SystemRouterNodeViewDocument::Private::applyTheme() {
 		}
 	}
 
+	// Ширина табуляции — системный параметр текстовых документов: просмотр
+	// должен показывать отступы так же, как редактор значения
+	// (PagedTextDocument берёт то же значение в applyTextDefaults()).
+	// Контекст документа читает переменную глобального контекста (Lazy).
+	int tabSpaces = SystemOptions::kDocumentsTextTabSpacesDefault;
+	if (context) {
+		tabSpaces = qMax(1, context->variable(
+			QString::fromLatin1(SystemOptions::kDocumentsTextTabSpaces),
+			SystemOptions::kDocumentsTextTabSpacesDefault).toInt());
+	}
+	view->setTabSpaces(tabSpaces);
+
 	view->setContentMargins(theme.contentMargins());
 	view->setContentMaxWidth(theme.contentMaxWidth());
 }
@@ -134,7 +147,8 @@ void SystemRouterNodeViewDocument::Private::scheduleReload() {
 	});
 }
 
-void SystemRouterNodeViewDocument::Private::applyEditMode() {	if (view && view->isEditMode() != editMode) {
+void SystemRouterNodeViewDocument::Private::applyEditMode() {
+	if (view && view->isEditMode() != editMode) {
 		view->setEditMode(editMode);
 	}
 
@@ -196,9 +210,12 @@ void SystemRouterNodeViewDocument::Private::updateTitle() {
 		return;
 	}
 
-	const auto title = (editMode
-		? SystemRouterNodeViewDocument::tr("Редактирование: %1")
-		: SystemRouterNodeViewDocument::tr("Просмотр: %1")).arg(node->name());
+	// Вкладка узла не называет режим словами: просмотр — это имя узла,
+	// а редактирование отмечается звёздочкой перед именем. Так заголовок
+	// остаётся коротким, а режим виден по отметке.
+	const auto title = editMode
+		? QStringLiteral("*") + node->name()
+		: node->name();
 	if (title == q->title()) {
 		generatedTitle = title;
 		return;
@@ -231,6 +248,8 @@ SystemRouterNodeViewDocument::SystemRouterNodeViewDocument(SystemRouterService* 
 
 	setObjectName(QStringLiteral("SystemRouterNodeViewDocument"));
 	setGlyph(QStringLiteral("🔍"));
+	// Заголовок по умолчанию — для документа без узла; у вкладки с узлом
+	// заголовком становится имя узла (в редактировании — с отметкой '*').
 	setTitle(editMode ? tr("Редактирование узла") : tr("Просмотр узла"));
 	d->generatedTitle = title();
 

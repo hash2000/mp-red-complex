@@ -3,6 +3,7 @@
 #include "Libs/BaseWidgets/editor/widgets/paged_text_editor.h"
 #include "Libs/BaseWidgets/properties/property_descriptor_dialog.h"
 #include "Libs/BaseWidgets/properties/property_mime.h"
+#include "Libs/Engine/scripting/system_options/system_option.h"
 
 #include <QDialogButtonBox>
 #include <QFormLayout>
@@ -45,6 +46,8 @@ public:
 	QStringList suggestedMimeTypes;
 	std::function<bool(const QString&)> nameValidator;
 	const LanguageService* languages = nullptr;
+	/// Ширина табуляции значения: системный параметр documents.text.tab.spaces.
+	int tabSpaces = SystemOptions::kDocumentsTextTabSpacesDefault;
 
 	QLineEdit* nameEdit = nullptr;
 	QLabel* mimeTypesLabel = nullptr;
@@ -96,7 +99,10 @@ void SystemRouterParameterDialog::Private::setupUi() {
 	valueEditor->setObjectName(QStringLiteral("SystemRouterParameterValue"));
 	valueEditor->setPlaceholderText(SystemRouterParameterDialog::tr("Значение параметра"));
 	valueEditor->setLineNumbersVisible(false);
+	// Значение правится как обычный текст: перенос строк включён всегда,
+	// ширина табуляции — из системного параметра, как у просмотра узла.
 	valueEditor->setWordWrap(true);
+	valueEditor->setTabWidth(tabSpaces);
 	form->addRow(SystemRouterParameterDialog::tr("Значение:"), valueEditor);
 
 	layout->addLayout(form, 1);
@@ -219,6 +225,20 @@ void SystemRouterParameterDialog::setLanguageService(const LanguageService* serv
 
 const LanguageService* SystemRouterParameterDialog::languageService() const {
 	return d->languages;
+}
+
+void SystemRouterParameterDialog::setTabSpaces(int spaces) {
+	const int normalized = qMax(1, spaces);
+	d->tabSpaces = normalized;
+	// Редактор создаётся в setupUi с начальным значением: здесь меняется
+	// ширина уже существующего редактора.
+	if (d->valueEditor) {
+		d->valueEditor->setTabWidth(normalized);
+	}
+}
+
+int SystemRouterParameterDialog::tabSpaces() const {
+	return d->tabSpaces;
 }
 
 void SystemRouterParameterDialog::accept() {

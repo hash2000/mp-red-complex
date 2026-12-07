@@ -59,7 +59,9 @@ LanguageDbProvider::LanguageDbProvider(DatabasesService* databases)
 LanguageDbProvider::~LanguageDbProvider() = default;
 
 QString LanguageDbProvider::databaseType() {
-	return QStringLiteral("highlighting");
+	// Историческое имя типа — `highlighting`; теперь это правила частей
+	// текста (языки и блоки start/end), поэтому база называется text_chunks.
+	return QStringLiteral("text_chunks");
 }
 
 QString LanguageDbProvider::handlerForLanguage(const QString& id) {

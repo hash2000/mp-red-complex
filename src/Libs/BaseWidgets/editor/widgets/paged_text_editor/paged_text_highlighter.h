@@ -29,6 +29,14 @@ public:
 	void setLanguage(const HighlightLanguage* language);
 	const HighlightLanguage* language() const;
 
+	/// Масштаб размеров шрифта подсветки относительно базового размера
+	/// документа. Форматы темы задают абсолютный `pointSize` (например,
+	/// заголовки Markdown); при изменении размера шрифта документа их нужно
+	/// растягивать вместе с остальным текстом, иначе заголовки «отстают».
+	/// 1.0 — размеры темы как есть.
+	void setFontScale(qreal scale);
+	qreal fontScale() const;
+
 	/// Источник текста строк (обычно PagedDocumentBuffer::lineAt).
 	void setLineSource(std::function<QString(int)> source);
 	/// Текущее число строк; кэш не сбрасывает (см. invalidateFrom).
@@ -51,6 +59,7 @@ private:
 	const HighlightLanguage* highlightingLanguage = nullptr;
 	std::function<QString(int)> lineSource;
 	int lineCount = 0;
+	qreal fontScaleValue = 1.0;
 	/// Состояние перед строкой-ключом (контрольные точки и запрошенные строки).
 	mutable QMap<int, int> states;
 };

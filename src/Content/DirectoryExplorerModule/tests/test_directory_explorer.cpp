@@ -40,7 +40,9 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMenu>
+#include <QMessageBox>
 #include <QSignalSpy>
+#include <QShortcut>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QToolButton>
@@ -148,6 +150,61 @@ bool writeStoredZip(const QString& path) {
 	return true;
 }
 
+/// Кнопка ленты документа по фрагменту подсказки; nullptr — не найдена.
+RibbonButton* findRibbonButton(QWidget* document, const QString& tooltipPart) {
+	for (auto* button : document->findChildren<RibbonButton*>()) {
+		if (button->toolTip().contains(tooltipPart)) {
+			return button;
+		}
+	}
+
+	return nullptr;
+}
+
+/// Открыть контекстное меню узла и выполнить пункт `text`. `actions` —
+/// собранные подписи пунктов (для проверки состава меню). Возвращает true,
+/// если пункт найден и вызван.
+bool triggerNodeMenuAction(DrillDownTree* tree, const QString& text,
+	QStringList* actions = nullptr) {
+	bool found = false;
+	QTimer::singleShot(0, [&found, text, actions] {
+		auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+		if (!menu) {
+			return;
+		}
+
+		for (auto* action : menu->actions()) {
+			if (action->isSeparator()) {
+				continue;
+			}
+
+			if (actions) {
+				actions->append(action->text());
+			}
+			if (!found && action->text() == text) {
+				found = true;
+				action->trigger();
+			}
+		}
+		menu->close();
+	});
+	// Страховка от зависания, если меню не появилось.
+	QTimer::singleShot(2000, [] {
+		if (auto* popup = QApplication::activePopupWidget()) {
+			popup->close();
+		}
+	});
+
+	const auto index = tree->currentIndex();
+	if (!index.isValid()) {
+		return false;
+	}
+
+	QTest::mouseDClick(tree->viewport(), Qt::RightButton, Qt::NoModifier,
+		tree->visualRect(index).center());
+	return found;
+}
+
 } // namespace
 
 class TestDirectoryExplorer : public QObject {
@@ -172,6 +229,15 @@ private slots:
 	void testBreadCrumbsCollapseOnResize();
 	void testExplorerHistory();
 	void testDualExplorerDocument();
+	void testExplorerRibbonPanelsGroup();
+	void testExplorerPanelAddressActions();
+	void testExplorerTitleFromDirectory();
+	void testExplorerTitleUpdatesOnNavigation();
+	void testExplorerTitleNotPinnedByTypeTitle();
+	void testExplorerCopySelectionConfirmed();
+	void testExplorerMoveSelectionConfirmed();
+	void testExplorerSelectionConfirmation();
+	void testExplorerCutPaste();
 	void testExplorerDocumentContextVariables();
 	void testExplorerColumnsSettings();
 	void testSingleExplorerDocument();
@@ -837,6 +903,8 @@ void TestDirectoryExplorer::testBreadCrumbsCollapseOnResize() {
 	crumbs.show();
 	QTest::qWait(30);
 	crumbs.setAddress(DirectoryAddress::fromLocalPath(deep));
+	// Повторный resize после установки адреса гарантирует пересчёт видимых
+	// сегментов: без изменения размера resizeEvent не приходит.
 	QCoreApplication::processEvents();
 
 	auto* computer = crumbs.findChild<QToolButton*>(
@@ -958,6 +1026,410 @@ void TestDirectoryExplorer::testDualExplorerDocument() {
 	QVERIFY(document.leftPanel()->isActive());
 }
 
+void TestDirectoryExplorer::testExplorerRibbonPanelsGroup() {
+	DirectoryExplorerService service;
+	DualExplorerDocument document(&service);
+
+	auto* ribbon = document.findChild<DocumentRibbon*>();
+	QVERIFY(ribbon);
+
+	QStringList captions;
+	for (auto* label : ribbon->findChildren<QLabel*>(
+		QStringLiteral("RibbonGroupCaption"))) {
+		captions.append(label->text());
+	}
+
+	// «Панели» — последняя группа ленты.
+	const QStringList expected = { QStringLiteral("НАВИГАЦИЯ"),
+		QStringLiteral("ДЕЙСТВИЯ"), QStringLiteral("ПОИСК"),
+		QStringLiteral("ПАНЕЛИ") };
+	QCOMPARE(captions, expected);
+
+	// Новые действия ленты: адрес в другую панель, обмен адресами, вырезание.
+	QVERIFY(findRibbonButton(&document,
+		QStringLiteral("Копировать адрес в другую панель")));
+	QVERIFY(findRibbonButton(&document, QStringLiteral("Поменять местами")));
+	QVERIFY(findRibbonButton(&document, QStringLiteral("Вырезать")));
+
+	bool hasCutShortcut = false;
+	for (auto* shortcut : document.findChildren<QShortcut*>()) {
+		if (shortcut->key() == QKeySequence(QStringLiteral("Ctrl+X"))) {
+			hasCutShortcut = true;
+		}
+	}
+	QVERIFY(hasCutShortcut);
+
+	// У однопанельного документа группы «Панели» нет.
+	SingleExplorerDocument single(&service);
+	auto* singleRibbon = single.findChild<DocumentRibbon*>();
+	QVERIFY(singleRibbon);
+	captions.clear();
+	for (auto* label : singleRibbon->findChildren<QLabel*>(
+		QStringLiteral("RibbonGroupCaption"))) {
+		captions.append(label->text());
+	}
+	const QStringList singleExpected = { QStringLiteral("НАВИГАЦИЯ"),
+		QStringLiteral("ДЕЙСТВИЯ"), QStringLiteral("ПОИСК") };
+	QCOMPARE(captions, singleExpected);
+	QVERIFY(!findRibbonButton(&single, QStringLiteral("Поменять местами")));
+}
+
+void TestDirectoryExplorer::testExplorerPanelAddressActions() {
+	QTemporaryDir temporary;
+	QVERIFY(temporary.isValid());
+
+	QDir root(temporary.path());
+	QVERIFY(root.mkdir(QStringLiteral("a")));
+	QVERIFY(root.mkdir(QStringLiteral("b")));
+	QVERIFY(root.mkdir(QStringLiteral("c")));
+
+	const auto a = DirectoryAddress::fromLocalPath(root.filePath(QStringLiteral("a")));
+	const auto b = DirectoryAddress::fromLocalPath(root.filePath(QStringLiteral("b")));
+	const auto c = DirectoryAddress::fromLocalPath(root.filePath(QStringLiteral("c")));
+
+	DirectoryExplorerService service;
+	DualExplorerDocument document(&service);
+	document.resize(900, 600);
+	document.show();
+	QTest::qWait(50);
+
+	QVERIFY(document.navigate(0, a.toString()));
+	QVERIFY(document.navigate(1, b.toString()));
+	document.setActivePanel(0, false);
+
+	auto* copyAddress = findRibbonButton(&document,
+		QStringLiteral("Копировать адрес в другую панель"));
+	auto* swap = findRibbonButton(&document, QStringLiteral("Поменять местами"));
+	QVERIFY(copyAddress);
+	QVERIFY(swap);
+
+	// Адрес активной панели открывается в неактивной, файлы не копируются.
+	copyAddress->mainButton()->click();
+	QCOMPARE(document.rightPanel()->currentAddress(), a);
+
+	document.navigate(0, c.toString());
+	swap->mainButton()->click();
+	QCOMPARE(document.leftPanel()->currentAddress(), a);
+	QCOMPARE(document.rightPanel()->currentAddress(), c);
+}
+
+void TestDirectoryExplorer::testExplorerTitleFromDirectory() {
+	QTemporaryDir temporary;
+	QVERIFY(temporary.isValid());
+
+	QDir root(temporary.path());
+	QVERIFY(root.mkdir(QStringLiteral("one")));
+	QVERIFY(root.mkdir(QStringLiteral("two")));
+
+	const auto one = DirectoryAddress::fromLocalPath(root.filePath(QStringLiteral("one")));
+	const auto two = DirectoryAddress::fromLocalPath(root.filePath(QStringLiteral("two")));
+
+	DirectoryExplorerService service;
+	DualExplorerDocument document(&service);
+	auto global = std::make_shared<CommandContext>(nullptr, nullptr,
+		QStringLiteral("."));
+	auto context = std::make_shared<CommandContext>(nullptr, global,
+		QStringLiteral("doc"));
+	QVERIFY(context->setVariable(QStringLiteral("location.left"), one.toString()));
+	QVERIFY(context->setVariable(QStringLiteral("location.right"), two.toString()));
+	document.setContext(context);
+
+	// Заголовок вкладки — каталог активной панели, а не «Проводник».
+	QCOMPARE(document.title(), QStringLiteral("one"));
+	QCOMPARE(context->variable(QStringLiteral("title")).toString(),
+		QStringLiteral("one"));
+
+	document.setActivePanel(1, false);
+	QCOMPARE(document.title(), QStringLiteral("two"));
+
+	// Явно заданный заголовок важнее каталога и переживает смену панели.
+	QVERIFY(context->setVariable(QStringLiteral("title"),
+		QStringLiteral("Своё имя")));
+	QCOMPARE(document.title(), QStringLiteral("Своё имя"));
+	document.setActivePanel(0, false);
+	QCOMPARE(document.title(), QStringLiteral("Своё имя"));
+
+	// Пустой заголовок возвращает имя каталога активной панели.
+	QVERIFY(context->setVariable(QStringLiteral("title"), QString()));
+	document.setActivePanel(1, false);
+	QCOMPARE(document.title(), QStringLiteral("two"));
+
+	// Заголовок, переданный при открытии (командой), не перекрывается.
+	DualExplorerDocument titled(&service);
+	auto titledGlobal = std::make_shared<CommandContext>(nullptr, nullptr,
+		QStringLiteral("."));
+	auto titledContext = std::make_shared<CommandContext>(nullptr, titledGlobal,
+		QStringLiteral("titled"));
+	QVERIFY(titledContext->setVariable(QStringLiteral("title"),
+		QStringLiteral("Команда")));
+	QVERIFY(titledContext->setVariable(QStringLiteral("location.left"),
+		one.toString()));
+	QVERIFY(titledContext->setVariable(QStringLiteral("location.right"),
+		two.toString()));
+	titled.setContext(titledContext);
+	QCOMPARE(titled.title(), QStringLiteral("Команда"));
+}
+
+void TestDirectoryExplorer::testExplorerTitleUpdatesOnNavigation() {
+	QTemporaryDir temporary;
+	QVERIFY(temporary.isValid());
+
+	QDir root(temporary.path());
+	QVERIFY(root.mkdir(QStringLiteral("one")));
+	QVERIFY(root.mkdir(QStringLiteral("two")));
+
+	const auto one = DirectoryAddress::fromLocalPath(
+		root.filePath(QStringLiteral("one")));
+	const auto two = DirectoryAddress::fromLocalPath(
+		root.filePath(QStringLiteral("two")));
+
+	DirectoryExplorerService service;
+	DualExplorerDocument document(&service);
+	auto global = std::make_shared<CommandContext>(nullptr, nullptr,
+		QStringLiteral("."));
+	auto context = std::make_shared<CommandContext>(nullptr, global,
+		QStringLiteral("doc"));
+	document.setContext(context);
+
+	// Заголовок должен следовать за каталогом активной панели не только при
+	// восстановлении, но и при обычных переходах.
+	document.navigate(0, one.toString());
+	QCOMPARE(document.title(), QStringLiteral("one"));
+	document.navigate(0, two.toString());
+	QCOMPARE(document.title(), QStringLiteral("two"));
+	QCOMPARE(context->variable(QStringLiteral("title")).toString(),
+		QStringLiteral("two"));
+}
+
+void TestDirectoryExplorer::testExplorerTitleNotPinnedByTypeTitle() {
+	QTemporaryDir temporary;
+	QVERIFY(temporary.isValid());
+
+	QDir root(temporary.path());
+	QVERIFY(root.mkdir(QStringLiteral("one")));
+	const auto one = DirectoryAddress::fromLocalPath(
+		root.filePath(QStringLiteral("one")));
+
+	DirectoryExplorerService service;
+
+	// WidgetZoneCommand передаёт документу заголовок типа из WidgetRegistry
+	// («Проводник»/«Проводник (одна панель)»); он не должен считаться явным
+	// заголовком и блокировать смену имени вкладки.
+	DualExplorerDocument dual(&service);
+	dual.setTitle(QStringLiteral("Проводник"));
+	auto dualGlobal = std::make_shared<CommandContext>(nullptr, nullptr,
+		QStringLiteral("."));
+	auto dualContext = std::make_shared<CommandContext>(nullptr, dualGlobal,
+		QStringLiteral("dual"));
+	dual.setContext(dualContext);
+	dual.navigate(0, one.toString());
+	QCOMPARE(dual.title(), QStringLiteral("one"));
+
+	SingleExplorerDocument single(&service);
+	single.setTitle(QStringLiteral("Проводник (одна панель)"));
+	auto singleGlobal = std::make_shared<CommandContext>(nullptr, nullptr,
+		QStringLiteral("."));
+	auto singleContext = std::make_shared<CommandContext>(nullptr, singleGlobal,
+		QStringLiteral("single"));
+	single.setContext(singleContext);
+	single.navigate(0, one.toString());
+	QCOMPARE(single.title(), QStringLiteral("one"));
+}
+
+void TestDirectoryExplorer::testExplorerCopySelectionConfirmed() {
+	QTemporaryDir temporary;
+	QVERIFY(temporary.isValid());
+
+	QDir root(temporary.path());
+	QVERIFY(root.mkdir(QStringLiteral("one")));
+	QVERIFY(root.mkdir(QStringLiteral("two")));
+
+	const auto one = DirectoryAddress::fromLocalPath(root.filePath(QStringLiteral("one")));
+	const auto two = DirectoryAddress::fromLocalPath(root.filePath(QStringLiteral("two")));
+
+	QFile file(one.child(QStringLiteral("copy.txt")).nativePath());
+	QVERIFY(file.open(QIODevice::WriteOnly));
+	file.write("copy");
+	file.close();
+
+	DirectoryExplorerService service;
+	DualExplorerDocument document(&service);
+	document.resize(900, 600);
+	document.show();
+	QTest::qWait(50);
+
+	QVERIFY(document.navigate(0, one.toString()));
+	QVERIFY(document.navigate(1, two.toString()));
+	document.setActivePanel(0, false);
+
+	auto* tree = document.leftPanel()->tree();
+	QVERIFY(tree->selectNode(one.child(QStringLiteral("copy.txt")).toString()));
+
+	// confirmed == true: диалога нет, операция выполняется сразу.
+	document.copySelection(true);
+	QVERIFY(QTest::qWaitFor([&two] {
+		return QFileInfo(two.child(QStringLiteral("copy.txt")).nativePath()).exists();
+	}, 3000));
+	QVERIFY(QFileInfo(one.child(QStringLiteral("copy.txt")).nativePath()).exists());
+}
+
+void TestDirectoryExplorer::testExplorerMoveSelectionConfirmed() {
+	QTemporaryDir temporary;
+	QVERIFY(temporary.isValid());
+
+	QDir root(temporary.path());
+	QVERIFY(root.mkdir(QStringLiteral("one")));
+	QVERIFY(root.mkdir(QStringLiteral("two")));
+
+	const auto one = DirectoryAddress::fromLocalPath(root.filePath(QStringLiteral("one")));
+	const auto two = DirectoryAddress::fromLocalPath(root.filePath(QStringLiteral("two")));
+
+	QFile file(one.child(QStringLiteral("move.txt")).nativePath());
+	QVERIFY(file.open(QIODevice::WriteOnly));
+	file.write("move");
+	file.close();
+
+	DirectoryExplorerService service;
+	DualExplorerDocument document(&service);
+	document.resize(900, 600);
+	document.show();
+	QTest::qWait(50);
+
+	QVERIFY(document.navigate(0, one.toString()));
+	QVERIFY(document.navigate(1, two.toString()));
+	document.setActivePanel(0, false);
+
+	auto* tree = document.leftPanel()->tree();
+	QVERIFY(tree->selectNode(one.child(QStringLiteral("move.txt")).toString()));
+
+	document.moveSelection(true);
+	QVERIFY(QTest::qWaitFor([&one, &two] {
+		return QFileInfo(two.child(QStringLiteral("move.txt")).nativePath()).exists()
+			&& !QFileInfo(one.child(QStringLiteral("move.txt")).nativePath()).exists();
+	}, 3000));
+}
+
+void TestDirectoryExplorer::testExplorerSelectionConfirmation() {
+	QTemporaryDir temporary;
+	QVERIFY(temporary.isValid());
+
+	QDir root(temporary.path());
+	QVERIFY(root.mkdir(QStringLiteral("one")));
+	QVERIFY(root.mkdir(QStringLiteral("two")));
+
+	const auto one = DirectoryAddress::fromLocalPath(root.filePath(QStringLiteral("one")));
+	const auto two = DirectoryAddress::fromLocalPath(root.filePath(QStringLiteral("two")));
+
+	QFile file(one.child(QStringLiteral("copy.txt")).nativePath());
+	QVERIFY(file.open(QIODevice::WriteOnly));
+	file.write("copy");
+	file.close();
+
+	DirectoryExplorerService service;
+	DualExplorerDocument document(&service);
+	document.resize(900, 600);
+	document.show();
+	QTest::qWait(50);
+
+	QVERIFY(document.navigate(0, one.toString()));
+	QVERIFY(document.navigate(1, two.toString()));
+	document.setActivePanel(0, false);
+
+	auto* tree = document.leftPanel()->tree();
+	QVERIFY(tree->selectNode(one.child(QStringLiteral("copy.txt")).toString()));
+
+	// Диалог подтверждения: отказ (кнопка «Нет» по умолчанию) отменяет
+	// операцию, поэтому файл в целевой панели не появляется.
+	bool asked = false;
+	QString question;
+	// Страховка: не найденный диалог не должен подвесить тест. Таймер
+	// снимается сразу после показа диалога, чтобы не сработать в другом тесте.
+	auto* guard = new QTimer(this);
+	guard->setSingleShot(true);
+	connect(guard, &QTimer::timeout, this, [guard] {
+		if (auto* dialog = QApplication::activeModalWidget()) {
+			dialog->close();
+		}
+		guard->deleteLater();
+	});
+	guard->start(2000);
+
+	QTimer::singleShot(0, [&asked, &question, guard] {
+		if (auto* box = qobject_cast<QMessageBox*>(
+			QApplication::activeModalWidget())) {
+			asked = true;
+			question = box->text();
+			box->done(QMessageBox::No);
+		}
+		guard->stop();
+		guard->deleteLater();
+	});
+
+	document.copySelection();
+	QVERIFY(asked);
+	QVERIFY2(question.contains(QStringLiteral("copy.txt")), qPrintable(question));
+	QVERIFY2(question.contains(two.displayPath()), qPrintable(question));
+	QTest::qWait(200);
+	QVERIFY(!QFileInfo(two.child(QStringLiteral("copy.txt")).nativePath()).exists());
+}
+
+void TestDirectoryExplorer::testExplorerCutPaste() {
+	QTemporaryDir temporary;
+	QVERIFY(temporary.isValid());
+
+	QDir root(temporary.path());
+	QVERIFY(root.mkdir(QStringLiteral("source")));
+	QVERIFY(root.mkdir(QStringLiteral("target")));
+
+	const auto source = DirectoryAddress::fromLocalPath(
+		root.filePath(QStringLiteral("source")));
+	const auto target = DirectoryAddress::fromLocalPath(
+		root.filePath(QStringLiteral("target")));
+
+	QFile file(source.child(QStringLiteral("cut.txt")).nativePath());
+	QVERIFY(file.open(QIODevice::WriteOnly));
+	file.write("cut");
+	file.close();
+
+	QFile marker(target.child(QStringLiteral("marker.txt")).nativePath());
+	QVERIFY(marker.open(QIODevice::WriteOnly));
+	marker.write("marker");
+	marker.close();
+
+	DirectoryExplorerService service;
+	DualExplorerDocument document(&service);
+	document.resize(900, 600);
+	document.show();
+	QTest::qWait(50);
+
+	QVERIFY(document.navigate(0, source.toString()));
+	auto* tree = document.leftPanel()->tree();
+	QVERIFY(tree->selectNode(source.child(QStringLiteral("cut.txt")).toString()));
+
+	QVERIFY(document.cutToSystemClipboard());
+
+	auto* clipboard = QGuiApplication::clipboard();
+	QVERIFY(clipboard);
+	QVERIFY(clipboard->mimeData());
+	QVERIFY(clipboard->mimeData()->hasUrls());
+	QVERIFY(clipboard->mimeData()->hasFormat(
+		QStringLiteral("application/x-mp-cut-files")));
+
+	// Вставка из «вырезанного» буфера переносит файл, а не копирует.
+	QVERIFY(document.navigate(0, target.toString()));
+	QVERIFY(tree->selectNode(target.child(QStringLiteral("marker.txt")).toString()));
+	QVERIFY(triggerNodeMenuAction(tree, QStringLiteral("Вставить из буфера обмена")));
+
+	QVERIFY(!QFileInfo(source.child(QStringLiteral("cut.txt")).nativePath()).exists());
+	QVERIFY(QFileInfo(target.child(QStringLiteral("cut.txt")).nativePath()).exists());
+
+	// После вставки признак вырезания снят: в буфере обычные URL.
+	QVERIFY(clipboard->mimeData());
+	QVERIFY(clipboard->mimeData()->hasUrls());
+	QVERIFY(!clipboard->mimeData()->hasFormat(
+		QStringLiteral("application/x-mp-cut-files")));
+}
+
 void TestDirectoryExplorer::testExplorerColumnsSettings() {
 	DirectoryExplorerService service;
 	DualExplorerDocument document(&service);
@@ -1015,6 +1487,14 @@ void TestDirectoryExplorer::testExplorerColumnsSettings() {
 }
 
 void TestDirectoryExplorer::testSingleExplorerDocument() {
+	QTemporaryDir temporary;
+	QVERIFY(temporary.isValid());
+
+	QDir root(temporary.path());
+	QVERIFY(root.mkdir(QStringLiteral("single")));
+	const auto singleAddress = DirectoryAddress::fromLocalPath(
+		root.filePath(QStringLiteral("single")));
+
 	DirectoryExplorerService service;
 	SingleExplorerDocument document(&service);
 	document.resize(700, 500);
@@ -1034,6 +1514,19 @@ void TestDirectoryExplorer::testSingleExplorerDocument() {
 	QCOMPARE(groups.at(2).id, QStringLiteral("highlight"));
 	QCOMPARE(groups.at(3).id, QStringLiteral("columns"));
 	QVERIFY(qobject_cast<ExplorerColumnsEditor*>(groups.at(3).editor));
+
+	// Заголовок однопанельного документа — тоже каталог активной панели.
+	auto global = std::make_shared<CommandContext>(nullptr, nullptr,
+		QStringLiteral("."));
+	auto context = std::make_shared<CommandContext>(nullptr, global,
+		QStringLiteral("doc"));
+	QVERIFY(context->setVariable(QStringLiteral("location"), singleAddress.toString()));
+	document.setContext(context);
+
+	QCOMPARE(document.mainPanel()->currentAddress(), singleAddress);
+	QCOMPARE(document.title(), QStringLiteral("single"));
+	QCOMPARE(context->variable(QStringLiteral("location")).toString(),
+		singleAddress.toString());
 }
 
 void TestDirectoryExplorer::testDocumentTabSwitching() {
@@ -2350,41 +2843,7 @@ void TestDirectoryExplorer::testNodeContextMenuClipboard() {
 
 	QStringList menuActions;
 	const auto triggerAction = [&](const QString& text) {
-		bool found = false;
-		QTimer::singleShot(0, [&, text] {
-			auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
-			if (!menu) {
-				return;
-			}
-
-			for (auto* action : menu->actions()) {
-				if (!action->isSeparator()) {
-					menuActions.append(action->text());
-				}
-			}
-			for (auto* action : menu->actions()) {
-				if (action->text() == text) {
-					found = true;
-					action->trigger();
-					break;
-				}
-			}
-			menu->close();
-		});
-		// Страховка от зависания, если меню не появилось.
-		QTimer::singleShot(2000, [] {
-			if (auto* popup = QApplication::activePopupWidget()) {
-				popup->close();
-			}
-		});
-
-		const auto index = tree->currentIndex();
-		if (!index.isValid()) {
-			return false;
-		}
-		QTest::mouseDClick(tree->viewport(), Qt::RightButton, Qt::NoModifier,
-			tree->visualRect(index).center());
-		return found;
+		return triggerNodeMenuAction(tree, text, &menuActions);
 	};
 
 	QVERIFY(triggerAction(QStringLiteral("Копировать путь")));
@@ -2394,6 +2853,8 @@ void TestDirectoryExplorer::testNodeContextMenuClipboard() {
 	QVERIFY(menuActions.contains(QStringLiteral("Переименовать (F2)")));
 	QVERIFY(menuActions.contains(QStringLiteral("Удалить (F8)")));
 	QVERIFY2(menuActions.contains(QStringLiteral("Копировать имя файла")),
+		qPrintable(menuActions.join(QStringLiteral(" | "))));
+	QVERIFY2(menuActions.contains(QStringLiteral("Вырезать (Ctrl+X)")),
 		qPrintable(menuActions.join(QStringLiteral(" | "))));
 	QVERIFY(menuActions.contains(QStringLiteral("Свойства")));
 

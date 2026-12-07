@@ -13,9 +13,9 @@ struct HighlightingRulesDocument::Private {
 HighlightingRulesDocument::HighlightingRulesDocument(LanguageService* languages, QWidget* parent)
 	: DocumentWidget(parent)
 	, d(std::make_unique<Private>()) {
-	setTitle(tr("Подсветка"));
+	setTitle(tr("Правила частей текста"));
 	setGlyph(QStringLiteral("🎨"));
-	setXtype(QStringLiteral("highlighting-rules"));
+	setXtype(QStringLiteral("text-chunks"));
 
 	d->widget = new HighlightingRulesWidget(languages, this);
 	auto* layout = new QVBoxLayout(this);
@@ -43,7 +43,7 @@ void HighlightingRulesDocument::printMessage(const QString& message, bool error)
 		return;
 	}
 
-	const auto text = tr("highlighting-rules: %1").arg(message);
+	const auto text = tr("text-chunks: %1").arg(message);
 	if (error) {
 		controller->printError(text);
 	}

@@ -8,103 +8,23 @@
 #include "Libs/Resources/resources.h"
 
 #include <QApplication>
-#include <QClipboard>
 #include <QColor>
 #include <QContextMenuEvent>
 #include <QEnterEvent>
-#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QHash>
-#include <QJsonDocument>
 #include <QLabel>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPointer>
 #include <QScrollArea>
-#include <QSet>
 #include <QStyle>
 #include <QVBoxLayout>
 
 #include <functional>
 
 namespace {
-
-QString variableValueText(const QVariant& value) {
-	if (!value.isValid()) {
-		return {};
-	}
-
-	if (value.canConvert<QColor>()) {
-		const auto color = value.value<QColor>();
-		if (color.isValid()) {
-			return color.name();
-		}
-	}
-
-	if (value.typeId() == QMetaType::QStringList) {
-		return value.toStringList().join(QStringLiteral(", "));
-	}
-
-	if (value.typeId() == QMetaType::QVariantList) {
-		QStringList parts;
-		for (const auto& item : value.toList()) {
-			parts << variableValueText(item);
-		}
-		return parts.join(QStringLiteral(", "));
-	}
-
-	if (value.typeId() == QMetaType::QVariantMap
-		|| value.typeId() == QMetaType::QVariantHash) {
-		return QString::fromUtf8(QJsonDocument::fromVariant(value)
-			.toJson(QJsonDocument::Compact));
-	}
-
-	return value.toString();
-}
-
-/// Имена переменных в порядке панели свойств: сначала собственные,
-/// затем унаследованные от ближайшего родителя к глобальному.
-QStringList orderedVariableNames(
-	const std::shared_ptr<CommandContext>& context) {
-	QStringList result;
-	if (!context) {
-		return result;
-	}
-
-	QSet<QString> seen;
-	const auto append = [&result, &seen](
-		const std::shared_ptr<CommandContext>& source) {
-		if (!source) {
-			return;
-		}
-		const auto own = source->ownVariables();
-		for (auto it = own.cbegin(); it != own.cend(); it++) {
-			if (seen.contains(it.key())) {
-				continue;
-			}
-			seen.insert(it.key());
-			result << it.key();
-		}
-	};
-
-	append(context);
-	for (auto parent = context->parentContext(); parent;
-		parent = parent->parentContext()) {
-		append(parent);
-	}
-
-	const auto visible = context->variables();
-	for (auto it = visible.cbegin(); it != visible.cend(); it++) {
-		if (seen.contains(it.key())) {
-			continue;
-		}
-		seen.insert(it.key());
-		result << it.key();
-	}
-
-	return result;
-}
 
 /// Полоса цвета вкладки. Рисуется вручную: цвета задаются пользователем,
 /// поэтому их нельзя описать правилами темы.
@@ -551,39 +471,6 @@ void DocumentTabsPanel::Private::showContextMenu(DocumentWidget* doc,
 		[this, doc] { emit q->closeRequested(doc); });
 	QObject::connect(closeOthers, &QAction::triggered, q,
 		[this, doc] { emit q->closeOthersRequested(doc); });
-
-	menu.addSeparator();
-
-	const auto context = doc->context();
-	const auto names = orderedVariableNames(context);
-	auto* copyValue = menu.addMenu(
-		DocumentTabsPanel::tr("Копировать значение переменной"));
-	auto* copyName = menu.addMenu(
-		DocumentTabsPanel::tr("Копировать имя переменной"));
-
-	if (names.isEmpty()) {
-		copyValue->setEnabled(false);
-		copyName->setEnabled(false);
-	}
-	else {
-		for (const auto& name : names) {
-			auto* valueAction = copyValue->addAction(name);
-			auto* nameAction = copyName->addAction(name);
-			QObject::connect(valueAction, &QAction::triggered, q,
-				[context, name] {
-					if (auto* clipboard = QGuiApplication::clipboard()) {
-						clipboard->setText(variableValueText(
-							context->variable(name)));
-					}
-				});
-			QObject::connect(nameAction, &QAction::triggered, q,
-				[context, name] {
-					if (auto* clipboard = QGuiApplication::clipboard()) {
-						clipboard->setText(name);
-					}
-				});
-		}
-	}
 
 	menu.exec(globalPos);
 }

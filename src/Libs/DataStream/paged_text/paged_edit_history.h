@@ -1,8 +1,10 @@
 #pragma once
 #include "Libs/DataStream/paged_text/paged_document_buffer.h"
 
+#include <QByteArray>
 #include <QList>
 #include <QPair>
+#include <QString>
 #include <QStringList>
 #include <QVector>
 
@@ -56,6 +58,19 @@ public:
 	bool takeUndo(PagedEditRecord& record);
 	/// Забрать запись для повтора.
 	bool takeRedo(PagedEditRecord& record);
+
+	/// Состояние истории для восстановления после перезапуска приложения:
+	/// стеки отмены и повтора со снимками страниц и позициями курсоров.
+	///
+	/// Формат версионирован, снимки чистых страниц текста не несут, поэтому
+	/// состояние остаётся компактным: текст читается из файла или из
+	/// состояния буфера (`PagedDocumentBuffer::exportState`).
+	/// Пустой результат — состояние собрать не удалось.
+	QByteArray exportState() const;
+	/// Восстановить состояние, собранное `exportState()`. false — состояние
+	/// повреждено или несовместимо по версии; в этом случае история остаётся
+	/// прежней.
+	bool importState(const QByteArray& state, QString* error = nullptr);
 
 private:
 	static qint64 costOf(const PagedEditRecord& record);

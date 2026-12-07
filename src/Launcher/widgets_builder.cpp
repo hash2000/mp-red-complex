@@ -328,8 +328,8 @@ void WidgetsBuilder::Private::registerAll() {
 	// эталонная конфигурация остаётся неизменной. Синглтон: одновременно
 	// открыт один редактор правил.
 	registry->registerFactory({ "Content.TextEditor.HighlightingRules",
-		"highlighting-rules", /*singletone*/ true,
-		QStringLiteral("Подсветка") },
+		"text-chunks", /*singletone*/ true,
+		QStringLiteral("Правила частей текста") },
 		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
 			auto* service = requiredService<LanguageService>(servicesFor(type, handler), type,
 				"LanguageService");

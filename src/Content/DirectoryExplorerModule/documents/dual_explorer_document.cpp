@@ -58,6 +58,8 @@ namespace {
 /// `location` — каталог активной панели (он же подсказка вкладки), у двойного
 /// проводника есть ещё адреса панелей.
 const QString kLocation = QStringLiteral("location");
+/// Стандартная переменная заголовка вкладки (см. DocumentWidget).
+const QString kTitle = QStringLiteral("title");
 const QString kLeftLocation = QStringLiteral("location.left");
 const QString kRightLocation = QStringLiteral("location.right");
 const QString kActivePanel = QStringLiteral("panel.active");
@@ -67,6 +69,10 @@ const QString kPanelAlias = QStringLiteral("panel.alias");
 const QString kHistoryDepth = QStringLiteral("history.depth");
 /// Второе имя `location`: документ находится и по `path`.
 const QString kPathAlias = QStringLiteral("path");
+/// Собственный mime-тип «вырезано»: список локальных путей UTF-8 через
+/// перевод строки. Буфер без него — обычное копирование (в том числе из
+/// другого приложения).
+const QString kCutFilesMimeType = QStringLiteral("application/x-mp-cut-files");
 
 /// Имя шаблона поиска для переменных контекста.
 QString searchPatternName(DirectorySearchPattern pattern) {
@@ -309,6 +315,11 @@ struct DualExplorerDocument::Private {
 	RibbonButton* backButton = nullptr;
 	RibbonButton* forwardButton = nullptr;
 	bool applyingContext = false;
+	/// Заголовок, который документ выставил сам (по каталогу активной панели):
+	/// по нему видно, задал ли контекст `title` явно.
+	QString derivedTitle;
+	/// Заголовок задан извне (командой): производный его не перекрывает.
+	bool titlePinned = false;
 
 	DualExplorerPanel* panel(int index) const {
 		return index >= 0 && index < panelCount ? panels[index] : nullptr;
@@ -331,6 +342,7 @@ DualExplorerDocument::DualExplorerDocument(DirectoryExplorerService* service,
 
 	setGlyph(QStringLiteral("🗂"));
 	setTitle(tr("Проводник"));
+	d->derivedTitle = title();
 
 	auto* splitter = new QSplitter(Qt::Horizontal, this);
 	splitter->setObjectName(QStringLiteral("DualExplorerSplitter"));
@@ -382,6 +394,9 @@ DualExplorerDocument::DualExplorerDocument(DirectoryExplorerService* service,
 		connect(panel, &DualExplorerPanel::addressChanged, this,
 			[this](const DirectoryAddress&) {
 				updateContextVariables();
+				// Без контекста updateContextVariables ничего не делает, а
+				// заголовок по каталогу нужен и такому документу.
+				updateTitleFromActivePanel();
 				emit propertiesChanged();
 			});
 		connect(panel, &DualExplorerPanel::nodeActivated, this,
@@ -462,6 +477,9 @@ DualExplorerDocument::DualExplorerDocument(DirectoryExplorerService* service,
 		}
 	}
 	updateHistoryButtons();
+	// Заголовок вкладки — каталог активной панели: он выставляется сразу,
+	// не дожидаясь привязки контекста.
+	updateTitleFromActivePanel();
 
 	// Tab должен переключать панели из любой точки документа, в том числе
 	// когда фокус находится на кнопке ленты или в адресной строке.
@@ -479,8 +497,6 @@ DualExplorerDocument::~DualExplorerDocument() {
 void DualExplorerDocument::createRibbon() {
 	auto* navigationGroup = d->ribbon->addGroup(tr("Навигация"));
 	auto* actionsGroup = d->ribbon->addGroup(tr("Действия"));
-	QHBoxLayout* panelsGroup = d->panelCount > 1
-		? d->ribbon->addGroup(tr("Панели")) : nullptr;
 
 	auto addAction = [this](QHBoxLayout* group, const QString& label,
 		const QString& tooltip, const std::function<void()>& action) {
@@ -530,18 +546,13 @@ void DualExplorerDocument::createRibbon() {
 	addAction(actionsGroup, QStringLiteral("⧉"),
 		tr("Копировать — скопировать в буфер обмена (F5)"),
 		[this] { copyToSystemClipboard(); });
+	addAction(actionsGroup, QStringLiteral("✂"),
+		tr("Вырезать — вырезать выбранные файлы в буфер обмена (Ctrl+X)"),
+		[this] { cutToSystemClipboard(); });
 	addAction(actionsGroup, QStringLiteral("📋"),
 		tr("Вставить — вставить из буфера обмена"),
 		[this] { pasteFromSystemClipboard(); });
 
-	if (panelsGroup) {
-		addAction(panelsGroup, QStringLiteral("↦"),
-			tr("Переместить в другую панель (F6)"),
-			[this] { moveSelection(); });
-		addAction(panelsGroup, QStringLiteral("⇉"),
-			tr("Копировать в другую панель (Shift+F5)"),
-			[this] { copySelection(); });
-	}
 	// Поиск и подсветка — два независимых действия в группе «Поиск».
 	// У каждой кнопки есть маленький значок свойств: он открывает свою
 	// группу («Параметры поиска» или «Параметры подсветки»), а большая
@@ -566,6 +577,26 @@ void DualExplorerDocument::createRibbon() {
 	};
 	bindSearchButton(d->searchButton, SearchMode::Search);
 	bindSearchButton(d->highlightButton, SearchMode::Highlight);
+
+	// «Панели» — последняя группа ленты: обмен адресами и операции между
+	// панелями. У однопанельного документа группы нет.
+	if (d->panelCount > 1) {
+		auto* panelsGroup = d->ribbon->addGroup(tr("Панели"));
+		addAction(panelsGroup, QStringLiteral("↦"),
+			tr("Переместить в другую панель (F6)"),
+			[this] { moveSelection(); });
+		addAction(panelsGroup, QStringLiteral("⇉"),
+			tr("Копировать в другую панель (Shift+F5)"),
+			[this] { copySelection(); });
+		addAction(panelsGroup, QStringLiteral("⇢"),
+			tr("Копировать адрес в другую панель — открыть адрес активной "
+				"панели в неактивной"),
+			[this] { copyAddressToOtherPanel(); });
+		addAction(panelsGroup, QStringLiteral("⇋"),
+			tr("Поменять местами — обменять адреса панелей"),
+			[this] { swapPanelAddresses(); });
+	}
+
 	connect(d->ribbon, &DocumentRibbon::propertiesRequested, this,
 		[this](const QString& groupId) { showProperties(groupId); });
 }
@@ -584,6 +615,7 @@ void DualExplorerDocument::createShortcuts() {
 	add(QStringLiteral("F4"), [this] { focusAddress(); });
 	add(QStringLiteral("Ctrl+F"), [this] { showSearch(); });
 	add(QStringLiteral("F5"), [this] { copyToSystemClipboard(); });
+	add(QStringLiteral("Ctrl+X"), [this] { cutToSystemClipboard(); });
 	add(QStringLiteral("Shift+F5"), [this] { copySelection(); });
 	add(QStringLiteral("F6"), [this] { moveSelection(); });
 	add(QStringLiteral("F7"), [this] { makeDirectory(); });
@@ -647,6 +679,8 @@ void DualExplorerDocument::setActivePanel(int index, bool focus) {
 
 	updateContextVariables();
 	updateHistoryButtons();
+	// Заголовок вкладки следует за активной панелью и без контекста.
+	updateTitleFromActivePanel();
 	if (changed) {
 		emit activePanelChanged(d->active);
 	}
@@ -801,7 +835,55 @@ std::optional<DirectoryAddress> DualExplorerDocument::nodeAddress(
 	return DirectoryAddress::parse(node->id().toString());
 }
 
-void DualExplorerDocument::copySelection() {
+bool DualExplorerDocument::copyAddressToOtherPanel() {
+	auto* source = activePanel();
+	auto* target = d->panel(d->active == 0 ? 1 : 0);
+	if (!source || !target) {
+		logError(tr("Вторая панель недоступна"));
+		return false;
+	}
+
+	const auto address = source->currentAddress();
+	if (!address.isValid()) {
+		logError(tr("Не задан адрес активной панели"));
+		return false;
+	}
+
+	if (!target->navigateTo(address)) {
+		logError(tr("Не удалось открыть адрес «%1» в другой панели")
+			.arg(address.displayPath()));
+		return false;
+	}
+
+	logSuccess(tr("Адрес открыт в другой панели: %1").arg(address.displayPath()));
+	return true;
+}
+
+bool DualExplorerDocument::swapPanelAddresses() {
+	auto* left = d->panel(0);
+	auto* right = d->panel(1);
+	if (!left || !right) {
+		logError(tr("Для обмена адресами нужны две панели"));
+		return false;
+	}
+
+	const auto leftAddress = left->currentAddress();
+	const auto rightAddress = right->currentAddress();
+	if (!leftAddress.isValid() || !rightAddress.isValid()) {
+		logError(tr("Не заданы адреса обеих панелей"));
+		return false;
+	}
+
+	if (!left->navigateTo(rightAddress) || !right->navigateTo(leftAddress)) {
+		logError(tr("Не удалось обменять адреса панелей"));
+		return false;
+	}
+
+	logSuccess(tr("Адреса панелей поменялись местами"));
+	return true;
+}
+
+void DualExplorerDocument::copySelection(bool confirmed) {
 	const QList<TreeNodePtr> nodes = operationNodes(d->active);
 	if (nodes.isEmpty()) {
 		logError(tr("Не выбран элемент для копирования"));
@@ -827,10 +909,27 @@ void DualExplorerDocument::copySelection() {
 		}
 	}
 
+	if (sources.isEmpty()) {
+		logError(tr("Некорректные адреса выбранных элементов"));
+		return;
+	}
+
+	if (!confirmed) {
+		const auto answer = QMessageBox::question(this, tr("Копирование"),
+			tr("Скопировать элементы (%1):\n%2\n\nВ папку:\n%3?")
+				.arg(sources.size())
+				.arg(describeNodes(nodes), targetDirectory.displayPath()),
+			QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+		if (answer != QMessageBox::Yes) {
+			logInfo(tr("Копирование отменено"));
+			return;
+		}
+	}
+
 	startOperation(DirectoryOperation::Kind::Copy, sources, targetDirectory);
 }
 
-void DualExplorerDocument::moveSelection() {
+void DualExplorerDocument::moveSelection(bool confirmed) {
 	const QList<TreeNodePtr> nodes = operationNodes(d->active);
 	if (nodes.isEmpty()) {
 		logError(tr("Не выбран элемент для перемещения"));
@@ -854,6 +953,23 @@ void DualExplorerDocument::moveSelection() {
 	for (const auto& node : nodes) {
 		if (const auto source = nodeAddress(node)) {
 			sources.append(*source);
+		}
+	}
+
+	if (sources.isEmpty()) {
+		logError(tr("Некорректные адреса выбранных элементов"));
+		return;
+	}
+
+	if (!confirmed) {
+		const auto answer = QMessageBox::question(this, tr("Перемещение"),
+			tr("Переместить элементы (%1):\n%2\n\nВ папку:\n%3?")
+				.arg(sources.size())
+				.arg(describeNodes(nodes), targetDirectory.displayPath()),
+			QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+		if (answer != QMessageBox::Yes) {
+			logInfo(tr("Перемещение отменено"));
+			return;
 		}
 	}
 
@@ -1824,14 +1940,18 @@ void DualExplorerDocument::showNodeContextMenu(const TreeNodePtr& node,
 	auto* copyPathAction = addAction(tr("Копировать путь"), hasNodes);
 	auto* copyNameAction = addAction(tr("Копировать имя файла"), singleFile);
 	auto* clipboardCopyAction = addAction(tr("Копировать в буфер обмена (F5)"), hasLocalNodes);
+	auto* clipboardCutAction = addAction(tr("Вырезать (Ctrl+X)"), hasLocalNodes);
 	auto* pasteAction = addAction(tr("Вставить из буфера обмена"), hasClipboardFiles);
 
 	menu.addSeparator();
 	auto* propertiesAction = addAction(tr("Свойства"), true);
 
 	connect(editAction, &QAction::triggered, this, &DualExplorerDocument::editCurrent);
-	connect(copyAction, &QAction::triggered, this, &DualExplorerDocument::copySelection);
-	connect(moveAction, &QAction::triggered, this, &DualExplorerDocument::moveSelection);
+	// Сигнал несёт `checked`; подтверждение операции запрашивается всегда.
+	connect(copyAction, &QAction::triggered, this,
+		[this] { copySelection(); });
+	connect(moveAction, &QAction::triggered, this,
+		[this] { moveSelection(); });
 	connect(newFolderAction, &QAction::triggered, this,
 		&DualExplorerDocument::makeDirectory);
 	connect(renameAction, &QAction::triggered, this,
@@ -1844,6 +1964,8 @@ void DualExplorerDocument::showNodeContextMenu(const TreeNodePtr& node,
 		&DualExplorerDocument::copyNameToClipboard);
 	connect(clipboardCopyAction, &QAction::triggered, this,
 		&DualExplorerDocument::copyToSystemClipboard);
+	connect(clipboardCutAction, &QAction::triggered, this,
+		[this] { cutToSystemClipboard(); });
 	connect(pasteAction, &QAction::triggered, this,
 		&DualExplorerDocument::pasteFromSystemClipboard);
 	connect(propertiesAction, &QAction::triggered, this,
@@ -1912,40 +2034,89 @@ void DualExplorerDocument::copyToSystemClipboard() {
 		return;
 	}
 
-	QList<QUrl> urls;
 	QStringList paths;
 	for (const auto& node : nodes) {
 		const auto address = nodeAddress(node);
-		if (!address || address->nativePath().isEmpty()) {
-			continue;
+		if (address && !address->nativePath().isEmpty()) {
+			paths.append(address->nativePath());
 		}
-
-		const auto path = address->nativePath();
-		paths.append(path);
-		urls.append(QUrl::fromLocalFile(path));
 	}
 
-	if (urls.isEmpty()) {
+	if (paths.isEmpty()) {
 		logError(tr("Нет локальных файлов для копирования"));
 		return;
+	}
+
+	if (!putPathsToSystemClipboard(paths, false)) {
+		return;
+	}
+
+	logSuccess(tr("Скопировано в буфер обмена: %1").arg(paths.size()));
+}
+
+bool DualExplorerDocument::cutToSystemClipboard() {
+	const auto nodes = localOperationNodes();
+	if (nodes.isEmpty()) {
+		logError(tr("Нет локальных файлов для вырезания"));
+		return false;
+	}
+
+	QStringList paths;
+	for (const auto& node : nodes) {
+		const auto address = nodeAddress(node);
+		if (address && !address->nativePath().isEmpty()) {
+			paths.append(address->nativePath());
+		}
+	}
+
+	if (paths.isEmpty()) {
+		logError(tr("Нет локальных файлов для вырезания"));
+		return false;
+	}
+
+	if (!putPathsToSystemClipboard(paths, true)) {
+		return false;
+	}
+
+	logSuccess(tr("Вырезано в буфер обмена: %1").arg(paths.size()));
+	return true;
+}
+
+bool DualExplorerDocument::putPathsToSystemClipboard(const QStringList& paths,
+	bool cut) {
+	if (paths.isEmpty()) {
+		return false;
 	}
 
 	auto* clipboard = QGuiApplication::clipboard();
 	if (!clipboard) {
 		logError(tr("Буфер обмена недоступен"));
-		return;
+		return false;
 	}
+
+	QList<QUrl> urls;
+	for (const auto& path : paths) {
+		urls.append(QUrl::fromLocalFile(path));
+	}
+
+	const auto text = paths.join(QLatin1Char('\n'));
+	const auto cutPayload = text.toUtf8();
 
 	// Windows иногда ненадолго удерживает буфер обмена другим процессом.
 	// Пробуем несколько раз, не блокируя интерфейс надолго.
 	for (int attempt = 0; attempt < 5; attempt++) {
 		auto* mime = new QMimeData;
 		mime->setUrls(urls);
-		mime->setText(paths.join(QLatin1Char('\n')));
+		mime->setText(text);
+		if (cut) {
+			mime->setData(kCutFilesMimeType, cutPayload);
+		}
 		clipboard->setMimeData(mime);
-		if (clipboard->mimeData() && clipboard->mimeData()->hasUrls()) {
-			logSuccess(tr("Скопировано в буфер обмена: %1").arg(nodes.size()));
-			return;
+
+		const auto* stored = clipboard->mimeData();
+		if (stored && stored->hasUrls()
+			&& (!cut || stored->hasFormat(kCutFilesMimeType))) {
+			return true;
 		}
 
 		QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
@@ -1953,6 +2124,7 @@ void DualExplorerDocument::copyToSystemClipboard() {
 	}
 
 	logError(tr("Не удалось записать файлы в буфер обмена"));
+	return false;
 }
 
 void DualExplorerDocument::pasteFromSystemClipboard() {
@@ -1973,9 +2145,16 @@ void DualExplorerDocument::pasteFromSystemClipboard() {
 		return;
 	}
 
+	// Признак «вырезано» ставит только сам проводник. Буфер другого
+	// приложения такого типа не содержит — значит, выполняется копирование.
+	const auto* mime = QGuiApplication::clipboard()
+		? QGuiApplication::clipboard()->mimeData() : nullptr;
+	const bool cut = mime && mime->hasFormat(kCutFilesMimeType);
+
 	bool overwrite = false;
 	bool asked = false;
-	int copied = 0;
+	int pasted = 0;
+	QStringList pastedPaths;
 	for (const auto& url : urls) {
 		const auto source = DirectoryAddress::fromLocalPath(url.toLocalFile());
 		if (!source.isValid()) {
@@ -1990,8 +2169,15 @@ void DualExplorerDocument::pasteFromSystemClipboard() {
 
 		QString error;
 		while (true) {
-			if (d->service->copy(source, targetDirectory, overwrite, error)) {
-				copied++;
+			const bool ok = cut
+				? d->service->move(source, targetDirectory, overwrite, error)
+				: d->service->copy(source, targetDirectory, overwrite, error);
+			if (ok) {
+				pasted++;
+				const auto target = targetDirectory.child(source.fileName());
+				if (!target.nativePath().isEmpty()) {
+					pastedPaths.append(target.nativePath());
+				}
 				break;
 			}
 
@@ -2014,9 +2200,19 @@ void DualExplorerDocument::pasteFromSystemClipboard() {
 		}
 	}
 
-	if (copied > 0) {
+	if (pasted > 0) {
 		panel->refresh();
-		logSuccess(tr("Вставлено элементов: %1").arg(copied));
+		if (cut) {
+			logSuccess(tr("Перемещено элементов: %1").arg(pasted));
+			// Вырезание одноразовое: в буфере остаются обычные URL, поэтому
+			// повторная вставка снова копирует.
+			if (!pastedPaths.isEmpty()) {
+				putPathsToSystemClipboard(pastedPaths, false);
+			}
+		}
+		else {
+			logSuccess(tr("Вставлено элементов: %1").arg(pasted));
+		}
 	}
 }
 
@@ -2147,6 +2343,9 @@ void DualExplorerDocument::onContextAttached() {
 
 	updateContextVariables();
 	updateSearchContext();
+	// Восстановленный `location` мог не изменить активную панель (она уже
+	// стоит на этом каталоге), поэтому заголовок обновляем явно.
+	updateTitleFromActivePanel();
 }
 
 void DualExplorerDocument::applyDocumentVariable(const QString& name,
@@ -2283,21 +2482,11 @@ void DualExplorerDocument::updateContextVariables() {
 		? QStringLiteral("main")
 		: (d->active == 0 ? QStringLiteral("left") : QStringLiteral("right")));
 
-	// `location` — каталог активной панели: он же подсказка вкладки. Имя
-	// вкладки — последний каталог пути (корень подписывается своим путём).
 	// `location` — каталог активной панели (он же подсказка вкладки); в
-	// результатах поиска — адрес `search://...`. Имя вкладки — последний
-	// каталог пути, а для поиска — `search:<каталог>`.
+	// результатах поиска — адрес `search://...`.
 	const auto* active = activePanel();
 	if (active && active->currentAddress().isValid()) {
 		setDocumentVariable(kLocation, active->addressText());
-		if (active->isShowingSearchResults()) {
-			setTitle(active->searchTitle());
-		}
-		else {
-			const auto name = active->currentAddress().fileName();
-			setTitle(name.isEmpty() ? active->currentAddress().displayPath() : name);
-		}
 	}
 	if (active) {
 		setDocumentVariable(kPanelAlias, active->alias());
@@ -2313,6 +2502,51 @@ void DualExplorerDocument::updateContextVariables() {
 		QString::fromUtf8(QJsonDocument(aliases).toJson(QJsonDocument::Compact)));
 	setDocumentVariable(kColumns, columnsJson());
 	setDocumentVariable(kHistoryDepth, d->historyDepth);
+
+	updateTitleFromActivePanel();
+}
+
+void DualExplorerDocument::updateTitleFromActivePanel() {
+	// Заголовок, пришедший из контекста (команда, внешняя запись), важнее
+	// производного: запоминаем производный и сравниваем с ним.
+	const auto current = hasVariable(kTitle)
+		? variable(kTitle).toString() : title();
+	// Заголовок типа («Проводник»/«Проводник (одна панель)») приходит из
+	// WidgetRegistry и не является явным заголовком пользователя: иначе он
+	// навсегда «закреплялся» бы и вкладка не менялась при входе в каталоги.
+	const QString typeTitle = d->panelCount == 1
+		? tr("Проводник (одна панель)") : tr("Проводник");
+	if (!d->titlePinned && !current.isEmpty() && current != typeTitle
+		&& current != d->derivedTitle) {
+		d->titlePinned = true;
+	}
+	if (d->titlePinned) {
+		if (!current.isEmpty()) {
+			return;
+		}
+		// Явный заголовок сняли пустым значением — снова каталог панели.
+		d->titlePinned = false;
+	}
+
+	QString next = tr("Проводник");
+	if (const auto* active = activePanel()) {
+		if (active->isShowingSearchResults() && !active->searchTitle().isEmpty()) {
+			next = active->searchTitle();
+		}
+		else if (active->currentAddress().isValid()) {
+			const auto address = active->currentAddress();
+			// У корня имени нет — подписываем вкладку самим путём.
+			const auto name = address.fileName();
+			const auto path = address.displayPath();
+			next = name.isEmpty() ? path : name;
+			if (next.isEmpty()) {
+				next = tr("Проводник");
+			}
+		}
+	}
+
+	d->derivedTitle = next;
+	setTitle(next);
 }
 
 void DualExplorerDocument::keyPressEvent(QKeyEvent* event) {

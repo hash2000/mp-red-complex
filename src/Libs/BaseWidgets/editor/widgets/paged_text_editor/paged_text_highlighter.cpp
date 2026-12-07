@@ -41,6 +41,14 @@ const HighlightLanguage* PagedTextHighlighter::language() const {
 	return highlightingLanguage;
 }
 
+void PagedTextHighlighter::setFontScale(qreal scale) {
+	fontScaleValue = scale > 0 ? scale : 1.0;
+}
+
+qreal PagedTextHighlighter::fontScale() const {
+	return fontScaleValue;
+}
+
 void PagedTextHighlighter::setLineSource(std::function<QString(int)> source) {
 	lineSource = std::move(source);
 	invalidateAll();
@@ -124,7 +132,7 @@ QVector<PagedTextSpan> PagedTextHighlighter::spansForLine(int lineNumber,
 
 	const int state = lineNumber >= 0 ? stateAt(lineNumber) : 0;
 	highlightingLanguage->handler->highlightLine(line, state,
-		[&spans, length = line.size()](const HighlightSpan& span) {
+		[&spans, length = line.size(), scale = fontScaleValue](const HighlightSpan& span) {
 			if (!span.format || span.length <= 0) {
 				return;
 			}
@@ -132,7 +140,14 @@ QVector<PagedTextSpan> PagedTextHighlighter::spansForLine(int lineNumber,
 			const int from = qBound(0, span.start, static_cast<int>(length));
 			const int to = qBound(0, span.start + span.length, static_cast<int>(length));
 			if (to > from) {
-				spans.append({ from, to - from, *span.format });
+				QTextCharFormat format = *span.format;
+				// Масштабируются только форматы с явным размером: остальные
+				// наследуют размер шрифта документа.
+				const qreal pointSize = format.fontPointSize();
+				if (pointSize > 0 && !qFuzzyCompare(scale, qreal(1.0))) {
+					format.setFontPointSize(pointSize * scale);
+				}
+				spans.append({ from, to - from, format });
 			}
 		});
 	return spans;
