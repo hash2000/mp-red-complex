@@ -20,6 +20,7 @@
 #include <QStyleHints>
 #include <QScreen>
 #include <QFont>
+#include <QIcon>
 #include <QSettings>
 #include <QTimer>
 #include <QWidget>
@@ -229,6 +230,17 @@ void Application::Private::setupAppearance() {
 	QFont applicationFont(QStringLiteral("Segoe UI"));
 	applicationFont.setPointSizeF(9.0);
 	QApplication::setFont(applicationFont);
+
+	// Значок задаётся до создания окон: QApplication раздаёт его всем окнам,
+	// включая диалоги, панель задач и переключатель окон.
+	const auto icon = q->applicationIcon();
+	if (icon.isNull()) {
+		qWarning() << "Application icon is not available.";
+	}
+	else {
+		QApplication::setWindowIcon(icon);
+		qInfo() << "Application icon sizes:" << icon.availableSizes();
+	}
 
 	const auto* screen = QGuiApplication::primaryScreen();
 	qInfo().nospace()

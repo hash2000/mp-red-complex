@@ -6,13 +6,49 @@ set(Launcher-Sources
 
 file(GLOB_RECURSE SRCS ${Launcher-Sources}/*.cpp)
 
-qt_add_executable(Launcher
-	${SRCS}
+set(Launcher-Resources
+	${Launcher-Sources}/assets/app_icon.qrc
 )
 
-set_target_properties(Launcher PROPERTIES CMAKE_AUTOMOC ON)
-set_target_properties(Launcher PROPERTIES CMAKE_AUTORCC ON)
-set_target_properties(Launcher PROPERTIES CMAKE_AUTOUIC ON)
+if(WIN32)
+	# Значок файла: ресурс 101 в Launcher.exe. Ресурс компилируется отдельной
+	# командой: правило RC-языка CMake для clang-cl вызывает служебную команду
+	# cmake_llvm_rc, недоступную в используемой сборке CMake, и сборка падает
+	# на пустом месте. Путь к .ico подставляется абсолютным, иначе компилятор
+	# ресурсов ищет его относительно рабочего каталога сборки.
+	set(LAUNCHER_ICON_PATH "${Launcher-Sources}/assets/icons/red-complex.ico")
+	configure_file(
+		"${Launcher-Sources}/assets/launcher_icon.rc.in"
+		"${CMAKE_CURRENT_BINARY_DIR}/launcher_icon.rc"
+		@ONLY
+	)
+
+	set(LAUNCHER_ICON_RES "${CMAKE_CURRENT_BINARY_DIR}/launcher_icon.res")
+	add_custom_command(
+		OUTPUT "${LAUNCHER_ICON_RES}"
+		COMMAND "${CMAKE_RC_COMPILER}" /fo "${LAUNCHER_ICON_RES}"
+			"${CMAKE_CURRENT_BINARY_DIR}/launcher_icon.rc"
+		DEPENDS
+			"${CMAKE_CURRENT_BINARY_DIR}/launcher_icon.rc"
+			"${LAUNCHER_ICON_PATH}"
+		COMMENT "Compiling the Launcher icon"
+		VERBATIM
+	)
+	set_source_files_properties("${LAUNCHER_ICON_RES}" PROPERTIES
+		GENERATED TRUE
+		EXTERNAL_OBJECT TRUE
+	)
+	list(APPEND Launcher-Resources "${LAUNCHER_ICON_RES}")
+endif()
+
+qt_add_executable(Launcher
+	${SRCS}
+	${Launcher-Resources}
+)
+
+set_target_properties(Launcher PROPERTIES AUTOMOC ON)
+set_target_properties(Launcher PROPERTIES AUTORCC ON)
+set_target_properties(Launcher PROPERTIES AUTOUIC ON)
 
 if(WIN32)
 	# Релизная сборка — GUI-приложение Windows: консоль при запуске не создаётся.

@@ -1,0 +1,15 @@
+<RCC>
+  <!-- Значок приложения для окна, панели задач и переключателя окон. -->
+  <qresource prefix="/icons">
+    <file alias="app-16.png">icons/red-complex-16.png</file>
+    <file alias="app-20.png">icons/red-complex-20.png</file>
+    <file alias="app-24.png">icons/red-complex-24.png</file>
+    <file alias="app-32.png">icons/red-complex-32.png</file>
+    <file alias="app-40.png">icons/red-complex-40.png</file>
+    <file alias="app-48.png">icons/red-complex-48.png</file>
+    <file alias="app-64.png">icons/red-complex-64.png</file>
+    <file alias="app-128.png">icons/red-complex-128.png</file>
+    <file alias="app-256.png">icons/red-complex-256.png</file>
+    <file alias="app-512.png">icons/red-complex-512.png</file>
+  </qresource>
+</RCC>

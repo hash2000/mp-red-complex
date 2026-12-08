@@ -103,8 +103,8 @@ git push origin :refs/tags/v0.2.0 # удалить на GitHub
 4. **Упаковка.** Вызывает `scripts/package-release.ps1`: копирует
    `Launcher.exe`, библиотеки Qt и зависимости из vcpkg, вызывает
    `windeployqt`, добавляет плагины Qt, `Configurations`, `README.txt`,
-   `RedComplex.cmd`, `LICENSE` и `version.txt`, проверяет комплектность через
-   `dumpbin` и упаковывает каталог в zip.
+   `RedComplex.cmd`, `RedComplex.ico`, `LICENSE` и `version.txt`, проверяет
+   комплектность через `dumpbin` и упаковывает каталог в zip.
 
 Повторный запуск переиспользует каталог сборки: зависимости vcpkg уже
 установлены, а CMake пересобирает только изменившиеся файлы. Первый запуск в
@@ -129,6 +129,9 @@ git push origin :refs/tags/v0.2.0 # удалить на GitHub
 - **Живой запуск.** Соберите с `-KeepStaging` и запустите `RedComplex.cmd` из
   каталога `artifacts\RedComplex-<версия>-win64`: приложение должно открыть
   главное окно, консоль и панели, тема — примениться.
+- **Значок.** `Launcher.exe` в Проводнике и созданный при первом запуске
+  `RedComplex.lnk` должны показывать фирменный значок; он же — в заголовке окна
+  и на панели задач.
 - **Состав архива.** В `artifacts\RedComplex-<версия>-win64` должны быть
   `platforms\qwindows.dll` (иначе приложение не стартует), `tls\qopensslbackend.dll`
   (иначе не работают HTTPS-запросы), `Configurations\bootstrap.yaml` и
@@ -141,7 +144,9 @@ git push origin :refs/tags/v0.2.0 # удалить на GitHub
 ```text
 RedComplex-0.2.0-win64/
   RedComplex.cmd        запускалка: копирует конфигурацию в профиль при первом запуске
-  Launcher.exe
+  RedComplex.ico        значок приложения для ярлыка
+  RedComplex.lnk        ярлык с этим значком (создаётся при первом запуске)
+  Launcher.exe          приложение со встроенным значком
   Qt6*.dll, *.dll       Qt 6, OpenSSL, SQLCipher, libsodium, yaml-cpp, ICU
   platforms\, tls\,     плагины Qt: платформа Windows, стили, HTTPS,
   styles\, ...          форматы изображений и т. д.
@@ -171,6 +176,7 @@ Studio на машине пользователя.
 
 - если `%LOCALAPPDATA%\Hash2000\red-complex\bootstrap.yaml` нет — копирует туда
   папку `Configurations`;
+- создаёт рядом `RedComplex.lnk` с фирменным значком, если его ещё нет;
 - затем запускает `Launcher.exe`.
 
 Каталог `profiles` (настройки пользователей) создаётся приложением при первом
