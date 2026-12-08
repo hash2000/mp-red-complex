@@ -447,8 +447,13 @@ void NewDocumentDialog::Private::fillTypes() {
 	});
 
 	for (const auto& type : types) {
+		const QString label = QStringLiteral("(%1) %2").arg(type.xtype,
+			type.className);
+		// Глиф типа из темы — первым символом, перед скобками с xtype.
+		const QString glyph = theme.glyphFor(type.className, type.xtype);
 		auto* item = new QListWidgetItem(
-			QStringLiteral("(%1) %2").arg(type.xtype, type.className), typeList);
+			glyph.isEmpty() ? label : QStringLiteral("%1 %2").arg(glyph, label),
+			typeList);
 		item->setData(kTypeXtypeRole, type.xtype);
 		item->setToolTip(type.title);
 	}

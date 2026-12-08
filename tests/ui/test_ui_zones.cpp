@@ -13,6 +13,7 @@
 #include "Libs/Engine/scripting/widgets/i_document_metadata.h"
 #include "Libs/Engine/scripting/widgets/widget_registry.h"
 #include "Libs/Engine/commands/widget_zone_command.h"
+#include "Libs/Resources/resources.h"
 
 #include <QApplication>
 #include <QAction>
@@ -21,6 +22,7 @@
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDialog>
+#include <QDir>
 #include <QEvent>
 #include <QFile>
 #include <QLabel>
@@ -40,7 +42,8 @@ namespace {
 
 class TestCommandController : public CommandController {
 public:
-	TestCommandController() : CommandController(nullptr, nullptr) {}
+	explicit TestCommandController(Resources* resources = nullptr)
+		: CommandController(resources, nullptr) {}
 	~TestCommandController() override = default;
 
 	CommandProcessor* commandProcessor() const override {
@@ -150,6 +153,7 @@ private slots:
 	void openFileUsesDocumentPathVariable();
 	void openFileCreatesDocumentWithPathVariable();
 	void newDocumentDialogSortsByClass();
+	void newDocumentDialogShowsTypeGlyph();
 	void newDocumentDialogAcceptsOnDoubleClick();
 	void propertiesListWidgetAddsAndRemoves();
 	void registryBuildWrapsWidgetIntoDocument();
@@ -960,6 +964,34 @@ void TestUiZones::newDocumentDialogSortsByClass() {
 			return QString::localeAwareCompare(left, right) < 0;
 		});
 	QCOMPARE(classes, sorted);
+}
+
+void TestUiZones::newDocumentDialogShowsTypeGlyph() {
+	Resources resources;
+	resources.Directories.set(QStringLiteral("path.theme"),
+		QDir(QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR)
+			+ QStringLiteral("/assets/themes/dark")));
+	TestCommandController controller(&resources);
+	controller.widgets()->registerFactory({ "Content.DirectoryExplorer.DualExplorer",
+		"dual-explorer", false, QStringLiteral("Проводник") },
+		[](const QString&, const WidgetBuildHandler&) -> QWidget* {
+			return new QLabel();
+		});
+
+	NewDocumentDialog dialog(controller.widgets(), controller.globalContext());
+	auto* list = dialog.findChild<QListWidget*>(
+		QStringLiteral("NewDocumentDialogTypes"));
+	QVERIFY(list);
+
+	QString text;
+	for (int i = 0; i < list->count(); i++) {
+		if (list->item(i)->text().contains(QStringLiteral("dual-explorer"))) {
+			text = list->item(i)->text();
+			break;
+		}
+	}
+	QVERIFY(!text.isEmpty());
+	QVERIFY2(text.startsWith(QStringLiteral("🗂")), qPrintable(text));
 }
 
 void TestUiZones::newDocumentDialogFiltersByMetadataVariable() {

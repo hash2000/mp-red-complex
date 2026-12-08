@@ -24,6 +24,11 @@ target_link_libraries(TestUiZones PRIVATE
     RedComplexResources
 )
 
+# Тест проверяет глиф типа документа из эталонной темы.
+target_compile_definitions(TestUiZones PRIVATE
+    REDCOMPLEX_CONFIGURATIONS_DIR="${CMAKE_SOURCE_DIR}/src/Configurations"
+)
+
 add_test(NAME TestUiZones COMMAND TestUiZones)
 
 # Вкладки документов: правила сортировки/группировки, перетаскивание,

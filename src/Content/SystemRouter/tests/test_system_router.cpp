@@ -1819,6 +1819,8 @@ void TestSystemRouter::saveNodeDialogStoresVariablesAndCommand() {
 	documentContext->setVariableMimeType(QStringLiteral("path"),
 		QStringLiteral("text/x-file-path"));
 	documentContext->setVariable(QStringLiteral("count"), 3);
+	documentContext->setVariable(QStringLiteral("body"),
+		QStringLiteral("{\n\t\"test\": 1,\n\t\"test2\": 2\n}"));
 	documentContext->setVariable(QStringLiteral("class.name"),
 		QStringLiteral("TestDocument"));
 	documentContext->setVariable(QStringLiteral("glyph"), QStringLiteral("🧭"));
@@ -1836,6 +1838,10 @@ void TestSystemRouter::saveNodeDialogStoresVariablesAndCommand() {
 	auto* variables = dialog.findChild<QTreeWidget*>(
 		QStringLiteral("SystemRouterSaveNodeVariables"));
 	QVERIFY(variables);
+	// Высота строк не зависит от длины значения: текст обрезается, полный
+	// вариант показывается стандартной подсказкой Qt.
+	QVERIFY(!variables->wordWrap());
+	QVERIFY(variables->uniformRowHeights());
 	const auto findItem = [variables](const QString& name) -> QTreeWidgetItem* {
 		for (int i = 0; i < variables->topLevelItemCount(); i++) {
 			if (variables->topLevelItem(i)->text(0) == name) {
@@ -1858,6 +1864,12 @@ void TestSystemRouter::saveNodeDialogStoresVariablesAndCommand() {
 	QVERIFY(!findItem(QStringLiteral("glyph")));
 	QCOMPARE(findItem(QStringLiteral("path"))->text(4), QStringLiteral("✓"));
 	QVERIFY(findItem(QStringLiteral("count"))->text(4).isEmpty());
+	// Многострочное значение (body) показывается одной строкой; полный текст
+	// с переносами остаётся в подсказке.
+	auto* bodyItem = findItem(QStringLiteral("body"));
+	QVERIFY(bodyItem);
+	QVERIFY(!bodyItem->text(1).contains(QLatin1Char('\n')));
+	QVERIFY(bodyItem->toolTip(1).contains(QLatin1Char('\n')));
 
 	// Остальную переменную можно отметить вручную: она сохранится, но без
 	// признака восстановления.

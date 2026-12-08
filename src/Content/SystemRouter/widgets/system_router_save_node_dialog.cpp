@@ -48,6 +48,15 @@ bool isReservedName(const QString& name) {
 }
 
 /// Текстовое представление значения переменной для списка.
+/// Значение в списке всегда одной строкой: переносы строк из текста (например,
+/// JSON в body) иначе растягивают строку и через uniformRowHeights делают
+/// высокими все строки таблицы. Полный текст остаётся в подсказке.
+QString singleLineText(QString text) {
+	text.replace(QLatin1Char('\r'), QLatin1Char(' '));
+	text.replace(QLatin1Char('\n'), QLatin1Char(' '));
+	return text;
+}
+
 QString variableText(const QVariant& value) {
 	if (!value.isValid()) {
 		return QStringLiteral("—");
@@ -65,7 +74,7 @@ QString variableText(const QVariant& value) {
 
 	const auto text = value.toString();
 	if (!text.isEmpty()) {
-		return text;
+		return singleLineText(text);
 	}
 
 	const auto* typeName = value.typeName();
@@ -244,6 +253,11 @@ void SystemRouterSaveNodeDialog::Private::setupUi() {
 	});
 	variables->setRootIsDecorated(false);
 	variables->setAlternatingRowColors(true);
+	// Строка списка всегда одной высоты: длинные значения не переносятся,
+	// обрезаются по ширине колонки, полный текст виден в стандартной
+	// подсказке Qt для обрезанного текста.
+	variables->setWordWrap(false);
+	variables->setTextElideMode(Qt::ElideRight);
 	variables->setUniformRowHeights(true);
 	variables->header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
 	variables->header()->setSectionResizeMode(1, QHeaderView::Stretch);
@@ -446,7 +460,9 @@ void SystemRouterSaveNodeDialog::Private::buildVariables() {
 				"переменной, и документ получает его при запуске узла"));
 		}
 		item->setData(0, Qt::UserRole, name);
-		item->setToolTip(1, item->text(1));
+		// В подсказке — исходное значение с переносами, в строке — одна строка.
+		const auto tooltip = value.toString();
+		item->setToolTip(1, tooltip.isEmpty() ? item->text(1) : tooltip);
 	};
 
 	// Сначала собственные переменные (отмечены), затем унаследованные.

@@ -230,7 +230,6 @@ struct PropertiesPanel::Private {
 
 	ElidedPathField* header = nullptr;
 	QToolButton* saveNodeBtn = nullptr;
-	QToolButton* pasteNodeBtn = nullptr;
 	QToolButton* refreshBtn = nullptr;
 	QScrollArea* scroll = nullptr;
 	QLabel* empty = nullptr;
@@ -300,7 +299,6 @@ void PropertiesPanel::Private::buildNow() {
 	updateHeader();
 	refreshBtn->setEnabled(doc != nullptr);
 	saveNodeBtn->setEnabled(doc && doc->context());
-	pasteNodeBtn->setEnabled(doc && doc->context());
 
 	if (!doc) {
 		empty->setText(PropertiesPanel::tr("Нет выбранного документа"));
@@ -581,21 +579,17 @@ PropertiesPanel::PropertiesPanel(QWidget* parent)
 	d->header->setPlaceholderText(QString());
 	d->header->label()->setObjectName(QStringLiteral("PropertiesPanelHeader"));
 
-	// Сохранение состояния документа в узел SystemRouter и восстановление
-	// переменных контекста из буфера обмена.
+	// Сохранение состояния документа в узел SystemRouter. Восстановление
+	// узла из буфера обмена осталось только программным API панели: в
+	// заголовке для него нет места и отдельная кнопка не нужна.
 	d->saveNodeBtn = new GlyphToolButton(QStringLiteral("💾"),
 		tr("Сохранить узел в системный маршрутизатор…"), this);
 	d->saveNodeBtn->setObjectName(QStringLiteral("PropertiesSaveNodeButton"));
 	makeCompact(d->saveNodeBtn);
 
-	d->pasteNodeBtn = new GlyphToolButton(QStringLiteral("📥"), tr("Вставить узел"), this);
-	d->pasteNodeBtn->setObjectName(QStringLiteral("PropertiesPasteNodeButton"));
-	makeCompact(d->pasteNodeBtn);
-
 	d->refreshBtn = new GlyphToolButton(QStringLiteral("⟳"), tr("Обновить"), this);
 	top->addWidget(d->header, 1);
 	top->addWidget(d->saveNodeBtn);
-	top->addWidget(d->pasteNodeBtn);
 	top->addWidget(d->refreshBtn);
 
 	d->scroll = new QScrollArea(this);
@@ -626,10 +620,6 @@ PropertiesPanel::PropertiesPanel(QWidget* parent)
 
 	connect(d->saveNodeBtn, &QToolButton::clicked, this, [this] {
 		saveNodeToRouter();
-	});
-
-	connect(d->pasteNodeBtn, &QToolButton::clicked, this, [this] {
-		pasteNodeFromClipboard();
 	});
 
 	d->rebuild();

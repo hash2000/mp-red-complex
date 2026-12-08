@@ -640,10 +640,9 @@ void TestPropertiesPanel::savingNodeRunsSystemRouterCommand() {
 	QCOMPARE(save->minimumHeight(), 22);
 	QCOMPARE(save->maximumHeight(), 22);
 
-	auto* paste = panel.findChild<QToolButton*>(
-		QStringLiteral("PropertiesPasteNodeButton"));
-	QVERIFY(paste);
-	QCOMPARE(paste->maximumWidth(), 22);
+	// Кнопки восстановления узла в заголовке больше нет.
+	QVERIFY(!panel.findChild<QToolButton*>(
+		QStringLiteral("PropertiesPasteNodeButton")));
 
 	save->click();
 
@@ -783,11 +782,10 @@ void TestPropertiesPanel::pastesDocumentStateFromClipboard() {
 	PropertiesPanel panel;
 	panel.setDocument(&document);
 
-	auto* paste = panel.findChild<QToolButton*>(QStringLiteral("PropertiesPasteNodeButton"));
-	QVERIFY(paste);
-	QCOMPARE(paste->toolTip(), QStringLiteral("Вставить узел"));
-	QVERIFY(paste->isEnabled());
-	paste->click();
+	// В заголовке кнопки нет; программный API восстановления сохранён.
+	QVERIFY(!panel.findChild<QToolButton*>(
+		QStringLiteral("PropertiesPasteNodeButton")));
+	QVERIFY(panel.pasteNodeFromClipboard());
 
 	// Значения переменных контекста обновились из буфера обмена.
 	QCOMPARE(context->variable(QStringLiteral("path")).toString(), QStringLiteral("/new"));
