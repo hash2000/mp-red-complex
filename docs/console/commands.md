@@ -91,8 +91,8 @@ buffers context=.documents.editor
 
 - `variables` — таблица видимых переменных: имя, значение, mime-типы,
   происхождение (`собственная`/`унаследованная`). Значение-объект
-  (`QVariantMap`, например `documents.active.context`) выводится компактным
-  JSON.
+  (`QVariantMap`) выводится компактным JSON; `documents.active.context`
+  хранится строкой.
 - `variable` — `get` (по умолчанию), `set`, `set-many`, `remove`; `mime` задаёт
   тип значения (`application/x-integer`, `application/x-number`,
   `application/x-boolean`, `application/json`, `application/xml`,

@@ -1195,6 +1195,19 @@ bool PagedDocumentBuffer::importState(const QByteArray& state, QString* error) {
 		}
 	}
 
+	// Старые сессии могли сохранить нулевую максимальную длину строки.
+	// Тогда редактор рисует пустые строки и «проявляет» текст только по мере
+	// ввода. Восстанавливаем длину по загруженным страницам.
+	if (this->maxLength <= 0) {
+		int computed = 0;
+		for (const ParsedPage& page : parsed) {
+			for (const QString& line : page.lines) {
+				computed = qMax(computed, line.size());
+			}
+		}
+		this->maxLength = computed;
+	}
+
 	invalidateCounts();
 	enforceMemoryBudget();
 	return true;

@@ -61,7 +61,8 @@ CREATE TABLE languages (
   name TEXT NOT NULL,
   mime TEXT NOT NULL,
   icon TEXT,
-  extensions TEXT NOT NULL            -- через запятую: ".json,.jsonc"
+  extensions TEXT NOT NULL,           -- через запятую: ".json,.jsonc"
+  fold_mode TEXT NOT NULL DEFAULT 'rules'
 );
 
 CREATE TABLE rules (
@@ -69,14 +70,21 @@ CREATE TABLE rules (
   pattern TEXT NOT NULL,              -- регулярное выражение или начало блока
   end_pattern TEXT,                   -- NULL — обычное правило, иначе конец блока
   style TEXT NOT NULL,                -- группа стилей темы
-  priority NUMBER
+  priority NUMBER,
+  fold INTEGER NOT NULL DEFAULT 0     -- правило участвует в сворачивании
 );
 ```
+
+`fold_mode` выбирает способ поиска блоков: `none`, `rules` (правила
+начала/конца), `indent` (YAML/Python), `brackets` (JSON/C-подобные), `xml`
+(парные теги), `fences` (Markdown) или комбинацию через `+`, например
+`rules+brackets` для C++. Режим задаётся в диалоге «Правила частей текста».
 
 `LanguageDbProvider` (`Content/TextEditorModule/data_providers`) читает эти
 таблицы и сохраняет изменения. Если `end_pattern` равно `NULL`, правило
 считается обычным `pattern`; иначе `pattern` — начало, а `end_pattern` —
-конец многострочного участка.
+конец многострочного участка. Правило с `fold = 1` участвует и в подсветке,
+и в поиске сворачиваемых блоков; остальные правила только подсвечивают.
 
 Схема не хранит признак обработчика и опции регулярных выражений: сложные
 обработчики встроенные, поэтому `markdown` и `html` определяются по

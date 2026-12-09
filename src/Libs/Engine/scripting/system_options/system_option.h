@@ -19,6 +19,14 @@ constexpr const char* kDocumentsTextBufferLimit = "documents.text.buffer.limit";
 constexpr int kDocumentsTextBufferLimitDefaultMb = 32;
 /// Перенос длинных строк.
 constexpr const char* kDocumentsTextWordWrap = "documents.text.wordwrap";
+/// Режим чтения: отступы и ограниченная ширина колонки.
+constexpr const char* kDocumentsTextReadingMode = "documents.text.reading";
+/// Сворачивать блоки языка, показывать вложенные блоки и встроенные CSS/JS.
+constexpr const char* kDocumentsTextFolding = "documents.text.folding";
+constexpr const char* kDocumentsTextNestedFolding = "documents.text.folding.nested";
+constexpr const char* kDocumentsTextEmbeddedFolding = "documents.text.folding.embedded";
+/// Подсвечивать блок под единственным курсором.
+constexpr const char* kDocumentsTextBlockHighlight = "documents.text.block.highlight";
 /// Размер шрифта в пунктах (0 — системный).
 constexpr const char* kDocumentsTextFontSize = "documents.text.font.size";
 /// Семейство шрифта (пустая строка — системный моноширинный).

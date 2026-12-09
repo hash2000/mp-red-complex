@@ -45,34 +45,20 @@ QComboBox* EditorSettingsBuilder::addFontSizeRow(QFormLayout* form, int currentS
 	return combo;
 }
 
-QComboBox* EditorSettingsBuilder::addLineWrapRow(QFormLayout* form, int currentValue,
-	bool allowAuto, const std::function<void(int)>& onChange) {
-	auto* combo = new QComboBox(parent);
-	combo->setObjectName(QStringLiteral("EditorLineWrapCombo"));
-	combo->setToolTip(QCoreApplication::translate("EditorSettingsBuilder", "Перенос строк"));
+QCheckBox* EditorSettingsBuilder::addLineWrapRow(QFormLayout* form, bool checked,
+	const std::function<void(bool)>& onChange) {
+	auto* check = new QCheckBox(parent);
+	check->setObjectName(QStringLiteral("EditorLineWrapCheck"));
+	check->setToolTip(QCoreApplication::translate("EditorSettingsBuilder", "Перенос строк"));
+	check->setChecked(checked);
+	QObject::connect(check, &QCheckBox::toggled, check, [onChange](bool value) {
+		if (onChange) {
+			onChange(value);
+		}
+	});
 
-	if (allowAuto) {
-		combo->addItem(QCoreApplication::translate("EditorSettingsBuilder", "Авто (длинные строки)"), 0);
-		combo->addItem(QCoreApplication::translate("EditorSettingsBuilder", "Включён"), 1);
-		combo->addItem(QCoreApplication::translate("EditorSettingsBuilder", "Выключен"), 2);
-	}
-	else {
-		combo->addItem(QCoreApplication::translate("EditorSettingsBuilder", "Включён"), 1);
-		combo->addItem(QCoreApplication::translate("EditorSettingsBuilder", "Выключен"), 0);
-	}
-
-	const int index = combo->findData(currentValue);
-	combo->setCurrentIndex(index >= 0 ? index : 0);
-
-	QObject::connect(combo, &QComboBox::currentIndexChanged, combo,
-		[combo, onChange](int row) {
-			if (row >= 0 && onChange) {
-				onChange(combo->itemData(row).toInt());
-			}
-		});
-
-	form->addRow(QCoreApplication::translate("EditorSettingsBuilder", "¶  Перенос строк:"), combo);
-	return combo;
+	form->addRow(QCoreApplication::translate("EditorSettingsBuilder", "¶  Перенос строк:"), check);
+	return check;
 }
 
 QCheckBox* EditorSettingsBuilder::addLineNumbersRow(QFormLayout* form,

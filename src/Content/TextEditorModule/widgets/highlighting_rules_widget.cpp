@@ -62,6 +62,7 @@ public:
 	QLineEdit* mimeEdit = nullptr;
 	QLineEdit* extensionsEdit = nullptr;
 	QComboBox* handlerCombo = nullptr;
+	QComboBox* foldModeCombo = nullptr;
 	QTableWidget* rules = nullptr;
 	QPlainTextEdit* preview = nullptr;
 	Highlighter* previewHighlighter = nullptr;
@@ -155,6 +156,23 @@ void HighlightingRulesWidget::Private::setupUi() {
 	handlerCombo->addItem(HighlightingRulesWidget::tr("Markdown"), QStringLiteral("markdown"));
 	handlerCombo->addItem(HighlightingRulesWidget::tr("HTML"), QStringLiteral("html"));
 	form->addRow(HighlightingRulesWidget::tr("Обработчик:"), handlerCombo);
+
+	foldModeCombo = new QComboBox(right);
+	foldModeCombo->setObjectName(QStringLiteral("HighlightingRulesFoldModeCombo"));
+	foldModeCombo->setToolTip(HighlightingRulesWidget::tr(
+		"Как искать сворачиваемые блоки: по правилам начала/конца, "
+		"по отступам, скобкам, XML-тегам или ограждениям Markdown"));
+	foldModeCombo->addItem(HighlightingRulesWidget::tr("Нет"), QStringLiteral("none"));
+	foldModeCombo->addItem(HighlightingRulesWidget::tr("Правила начала/конца"),
+		QStringLiteral("rules"));
+	foldModeCombo->addItem(HighlightingRulesWidget::tr("Отступы"), QStringLiteral("indent"));
+	foldModeCombo->addItem(HighlightingRulesWidget::tr("Скобки"), QStringLiteral("brackets"));
+	foldModeCombo->addItem(HighlightingRulesWidget::tr("XML-теги"), QStringLiteral("xml"));
+	foldModeCombo->addItem(HighlightingRulesWidget::tr("Markdown-блоки"),
+		QStringLiteral("fences"));
+	foldModeCombo->addItem(HighlightingRulesWidget::tr("Правила и скобки"),
+		QStringLiteral("rules+brackets"));
+	form->addRow(HighlightingRulesWidget::tr("Сворачивание:"), foldModeCombo);
 
 	rightLayout->addLayout(form);
 
@@ -329,6 +347,8 @@ void HighlightingRulesWidget::Private::setupUi() {
 	QObject::connect(extensionsEdit, &QLineEdit::textEdited, q, [this] { markModified(); });
 	QObject::connect(handlerCombo, &QComboBox::currentIndexChanged, q,
 		[this] { markModified(); });
+	QObject::connect(foldModeCombo, &QComboBox::currentIndexChanged, q,
+		[this] { markModified(); });
 }
 
 void HighlightingRulesWidget::Private::setStatus(const QString& message, bool error) {
@@ -413,6 +433,9 @@ void HighlightingRulesWidget::Private::fillForm() {
 	const int handlerIndex = handlerCombo->findData(spec.handler);
 	handlerCombo->setCurrentIndex(handlerIndex < 0 ? 0 : handlerIndex);
 
+	const int foldIndex = foldModeCombo->findData(spec.foldMode);
+	foldModeCombo->setCurrentIndex(foldIndex < 0 ? 1 : foldIndex);
+
 	rules->setRowCount(0);
 	for (const auto& rule : spec.rules) {
 		addRuleRow(rule);
@@ -431,6 +454,7 @@ void HighlightingRulesWidget::Private::readForm() {
 	spec.name = nameEdit->text().trimmed();
 	spec.mimeType = mimeEdit->text().trimmed();
 	spec.handler = handlerCombo->currentData().toString();
+	spec.foldMode = foldModeCombo->currentData().toString();
 
 	spec.extensions.clear();
 	for (const auto& part : extensionsEdit->text().split(QLatin1Char(','),
@@ -474,6 +498,16 @@ void HighlightingRulesWidget::Private::readForm() {
 			}
 		}
 
+		// Признак сворачивания не редактируется в таблице, но должен
+		// пережить сохранение. Старые блочные правила без свойства считаем
+		// сворачиваемыми.
+		if (typeCombo && typeCombo->property("fold").isValid()) {
+			rule.fold = typeCombo->property("fold").toBool();
+		}
+		else {
+			rule.fold = rule.kind == kRuleTypeBlock;
+		}
+
 		spec.rules.append(rule);
 	}
 }
@@ -486,6 +520,7 @@ void HighlightingRulesWidget::Private::addRuleRow(const HighlightRuleSpec& rule)
 	typeCombo->addItem(HighlightingRulesWidget::tr("Выражение"), kRuleTypePattern);
 	typeCombo->addItem(HighlightingRulesWidget::tr("Начало/конец"), kRuleTypeBlock);
 	typeCombo->setCurrentIndex(rule.kind == kRuleTypeBlock ? 1 : 0);
+	typeCombo->setProperty("fold", rule.fold);
 	rules->setCellWidget(row, TypeColumn, typeCombo);
 
 	const auto patternText = rule.kind == kRuleTypeBlock ? rule.start : rule.pattern;

@@ -2,6 +2,7 @@
 #include "Libs/Engine/scripting/widgets/i_document_metadata.h"
 #include "Libs/Engine/ui/doc_widget.h"
 
+#include <QString>
 #include <memory>
 
 class FormatterPluginManager;
@@ -28,6 +29,11 @@ public:
 	QList<DocumentPropertyGroup> createPropertyGroups(QWidget* parent) override;
 	void refresh() override;
 	bool save() override;
+	/// Применить правку блока к буферу этого (основного) документа.
+	/// Проверяет, что блок всё ещё находится на прежнем месте и не изменён.
+	bool replaceLinkedBlock(int startLine, int endLine,
+		const QString& expectedHash, const QString& text,
+		bool includeMarkers, QString* error = nullptr);
 	bool maybeClose() override;
 
 	/// Открыть файл и записать путь в контекст документа.

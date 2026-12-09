@@ -19,6 +19,8 @@
 #include "Libs/Engine/scripting/command_context/context_buffer.h"
 #include "Libs/Engine/scripting/command_controller.h"
 #include "Libs/Engine/services/services_registry.h"
+#include "Content/TextEditorModule/services/block_link_registry.h"
+#include "Libs/BaseWidgets/editor/widgets/fold_theme.h"
 #include "Libs/Engine/themes/reading_layout_theme.h"
 #include "Libs/Engine/ui/main_window.h"
 #include "Libs/Resources/resources.h"
@@ -26,6 +28,10 @@
 #include <QAction>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QCryptographicHash>
+#include <QDateTime>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QCompleter>
 #include <QCoreApplication>
 #include <QDialog>
@@ -40,6 +46,7 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QPointer>
+
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QScrollBar>
@@ -57,6 +64,18 @@ namespace {
 const QString kDataBufferName = QStringLiteral("data");
 /// Имя переменной контекста с текстом документа без файла.
 const QString kDataVariableName = QStringLiteral("data");
+
+/// Связь редактора блока с основным документом.
+const QString kBlockParentVariable = QStringLiteral("block.parent");
+const QString kBlockStartVariable = QStringLiteral("block.start");
+const QString kBlockEndVariable = QStringLiteral("block.end");
+const QString kBlockMarkersVariable = QStringLiteral("block.markers");
+const QString kBlockHashVariable = QStringLiteral("block.hash");
+
+QString textHash(const QString& text) {
+	return QString::fromLatin1(QCryptographicHash::hash(text.toUtf8(),
+		QCryptographicHash::Sha256).toHex());
+}
 } // namespace
 
 struct PagedTextDocument::Private {
@@ -83,20 +102,26 @@ struct PagedTextDocument::Private {
 	QWidget* searchBar = nullptr;
 	SearchBar* search = nullptr;
 
-	QLabel* linesLabel = nullptr;
-	QLabel* statusLabel = nullptr;
-	QLabel* cursorLabel = nullptr;
-	ElidedPathField* pathField = nullptr;
-	QLabel* encodingLabel = nullptr;
-	QLabel* maxLineLabel = nullptr;
-	QLabel* sizeLabel = nullptr;
-	QLabel* dirtyPagesLabel = nullptr;
-	QLabel* bufferLabel = nullptr;
-	QLabel* spilledLabel = nullptr;
-	QCheckBox* caseSensitiveCheck = nullptr;
-	QCheckBox* lineNumbersCheck = nullptr;
-	QCheckBox* cursorLineHighlightCheck = nullptr;
-	QCheckBox* readingCheck = nullptr;
+	// Свойства пересоздаются панелью, поэтому указатели на их виджеты
+	// должны обнуляться при удалении старой панели.
+	QPointer<QLabel> linesLabel;
+	QPointer<QLabel> statusLabel;
+	QPointer<QLabel> cursorLabel;
+	QPointer<ElidedPathField> pathField;
+	QPointer<QLabel> encodingLabel;
+	QPointer<QLabel> maxLineLabel;
+	QPointer<QLabel> sizeLabel;
+	QPointer<QLabel> dirtyPagesLabel;
+	QPointer<QLabel> bufferLabel;
+	QPointer<QLabel> spilledLabel;
+	QPointer<QCheckBox> caseSensitiveCheck;
+	QPointer<QCheckBox> lineNumbersCheck;
+	QPointer<QCheckBox> cursorLineHighlightCheck;
+	QPointer<QCheckBox> readingCheck;
+	QPointer<QCheckBox> foldCheck;
+	QPointer<QCheckBox> nestedCheck;
+	QPointer<QCheckBox> embeddedCheck;
+	QPointer<QCheckBox> blockHighlightCheck;
 
 	/// Режим чтения: поля и максимальная ширина колонки из темы
 	/// (`assets/themes/{theme}/reading.yaml`), как в просмотре узлов.
@@ -105,11 +130,15 @@ struct PagedTextDocument::Private {
 	int readingMaxWidth = ReadingLayoutTheme::defaultContentMaxWidth();
 	/// Перенос строк до включения режима чтения: выключаем его обратно.
 	bool wordWrapBeforeReading = false;
-	QComboBox* fontSizeCombo = nullptr;
-	QComboBox* wordWrapCombo = nullptr;
-	QComboBox* highlightingCombo = nullptr;
+	QPointer<QComboBox> fontSizeCombo;
+	QPointer<QCheckBox> wordWrapCheck;
+	QPointer<QComboBox> highlightingCombo;
 
 	QString path;
+	/// Ревизия файла на диске, с которой открыт/сохранён родительский
+	/// документ: защищает связанный блок от записи в устаревший буфер.
+	QDateTime fileStampModified;
+	qint64 fileStampSize = -1;
 
 	/// Кеш в базе: страницы, история отмены и состояние сессии. Сервис
 	/// берётся из контекста; nullptr — база недоступна, работает temp.
@@ -122,6 +151,9 @@ struct PagedTextDocument::Private {
 	bool restoring = false;
 	/// Пользователь отказался от несохранённых правок: сессию не сохранять.
 	bool discarded = false;
+	/// Вкладка закрыта пользователем: таймер автосохранения больше не должен
+	/// вернуть её сессию в кеш.
+	bool closed = false;
 	/// Состояние, загруженное из кеша при привязке контекста.
 	std::optional<TextCacheSession> cachedSession;
 
@@ -132,11 +164,21 @@ struct PagedTextDocument::Private {
 	/// `data` пришла вместе с существующим файлом: источник истины — файл.
 	bool dataFromFile = false;
 
+	/// Связь с родительским документом, если это редактор блока.
+	QPointer<BlockLinkRegistry> blockLinks;
+	QPointer<PagedTextDocument> blockParent;
+	QMetaObject::Connection blockLinkConnection;
+	QString blockParentSession;
+	int blockStartLine = -1;
+	int blockEndLine = -1;
+	bool blockIncludeMarkers = false;
+	QString blockExpectedHash;
+
 	/// Общий буфер из контекста (`data`); nullptr — обычный файл/без имени.
 	std::shared_ptr<ContextBuffer> sharedBuffer;
 	QString sharedBufferName;
 	QMetaObject::Connection bufferConnection;
-	QLabel* bufferModeLabel = nullptr;
+	QPointer<QLabel> bufferModeLabel;
 	QMenu* openMenu = nullptr;
 	QMenu* saveMenu = nullptr;
 
@@ -151,6 +193,10 @@ struct PagedTextDocument::Private {
 	void showReplaceDialog();
 	/// Открыть блок в новом редакторе (с маркерами start/end или без них).
 	void openBlockInEditor(int startLine, int endLine, bool includeMarkers);
+	/// Подключить редактор блока к основному документу.
+	void setupBlockLink();
+	/// Сохранить блок в буфер основного документа.
+	bool saveLinkedBlock();
 
 	// ------------------------------------------------ кеш и автовосстановление
 	/// Идентификатор сессии в кеше — namespace контекста документа.
@@ -162,6 +208,10 @@ struct PagedTextDocument::Private {
 	void saveSessionNow(bool saveEvenIfClean = false);
 	/// Загрузить состояние из кеша в уже открытый редактор.
 	void restoreCacheState(const TextCacheSession& session);
+	/// Настройки редактора документа для сессии (JSON).
+	QByteArray editorSettings() const;
+	/// Применить сохранённые настройки редактора.
+	void applyEditorSettings(const QByteArray& settings);
 	void syncEncodingLabel();
 	void syncFontSize(int size);
 	void syncWordWrap(bool enabled);
@@ -183,6 +233,10 @@ struct PagedTextDocument::Private {
 	/// Применить глобальные параметры текстовых документов как значения
 	/// по умолчанию (шрифт, перенос строк, кодировка, предел буфера).
 	void applyTextDefaults();
+	/// Цвета блоков и кнопок сворачивания из темы профиля.
+	void loadFoldTheme();
+	/// Язык, переданный при открытии блока (`language`), если он известен.
+	void applyRequestedLanguage();
 	void showEncodingDialog();
 
 	/// Подключить общий буфер контекста и обновить состояние документа.
@@ -325,6 +379,14 @@ void PagedTextDocument::Private::createRibbon() {
 		editor->setHighlightingEnabled(checked);
 	});
 
+	auto* blocksGroup = ribbon->addGroup(PagedTextDocument::tr("Блоки"));
+	auto* unfoldAllButton = ribbon->addButton(blocksGroup, QStringLiteral("⊞"),
+		PagedTextDocument::tr("Развернуть все блоки"));
+	unfoldAllButton->setObjectName(QStringLiteral("PagedUnfoldAllButton"));
+	connect(unfoldAllButton, &RibbonButton::clicked, q, [this] {
+		editor->unfoldAll();
+	});
+
 	auto* searchGroup = ribbon->addGroup(PagedTextDocument::tr("Поиск"));
 	searchButton = ribbon->addButton(searchGroup, QStringLiteral("🔍"),
 		PagedTextDocument::tr("Поиск (показать/скрыть)"), QStringLiteral("search"));
@@ -423,6 +485,13 @@ void PagedTextDocument::Private::openBlockInEditor(int startLine, int endLine,
 		lines.append(editor->lineText(line));
 	}
 
+	QString language = editor->blockLanguage(startLine);
+	if (language.isEmpty() && editor->highlightingLanguage()) {
+		language = editor->highlightingLanguage()->info.id;
+	}
+
+	const QString blockText = lines.join(QLatin1Char('\n'));
+
 	auto context = q->context();
 	auto* controller = context ? context->commandController() : nullptr;
 	if (!controller) {
@@ -436,9 +505,16 @@ void PagedTextDocument::Private::openBlockInEditor(int startLine, int endLine,
 		{ QStringLiteral("id"), id },
 		{ QStringLiteral("title"), includeMarkers
 			? PagedTextDocument::tr("Блок %1–%2").arg(startLine + 1).arg(endLine + 1)
-			: PagedTextDocument::tr("Блок %1–%2 (без маркеров)")
+			: PagedTextDocument::tr("Блок %1–%2 (только вложение)")
 				.arg(startLine + 1).arg(endLine + 1) },
-		{ QStringLiteral("data"), lines.join(QLatin1Char('\n')) },
+		{ QStringLiteral("data"), blockText },
+		{ QStringLiteral("language"), language },
+		{ kBlockParentVariable, sessionId() },
+		{ kBlockStartVariable, QString::number(startLine) },
+		{ kBlockEndVariable, QString::number(endLine) },
+		{ kBlockMarkersVariable, includeMarkers
+			? QStringLiteral("1") : QStringLiteral("0") },
+		{ kBlockHashVariable, textHash(blockText) },
 	};
 	if (!controller->executeCommand(QStringLiteral("documents"), arguments)) {
 		controller->printError(
@@ -658,6 +734,51 @@ void PagedTextDocument::Private::refreshOpenMenu() {
 		chooseOpenFile();
 	});
 
+	auto* recentMenu = openMenu->addMenu(
+		PagedTextDocument::tr("Открыть заново"));
+	recentMenu->setObjectName(QStringLiteral("PagedRecentFilesMenu"));
+	const auto recent = cache ? cache->recentFiles() : QList<TextRecentFile>();
+	if (recent.isEmpty()) {
+		auto* empty = recentMenu->addAction(PagedTextDocument::tr("Нет файлов"));
+		empty->setEnabled(false);
+	}
+	else {
+		for (const auto& file : recent) {
+			const QString label = file.title.isEmpty()
+				? QFileInfo(file.path).fileName() : file.title;
+			auto* action = recentMenu->addAction(label);
+			action->setObjectName(QStringLiteral("PagedRecentFileAction"));
+			action->setToolTip(file.path);
+			action->setData(file.path);
+			connect(action, &QAction::triggered, q, [this, path = file.path] {
+				if (confirmDiscard()) {
+					q->openFile(path);
+				}
+			});
+		}
+	}
+
+	recentMenu->addSeparator();
+	auto* editRecent = recentMenu->addAction(
+		PagedTextDocument::tr("Редактировать список…"));
+	editRecent->setObjectName(QStringLiteral("PagedEditRecentFilesAction"));
+	connect(editRecent, &QAction::triggered, q, [this] {
+		auto context = q->context();
+		auto* controller = context ? context->commandController() : nullptr;
+		if (!controller) {
+			return;
+		}
+		const QMap<QString, QString> arguments = {
+			{ QStringLiteral("action"), QStringLiteral("create") },
+			{ QStringLiteral("target"), QStringLiteral("text-recent-files") },
+			{ QStringLiteral("id"), QUuid::createUuid().toString(QUuid::WithoutBraces) },
+		};
+		if (!controller->executeCommand(QStringLiteral("documents"), arguments)) {
+			controller->printError(
+				PagedTextDocument::tr("Не удалось открыть список недавних файлов"));
+		}
+	});
+
 	auto* bufferMenu = openMenu->addMenu(
 		PagedTextDocument::tr("Открыть буфер"));
 	bufferMenu->setObjectName(QStringLiteral("PagedOpenBufferMenu"));
@@ -813,6 +934,9 @@ bool PagedTextDocument::Private::saveToPath(const QString& targetPath) {
 		q->setModified(false);
 	}
 
+	const QFileInfo savedInfo(targetPath);
+	fileStampModified = savedInfo.lastModified();
+	fileStampSize = savedInfo.size();
 	syncEncodingLabel();
 	updateEditButtons();
 	updateInfoLabels();
@@ -821,6 +945,7 @@ bool PagedTextDocument::Private::saveToPath(const QString& targetPath) {
 	// Файл записан: восстанавливать из кеша нечего.
 	if (cache) {
 		cache->removeSession(sessionId());
+		cache->recordRecentFile(targetPath, QFileInfo(targetPath).fileName());
 	}
 
 	if (auto context = q->context()) {
@@ -875,9 +1000,15 @@ void PagedTextDocument::Private::applyTextDefaults() {
 	}
 
 	editor->setWordWrap(options.wordWrap);
-	// Блоки start/end сворачиваются по умолчанию; выключается в свойствах
-	// документа, группа «Блоки текста».
-	editor->setFoldingEnabled(true);
+	readingMode = options.readingMode;
+	wordWrapBeforeReading = options.wordWrap;
+	if (readingMode) {
+		editor->setWordWrap(true);
+	}
+	editor->setFoldingEnabled(options.folding);
+	editor->setNestedFoldingEnabled(options.nestedFolding);
+	editor->setEmbeddedFoldingEnabled(options.embeddedFolding);
+	editor->setBlockHighlightEnabled(options.blockHighlight);
 	editor->setMemoryBudget(qint64(options.bufferLimitMb) * 1024 * 1024);
 	editor->setTabWidth(options.tabSpaces);
 	editor->setTabMode(options.tabEdit);
@@ -896,6 +1027,213 @@ void PagedTextDocument::Private::applyTextDefaults() {
 	syncFontSize(editor->fontSize());
 	syncEncodingLabel();
 	updateInfoLabels();
+}
+
+void PagedTextDocument::Private::loadFoldTheme() {
+	if (!editor) {
+		return;
+	}
+
+	FoldTheme theme;
+	const auto context = q->context();
+	CommandController* controller = context ? context->commandController() : nullptr;
+	Resources* resources = controller ? controller->resources() : nullptr;
+	if (resources) {
+		const auto themeDir = resources->Directories.get(QStringLiteral("path.theme"));
+		if (themeDir) {
+			theme = FoldTheme::loadFromThemeDirectory(themeDir->absolutePath());
+		}
+	}
+	editor->setFoldTheme(theme);
+}
+
+void PagedTextDocument::Private::setupBlockLink() {
+	blockParentSession.clear();
+	blockStartLine = -1;
+	blockEndLine = -1;
+	blockExpectedHash.clear();
+	blockIncludeMarkers = false;
+	blockParent = nullptr;
+	if (!q->context()) {
+		return;
+	}
+
+	auto* controller = q->context()->commandController();
+	auto* services = controller ? controller->services() : nullptr;
+	blockLinks = services ? services->get<BlockLinkRegistry>() : nullptr;
+	if (!blockLinks) {
+		return;
+	}
+
+	const QString parentId = q->context()->variable(kBlockParentVariable).toString();
+	if (parentId.isEmpty()) {
+		// Это основной документ: редакторы блоков ищут его по id сессии.
+		blockLinks->registerParent(sessionId(), q);
+		return;
+	}
+
+	blockParentSession = parentId;
+	blockStartLine = q->context()->variable(kBlockStartVariable).toInt();
+	blockEndLine = q->context()->variable(kBlockEndVariable).toInt();
+	const QString markers = q->context()->variable(kBlockMarkersVariable).toString();
+	blockIncludeMarkers = markers == QLatin1String("1")
+		|| markers.compare(QLatin1String("true"), Qt::CaseInsensitive) == 0;
+	blockExpectedHash = q->context()->variable(kBlockHashVariable).toString();
+
+	if (blockLinkConnection) {
+		QObject::disconnect(blockLinkConnection);
+	}
+	blockLinkConnection = QObject::connect(blockLinks, &BlockLinkRegistry::parentAvailable,
+		q, [this, parentId](const QString& available) {
+			if (available == parentId) {
+				blockParent = blockLinks ? blockLinks->parent(parentId) : nullptr;
+			}
+		});
+	blockParent = blockLinks->parent(parentId);
+}
+
+bool PagedTextDocument::Private::saveLinkedBlock() {
+	if (!blockParent) {
+		if (statusLabel) {
+			statusLabel->setText(PagedTextDocument::tr(
+				"Основной документ не открыт: блок нельзя сохранить"));
+		}
+		if (auto context = q->context()) {
+			if (auto* controller = context->commandController()) {
+				controller->printError(PagedTextDocument::tr(
+					"Основной документ не открыт: сначала откройте файл, "
+					"из которого был открыт блок"));
+			}
+		}
+		return false;
+	}
+
+	const QString text = editor->text();
+	QString error;
+	if (!blockParent->replaceLinkedBlock(blockStartLine, blockEndLine,
+		blockExpectedHash, text, blockIncludeMarkers, &error)) {
+		if (statusLabel) {
+			statusLabel->setText(error);
+		}
+		if (auto context = q->context()) {
+			if (auto* controller = context->commandController()) {
+				controller->printError(error);
+			}
+		}
+		return false;
+	}
+
+	blockExpectedHash = textHash(text);
+	const int newLines = qMax(1, editor->lineCount());
+	blockEndLine = blockIncludeMarkers
+		? blockStartLine + newLines - 1
+		: blockStartLine + newLines + 1;
+	if (auto context = q->context()) {
+		context->setVariable(kBlockStartVariable, QString::number(blockStartLine));
+		context->setVariable(kBlockEndVariable, QString::number(blockEndLine));
+		context->setVariable(kBlockHashVariable, blockExpectedHash);
+	}
+	editor->markContentSaved();
+	q->setModified(false);
+	if (statusLabel) {
+		statusLabel->setText(PagedTextDocument::tr(
+			"Блок сохранён в основном документе"));
+	}
+	return true;
+}
+
+bool PagedTextDocument::replaceLinkedBlock(int startLine, int endLine,
+	const QString& expectedHash, const QString& text, bool includeMarkers,
+	QString* error) {
+	if (!d->editor) {
+		if (error) {
+			*error = tr("Редактор недоступен");
+		}
+		return false;
+	}
+	if (!d->path.isEmpty()) {
+		const QFileInfo info(d->path);
+		if (!info.exists() || info.size() != d->fileStampSize
+			|| info.lastModified() != d->fileStampModified) {
+			if (error) {
+				*error = tr("Файл изменён в другом редакторе. Перечитайте "
+					"основной документ перед сохранением блока");
+			}
+			return false;
+		}
+	}
+	if (startLine < 0 || endLine < startLine
+		|| endLine >= d->editor->lineCount()) {
+		if (error) {
+			*error = tr("Блок вышел за пределы основного документа");
+		}
+		return false;
+	}
+
+	const int compareFirst = includeMarkers ? startLine : startLine + 1;
+	const int compareLast = includeMarkers ? endLine : endLine - 1;
+	QStringList current;
+	for (int line = compareFirst; line <= compareLast; line++) {
+		current.append(d->editor->lineText(line));
+	}
+	if (textHash(current.join(QLatin1Char('\n'))) != expectedHash) {
+		if (error) {
+			*error = tr("Блок изменён или смещён в основном документе. "
+				"Откройте его заново, чтобы не испортить файл");
+		}
+		return false;
+	}
+
+	const int first = includeMarkers ? startLine : startLine + 1;
+	const int last = includeMarkers ? endLine : endLine - 1;
+	const int cursorLine = d->editor->cursorLine();
+	const int cursorColumn = d->editor->cursorColumn();
+	const int scroll = d->editor->verticalScrollBar()->value();
+
+	bool applied = true;
+	if (first > last) {
+		// У блока нет внутренних строк: вставляем перед закрывающим тегом.
+		if (!text.isEmpty()) {
+			d->editor->setCursorPosition(startLine + 1, 0);
+			applied = d->editor->insertText(text + QLatin1Char('\n'));
+		}
+	}
+	else {
+		d->editor->setCursorPosition(first, 0);
+		d->editor->setCursorPosition(last, d->editor->lineText(last).size(), true);
+		applied = text.isEmpty()
+			? d->editor->deleteSelection() : d->editor->insertText(text);
+	}
+	if (!applied) {
+		if (error) {
+			*error = tr("Основной документ недоступен для записи");
+		}
+		return false;
+	}
+
+	const int maxLine = qMax(0, d->editor->lineCount() - 1);
+	const int line = qBound(0, cursorLine, maxLine);
+	const int column = qBound(0, cursorColumn,
+		d->editor->lineText(line).size());
+	d->editor->setCursorPosition(line, column);
+	d->editor->verticalScrollBar()->setValue(scroll);
+	d->scheduleAutosave();
+	return true;
+}
+
+void PagedTextDocument::Private::applyRequestedLanguage() {
+	if (!languages || !q->context()
+		|| !q->context()->hasVariable(QStringLiteral("language"))) {
+		return;
+	}
+
+	const QString id = q->context()->variable(QStringLiteral("language"))
+		.toString().trimmed();
+	const HighlightLanguage* language = id.isEmpty()
+		? nullptr : languages->language(id);
+	if (language) {
+		editor->setHighlightingLanguage(language);
+	}
 }
 
 QString PagedTextDocument::Private::sessionId() const {
@@ -949,12 +1287,12 @@ void PagedTextDocument::Private::setupCache() {
 	// состояние, даже если таймер не успел сработать.
 	if (auto* application = QCoreApplication::instance()) {
 		QObject::connect(application, &QCoreApplication::aboutToQuit, q,
-			[this] { saveSessionNow(); });
+			[this] { saveSessionNow(true); });
 	}
 }
 
 void PagedTextDocument::Private::scheduleAutosave() {
-	if (!cache || restoring || discarded || !autosaveTimer) {
+	if (!cache || restoring || discarded || closed || !autosaveTimer) {
 		return;
 	}
 	// Пока файл индексируется или ждёт восстановления из кеша, состояние
@@ -967,7 +1305,7 @@ void PagedTextDocument::Private::scheduleAutosave() {
 }
 
 void PagedTextDocument::Private::saveSessionNow(bool saveEvenIfClean) {
-	if (!cache || restoring || discarded || sharedBuffer) {
+	if (!cache || restoring || discarded || closed || sharedBuffer) {
 		return;
 	}
 	if (!editor || editor->isIndexing() || cachedSession.has_value()) {
@@ -979,15 +1317,9 @@ void PagedTextDocument::Private::saveSessionNow(bool saveEvenIfClean) {
 		return;
 	}
 
-	// Сохранённый файл без правок восстанавливать не нужно: в кеше нет
-	// ничего, чего не было бы на диске.
-	const bool hasText = editor->lineCount() > 1
-		|| !editor->lineText(0).isEmpty();
-	if (!saveEvenIfClean && !editor->isModified() && !path.isEmpty()) {
-		cache->removeSession(id);
-		return;
-	}
-	if (!saveEvenIfClean && !editor->isModified() && path.isEmpty() && !hasText) {
+	// Чистый документ нечего восстанавливать: файл есть на диске, а
+	// содержимое блока берётся из исходного документа.
+	if (!saveEvenIfClean && !editor->isModified()) {
 		cache->removeSession(id);
 		return;
 	}
@@ -1010,6 +1342,15 @@ void PagedTextDocument::Private::saveSessionNow(bool saveEvenIfClean) {
 	session.anchorLine = editor->cursorLine();
 	session.anchorColumn = editor->cursorColumn();
 	session.scroll = editor->verticalScrollBar()->value();
+	session.blockParent = blockParentSession;
+	session.blockStart = blockStartLine;
+	session.blockEnd = blockEndLine;
+	session.blockMarkers = blockIncludeMarkers;
+	session.blockHash = blockExpectedHash;
+	session.editorSettings = editorSettings();
+	if (auto context = q->context()) {
+		session.order = context->variable(QStringLiteral("text.session.order"), -1).toInt();
+	}
 	cache->saveSession(session);
 }
 
@@ -1024,6 +1365,7 @@ void PagedTextDocument::Private::restoreCacheState(
 	const bool restored = editor->restoreCachedState(session.bufferState,
 		session.historyState, &error);
 	if (restored) {
+		applyEditorSettings(session.editorSettings);
 		const int line = qBound(0, session.cursorLine,
 			qMax(0, editor->lineCount() - 1));
 		const int column = qBound(0, session.cursorColumn,
@@ -1051,6 +1393,122 @@ void PagedTextDocument::Private::restoreCacheState(
 		// Восстановление — не повод сразу писать то же состояние обратно.
 		scheduleAutosave();
 	}
+}
+
+QByteArray PagedTextDocument::Private::editorSettings() const {
+	if (!editor) {
+		return {};
+	}
+
+	QVariantMap settings;
+	if (const auto* language = editor->highlightingLanguage()) {
+		settings.insert(QStringLiteral("language"), language->info.id);
+	}
+	settings.insert(QStringLiteral("fontSize"), editor->fontSize());
+	settings.insert(QStringLiteral("memoryBudget"), editor->memoryBudget());
+	settings.insert(QStringLiteral("wordWrap"), editor->wordWrap());
+	settings.insert(QStringLiteral("reading"), readingMode);
+	settings.insert(QStringLiteral("lineNumbers"), editor->lineNumbersVisible());
+	settings.insert(QStringLiteral("cursorLineHighlight"),
+		editor->isCursorLineHighlightEnabled());
+	settings.insert(QStringLiteral("folding"), editor->isFoldingEnabled());
+	settings.insert(QStringLiteral("nestedFolding"),
+		editor->isNestedFoldingEnabled());
+	settings.insert(QStringLiteral("embeddedFolding"),
+		editor->isEmbeddedFoldingEnabled());
+	settings.insert(QStringLiteral("blockHighlight"),
+		editor->isBlockHighlightEnabled());
+	return QJsonDocument(QJsonObject::fromVariantMap(settings))
+		.toJson(QJsonDocument::Compact);
+}
+
+void PagedTextDocument::Private::applyEditorSettings(const QByteArray& settings) {
+	if (settings.isEmpty() || !editor) {
+		return;
+	}
+
+	const QJsonDocument document = QJsonDocument::fromJson(settings);
+	if (!document.isObject()) {
+		return;
+	}
+	const QVariantMap values = document.object().toVariantMap();
+	if (values.isEmpty()) {
+		return;
+	}
+
+	const auto boolean = [&values](const char* key, bool fallback) {
+		return values.value(QString::fromLatin1(key), fallback).toBool();
+	};
+
+	const QString languageId = values.value(QStringLiteral("language")).toString();
+	if (languages && !languageId.isEmpty()) {
+		if (const HighlightLanguage* language = languages->language(languageId)) {
+			editor->setHighlightingLanguage(language);
+		}
+	}
+
+	const int fontSize = values.value(QStringLiteral("fontSize"),
+		editor->fontSize()).toInt();
+	if (fontSize > 0) {
+		editor->setFontSize(fontSize);
+	}
+	const qint64 budget = values.value(QStringLiteral("memoryBudget"),
+		editor->memoryBudget()).toLongLong();
+	editor->setMemoryBudget(budget);
+
+	readingMode = boolean("reading", readingMode);
+	wordWrapBeforeReading = boolean("wordWrap", editor->wordWrap());
+	editor->setWordWrap(readingMode ? true : wordWrapBeforeReading);
+	applyReadingMode();
+
+	editor->setLineNumbersVisible(boolean("lineNumbers",
+		editor->lineNumbersVisible()));
+	editor->setCursorLineHighlightEnabled(boolean("cursorLineHighlight",
+		editor->isCursorLineHighlightEnabled()));
+
+	editor->setFoldingEnabled(boolean("folding", editor->isFoldingEnabled()));
+	editor->setNestedFoldingEnabled(boolean("nestedFolding",
+		editor->isNestedFoldingEnabled()));
+	editor->setEmbeddedFoldingEnabled(boolean("embeddedFolding",
+		editor->isEmbeddedFoldingEnabled()));
+	editor->setBlockHighlightEnabled(boolean("blockHighlight",
+		editor->isBlockHighlightEnabled()));
+
+	syncFontSize(editor->fontSize());
+	syncWordWrap(editor->wordWrap());
+	syncHighlightingCombo();
+	if (lineNumbersCheck) {
+		const QSignalBlocker blocker(lineNumbersCheck);
+		lineNumbersCheck->setChecked(editor->lineNumbersVisible());
+	}
+	if (cursorLineHighlightCheck) {
+		const QSignalBlocker blocker(cursorLineHighlightCheck);
+		cursorLineHighlightCheck->setChecked(
+			editor->isCursorLineHighlightEnabled());
+	}
+	if (readingCheck) {
+		const QSignalBlocker blocker(readingCheck);
+		readingCheck->setChecked(readingMode);
+	}
+	if (foldCheck) {
+		const QSignalBlocker blocker(foldCheck);
+		foldCheck->setChecked(editor->isFoldingEnabled());
+	}
+	if (nestedCheck) {
+		const QSignalBlocker blocker(nestedCheck);
+		nestedCheck->setChecked(editor->isNestedFoldingEnabled());
+	}
+	if (embeddedCheck) {
+		const QSignalBlocker blocker(embeddedCheck);
+		embeddedCheck->setChecked(editor->isEmbeddedFoldingEnabled());
+	}
+	if (blockHighlightCheck) {
+		const QSignalBlocker blocker(blockHighlightCheck);
+		blockHighlightCheck->setChecked(editor->isBlockHighlightEnabled());
+	}
+	updateFormatButton();
+	updateHighlightButton();
+	updateEditButtons();
 }
 
 void PagedTextDocument::Private::loadReadingTheme() {
@@ -1134,7 +1592,9 @@ void PagedTextDocument::Private::syncEncodingLabel() {
 			break;
 		}
 	}
-	encodingLabel->setText(title);
+	if (encodingLabel) {
+		encodingLabel->setText(title);
+	}
 }
 
 void PagedTextDocument::Private::syncFontSize(int size) {
@@ -1159,9 +1619,9 @@ void PagedTextDocument::Private::syncFontSize(int size) {
 }
 
 void PagedTextDocument::Private::syncWordWrap(bool enabled) {
-	if (wordWrapCombo) {
-		const QSignalBlocker blocker(wordWrapCombo);
-		wordWrapCombo->setCurrentIndex(wordWrapCombo->findData(enabled ? 1 : 0));
+	if (wordWrapCheck) {
+		const QSignalBlocker blocker(wordWrapCheck);
+		wordWrapCheck->setChecked(enabled);
 	}
 }
 
@@ -1390,10 +1850,15 @@ PagedTextDocument::PagedTextDocument(const LanguageService* languages,
 }
 
 PagedTextDocument::~PagedTextDocument() {
-	// Последний шанс сохранить несохранённое состояние: таймер мог ещё не
-	// сработать. Ошибки базы при завершении приложения не фатальны.
-	if (d->cache && !d->restoring && !d->discarded) {
+	// Последний шанс сохранить именно несохранённое состояние: таймер мог
+	// ещё не сработать. Чистый документ не возвращаем в сессии — иначе
+	// вручную закрытая вкладка снова открывалась бы после перезапуска.
+	if (d->cache && !d->restoring && !d->discarded && !d->closed
+		&& d->editor && d->editor->isModified()) {
 		d->saveSessionNow();
+	}
+	if (d->blockLinks && d->blockParentSession.isEmpty()) {
+		d->blockLinks->unregisterParent(d->sessionId(), this);
 	}
 }
 
@@ -1480,10 +1945,9 @@ QWidget* PagedTextDocument::createPropertiesEditor(QWidget* parent) {
 		[this](int size) {
 			d->editor->setFontSize(size);
 		});
-	d->wordWrapCombo = settings.addLineWrapRow(form,
-		d->editor->wordWrap() ? 1 : 0, /*allowAuto*/ false,
-		[this](int value) {
-			d->editor->setWordWrap(value == 1);
+	d->wordWrapCheck = settings.addLineWrapRow(form,
+		d->editor->wordWrap(), [this](bool checked) {
+			d->editor->setWordWrap(checked);
 		});
 	d->lineNumbersCheck = settings.addLineNumbersRow(form,
 		QStringLiteral("PagedLineNumbers"), d->editor->lineNumbersVisible(),
@@ -1494,8 +1958,7 @@ QWidget* PagedTextDocument::createPropertiesEditor(QWidget* parent) {
 	// Режим чтения: поля и максимальная ширина колонки из темы. Тот же вид,
 	// что у просмотра узлов SystemRouter; перенос строк включается на время
 	// режима и возвращается к прежнему значению при выключении.
-	d->readingCheck = new QCheckBox(
-		tr("Отступы и ограниченная ширина колонки"), widget);
+	d->readingCheck = new QCheckBox(widget);
 	d->readingCheck->setObjectName(QStringLiteral("PagedReadingMode"));
 	d->readingCheck->setToolTip(tr(
 		"Читать документ колонкой: отступы слева и справа и максимальная "
@@ -1625,16 +2088,49 @@ QList<DocumentPropertyGroup> PagedTextDocument::createPropertyGroups(QWidget* pa
 	blocksLayout->setContentsMargins(0, 0, 0, 0);
 	blocksLayout->setSpacing(4);
 
-	auto* foldCheck = new QCheckBox(
-		tr("Сворачивать блоки start/end"), blocksEditor);
-	foldCheck->setObjectName(QStringLiteral("PagedFoldBlocks"));
-	foldCheck->setChecked(d->editor->isFoldingEnabled());
-	foldCheck->setToolTip(tr("Многострочные блоки правил языка (start/end) "
-		"сворачиваются кнопками слева от текста"));
-	connect(foldCheck, &QCheckBox::toggled, this, [this](bool checked) {
+	d->foldCheck = new QCheckBox(tr("Сворачивать блоки"), blocksEditor);
+	d->foldCheck->setObjectName(QStringLiteral("PagedFoldBlocks"));
+	d->foldCheck->setChecked(d->editor->isFoldingEnabled());
+	d->foldCheck->setToolTip(tr("Многострочные блоки языка сворачиваются "
+		"кнопками слева от текста"));
+	connect(d->foldCheck, &QCheckBox::toggled, this, [this](bool checked) {
 		d->editor->setFoldingEnabled(checked);
 	});
-	blocksLayout->addWidget(foldCheck);
+	blocksLayout->addWidget(d->foldCheck);
+
+	d->nestedCheck = new QCheckBox(
+		tr("Показывать вложенные блоки"), blocksEditor);
+	d->nestedCheck->setObjectName(QStringLiteral("PagedNestedFolding"));
+	d->nestedCheck->setToolTip(tr("Сворачивать не только внешний блок, но и "
+		"вложенные в него"));
+	d->nestedCheck->setChecked(d->editor->isNestedFoldingEnabled());
+	connect(d->nestedCheck, &QCheckBox::toggled, this, [this](bool checked) {
+		d->editor->setNestedFoldingEnabled(checked);
+	});
+	blocksLayout->addWidget(d->nestedCheck);
+
+	d->embeddedCheck = new QCheckBox(
+		tr("CSS/JavaScript внутри HTML"), blocksEditor);
+	d->embeddedCheck->setObjectName(QStringLiteral("PagedEmbeddedFolding"));
+	d->embeddedCheck->setToolTip(tr("Искать блоки CSS и JavaScript внутри "
+		"HTML-документа и сворачивать их"));
+	d->embeddedCheck->setChecked(d->editor->isEmbeddedFoldingEnabled());
+	connect(d->embeddedCheck, &QCheckBox::toggled, this, [this](bool checked) {
+		d->editor->setEmbeddedFoldingEnabled(checked);
+	});
+	blocksLayout->addWidget(d->embeddedCheck);
+
+	d->blockHighlightCheck = new QCheckBox(
+		tr("Подсвечивать блок под курсором"), blocksEditor);
+	d->blockHighlightCheck->setObjectName(QStringLiteral("PagedBlockHighlight"));
+	d->blockHighlightCheck->setToolTip(tr("Подсвечивать весь блок, в котором "
+		"стоит курсор; работает при одном курсоре"));
+	d->blockHighlightCheck->setChecked(d->editor->isBlockHighlightEnabled());
+	connect(d->blockHighlightCheck, &QCheckBox::toggled, this,
+		[this](bool checked) {
+			d->editor->setBlockHighlightEnabled(checked);
+		});
+	blocksLayout->addWidget(d->blockHighlightCheck);
 
 	auto* blocksHint = new QLabel(tr("Слева от блока — кнопка меню и кнопка "
 		"сворачивания; у свёрнутого блока остаётся только «развернуть»."),
@@ -1654,6 +2150,8 @@ void PagedTextDocument::newFile() {
 	}
 	d->detachSharedBuffer();
 	d->path.clear();
+	d->fileStampModified = {};
+	d->fileStampSize = -1;
 	d->dataFromFile = false;
 	setVariable(QStringLiteral("path"), QString());
 	d->editor->newDocument();
@@ -1680,6 +2178,9 @@ void PagedTextDocument::openFile(const QString& path) {
 	d->detachSharedBuffer();
 	d->discarded = false;
 	d->path = path;
+	const QFileInfo openedInfo(path);
+	d->fileStampModified = openedInfo.lastModified();
+	d->fileStampSize = openedInfo.exists() ? openedInfo.size() : -1;
 	// Файл, открытый явно, становится источником истины: data не меняется.
 	d->dataFromFile = d->dataMode;
 	setVariable(QStringLiteral("path"), path);
@@ -1690,13 +2191,35 @@ void PagedTextDocument::openFile(const QString& path) {
 	d->syncHighlightingCombo();
 	d->updateFormatButton();
 	d->updateEditButtons();
+	if (d->cache) {
+		d->cache->recordRecentFile(path, QFileInfo(path).fileName());
+	}
 	emit propertiesChanged();
 	d->scheduleAutosave();
 }
 
 bool PagedTextDocument::maybeClose() {
+	// Закрытие приложения не должно превращаться в диалог для каждого
+	// редактора: сессия сохраняется, а восстановление выполнится при старте.
+	if (auto* application = QCoreApplication::instance()) {
+		if (application->property("redcomplex.applicationClosing").toBool()) {
+			// Открытые на момент завершения вкладки, включая чистые,
+			// восстанавливаются; вручную закрытые сюда уже не попадают.
+			d->saveSessionNow(true);
+			return true;
+		}
+	}
+
+	const auto markClosed = [this] {
+		d->closed = true;
+		if (d->autosaveTimer) {
+			d->autosaveTimer->stop();
+		}
+	};
+
 	if (!isModified()) {
 		// Сохранённый документ нечего восстанавливать.
+		markClosed();
 		if (d->cache) {
 			d->cache->removeSession(d->sessionId());
 		}
@@ -1712,10 +2235,15 @@ bool PagedTextDocument::maybeClose() {
 		return false;
 	}
 	if (answer == QMessageBox::Save) {
-		return save();
+		const bool saved = save();
+		if (saved) {
+			markClosed();
+		}
+		return saved;
 	}
 
 	// Правки отброшены осознанно: сессия не должна восстановиться.
+	markClosed();
 	d->discarded = true;
 	if (d->cache) {
 		d->cache->removeSession(d->sessionId());
@@ -1724,6 +2252,12 @@ bool PagedTextDocument::maybeClose() {
 }
 
 bool PagedTextDocument::save() {
+	// Редактор блока не пишет отдельный файл: его текст уходит в буфер
+	// основного документа.
+	if (!d->blockParentSession.isEmpty()) {
+		return d->saveLinkedBlock();
+	}
+
 	// Документ на общем буфере без пути: содержимое уже в буфере, отдельного
 	// файла нет — сохранение фиксирует это состояние.
 	if (d->sharedBuffer && d->path.isEmpty()) {
@@ -1874,12 +2408,15 @@ void PagedTextDocument::onContextAttached() {
 	// Глобальные параметры текста — значения по умолчанию для нового
 	// документа: шрифт, перенос строк, кодировка и предел буфера.
 	d->applyTextDefaults();
+	d->applyRequestedLanguage();
 
-	// Отступы режима чтения — оформление из темы текущего профиля.
+	// Отступы режима чтения и цвета блоков — оформление из темы профиля.
 	d->loadReadingTheme();
+	d->loadFoldTheme();
 
 	// Кеш в базе: состояние несохранённых документов переживает перезапуск.
 	d->setupCache();
+	d->setupBlockLink();
 	if (d->cache) {
 		d->cachedSession = d->cache->loadSession(d->sessionId());
 		if (d->cachedSession) {

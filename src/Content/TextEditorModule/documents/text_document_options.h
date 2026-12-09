@@ -19,6 +19,16 @@ struct TextDocumentOptions {
 	int fontSize = 0;
 	/// Перенос длинных строк.
 	bool wordWrap = false;
+	/// Режим чтения (отступы и ограниченная ширина колонки).
+	bool readingMode = false;
+	/// Сворачивать блоки языка.
+	bool folding = true;
+	/// Показывать вложенные блоки отдельно.
+	bool nestedFolding = true;
+	/// Сворачивать блоки CSS/JS внутри HTML.
+	bool embeddedFolding = true;
+	/// Подсвечивать блок, в котором стоит единственный курсор.
+	bool blockHighlight = true;
 	/// Кодировка чтения и записи (имя кодека QTextCodec).
 	QString encoding;
 	/// Предел буфера виртуального редактора в мегабайтах; 0 — без предела.

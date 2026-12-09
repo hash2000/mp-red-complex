@@ -10,7 +10,8 @@ wal:
   maxSizeMb: 10
 
 # Первая миграция описывает схему и сразу заполняет её базовыми языками,
-# вторая добавляет популярные форматы, третья — JavaScript/TypeScript.
+# вторая добавляет популярные форматы, третья — JavaScript/TypeScript,
+# четвёртая — режимы сворачивания блоков.
 migrations:
   - version: 20261201120000
     description: Initialize text chunks database
@@ -24,3 +25,7 @@ migrations:
     description: Add JavaScript and TypeScript
     up: database_types/migrations/text_chunks/20261203120000-up-Add-javascript-typescript.sql
     down: database_types/migrations/text_chunks/20261203120000-down.sql
+  - version: 20261208120000
+    description: Add fold modes
+    up: database_types/migrations/text_chunks/20261208120000-up-Add-fold-modes.sql
+    down: database_types/migrations/text_chunks/20261208120000-down.sql

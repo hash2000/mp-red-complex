@@ -1,5 +1,6 @@
 #include "test_command.h"
 #include "Content/DatabaseModule/services/databases_service.h"
+#include "Content/TextEditorModule/services/block_link_registry.h"
 #include "Content/TextEditorModule/services/text_cache_service.h"
 #include "Libs/DataStream/paged_text/paged_document_buffer.h"
 #include "Libs/DataStream/paged_text/paged_edit_history.h"
@@ -13,6 +14,7 @@
 #include "Libs/Engine/services/services_registry.h"
 #include "Libs/Resources/resources.h"
 
+#include <QCryptographicHash>
 #include <QDataStream>
 #include <QDir>
 #include <QFile>
@@ -46,6 +48,12 @@ public:
 		std::shared_ptr<CommandContext> context) {
 		registerFactory<TextCacheService>([databases, context] {
 			return std::make_unique<TextCacheService>(databases, context);
+		});
+	}
+
+	void addBlockLinks() {
+		registerFactory<BlockLinkRegistry>([] {
+			return std::make_unique<BlockLinkRegistry>();
 		});
 	}
 };
@@ -93,27 +101,46 @@ bool prepareTextEditorType(TextCacheTestController& controller,
 		return !text->isEmpty();
 	};
 
-	QString up;
-	QString down;
-	if (!readSql(QStringLiteral("20261207120000-up-Initialize-database.sql"), &up)
-		|| !readSql(QStringLiteral("20261207120000-down.sql"), &down)) {
-		if (error) {
-			*error = QStringLiteral(
-				"Не найдены SQL-миграции text_editor в эталонной конфигурации");
+	QVariantList migrations;
+	const auto addMigration = [&readSql, &migrations](qint64 version,
+		const QString& description, const QString& upName,
+		const QString& downName, QString* error) {
+		QString up;
+		QString down;
+		if (!readSql(upName, &up) || !readSql(downName, &down)) {
+			if (error) {
+				*error = QStringLiteral(
+					"Не найдены SQL-миграции text_editor в эталонной конфигурации");
+			}
+			return false;
 		}
+
+		QVariantMap migration;
+		migration.insert(QStringLiteral("version"), QVariant::fromValue<qint64>(version));
+		migration.insert(QStringLiteral("description"), description);
+		migration.insert(QStringLiteral("up"), up);
+		migration.insert(QStringLiteral("down"), down);
+		migrations.append(migration);
+		return true;
+	};
+
+	if (!addMigration(20261207120000LL, QStringLiteral("Initialize database"),
+		QStringLiteral("20261207120000-up-Initialize-database.sql"),
+		QStringLiteral("20261207120000-down.sql"), error)
+		|| !addMigration(20261209120000LL, QStringLiteral("Add recent files"),
+			QStringLiteral("20261209120000-up-Add-recent-files.sql"),
+			QStringLiteral("20261209120000-down.sql"), error)
+		|| !addMigration(20261210120000LL, QStringLiteral("Add block links"),
+			QStringLiteral("20261210120000-up-Add-block-links.sql"),
+			QStringLiteral("20261210120000-down.sql"), error)
+		|| !addMigration(20261211120000LL, QStringLiteral("Add session order"),
+			QStringLiteral("20261211120000-up-Add-session-order.sql"),
+			QStringLiteral("20261211120000-down.sql"), error)
+		|| !addMigration(20261212120000LL, QStringLiteral("Add editor settings"),
+			QStringLiteral("20261212120000-up-Add-editor-settings.sql"),
+			QStringLiteral("20261212120000-down.sql"), error)) {
 		return false;
 	}
-
-	QVariantMap migration;
-	migration.insert(QStringLiteral("version"),
-		QVariant::fromValue<qint64>(20261207120000LL));
-	migration.insert(QStringLiteral("description"),
-		QStringLiteral("Initialize database"));
-	migration.insert(QStringLiteral("up"), up);
-	migration.insert(QStringLiteral("down"), down);
-
-	QVariantList migrations;
-	migrations.append(migration);
 
 	auto database = controller.globalContext()->createScopedContext(
 		QStringLiteral("database"));
@@ -178,6 +205,7 @@ struct TextCacheDatabase {
 		// Тот же сервис по конкретному типу — для PagedTextDocument.
 		controller->serviceRegistry().addCacheFactory(databases.get(),
 			controller->globalContext());
+		controller->serviceRegistry().addBlockLinks();
 		return true;
 	}
 };
@@ -397,6 +425,13 @@ void TestEngine::testTextCache_DatabaseSpillAndSessions() {
 	session.anchorLine = 3;
 	session.anchorColumn = 1;
 	session.scroll = 42;
+	session.blockParent = QStringLiteral(".documents.parent");
+	session.blockStart = 5;
+	session.blockEnd = 9;
+	session.blockMarkers = true;
+	session.blockHash = QStringLiteral("abc123");
+	session.order = 7;
+	session.editorSettings = QByteArray("{\"language\":\"css\"}");
 	QVERIFY2(database.cache->saveSession(session, &error), qPrintable(error));
 
 	TextCacheSession second;
@@ -420,6 +455,13 @@ void TestEngine::testTextCache_DatabaseSpillAndSessions() {
 	QCOMPARE(loaded->anchorLine, 3);
 	QCOMPARE(loaded->anchorColumn, 1);
 	QCOMPARE(loaded->scroll, 42);
+	QCOMPARE(loaded->blockParent, QStringLiteral(".documents.parent"));
+	QCOMPARE(loaded->blockStart, 5);
+	QCOMPARE(loaded->blockEnd, 9);
+	QVERIFY(loaded->blockMarkers);
+	QCOMPARE(loaded->blockHash, QStringLiteral("abc123"));
+	QCOMPARE(loaded->order, 7);
+	QCOMPARE(loaded->editorSettings, QByteArray("{\"language\":\"css\"}"));
 
 	QCOMPARE(static_cast<int>(database.cache->sessionIds().size()), 2);
 	QVERIFY(!database.cache->loadSession(QStringLiteral("missing")));
@@ -524,6 +566,186 @@ void TestEngine::testTextCache_EditorStateRoundTrip() {
 	QVERIFY(restored.canUndo());
 	QVERIFY(restored.undo());
 	QCOMPARE(restored.text(), QStringLiteral("one\ntwo"));
+}
+
+void TestEngine::testTextCache_RecentFiles() {
+	TextCacheDatabase database;
+	QString error;
+	QVERIFY2(database.open(&error), qPrintable(error));
+
+	QVERIFY2(database.cache->recordRecentFile(QStringLiteral("/tmp/a.txt"),
+		QStringLiteral("a.txt"), &error), qPrintable(error));
+	QVERIFY2(database.cache->recordRecentFile(QStringLiteral("/tmp/b.txt"),
+		QStringLiteral("b.txt"), &error), qPrintable(error));
+	QTest::qWait(2);
+	QVERIFY2(database.cache->recordRecentFile(QStringLiteral("/tmp/a.txt"),
+		QStringLiteral("a.txt"), &error), qPrintable(error));
+
+	const auto files = database.cache->recentFiles(10, &error);
+	QVERIFY2(files.size() >= 2, qPrintable(error));
+	QCOMPARE(files.first().path, QStringLiteral("/tmp/a.txt"));
+	QCOMPARE(files.at(1).path, QStringLiteral("/tmp/b.txt"));
+
+	// Редактор списка сохраняет его целиком, сохраняя порядок строк.
+	const QList<TextRecentFile> replacement = {
+		{ QStringLiteral("/tmp/c.txt"), QStringLiteral("c.txt"), 0 },
+		{ QStringLiteral("/tmp/d.txt"), QStringLiteral("d.txt"), 0 },
+	};
+	QVERIFY2(database.cache->replaceRecentFiles(replacement, &error),
+		qPrintable(error));
+	const auto replaced = database.cache->recentFiles(10, &error);
+	QCOMPARE(replaced.size(), 2);
+	QCOMPARE(replaced.first().path, QStringLiteral("/tmp/c.txt"));
+	QCOMPARE(replaced.at(1).path, QStringLiteral("/tmp/d.txt"));
+	QVERIFY2(database.cache->clearRecentFiles(&error), qPrintable(error));
+	QVERIFY(database.cache->recentFiles(10, &error).isEmpty());
+}
+
+void TestEngine::testTextCache_CleanDocumentDoesNotRestore() {
+	TextCacheDatabase database;
+	QString error;
+	QVERIFY2(database.open(&error), qPrintable(error));
+
+	const QString sessionId = QStringLiteral("clean-block-session");
+	database.cache->removeSession(sessionId);
+
+	auto context = database.controller->globalContext()->createDocumentContext(
+		QStringLiteral("clean-block"));
+	QVERIFY(context->setVariable(QStringLiteral("text.session"), sessionId));
+	QVERIFY(context->setVariable(QStringLiteral("data"),
+		QStringLiteral("block contents")));
+
+	auto document = std::make_unique<PagedTextDocument>();
+	document->setContext(context);
+	QVERIFY(!document->isModified());
+	QCOMPARE(document->editor()->text(), QStringLiteral("block contents"));
+
+	// Вручную закрытый чистый редактор не должен оставлять сессию.
+	document.reset();
+	QVERIFY(!database.cache->loadSession(sessionId, &error).has_value());
+}
+
+void TestEngine::testTextCache_LinkedBlockSavesIntoParent() {
+	TextCacheDatabase database;
+	QString error;
+	QVERIFY2(database.open(&error), qPrintable(error));
+
+	auto parentContext = database.controller->globalContext()->createDocumentContext(
+		QStringLiteral("linked-parent"));
+	auto parent = std::make_unique<PagedTextDocument>();
+	parent->setContext(parentContext);
+	parent->editor()->setText(QStringLiteral("a\n{\nold\n}\nb"));
+
+	const QString blockText = QStringLiteral("{\nold\n}");
+	const auto hashOf = [](const QString& text) {
+		return QString::fromLatin1(QCryptographicHash::hash(text.toUtf8(),
+			QCryptographicHash::Sha256).toHex());
+	};
+
+	auto blockContext = parentContext->createScopedContext(
+		QStringLiteral("linked-block"));
+	QVERIFY(blockContext->setVariable(QStringLiteral("block.parent"),
+		parentContext->nameSpace()));
+	QVERIFY(blockContext->setVariable(QStringLiteral("block.start"),
+		QStringLiteral("1")));
+	QVERIFY(blockContext->setVariable(QStringLiteral("block.end"),
+		QStringLiteral("3")));
+	QVERIFY(blockContext->setVariable(QStringLiteral("block.markers"),
+		QStringLiteral("1")));
+	QVERIFY(blockContext->setVariable(QStringLiteral("block.hash"),
+		hashOf(blockText)));
+	QVERIFY(blockContext->setVariable(QStringLiteral("data"), blockText));
+
+	auto block = std::make_unique<PagedTextDocument>();
+	block->setContext(blockContext);
+	block->editor()->selectAll();
+	QVERIFY(block->editor()->insertText(QStringLiteral("{\nnew\n}")));
+	QVERIFY(block->save());
+	QCOMPARE(parent->editor()->text(), QStringLiteral("a\n{\nnew\n}\nb"));
+	QVERIFY(parent->isModified());
+	QVERIFY(!block->isModified());
+
+	// Родитель изменился выше блока: прежний диапазон больше не совпадает,
+	// сохранять блок в него нельзя.
+	parent->editor()->setCursorPosition(0, 0);
+	QVERIFY(parent->editor()->insertText(QStringLiteral("X\n")));
+	const QString before = parent->editor()->text();
+	QVERIFY(!block->save());
+	QCOMPARE(parent->editor()->text(), before);
+}
+
+void TestEngine::testTextCache_LinkedBlockInnerOnly() {
+	TextCacheDatabase database;
+	QString error;
+	QVERIFY2(database.open(&error), qPrintable(error));
+
+	auto parentContext = database.controller->globalContext()->createDocumentContext(
+		QStringLiteral("linked-inner-parent"));
+	auto parent = std::make_unique<PagedTextDocument>();
+	parent->setContext(parentContext);
+	parent->editor()->setText(QStringLiteral("a\n{\nold\n}\nb"));
+
+	auto blockContext = parentContext->createScopedContext(
+		QStringLiteral("linked-inner-block"));
+	QVERIFY(blockContext->setVariable(QStringLiteral("block.parent"),
+		parentContext->nameSpace()));
+	QVERIFY(blockContext->setVariable(QStringLiteral("block.start"),
+		QStringLiteral("1")));
+	QVERIFY(blockContext->setVariable(QStringLiteral("block.end"),
+		QStringLiteral("3")));
+	QVERIFY(blockContext->setVariable(QStringLiteral("block.markers"),
+		QStringLiteral("0")));
+	QVERIFY(blockContext->setVariable(QStringLiteral("block.hash"),
+		QString::fromLatin1(QCryptographicHash::hash(QByteArray("old"),
+			QCryptographicHash::Sha256).toHex())));
+	QVERIFY(blockContext->setVariable(QStringLiteral("data"),
+		QStringLiteral("old")));
+
+	auto block = std::make_unique<PagedTextDocument>();
+	block->setContext(blockContext);
+	block->editor()->selectAll();
+	QVERIFY(block->editor()->insertText(QStringLiteral("new\nmore")));
+	QVERIFY(block->save());
+	QCOMPARE(parent->editor()->text(), QStringLiteral("a\n{\nnew\nmore\n}\nb"));
+}
+
+void TestEngine::testTextCache_LinkedBlockWaitsForParent() {
+	TextCacheDatabase database;
+	QString error;
+	QVERIFY2(database.open(&error), qPrintable(error));
+
+	const QString parentSession = QStringLiteral(".documents.late-parent");
+	auto blockContext = database.controller->globalContext()->createScopedContext(
+		QStringLiteral("late-block"));
+	QVERIFY(blockContext->setVariable(QStringLiteral("block.parent"),
+		parentSession));
+	QVERIFY(blockContext->setVariable(QStringLiteral("block.start"),
+		QStringLiteral("1")));
+	QVERIFY(blockContext->setVariable(QStringLiteral("block.end"),
+		QStringLiteral("3")));
+	QVERIFY(blockContext->setVariable(QStringLiteral("block.markers"),
+		QStringLiteral("1")));
+	QVERIFY(blockContext->setVariable(QStringLiteral("block.hash"),
+		QString::fromLatin1(QCryptographicHash::hash(
+			QByteArray("{\nold\n}"), QCryptographicHash::Sha256).toHex())));
+	QVERIFY(blockContext->setVariable(QStringLiteral("data"),
+		QStringLiteral("{\nold\n}")));
+
+	auto block = std::make_unique<PagedTextDocument>();
+	block->setContext(blockContext);
+	block->editor()->selectAll();
+	QVERIFY(block->editor()->insertText(QStringLiteral("{\nnew\n}")));
+
+	// Родитель восстанавливается позже блока: связь появляется по сигналу.
+	auto parentContext = database.controller->globalContext()->createDocumentContext(
+		QStringLiteral("late-parent"));
+	auto parent = std::make_unique<PagedTextDocument>();
+	parent->setContext(parentContext);
+	parent->editor()->setText(QStringLiteral("a\n{\nold\n}\nb"));
+	QCOMPARE(parentContext->nameSpace(), parentSession);
+
+	QVERIFY(block->save());
+	QCOMPARE(parent->editor()->text(), QStringLiteral("a\n{\nnew\n}\nb"));
 }
 
 void TestEngine::testTextCache_DocumentAutosaveRestore() {

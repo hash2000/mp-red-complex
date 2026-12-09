@@ -18,6 +18,7 @@ class QContextMenuEvent;
 class QInputMethodEvent;
 class QWheelEvent;
 class BackgroundTaskRegistry;
+class FoldTheme;
 class FormatterPlugin;
 class FormatterPluginManager;
 class HighlightLanguage;
@@ -304,10 +305,28 @@ public:
 	/// свёрнутого блока остаётся одна кнопка «развернуть».
 	bool isFoldingEnabled() const;
 	void setFoldingEnabled(bool enabled);
+	/// Показывать вложенные блоки отдельно. Выключено — остаётся только
+	/// внешний диапазон, как в простом режиме.
+	bool isNestedFoldingEnabled() const;
+	void setNestedFoldingEnabled(bool enabled);
+	/// Сворачивать блоки встроенных языков (CSS/JS внутри HTML).
+	bool isEmbeddedFoldingEnabled() const;
+	void setEmbeddedFoldingEnabled(bool enabled);
+	/// Подсвечивать весь блок, в котором стоит единственный курсор.
+	bool isBlockHighlightEnabled() const;
+	void setBlockHighlightEnabled(bool enabled);
+	/// Цвета блоков и кнопок сворачивания из темы.
+	void setFoldTheme(const FoldTheme& theme);
 	/// Найденные блоки `start`/`end` (начальная и конечная строки, включительно).
 	QVector<QPair<int, int>> foldableBlocks() const;
+	/// Язык содержимого блока (`css`, `javascript`); пусто — язык документа.
+	QString blockLanguage(int startLine) const;
 	/// Свернуть/развернуть блок, начинающийся на строке. false — блока нет.
-	bool toggleFold(int startLine);
+	/// anchorBottom — сворачивание кнопкой на закрывающем блоке: нижняя
+	/// часть текста остаётся на месте, а верхняя приезжает к курсору.
+	bool toggleFold(int startLine, bool anchorBottom = false);
+	/// Развернуть все свёрнутые блоки, не сдвигая видимую область.
+	bool unfoldAll();
 
 	/// Все совпадения текущего поиска (для диалога замены). Ссылка живёт до
 	/// следующего поиска/правки; копировать многотысячный список не нужно.
@@ -368,6 +387,7 @@ protected:
 	void keyPressEvent(QKeyEvent* event) override;
 	void mousePressEvent(QMouseEvent* event) override;
 	void mouseMoveEvent(QMouseEvent* event) override;
+	void leaveEvent(QEvent* event) override;
 	void mouseReleaseEvent(QMouseEvent* event) override;
 	void mouseDoubleClickEvent(QMouseEvent* event) override;
 	void wheelEvent(QWheelEvent* event) override;

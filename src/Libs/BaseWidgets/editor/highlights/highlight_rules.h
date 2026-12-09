@@ -44,6 +44,8 @@ struct HighlightRule {
 
 	/// 0 — самый высокий приоритет, 100 — самый низкий.
 	int priority = 0;
+	/// Разрешено ли использовать правило как границу сворачиваемого блока.
+	bool fold = false;
 
 	/// Готовый формат из темы; nullptr — стиль не найден, правило пропускается.
 	const QTextCharFormat* format = nullptr;

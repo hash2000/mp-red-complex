@@ -34,6 +34,14 @@ void PagedTextRenderer::paint(QPainter& painter, const PagedTextPaintModel& mode
 	if (gutter > 0) {
 		painter.fillRect(QRect(0, 0, gutter, viewportHeight),
 			model.palette.alternateBase());
+		if (model.foldGutterWidth > 0) {
+			// Колонка кнопок отделена от номеров строк и видна даже пустой.
+			const int left = model.foldGutterOffset;
+			painter.fillRect(QRect(left, 0, model.foldGutterWidth,
+				viewportHeight), model.foldTheme.gutterBackground());
+			painter.setPen(model.foldTheme.gutterBorder());
+			painter.drawLine(left, 0, left, viewportHeight);
+		}
 		painter.setPen(model.palette.mid().color());
 		painter.drawLine(gutter - 1, 0, gutter - 1, viewportHeight);
 	}
@@ -66,10 +74,28 @@ void PagedTextRenderer::paint(QPainter& painter, const PagedTextPaintModel& mode
 
 	QColor cursorLineColor = model.palette.highlight().color();
 	cursorLineColor.setAlpha(45);
+	QColor blockColor = model.foldTheme.blockBackground().isValid()
+		? model.foldTheme.blockBackground()
+		: model.palette.highlight().color();
+	if (!model.foldTheme.blockBackground().isValid()) {
+		blockColor.setAlpha(18);
+	}
 	const auto paintCursorLine = [&painter, &cursorLineColor, gutter, viewportWidth](
 		int y, int height) {
 		painter.fillRect(QRect(gutter, y, qMax(0, viewportWidth - gutter), height),
 			cursorLineColor);
+	};
+	// Фон блока под курсором — самый нижний слой: остальные подсветки и
+	// текст рисуются поверх него.
+	const auto paintBlockLine = [&painter, &blockColor, &model, gutter, viewportWidth](
+		int line, int y, int height) {
+		if (model.blockHighlightStart < 0
+			|| line < model.blockHighlightStart
+			|| line > model.blockHighlightEnd) {
+			return;
+		}
+		painter.fillRect(QRect(gutter, y, qMax(0, viewportWidth - gutter), height),
+			blockColor);
 	};
 
 	/// Подписи номеров строк: они рисуются поверх текста и вне прижима,
@@ -117,18 +143,19 @@ void PagedTextRenderer::paint(QPainter& painter, const PagedTextPaintModel& mode
 			const int visualHeight = textLine.isValid()
 				? qMax(1, qCeil(textLine.height())) : lineHeight;
 			if (!textLine.isValid()) {
+				paintBlockLine(line, y, visualHeight);
 				if (cursorLine) {
 					paintCursorLine(y, visualHeight);
 				}
-				if (firstVisual && gutter > 0 && model.lineNumbers) {
+				if (firstVisual && model.foldGutterOffset > 0 && model.lineNumbers) {
 					gutterLabels.append(qMakePair(
-						QRectF(model.foldGutterWidth, y,
-							gutter - model.foldGutterWidth - 8, visualHeight),
+						QRectF(0, y, model.foldGutterOffset - 8, visualHeight),
 						QString::number(line + 1)));
 				}
 				if (firstVisual && marker.valid) {
 					foldButtons.append(qMakePair(
-						QRectF(0, y, model.foldGutterWidth, visualHeight), marker));
+						QRectF(model.foldGutterOffset, y,
+							model.foldGutterWidth, visualHeight), marker));
 				}
 				firstVisual = false;
 
@@ -153,6 +180,7 @@ void PagedTextRenderer::paint(QPainter& painter, const PagedTextPaintModel& mode
 				return textLine.cursorToX(column);
 			};
 
+			paintBlockLine(line, y, visualHeight);
 			if (cursorLine) {
 				paintCursorLine(y, visualHeight);
 			}
@@ -237,16 +265,22 @@ void PagedTextRenderer::paint(QPainter& painter, const PagedTextPaintModel& mode
 				}
 			}
 
-			if (firstVisual && gutter > 0 && model.lineNumbers) {
-				gutterLabels.append(qMakePair(
-					QRectF(model.foldGutterWidth, y,
-						gutter - model.foldGutterWidth - 8, visualHeight),
-					QString::number(line + 1)));
+			// Кнопки и номер относятся к первой экранной строке. Сбрасываем
+			// firstVisual в любом случае, иначе при скрытых номерах кнопка
+			// повторилась бы на каждой строке переноса.
+			if (firstVisual) {
+				if (marker.valid) {
+					foldButtons.append(qMakePair(
+						QRectF(model.foldGutterOffset, y,
+							model.foldGutterWidth, visualHeight),
+						marker));
+				}
+				if (model.foldGutterOffset > 0 && model.lineNumbers) {
+					gutterLabels.append(qMakePair(
+						QRectF(0, y, model.foldGutterOffset - 8, visualHeight),
+						QString::number(line + 1)));
+				}
 				firstVisual = false;
-			}
-			if (firstVisual && marker.valid) {
-				foldButtons.append(qMakePair(
-					QRectF(0, y, model.foldGutterWidth, visualHeight), marker));
 			}
 
 			y += visualHeight;
@@ -266,28 +300,60 @@ void PagedTextRenderer::paint(QPainter& painter, const PagedTextPaintModel& mode
 	}
 
 	// Кнопки блоков: в свёрнутом состоянии остаётся одна кнопка «развернуть».
+	// Рисуются поверх gutter и текста, поэтому подложка скрывает то, что под
+	// ними, а сами кнопки не занимают место в раскладке.
 	if (model.foldGutterWidth > 0) {
 		const int half = model.foldGutterWidth / 2;
-		painter.setPen(model.palette.text().color());
+		const FoldTheme& theme = model.foldTheme;
+		// Кнопка — не просто глиф: рамка и подложка отделяют её от номера
+		// строки и текста, поверх которых она нарисована. Цвета приходят из
+		// темы, поэтому свёрнутый блок и закрывающий блок заметны.
+		const auto paintButton = [&painter](const QRectF& rect, const QColor& glyph,
+			const QColor& background, const QColor& border, qreal width,
+			const QString& text) {
+			painter.fillRect(rect, background);
+			painter.setPen(QPen(border, width));
+			painter.drawRoundedRect(rect.adjusted(1, 1, -1, -1), 3, 3);
+			painter.setPen(glyph);
+			painter.drawText(rect, Qt::AlignCenter, text);
+		};
+
 		for (const auto& button : foldButtons) {
 			const PagedFoldMarker& marker = button.second;
 			const QRectF area = button.first;
+			const QRectF collapseRect(area.left() + half, area.top(),
+				area.width() - half, area.height());
 			if (marker.folded) {
-				painter.drawText(QRectF(area.left() + half, area.top(),
-					half, area.height()), Qt::AlignCenter, QStringLiteral("▸"));
+				// У свёрнутого блока остаются обе кнопки: меню для открытия
+				// в отдельном редакторе и «развернуть» справа.
+				if (marker.start) {
+					paintButton(QRectF(area.left(), area.top(), half, area.height()),
+						theme.startGlyph(), theme.buttonBackground(),
+						theme.startBorder(), 1, QStringLiteral("⋯"));
+				}
+				paintButton(collapseRect, theme.foldedGlyph(),
+					theme.foldedBackground(), theme.foldedBorder(), 2,
+					QStringLiteral("▸"));
 				continue;
 			}
 
 			if (marker.start) {
-				painter.setPen(model.palette.placeholderText().color());
-				painter.drawText(QRectF(area.left(), area.top(), half, area.height()),
-					Qt::AlignCenter, QStringLiteral("⋯"));
+				paintButton(QRectF(area.left(), area.top(), half, area.height()),
+					theme.startGlyph(), theme.buttonBackground(),
+					theme.startBorder(), 1, QStringLiteral("⋯"));
 			}
-			painter.setPen(model.palette.text().color());
-			const QString glyph = marker.end && !marker.start
-				? QStringLiteral("▴") : QStringLiteral("▾");
-			painter.drawText(QRectF(area.left() + half, area.top(),
-				area.width() - half, area.height()), Qt::AlignCenter, glyph);
+
+			if (marker.end && !marker.start) {
+				// Кнопка на закрывающем блоке выделяется цветом и рамкой.
+				paintButton(collapseRect, theme.endGlyph(),
+					theme.buttonBackground(), theme.endBorder(), 2,
+					QStringLiteral("▴"));
+			}
+			else {
+				paintButton(collapseRect, theme.glyph(),
+					theme.buttonBackground(), theme.buttonBorder(), 1,
+					QStringLiteral("▾"));
+			}
 		}
 	}
 

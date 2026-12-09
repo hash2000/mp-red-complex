@@ -653,6 +653,10 @@ void TestBufferCommands::testPagedDocument_RibbonMenus() {
 	QVERIFY(openMenu);
 	QCOMPARE(openButton->mainButton()->menu(), openMenu);
 
+	auto* unfoldAll = document.findChild<RibbonButton*>(
+		QStringLiteral("PagedUnfoldAllButton"));
+	QVERIFY(unfoldAll);
+
 	auto* saveButton = document.findChild<RibbonButton*>(
 		QStringLiteral("PagedSaveButton"));
 	QVERIFY(saveButton);
@@ -662,8 +666,9 @@ void TestBufferCommands::testPagedDocument_RibbonMenus() {
 
 	// Меню «Открыть» строится перед показом и содержит буфер `data`
 	openMenu->aboutToShow();
-	QCOMPARE(openMenu->actions().size(), 2);
-	const auto bufferMenu = openMenu->actions().at(1)->menu();
+	QCOMPARE(openMenu->actions().size(), 3);
+	QVERIFY(openMenu->actions().at(1)->text().contains(QStringLiteral("заново")));
+	const auto bufferMenu = openMenu->actions().at(2)->menu();
 	QVERIFY(bufferMenu);
 	QVERIFY(!bufferMenu->actions().isEmpty());
 	QCOMPARE(bufferMenu->actions().first()->text(), QStringLiteral("data"));

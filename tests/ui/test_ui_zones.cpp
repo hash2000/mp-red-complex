@@ -499,8 +499,7 @@ void TestUiZones::activeDocumentContextIsPublished() {
 	QCOMPARE(DocumentsActiveContext::nameSpace(controller.globalContext()),
 		QStringLiteral(".documents.one"));
 	QCOMPARE(controller.globalContext()->variable(DocumentsActiveContext::variableName())
-		.toMap().value(DocumentsActiveContext::namespaceKey()).toString(),
-		QStringLiteral(".documents.one"));
+		.toString(), QStringLiteral(".documents.one"));
 }
 
 void TestUiZones::existingDocumentInvocationIsNotified() {

@@ -6,6 +6,7 @@
 ```text
 <path.profile>/profiles/<имя>/
   appearance.yaml        оформление и описываемое приложение
+  options.yaml           значения системных параметров (глобальный контекст)
 ```
 
 `path.profile` — каталог, который приложение читает при запуске
@@ -41,6 +42,32 @@ application:
 Неизвестные и отсутствующие ключи не ломают запуск: недостающие значения
 берутся из `bootstrap.yaml`. Синтаксическая ошибка YAML или неверный тип
 `theme`/`application` считаются ошибкой конфигурации профиля.
+
+## Системные параметры (`options.yaml`)
+
+Значения системных параметров (`documents.text.*`, `documents.tabs.order`,
+`explorer.delete.mode` и т. п.) хранятся отдельно от оформления — в
+`profiles/<имя>/options.yaml`:
+
+```yaml
+documents.text.wordwrap: true
+documents.text.reading: false
+documents.text.folding: true
+documents.text.folding.nested: true
+documents.text.folding.embedded: true
+documents.text.block.highlight: true
+```
+
+- при запуске `CommandController::initSystemContexts()` сначала применяет
+  значения по умолчанию из `SystemOptionsRegistry`, затем накладывает
+  `options.yaml` (`SystemOptionsStore::load`);
+- любое изменение параметра из документа системных настроек или консоли
+  (`variable action=set`) сразу записывается в `options.yaml`
+  (`SystemOptionsStore::save`);
+- отсутствующий файл — не ошибка: остаются значения по умолчанию. Неизвестные
+  ключи и значения неверного типа пропускаются с предупреждением;
+- текстовые документы читают эти глобальные значения как значения по умолчанию
+  при создании; собственные переключатели документа их не меняют.
 
 ## Параметры запуска
 
@@ -92,6 +119,8 @@ Launcher.exe --system-hard-reset    # архив текущей конфигур
   `currentProfileName()`, `selectProfile()`, `allowsEncryptedStores()`;
 - `src/Libs/Engine/scripting/bootstrap/bootstrap_manager.*` — применение
   профиля при запуске;
+- `src/Libs/Engine/scripting/system_options/system_options_store.*` — чтение и
+  запись `options.yaml` профиля;
 - `src/Libs/Engine/launch/launch_options.*` и
   `src/Libs/Engine/configuration/configuration_updater.*` — параметры запуска
   и обновление рабочей копии.

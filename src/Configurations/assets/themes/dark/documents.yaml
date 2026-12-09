@@ -24,6 +24,7 @@ tabs:
     text-editor: "#61afef"
     Content.TextEditor.HighlightingRules: "#e5c07b"
     text-chunks: "#e5c07b"
+    Content.TextEditor.RecentFiles: "#e5c07b"
 
     # SystemRouter
     Content.SystemRouter.SystemRouterTree: "#e06c75"
@@ -80,6 +81,7 @@ tabs:
     text-editor: "📝"
     Content.TextEditor.HighlightingRules: "🎨"
     text-chunks: "🎨"
+    Content.TextEditor.RecentFiles: "📝"
 
     # SystemRouter
     Content.SystemRouter.SystemRouterTree: "🗂"

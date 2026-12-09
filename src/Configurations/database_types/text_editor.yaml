@@ -19,9 +19,25 @@ wal:
 buffer:
   storage: database
 
-# Миграций одна: схема описана целиком, истории изменений ещё нет.
+# Схема и список недавно открытых файлов для меню «Открыть заново».
 migrations:
   - version: 20261207120000
     description: Initialize database
     up: database_types/migrations/text_editor/20261207120000-up-Initialize-database.sql
     down: database_types/migrations/text_editor/20261207120000-down.sql
+  - version: 20261209120000
+    description: Add recent files
+    up: database_types/migrations/text_editor/20261209120000-up-Add-recent-files.sql
+    down: database_types/migrations/text_editor/20261209120000-down.sql
+  - version: 20261210120000
+    description: Add block links
+    up: database_types/migrations/text_editor/20261210120000-up-Add-block-links.sql
+    down: database_types/migrations/text_editor/20261210120000-down.sql
+  - version: 20261211120000
+    description: Add session order
+    up: database_types/migrations/text_editor/20261211120000-up-Add-session-order.sql
+    down: database_types/migrations/text_editor/20261211120000-down.sql
+  - version: 20261212120000
+    description: Add editor settings
+    up: database_types/migrations/text_editor/20261212120000-up-Add-editor-settings.sql
+    down: database_types/migrations/text_editor/20261212120000-down.sql
