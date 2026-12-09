@@ -4,86 +4,89 @@
 #include "Libs/BaseWidgets/editor/languages/language_info.h"
 #include "Libs/Resources/resources.h"
 
-#include <QCoreApplication>
 #include <QDebug>
 #include <QDir>
 #include <QFileInfo>
-#include <QStandardPaths>
 
+#include <optional>
 #include <vector>
 
 namespace {
 
-/// Каталоги, где может лежать локально установленный prettier: каталог
-/// приложения и текущий каталог вместе со всеми родителями. Так находится
-/// `node_modules/prettier` рядом с проектом или в корне репозитория.
-QStringList localSearchRoots() {
-	QStringList roots;
-	const auto appendWithParents = [&roots](const QString& start) {
-		QDir directory(start);
-		while (directory.isAbsolute() && !directory.path().isEmpty()) {
-			if (!roots.contains(directory.absolutePath())) {
-				roots.append(directory.absolutePath());
-			}
-			if (!directory.cdUp()) {
-				break;
-			}
-		}
-	};
+/// Программа форматтера, аргументы перед аргументами языка и источник, из
+/// которого программа взята (нужен только для диагностики в журнале).
+struct FormatterLaunch {
+	QString program;
+	QStringList leadingArguments;
+	QString origin;
+};
 
-	appendWithParents(QCoreApplication::applicationDirPath());
-	appendWithParents(QDir::currentPath());
-	return roots;
-}
-
-/// Найти скрипт prettier в локальном `node_modules`.
-QString findLocalPrettierScript() {
-	static const QStringList candidates = {
-		QStringLiteral("node_modules/prettier/bin/prettier.cjs"),
-		QStringLiteral("node_modules/prettier/bin-prettier.js"),
-		QStringLiteral("node_modules/prettier/index.cjs"),
-	};
-
-	for (const QString& root : localSearchRoots()) {
-		for (const QString& candidate : candidates) {
-			const QString path = QDir(root).filePath(candidate);
-			if (QFileInfo::exists(path)) {
-				return path;
-			}
+/// Node для запуска скрипта: входящий в профиль, иначе — из PATH по имени.
+QString nodeProgram(const std::optional<QDir>& toolsDirectory) {
+	if (toolsDirectory) {
+		const QString bundled = toolsDirectory->filePath(QStringLiteral("bin/node/node.exe"));
+		if (QFileInfo::exists(bundled)) {
+			return bundled;
 		}
 	}
 
-	return QString();
+	return QStringLiteral("node");
 }
 
-/// Локальный исполняемый файл prettier (`node_modules/.bin` или PATH).
-QString findLocalPrettierProgram() {
-	for (const QString& root : localSearchRoots()) {
-		const QString binDirectory = QDir(root).filePath(QStringLiteral("node_modules/.bin"));
-		const QStringList names = {
-			QStringLiteral("prettier.cmd"),
-			QStringLiteral("prettier.exe"),
-			QStringLiteral("prettier"),
-		};
-		for (const QString& name : names) {
-			const QString path = QDir(binDirectory).filePath(name);
-			if (QFileInfo::exists(path)) {
-				return path;
-			}
-		}
+/// Программа из переменных конфигурации: `Executable` задаёт программу,
+/// `Script` — скрипт, который она запускает. Если задан только скрипт,
+/// программа берётся из профиля или из PATH.
+std::optional<FormatterLaunch> configuredLaunch(Resources* resources,
+	const std::optional<QDir>& toolsDirectory) {
+	const QString executable = resources->Variables.get(
+		"Resources.Tools.Formatter.Executable", "").toString();
+	const QString script = resources->Variables.get(
+		"Resources.Tools.Formatter.Script", "").toString();
+
+	if (executable.isEmpty() && script.isEmpty()) {
+		return std::nullopt;
 	}
 
-	return QStandardPaths::findExecutable(QStringLiteral("prettier"));
+	FormatterLaunch launch;
+	launch.program = executable.isEmpty() ? nodeProgram(toolsDirectory) : executable;
+	if (!script.isEmpty()) {
+		launch.leadingArguments << script;
+	}
+	launch.origin = QStringLiteral("Resources.Tools.Formatter");
+	return launch;
 }
 
-/// Node для запуска скрипта prettier: входящий в профиль, затем локальный.
-QString findNodeProgram(const QDir& toolsDirectory) {
-	const QString bundled = toolsDirectory.filePath(QStringLiteral("bin/node/node.exe"));
-	if (QFileInfo::exists(bundled)) {
-		return bundled;
+/// Prettier, входящий в профиль: `tools/bin/node` вместе с установленным
+/// рядом `node_modules`. Проверяются только эти два фиксированных пути:
+/// каталоги не просматриваются, запуск не похож на поиск файлов.
+std::optional<FormatterLaunch> bundledLaunch(const std::optional<QDir>& toolsDirectory) {
+	if (!toolsDirectory) {
+		return std::nullopt;
 	}
 
-	return QStandardPaths::findExecutable(QStringLiteral("node"));
+	const QString node = toolsDirectory->filePath(QStringLiteral("bin/node/node.exe"));
+	const QString script = toolsDirectory->filePath(
+		QStringLiteral("bin/node/node_modules/prettier/bin/prettier.cjs"));
+	if (!QFileInfo::exists(node) || !QFileInfo::exists(script)) {
+		return std::nullopt;
+	}
+
+	FormatterLaunch launch;
+	launch.program = node;
+	launch.leadingArguments << script;
+	launch.origin = QStringLiteral("tools/bin/node");
+	return launch;
+}
+
+/// Prettier из системы: программа запускается по имени, поэтому PATH и
+/// расширения (`.exe`, `.cmd`) разрешает сам процесс при запуске — ровно так
+/// же, как это делает консоль. На Windows пакетный файл запускает командная
+/// строка (см. `ExternalCliFormatterPlugin`).
+FormatterLaunch systemLaunch() {
+	FormatterLaunch launch;
+	launch.program = QStringLiteral("prettier");
+	launch.origin = QStringLiteral("PATH");
+	return launch;
 }
 
 } // namespace
@@ -102,93 +105,55 @@ FormatterPluginManager::FormatterPluginManager(Resources* resources)
 	const auto toolsPath = resources->Directories.get("path.tools");
 	const QDir toolsDirectory = toolsPath ? toolsPath.value() : QDir();
 
-	// Приоритет источников prettier:
+	// Программа форматтера выбирается один раз при создании менеджера, без
+	// просмотра каталогов:
 	// 1. переменные конфигурации (`Resources.Tools.Formatter.*`);
-	// 2. входящий в профиль tools/node;
-	// 3. локальная установка (`node_modules` рядом с приложением/проектом
-	//    или prettier в PATH).
-	const QString configuredExecutable = resources->Variables.get(
-		"Resources.Tools.Formatter.Executable", "").toString();
-	const QString configuredScript = resources->Variables.get(
-		"Resources.Tools.Formatter.Script", "").toString();
-
-	QString executablePath = configuredExecutable;
-	QString scriptPath = configuredScript;
-	bool explicitConfiguration = !configuredExecutable.isEmpty()
-		|| !configuredScript.isEmpty();
-
-	if (!explicitConfiguration) {
-		const QString toolsNode = toolsDirectory.filePath(
-			QStringLiteral("bin/node/node.exe"));
-		const QString toolsScript = toolsDirectory.filePath(
-			QStringLiteral("bin/node/node_modules/prettier/bin/prettier.cjs"));
-		if (QFileInfo::exists(toolsNode) && QFileInfo::exists(toolsScript)) {
-			executablePath = toolsNode;
-			scriptPath = toolsScript;
-		}
-		else {
-			// Локальный prettier: сначала скрипт с node, затем готовый
-			// исполняемый файл из `node_modules/.bin` или PATH.
-			const QString localScript = findLocalPrettierScript();
-			const QString nodeProgram = findNodeProgram(toolsDirectory);
-			if (!localScript.isEmpty() && !nodeProgram.isEmpty()) {
-				executablePath = nodeProgram;
-				scriptPath = localScript;
-			}
-			else {
-				executablePath = findLocalPrettierProgram();
-			}
-		}
+	// 2. prettier, входящий в профиль (`tools/bin/node`);
+	// 3. prettier из системы (`PATH` — его разрешает сам запуск).
+	FormatterLaunch launch;
+	if (const auto configured = configuredLaunch(resources, toolsPath)) {
+		launch = *configured;
+	}
+	else if (const auto bundled = bundledLaunch(toolsPath)) {
+		launch = *bundled;
+	}
+	else {
+		launch = systemLaunch();
 	}
 
-	// Конфигурация может задать только скрипт: тогда запускаем его тем node,
-	// который найдётся в профиле или в PATH.
-	if (executablePath.isEmpty() && !scriptPath.isEmpty()) {
-		executablePath = findNodeProgram(toolsDirectory);
-	}
+	qInfo() << "FormatterPluginManager: formatter program:" << launch.program
+		<< launch.leadingArguments << "source:" << launch.origin;
 
 	const auto formattersVariable = resources->Variables.get("Resources.Tools.Formatters.Path", "").toString();
 	const auto formattersPath = formattersVariable.isEmpty() ? toolsDirectory : QDir(formattersVariable);
 
-	QStringList leadingArguments;
-	if (QFileInfo::exists(scriptPath)) {
-		leadingArguments << scriptPath;
-	}
-
-	const bool executableExists = QFileInfo::exists(executablePath)
-		|| !QStandardPaths::findExecutable(executablePath).isEmpty();
-	if (!executableExists) {
-		qWarning() << "FormatterPluginManager: formatter executable is not found:" << executablePath
-			<< "script:" << scriptPath;
-	}
-
-	registerPlugin(std::make_unique<ExternalCliFormatterPlugin>("text/css", executablePath, QMap<QString, QString>
+	registerPlugin(std::make_unique<ExternalCliFormatterPlugin>("text/css", launch.program, QMap<QString, QString>
 		{
 			{ "--parser", "css" },
 			{	"--stdin-filepath", formattersPath.filePath("formatters/css/unsaved.css") },
-		}, leadingArguments));
-	registerPlugin(std::make_unique<ExternalCliFormatterPlugin>("text/html", executablePath, QMap<QString, QString>
+		}, launch.leadingArguments));
+	registerPlugin(std::make_unique<ExternalCliFormatterPlugin>("text/html", launch.program, QMap<QString, QString>
 		{
 			{ "--parser", "html" },
 			{ "--stdin-filepath", formattersPath.filePath("formatters/html/unsaved.html") },
-		}, leadingArguments));
-	registerPlugin(std::make_unique<ExternalCliFormatterPlugin>("application/json", executablePath, QMap<QString, QString>
+		}, launch.leadingArguments));
+	registerPlugin(std::make_unique<ExternalCliFormatterPlugin>("application/json", launch.program, QMap<QString, QString>
 		{
 			{ "--parser", "json" },
 			{ "--stdin-filepath", formattersPath.filePath("formatters/json/unsaved.json") },
-		}, leadingArguments));
+		}, launch.leadingArguments));
 	// Имена парсеров соответствуют prettier 3: `js` и `md` там отсутствуют,
 	// из-за чего форматирование JavaScript и Markdown молча не запускалось.
-	registerPlugin(std::make_unique<ExternalCliFormatterPlugin>("application/javascript", executablePath, QMap<QString, QString>
+	registerPlugin(std::make_unique<ExternalCliFormatterPlugin>("application/javascript", launch.program, QMap<QString, QString>
 		{
 			{ "--parser", "babel" },
 			{ "--stdin-filepath", formattersPath.filePath("formatters/js/unsaved.js") },
-		}, leadingArguments));
-	registerPlugin(std::make_unique<ExternalCliFormatterPlugin>("text/markdown", executablePath, QMap<QString, QString>
+		}, launch.leadingArguments));
+	registerPlugin(std::make_unique<ExternalCliFormatterPlugin>("text/markdown", launch.program, QMap<QString, QString>
 		{
 			{ "--parser", "markdown" },
 			{ "--stdin-filepath", formattersPath.filePath("formatters/markdown/unsaved.md") },
-		}, leadingArguments));
+		}, launch.leadingArguments));
 }
 
 FormatterPluginManager::~FormatterPluginManager() = default;

@@ -9,6 +9,8 @@ class ExternalCliFormatterPlugin : public FormatterPlugin {
 public:
 	/// leadingArguments передаются перед аргументами из arguments:
 	/// например, путь к скрипту форматтера при запуске через node.
+	/// formatterProgram может быть именем программы без пути: тогда её, как
+	/// и в консоли, ищет сам запуск по PATH.
 	ExternalCliFormatterPlugin(
 		const QString& mimeType,
 		const QString& formatterProgram,
@@ -21,6 +23,11 @@ public:
 	void stop() override;
 
 private:
+	/// Запуск очередной попытки форматтера.
+	void startAttempt();
+	/// Есть ли ещё способ запуска, кроме уже испробованного.
+	bool canRetry() const;
+
 	class Private;
 	std::unique_ptr<Private> d;
 };
