@@ -1,4 +1,5 @@
 #include "Libs/DocumentsUI/application.h"
+#include "Libs/Diag/log/log_service.h"
 #include "Libs/Engine/configuration/configuration_updater.h"
 #include "Libs/Engine/launch/launch_options.h"
 #include "Libs/Engine/scripting/command_controller.h"
@@ -78,6 +79,7 @@ class Application::Private {
 public:
 	Private(Application* parent) : q(parent) { }
 	Application* q;
+	std::unique_ptr<LogService> logService;
 	std::unique_ptr<Resources> resources;
 	std::unique_ptr<BootstrapContextBuilder> contextBuilder;
 	BootstrapConfig::Config bootstrapConfig;
@@ -97,6 +99,7 @@ private:
 	std::unique_ptr<QWidget> createViewport(DocumentsUiController* commandController);
 	void registerTypes();
 	void installMessageHandler();
+	void setupLogging();
 };
 
 Application::Application()
@@ -118,6 +121,16 @@ int Application::run(int &argc, char **argv) {
 }
 
 int Application::Private::tryRun(int& argc, char** argv) {
+	installMessageHandler();
+
+	if (logService) {
+		logService->addBreadcrumb(QStringLiteral("app"), QStringLiteral("application started"),
+			{
+				{ QStringLiteral("application"), q->applicationName() },
+				{ QStringLiteral("version"), QCoreApplication::applicationVersion() },
+			});
+	}
+
 	qDebug() << "Bootstrap" << q->applicationName();
 	resources = std::make_unique<Resources>();
 	setupQt();
@@ -140,6 +153,8 @@ int Application::Private::tryRun(int& argc, char** argv) {
 	if (!setupResources()) {
 		return 1;
 	}
+
+	setupLogging();
 
 	if (options.systemAction() != LaunchOptions::SystemAction::None) {
 		return runConfigurationUpdate(options.systemAction());
@@ -179,8 +194,16 @@ int Application::Private::tryRun(int& argc, char** argv) {
 #endif
 	viewport->show();
 
+	if (logService) {
+		logService->addBreadcrumb(QStringLiteral("ui"), QStringLiteral("viewport shown"));
+	}
+
 	qDebug() << "Start application";
 	const int result = QApplication::exec();
+
+	if (logService) {
+		logService->flush();
+	}
 #ifdef Q_OS_WIN
 	qApp->removeNativeEventFilter(eraseFilter.get());
 #endif
@@ -373,17 +396,45 @@ void Application::Private::showCliMessage(const QString& title, const QString& t
 }
 
 void Application::Private::installMessageHandler() {
-	static QtMessageHandler originalMessageHandler = nullptr;
-	originalMessageHandler = qInstallMessageHandler([](QtMsgType type,
-		const QMessageLogContext& context,
-		const QString& message) {
-		if (originalMessageHandler) {
-			originalMessageHandler(type, context, message);
-		}
+	if (logService) {
+		return;
+	}
 
-		const auto msg = qFormatLogMessage(type, context, message);
+	logService = std::make_unique<LogService>();
 
-	});
+	LogServiceOptions options;
+	options.minimumLevel = LogLevel::Info;
+	options.ringCapacity = 4096;
+	options.redact = true;
+
+	if (!logService->start(options)) {
+		qWarning() << "Log service is not available:" << logService->lastError();
+	}
+}
+
+void Application::Private::setupLogging() {
+	if (!logService || !logService->isRunning()) {
+		return;
+	}
+
+	const auto profileDir = resources->Directories.get(QStringLiteral("path.profile"));
+	if (!profileDir) {
+		qWarning() << "Profile directory is not set: file logging is disabled.";
+		return;
+	}
+
+	LogFileOptions options;
+	options.directory = profileDir->absoluteFilePath(QStringLiteral("logs"));
+	options.baseName = q->applicationName().toLower();
+	options.maxFileSizeBytes = 8 * 1024 * 1024;
+	options.maxFiles = 5;
+
+	if (!logService->enableFileLogging(options)) {
+		qWarning() << "File logging is not available:" << logService->lastError();
+		return;
+	}
+
+	qInfo() << "Log file:" << logService->logFiles().value(0);
 }
 
 void Application::Private::registerTypes() {

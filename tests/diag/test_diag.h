@@ -1,0 +1,40 @@
+#pragma once
+
+#include <QtTest/QtTest>
+
+class TestDiag : public QObject {
+	Q_OBJECT
+
+private slots:
+	// log_redactor
+	void testRedactor_HidesWindowsUserPath();
+	void testRedactor_HidesHomePath();
+	void testRedactor_HidesEmail();
+	void testRedactor_HidesSecrets();
+	void testRedactor_KeepsOrdinaryText();
+	void testRedactor_TruncatesLongText();
+
+	// log_ring_buffer_sink
+	void testRingBuffer_KeepsLastRecords();
+	void testRingBuffer_WriteFromManyThreads();
+
+	// breadcrumbs
+	void testBreadcrumbs_KeepsLastItems();
+	void testBreadcrumbs_SerializesToJson();
+
+	// log_rotating_file_sink
+	void testFileSink_WritesJsonLines();
+	void testFileSink_RotatesAndKeepsFileLimit();
+
+	// log_service
+	void testLogService_CapturesQtMessages();
+	void testLogService_FiltersByLevel();
+	void testLogService_RedactsMessages();
+	void testLogService_RejectsSecondInstance();
+	void testLogService_RestoresPreviousHandler();
+	void testLogService_FlushesEarlyRecordsToFile();
+
+	// bundle
+	void testZip_WritesReadableArchive();
+	void testBundle_ContainsManifestLogsAndBreadcrumbs();
+};

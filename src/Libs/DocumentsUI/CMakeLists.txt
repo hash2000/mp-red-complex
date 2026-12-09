@@ -26,6 +26,7 @@ target_link_libraries(RedComplexDocumentsUI
 		yaml-cpp::yaml-cpp
 
 		RedComplexEngine
+		RedComplexDiag
 		RedComplexBase
 		RedComplexBaseWidgets
 		RedComplexDataStream
