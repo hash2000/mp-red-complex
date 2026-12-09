@@ -1,9 +1,43 @@
 #include "Libs/Engine/ui/doc_area.h"
 #include "Libs/Engine/ui/doc_widget.h"
 
+#include <QDragEnterEvent>
+#include <QDropEvent>
+#include <QFileInfo>
 #include <QLabel>
+#include <QMimeData>
 #include <QStackedWidget>
+#include <QStringList>
+#include <QUrl>
 #include <QVBoxLayout>
+
+namespace {
+/// Локальные файлы из mime-данных перетаскивания. Каталоги и нелокальные
+/// адреса пропускаются: бросить в область документов можно только файл —
+/// он открывается в новом документе. Пустой результат означает, что
+/// перетаскивание области не принадлежит.
+QStringList localFiles(const QMimeData* mimeData) {
+	QStringList files;
+	if (!mimeData || !mimeData->hasUrls()) {
+		return files;
+	}
+
+	for (const auto& url : mimeData->urls()) {
+		if (!url.isLocalFile()) {
+			continue;
+		}
+
+		const QFileInfo info(url.toLocalFile());
+		if (!info.isFile()) {
+			continue;
+		}
+
+		files.append(info.absoluteFilePath());
+	}
+
+	return files;
+}
+} // namespace
 
 struct DocumentArea::Private {
 	QStackedWidget* stack = nullptr;
@@ -15,6 +49,8 @@ DocumentArea::DocumentArea(QWidget* parent)
 	: QWidget(parent), d(std::make_unique<Private>()) {
 	setObjectName(QStringLiteral("DocumentArea"));
 	setAttribute(Qt::WA_StyledBackground);
+	// Перетаскивание файла из проводника ОС открывает диалог нового документа.
+	setAcceptDrops(true);
 
 	auto* lay = new QVBoxLayout(this);
 	lay->setContentsMargins(0, 0, 0, 0);
@@ -137,4 +173,38 @@ DocumentWidget* DocumentArea::currentDocument() const {
 
 QList<DocumentWidget*> DocumentArea::documents() const {
 	return d->docs;
+}
+
+void DocumentArea::dragEnterEvent(QDragEnterEvent* event) {
+	// Приходит от вложенных виджетов зоны, которые сброс не обрабатывают:
+	// Qt передаёт событие ближайшему предку с acceptDrops.
+	if (localFiles(event->mimeData()).isEmpty()) {
+		event->ignore();
+		return;
+	}
+
+	event->acceptProposedAction();
+}
+
+void DocumentArea::dragMoveEvent(QDragMoveEvent* event) {
+	// Подтверждаем приём при движении над областью, иначе курсор «запрещено».
+	if (localFiles(event->mimeData()).isEmpty()) {
+		event->ignore();
+		return;
+	}
+
+	event->acceptProposedAction();
+}
+
+void DocumentArea::dropEvent(QDropEvent* event) {
+	const auto files = localFiles(event->mimeData());
+	if (files.isEmpty()) {
+		event->ignore();
+		return;
+	}
+
+	// Открытие файла сопровождается диалогом выбора типа документа, поэтому
+	// за одно перетаскивание обрабатывается только первый файл.
+	event->acceptProposedAction();
+	emit fileDropped(files.first());
 }

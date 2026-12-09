@@ -285,6 +285,11 @@ void MainWindow::Private::wireSignals() {
 		activateDocument(idOfDocument(doc));
 		publishActiveDocumentContext(doc);
 	});
+	// Файл, брошенный мышью в область документов, открывается так же, как
+	// файл из проводника: диалог нового документа ищет переменную `path`.
+	QObject::connect(area, &DocumentArea::fileDropped, q, [this](const QString& path) {
+		openFile(path);
+	});
 
 	// Правая сторона
 	if (activity) {
@@ -500,16 +505,22 @@ void MainWindow::Private::openFile(const QString& path) {
 
 	// Показываем только документы, в метаданных которых есть переменная
 	// `path`: именно они умеют открывать файлы. Конкретный тип выбирает
-	// пользователь.
+	// пользователь. Путь передаётся в диалог заранее — переменная `path`
+	// сразу заполнена открываемым файлом и её можно изменить.
 	NewDocumentDialog dialog(registry, context, q);
 	dialog.setSearchFilter(NewDocumentDialog::SearchField::DocumentVariable,
 		NewDocumentDialog::SearchMatch::Exact, QStringLiteral("path"));
+	dialog.setVariableValues({ { QStringLiteral("path"), path } });
 	if (dialog.exec() != QDialog::Accepted) {
 		return;
 	}
 
 	auto variables = dialog.variables();
-	variables.insert(QStringLiteral("path"), path);
+	// Диалог уже заполнил `path`; тип без этой переменной в метаданных
+	// получает её здесь, чтобы документ открыл именно выбранный файл.
+	if (!variables.contains(QStringLiteral("path"))) {
+		variables.insert(QStringLiteral("path"), path);
+	}
 	auto variableMimeTypes = dialog.variableMimeTypes();
 	if (!variableMimeTypes.contains(QStringLiteral("path"))) {
 		variableMimeTypes.insert(QStringLiteral("path"),
