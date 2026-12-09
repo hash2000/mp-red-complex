@@ -16,6 +16,7 @@
 #include "Libs/DataStream/paged_text/paged_search.h"
 #include "Libs/DataStream/paged_text/paged_text_cursor.h"
 #include "Libs/BaseWidgets/editor/widgets/paged_text_editor/paged_text_highlighter.h"
+#include "Libs/BaseWidgets/editor/widgets/paged_text_editor/paged_fold_index.h"
 #include "Libs/BaseWidgets/editor/widgets/paged_text_editor/paged_text_renderer.h"
 
 #include <QAction>
@@ -43,6 +44,7 @@
 #include <QScrollBar>
 #include <QSaveFile>
 #include <QSet>
+#include <QSignalBlocker>
 #include <QTextCodec>
 #include <QTextLine>
 #include <QThread>
@@ -78,97 +80,6 @@ constexpr int kFoldRefreshDelayMs = 400;
 /// Ширина колонки кнопок блоков: меню и сворачивание.
 constexpr int kFoldButtonWidth = 16;
 constexpr int kFoldGutterWidth = 2 * kFoldButtonWidth;
-
-/// Блок текста от `start` до `end` включительно.
-struct PagedFoldRange {
-	int startLine = 0;
-	int endLine = 0;
-};
-
-/// Результат фонового поиска блоков.
-struct PagedFoldScanResult {
-	QVector<PagedFoldRange> blocks;
-};
-
-/// Правило сворачивания: пара шаблонов start/end.
-struct PagedFoldRule {
-	QRegularExpression start;
-	QRegularExpression end;
-};
-
-/// Убрать перекрытия: вложенные и пересекающиеся блоки сворачиваются как
-/// один диапазон, иначе скрытые строки посчитались бы дважды.
-QVector<PagedFoldRange> normalizedFoldRanges(QVector<PagedFoldRange> ranges) {
-	std::sort(ranges.begin(), ranges.end(),
-		[](const PagedFoldRange& left, const PagedFoldRange& right) {
-			if (left.startLine != right.startLine) {
-				return left.startLine < right.startLine;
-			}
-			return left.endLine < right.endLine;
-		});
-
-	QVector<PagedFoldRange> result;
-	for (const PagedFoldRange& range : ranges) {
-		if (range.endLine <= range.startLine) {
-			continue;
-		}
-		if (!result.isEmpty() && range.startLine <= result.last().endLine + 1) {
-			result.last().endLine = qMax(result.last().endLine, range.endLine);
-			continue;
-		}
-		result.append(range);
-	}
-	return result;
-}
-
-/// Пройти по тексту и найти блоки `start`/`end`. Простые правила языка
-/// держат не больше одного открытого блока одновременно, поэтому состояние —
-/// по одному открытому блоку на правило.
-PagedFoldScanResult scanFoldBlocks(PagedDocumentBuffer buffer,
-	const QVector<PagedFoldRule>& rules, int lineCount,
-	const std::shared_ptr<std::atomic_bool>& cancel) {
-	PagedFoldScanResult result;
-	if (rules.isEmpty() || lineCount <= 0) {
-		return result;
-	}
-
-	QVector<int> openStarts(rules.size(), -1);
-	for (int line = 0; line < lineCount; line++) {
-		if (cancel && cancel->load()) {
-			return result;
-		}
-
-		const QString text = buffer.lineAt(line);
-		for (int index = 0; index < rules.size(); index++) {
-			const PagedFoldRule& rule = rules.at(index);
-			if (openStarts[index] >= 0) {
-				if (rule.end.match(text).hasMatch()) {
-					result.blocks.append({ openStarts[index], line });
-					openStarts[index] = -1;
-				}
-				continue;
-			}
-
-			const auto startMatch = rule.start.match(text);
-			if (!startMatch.hasMatch()) {
-				continue;
-			}
-
-			const auto endMatch = rule.end.match(text,
-				startMatch.capturedEnd());
-			if (endMatch.hasMatch()) {
-				result.blocks.append({ line, line });
-			}
-			else {
-				openStarts[index] = line;
-			}
-		}
-	}
-
-	// Незакрытые блоки не показываем: у них нет конца.
-	result.blocks = normalizedFoldRanges(result.blocks);
-	return result;
-}
 
 } // namespace
 
@@ -296,13 +207,21 @@ struct PagedTextEditor::Private {
 
 	/// Сворачивание блоков start/end.
 	bool foldingEnabled = false;
+	bool nestedFolding = true;
+	bool embeddedFolding = true;
+	bool blockHighlight = true;
+	FoldTheme foldTheme;
 	QVector<PagedFoldRange> foldBlocks;
 	QSet<int> foldedStarts;
-	QFutureWatcher<PagedFoldScanResult>* foldWatcher = nullptr;
+	QFutureWatcher<PagedFoldIndex>* foldWatcher = nullptr;
+	PagedFoldIndex foldIndex;
 	QTimer* foldRefreshTimer = nullptr;
 	std::shared_ptr<std::atomic_bool> foldCancel;
 	quint64 foldGeneration = 0;
 	quint64 foldResultGeneration = 0;
+	/// Правка, после которой нужен не полный, а локальный пересчёт блоков.
+	int foldEditLine = -1;
+	int foldLineDelta = 0;
 
 	void clearPages();
 	const QString& indexTaskId() const;
@@ -326,7 +245,9 @@ struct PagedTextEditor::Private {
 	void normalizedSelection(int& startLine, int& startColumn,
 		int& endLine, int& endColumn) const;
 	QString selectedToken() const;
+	int lineNumberWidth() const;
 	int gutterWidth() const;
+	int foldGutterLeft() const;
 	int logicalLineAtY(int y) const;
 	bool positionAt(int x, int y, int& line, int& column) const;
 	void ensureCursorVisible();
@@ -340,6 +261,9 @@ struct PagedTextEditor::Private {
 	void moveCursorsByToken(int direction, bool keepAnchor);
 	void deleteByToken(int direction);
 	void insertLineAbove();
+	/// Перевести Enter на новую строку с учётом языка и текущего отступа.
+	void insertNewLineWithIndent();
+	QString lineIndent(int line, int column) const;
 	void scrollViewportByLine(int delta);
 
 	// Редактирование.
@@ -386,6 +310,8 @@ struct PagedTextEditor::Private {
 	bool isHidden(int line) const;
 	/// Диапазон блока, начинающегося на строке.
 	bool foldRangeAtStart(int line, PagedFoldRange& range) const;
+	/// Курсор над реально нарисованной кнопкой блока (меню или свернуть).
+	bool foldButtonAt(int x, int y) const;
 	int foldGutterWidth() const;
 
 	// Многокурсорный режим.
@@ -717,14 +643,20 @@ QString PagedTextEditor::Private::selectedToken() const {
 	return text;
 }
 
-int PagedTextEditor::Private::gutterWidth() const {
-	const int fold = foldGutterWidth();
+int PagedTextEditor::Private::lineNumberWidth() const {
 	if (!showLineNumbers) {
-		return fold;
+		return 0;
 	}
 
 	const int digits = qMax(2, QString::number(qMax(1, lines)).size());
-	return fold + q->fontMetrics().horizontalAdvance(QLatin1Char('9')) * digits + 14;
+	return q->fontMetrics().horizontalAdvance(QLatin1Char('9')) * digits + 14;
+}
+
+int PagedTextEditor::Private::gutterWidth() const {
+	// Номера строк и отдельная линейка кнопок блоков. Линейка существует
+	// всегда, даже если сворачивание выключено: тогда она просто пустая,
+	// но текст и номера не «прыгают» при включении блоков.
+	return lineNumberWidth() + foldGutterWidth();
 }
 
 int PagedTextEditor::Private::logicalLineAtY(int y) const {
@@ -1035,6 +967,73 @@ void PagedTextEditor::Private::insertLineAbove() {
 	}
 
 	applyEdits(edits, carets, 0);
+}
+
+QString PagedTextEditor::Private::lineIndent(int line, int column) const {
+	QString text = lineAt(line);
+	if (text.trimmed().isEmpty()) {
+		// Пустая строка: берём отступ предыдущей непустой.
+		for (int previous = line - 1; previous >= 0
+			&& previous >= line - 100; previous--) {
+			const QString candidate = lineAt(previous);
+			if (!candidate.trimmed().isEmpty()) {
+				text = candidate;
+				break;
+			}
+		}
+	}
+
+	int length = 0;
+	while (length < text.size()
+		&& (text.at(length) == QLatin1Char(' ')
+			|| text.at(length) == QLatin1Char('\t'))) {
+		length++;
+	}
+	QString indent = text.left(length);
+	if (text.trimmed().isEmpty()) {
+		return indent;
+	}
+
+	const QString before = text.left(qBound(0, column, text.size())).trimmed();
+	bool addLevel = false;
+	const QString mode = highlighter.language()
+		? highlighter.language()->info.foldMode.toLower() : QString();
+	const QString id = highlighter.language()
+		? highlighter.language()->id().toLower() : QString();
+
+	if (mode.contains(QLatin1String("brackets")) || id == QLatin1String("json")) {
+		addLevel = before.endsWith(QLatin1Char('{'))
+			|| before.endsWith(QLatin1Char('['))
+			|| before.endsWith(QLatin1Char('('));
+	}
+	else if (mode.contains(QLatin1String("indent")) || id == QLatin1String("yaml")) {
+		addLevel = before.endsWith(QLatin1Char(':'));
+	}
+	else if (mode.contains(QLatin1String("xml")) || id == QLatin1String("xml")
+		|| id == QLatin1String("html")) {
+		static const QRegularExpression openingTag(
+			QStringLiteral(R"(<\s*[A-Za-z_][\w:.-]*(?:\s+[^>]*)?>\s*$)"));
+		const auto match = openingTag.match(before);
+		addLevel = match.hasMatch() && !before.endsWith(QLatin1String("/>"));
+	}
+
+	if (addLevel) {
+		indent += Extensions::TextEdit::indentText(tabWidth, tabMode);
+	}
+	return indent;
+}
+
+void PagedTextEditor::Private::insertNewLineWithIndent() {
+	if (!canEdit()) {
+		return;
+	}
+
+	QVector<QString> texts;
+	texts.reserve(allCursors().size());
+	for (const PagedCursorState& cursor : allCursors()) {
+		texts.append(QStringLiteral("\n") + lineIndent(cursor.line, cursor.column));
+	}
+	applyInsertionForCursors(texts);
 }
 
 void PagedTextEditor::Private::scrollViewportByLine(int delta) {
@@ -1442,6 +1441,8 @@ bool PagedTextEditor::Private::applyEdits(const QVector<EditRange>& sourceEdits,
 		return false;
 	}
 
+	const int oldLineCount = lines;
+
 	// Курсоры не пересекаются по построению (на строке — один курсор), но
 	// нестандартное выделение может дать перекрывающиеся диапазоны. Такие
 	// правки объединяются (если это удаления) или отбрасываются, чтобы не
@@ -1560,6 +1561,14 @@ bool PagedTextEditor::Private::applyEdits(const QVector<EditRange>& sourceEdits,
 		chunks.clear();
 	}
 	highlighter.invalidateFrom(firstChangedLine);
+
+	if (foldingEnabled) {
+		// Запоминаем окрестность правки: следующий скан начнётся с
+		// контрольной точки перед ней, а не с начала файла.
+		foldEditLine = foldEditLine < 0
+			? firstChangedLine : qMin(foldEditLine, firstChangedLine);
+		foldLineDelta += buffer->lineCount() - oldLineCount;
+	}
 
 	clearBlockState();
 	afterEdit();
@@ -2676,6 +2685,10 @@ void PagedTextEditor::Private::afterEdit() {
 
 void PagedTextEditor::Private::applyHistoryState(const PagedCursorState& cursor,
 	const QVector<PagedCursorState>& extras) {
+	// После отмены/повтора проще пересчитать блоки целиком: правка истории
+	// может менять несколько разнесённых участков.
+	foldEditLine = -1;
+	foldLineDelta = 0;
 	// Отмена и повтор — это правки пользователя, а не программная загрузка.
 	contentSaved = false;
 	// Ревизия общего буфера должна стать текущей до пересчёта состояния.
@@ -2898,7 +2911,9 @@ QVector<PagedFoldRange> PagedTextEditor::Private::activeFoldRanges() const {
 			ranges.append(block);
 		}
 	}
-	return normalizedFoldRanges(ranges);
+	// Свёрнутые вложенные блоки не должны учитываться дважды: внешний
+	// диапазон уже скрывает внутренние строки.
+	return collapseNestedRanges(std::move(ranges));
 }
 
 int PagedTextEditor::Private::displayLineCount() const {
@@ -2982,9 +2997,31 @@ bool PagedTextEditor::Private::foldRangeAtStart(int line,
 }
 
 int PagedTextEditor::Private::foldGutterWidth() const {
-	// Колонка кнопок нужна только когда в документе действительно есть
-	// блоки: иначе она отнимала бы место у текста и номеров строк.
-	return foldingEnabled && !foldBlocks.isEmpty() ? kFoldGutterWidth : 0;
+	return kFoldGutterWidth;
+}
+
+int PagedTextEditor::Private::foldGutterLeft() const {
+	return lineNumberWidth();
+}
+
+bool PagedTextEditor::Private::foldButtonAt(int x, int y) const {
+	const int width = foldGutterWidth();
+	const int left = foldGutterLeft();
+	if (width <= 0 || x < left || x >= left + width) {
+		return false;
+	}
+	const int relative = x - left;
+
+	const int line = logicalLineAtY(y);
+	const int half = width / 2;
+	PagedFoldRange range;
+	if (foldRangeAtStart(line, range)) {
+		// У свёрнутого блока обе кнопки остаются: меню слева, разворот справа.
+		return true;
+	}
+
+	return relative >= half && std::any_of(foldBlocks.cbegin(), foldBlocks.cend(),
+		[line](const PagedFoldRange& block) { return block.endLine == line; });
 }
 
 void PagedTextEditor::Private::startFoldScan() {
@@ -2997,28 +3034,51 @@ void PagedTextEditor::Private::startFoldScan() {
 	foldedStarts.clear();
 
 	const HighlightLanguage* language = highlighter.language();
-	const bool hasRules = foldingEnabled && ready && language
-		&& language->rules && language->rules->hasBlockRules();
-	if (!hasRules) {
+	if (!foldingEnabled || !ready || !language) {
 		updateScrollBars();
 		q->viewport()->update();
 		return;
 	}
 
-	QVector<PagedFoldRule> rules;
-	for (const HighlightRule& rule : language->rules->rules()) {
-		if (rule.kind == HighlightRule::Kind::Block && rule.isValid()) {
-			rules.append({ rule.start, rule.end });
+	PagedFoldConfig config;
+	config.embedded = embeddedFolding;
+	const auto modes = language->info.foldMode.toLower().split(
+		QLatin1Char('+'), Qt::SkipEmptyParts);
+	for (const QString& mode : modes) {
+		if (mode == QLatin1String("rules")) {
+			config.rules = true;
+		}
+		else if (mode == QLatin1String("brackets")) {
+			config.brackets = true;
+		}
+		else if (mode == QLatin1String("indent")) {
+			config.indent = true;
+		}
+		else if (mode == QLatin1String("xml")) {
+			config.xml = true;
+		}
+		else if (mode == QLatin1String("fences")) {
+			config.fences = true;
 		}
 	}
-	// Markdown-блоки кода обслуживает встроенный обработчик, простых правил
-	// start/end у него нет: добавляем ограждение ``` как сворачиваемый блок
-	// (открывающая строка с языком и закрывающая ```).
-	if (language->id() == QLatin1String("markdown")) {
-		const QRegularExpression fence(QStringLiteral("^```"));
-		rules.append({ fence, fence });
+
+	if (config.rules && language->rules) {
+		for (const HighlightRule& rule : language->rules->rules()) {
+			if (rule.kind == HighlightRule::Kind::Block && rule.isValid()
+				&& rule.fold) {
+				config.rulePatterns.append({ rule.start, rule.end });
+			}
+		}
+		if (config.rulePatterns.isEmpty()) {
+			config.rules = false;
+		}
 	}
-	if (rules.isEmpty()) {
+	else {
+		config.rules = false;
+	}
+
+	if (!config.rules && !config.brackets && !config.indent
+		&& !config.xml && !config.fences) {
 		updateScrollBars();
 		q->viewport()->update();
 		return;
@@ -3028,10 +3088,25 @@ void PagedTextEditor::Private::startFoldScan() {
 	foldCancel = cancel;
 	const PagedDocumentBuffer snapshot = *buffer;
 	const int count = lines;
+	const int editLine = foldEditLine;
+	const int lineDelta = foldLineDelta;
+	const PagedFoldIndex previous = foldIndex;
+	foldEditLine = -1;
+	foldLineDelta = 0;
 	foldResultGeneration = foldGeneration;
+	if (editLine >= 0 && !previous.checkpoints.isEmpty()
+		&& !previous.ranges.isEmpty()) {
+		foldWatcher->setFuture(QtConcurrent::run(
+			[snapshot, config, count, previous, editLine, lineDelta, cancel] {
+				return updateFoldIndex(snapshot, config, count, previous,
+					editLine, lineDelta, cancel);
+			}));
+		return;
+	}
+
 	foldWatcher->setFuture(QtConcurrent::run(
-		[snapshot, rules, count, cancel] {
-			return scanFoldBlocks(snapshot, rules, count, cancel);
+		[snapshot, config, count, cancel] {
+			return buildFoldIndex(snapshot, config, count, cancel);
 		}));
 }
 
@@ -3139,6 +3214,9 @@ bool PagedTextEditor::attachBuffer(const std::shared_ptr<IPagedTextBuffer>& buff
 	d->history.clear();
 	d->foldedStarts.clear();
 	d->foldBlocks.clear();
+	d->foldIndex = PagedFoldIndex();
+	d->foldEditLine = -1;
+	d->foldLineDelta = 0;
 	d->lines = 0;
 	d->maxLineLength = 0;
 	d->highlighter.setLineCount(0);
@@ -3455,6 +3533,9 @@ PagedTextEditor::PagedTextEditor(QWidget* parent)
 	viewport()->setAttribute(Qt::WA_OpaquePaintEvent, true);
 	// Как в обычном текстовом редакторе: над текстом — «палочка» ввода.
 	viewport()->setCursor(Qt::IBeamCursor);
+	// Нужен hover без нажатой кнопки: над кнопками блоков курсор меняется
+	// на указатель.
+	viewport()->setMouseTracking(true);
 	d->highlighter.setLineSource([this](int line) { return d->lineAt(line); });
 
 	d->watcher = new QFutureWatcher<PagedIndexResult>(this);
@@ -3567,8 +3648,8 @@ PagedTextEditor::PagedTextEditor(QWidget* parent)
 
 	// Сворачиваемые блоки: пересчёт в фоне, чтобы не читать весь файл на
 	// каждое нажатие клавиши.
-	d->foldWatcher = new QFutureWatcher<PagedFoldScanResult>(this);
-	connect(d->foldWatcher, &QFutureWatcher<PagedFoldScanResult>::finished, this,
+	d->foldWatcher = new QFutureWatcher<PagedFoldIndex>(this);
+	connect(d->foldWatcher, &QFutureWatcher<PagedFoldIndex>::finished, this,
 		[this] {
 			if (!d) {
 				return;
@@ -3577,8 +3658,10 @@ PagedTextEditor::PagedTextEditor(QWidget* parent)
 			if (d->foldResultGeneration != d->foldGeneration) {
 				return;
 			}
-			const PagedFoldScanResult result = d->foldWatcher->result();
-			d->foldBlocks = result.blocks;
+			const PagedFoldIndex result = d->foldWatcher->result();
+			d->foldIndex = result;
+			d->foldBlocks = d->nestedFolding
+				? result.ranges : collapseNestedRanges(result.ranges);
 			// Свёрнутыми остаются только блоки, которые ещё существуют.
 			QSet<int> starts;
 			for (const PagedFoldRange& block : d->foldBlocks) {
@@ -3757,6 +3840,9 @@ void PagedTextEditor::closeFile() {
 	}
 	d->foldBlocks.clear();
 	d->foldedStarts.clear();
+	d->foldIndex = PagedFoldIndex();
+	d->foldEditLine = -1;
+	d->foldLineDelta = 0;
 	d->ready = false;
 	d->indexing = false;
 	d->path.clear();
@@ -3794,6 +3880,9 @@ void PagedTextEditor::newDocument() {
 	}
 	d->foldBlocks.clear();
 	d->foldedStarts.clear();
+	d->foldIndex = PagedFoldIndex();
+	d->foldEditLine = -1;
+	d->foldLineDelta = 0;
 	d->searchGeneration++;
 	if (d->searchRefreshTimer) {
 		d->searchRefreshTimer->stop();
@@ -3879,6 +3968,9 @@ bool PagedTextEditor::setText(const QString& text) {
 	d->history.clear();
 	d->foldedStarts.clear();
 	d->foldBlocks.clear();
+	d->foldIndex = PagedFoldIndex();
+	d->foldEditLine = -1;
+	d->foldLineDelta = 0;
 	if (d->undoAvailable) {
 		d->undoAvailable = false;
 		emit undoAvailableChanged(false);
@@ -4205,6 +4297,9 @@ bool PagedTextEditor::restoreCachedState(const QByteArray& bufferState,
 	d->foldGeneration++;
 	d->foldBlocks.clear();
 	d->foldedStarts.clear();
+	d->foldIndex = PagedFoldIndex();
+	d->foldEditLine = -1;
+	d->foldLineDelta = 0;
 	d->highlighter.setLineCount(d->buffer->lineCount());
 	d->highlighter.invalidateAll();
 	d->syncModel();
@@ -4571,6 +4666,10 @@ bool PagedTextEditor::setHighlightingLanguage(const HighlightLanguage* language)
 	}
 
 	d->highlighter.setLanguage(language);
+	// Прежние блоки относились к другому языку: индекс нужно строить заново.
+	d->foldIndex = PagedFoldIndex();
+	d->foldEditLine = -1;
+	d->foldLineDelta = 0;
 	const bool enabled = language != nullptr;
 	if (d->highlightingEnabled != enabled) {
 		d->highlightingEnabled = enabled;
@@ -4876,6 +4975,9 @@ void PagedTextEditor::setFoldingEnabled(bool enabled) {
 		}
 		d->foldBlocks.clear();
 		d->foldedStarts.clear();
+		d->foldIndex = PagedFoldIndex();
+		d->foldEditLine = -1;
+		d->foldLineDelta = 0;
 	}
 	else {
 		d->scheduleFoldScan();
@@ -4886,6 +4988,62 @@ void PagedTextEditor::setFoldingEnabled(bool enabled) {
 	emit foldingEnabledChanged(enabled);
 }
 
+bool PagedTextEditor::isNestedFoldingEnabled() const {
+	return d->nestedFolding;
+}
+
+bool PagedTextEditor::isEmbeddedFoldingEnabled() const {
+	return d->embeddedFolding;
+}
+
+void PagedTextEditor::setEmbeddedFoldingEnabled(bool enabled) {
+	if (d->embeddedFolding == enabled) {
+		return;
+	}
+	d->embeddedFolding = enabled;
+	if (d->foldingEnabled) {
+		d->startFoldScan();
+	}
+}
+
+bool PagedTextEditor::isBlockHighlightEnabled() const {
+	return d->blockHighlight;
+}
+
+void PagedTextEditor::setBlockHighlightEnabled(bool enabled) {
+	if (d->blockHighlight == enabled) {
+		return;
+	}
+	d->blockHighlight = enabled;
+	viewport()->update();
+}
+
+void PagedTextEditor::setFoldTheme(const FoldTheme& theme) {
+	d->foldTheme = theme;
+	viewport()->update();
+}
+
+void PagedTextEditor::setNestedFoldingEnabled(bool enabled) {
+	if (d->nestedFolding == enabled) {
+		return;
+	}
+
+	d->nestedFolding = enabled;
+	if (d->foldingEnabled) {
+		d->foldBlocks = enabled
+			? d->foldIndex.ranges : collapseNestedRanges(d->foldIndex.ranges);
+		QSet<int> starts;
+		for (const PagedFoldRange& block : d->foldBlocks) {
+			if (d->foldedStarts.contains(block.startLine)) {
+				starts.insert(block.startLine);
+			}
+		}
+		d->foldedStarts = starts;
+		d->updateScrollBars();
+		viewport()->update();
+	}
+}
+
 QVector<QPair<int, int>> PagedTextEditor::foldableBlocks() const {
 	QVector<QPair<int, int>> result;
 	for (const PagedFoldRange& block : d->foldBlocks) {
@@ -4894,11 +5052,32 @@ QVector<QPair<int, int>> PagedTextEditor::foldableBlocks() const {
 	return result;
 }
 
-bool PagedTextEditor::toggleFold(int startLine) {
+QString PagedTextEditor::blockLanguage(int startLine) const {
+	for (const PagedFoldRange& block : d->foldBlocks) {
+		if (block.startLine == startLine) {
+			return block.language;
+		}
+	}
+	return QString();
+}
+
+bool PagedTextEditor::toggleFold(int startLine, bool anchorBottom) {
 	PagedFoldRange range;
 	if (!d->foldRangeAtStart(startLine, range)) {
 		return false;
 	}
+
+	// Сворачивание меняет число видимых строк, а полоса прокрутки хранит
+	// номер экранной строки. Для кнопки на начале блока держим верхнюю
+	// строку, для кнопки на закрывающем блоке — нижнюю часть текста.
+	const int topLogical = d->logicalForDisplay(verticalScrollBar()->value());
+	const int topOffset = d->rowOffsetPx;
+	// Для нижней кнопки важно положение закрывающей строки на экране, а не
+	// разница логических номеров: выше могли быть свёрнуты другие блоки.
+	const int anchorRow = anchorBottom
+		? qMax(0, d->displayForLogical(range.endLine)
+			- verticalScrollBar()->value())
+		: 0;
 
 	if (d->foldedStarts.contains(startLine)) {
 		d->foldedStarts.remove(startLine);
@@ -4917,16 +5096,43 @@ bool PagedTextEditor::toggleFold(int startLine) {
 	}
 
 	d->updateScrollBars();
-	d->ensureCursorVisible();
+	{
+		const QSignalBlocker blocker(verticalScrollBar());
+		const int target = anchorBottom
+			? qMax(0, d->displayForLogical(range.startLine) - anchorRow)
+			: d->displayForLogical(topLogical);
+		verticalScrollBar()->setValue(target);
+		d->rowOffsetPx = topOffset;
+	}
+	// Курсор намеренно не «подтягиваем»: иначе прокрутка ушла бы к нему,
+	// хотя пользователь нажимал кнопку в другой части видимой области.
+	viewport()->update();
+	return true;
+}
+
+bool PagedTextEditor::unfoldAll() {
+	if (d->foldedStarts.isEmpty()) {
+		return false;
+	}
+
+	const int topLogical = d->logicalForDisplay(verticalScrollBar()->value());
+	const int topOffset = d->rowOffsetPx;
+	d->foldedStarts.clear();
+	d->updateScrollBars();
+	{
+		const QSignalBlocker blocker(verticalScrollBar());
+		verticalScrollBar()->setValue(d->displayForLogical(topLogical));
+		d->rowOffsetPx = topOffset;
+	}
 	viewport()->update();
 	return true;
 }
 
 void PagedTextEditor::showBlockMenu(int startLine, int endLine) {
 	QMenu menu(this);
-	auto* open = menu.addMenu(tr("Открыть в другом редакторе"));
-	auto* withMarkers = open->addAction(tr("С началом и концом"));
-	auto* withoutMarkers = open->addAction(tr("Без начала и конца"));
+	auto* open = menu.addMenu(tr("Редактировать блок"));
+	auto* withMarkers = open->addAction(tr("Весь блок"));
+	auto* withoutMarkers = open->addAction(tr("Только вложение"));
 	connect(withMarkers, &QAction::triggered, this,
 		[this, startLine, endLine] {
 			emit openBlockRequested(startLine, endLine, true);
@@ -4935,6 +5141,28 @@ void PagedTextEditor::showBlockMenu(int startLine, int endLine) {
 		[this, startLine, endLine] {
 			emit openBlockRequested(startLine, endLine, false);
 		});
+
+	auto* copy = menu.addMenu(tr("Копировать в буфер обмена"));
+	auto* copyWithMarkers = copy->addAction(tr("Весь блок"));
+	copyWithMarkers->setObjectName(QStringLiteral("PagedBlockCopyAllAction"));
+	auto* copyWithoutMarkers = copy->addAction(tr("Только вложение"));
+	copyWithoutMarkers->setObjectName(QStringLiteral("PagedBlockCopyInnerAction"));
+	const auto copyBlock = [this, startLine, endLine](bool includeMarkers) {
+		const int first = includeMarkers ? startLine : startLine + 1;
+		const int last = includeMarkers ? endLine : endLine - 1;
+		if (first > last) {
+			return;
+		}
+		QStringList lines;
+		for (int line = first; line <= last; line++) {
+			lines.append(d->lineAt(line));
+		}
+		QGuiApplication::clipboard()->setText(lines.join(QLatin1Char('\n')));
+	};
+	connect(copyWithMarkers, &QAction::triggered, this,
+		[copyBlock] { copyBlock(true); });
+	connect(copyWithoutMarkers, &QAction::triggered, this,
+		[copyBlock] { copyBlock(false); });
 	menu.exec(QCursor::pos());
 }
 
@@ -5247,12 +5475,30 @@ void PagedTextEditor::paintEvent(QPaintEvent* event) {
 	model.rowOffsetPx = d->rowOffsetPx;
 	model.gutterWidth = d->gutterWidth();
 	model.foldGutterWidth = d->foldGutterWidth();
+	model.foldGutterOffset = d->foldGutterLeft();
 	model.tabWidth = d->tabWidth;
 	model.wrapped = d->wrapLines;
 	model.lineNumbers = d->showLineNumbers;
 	model.hasFocus = hasFocus();
 	model.highlightCursorLines = d->cursorLineHighlightEnabled;
+	model.foldTheme = d->foldTheme;
 	model.placeholder = d->placeholder;
+	if (d->blockHighlight && d->foldingEnabled && d->extraCursors.isEmpty()) {
+		int bestStart = -1;
+		int bestEnd = -1;
+		for (const PagedFoldRange& block : d->foldBlocks) {
+			if (d->cursorLine < block.startLine || d->cursorLine > block.endLine) {
+				continue;
+			}
+			if (block.startLine > bestStart
+				|| (block.startLine == bestStart && block.endLine < bestEnd)) {
+				bestStart = block.startLine;
+				bestEnd = block.endLine;
+			}
+		}
+		model.blockHighlightStart = bestStart;
+		model.blockHighlightEnd = bestEnd;
+	}
 	d->paintCursors(model);
 	model.token = d->selectedToken();
 	model.searchMatches = &d->searchMatches;
@@ -5276,16 +5522,13 @@ void PagedTextEditor::paintEvent(QPaintEvent* event) {
 		if (d->foldRangeAtStart(line, range)) {
 			marker.valid = true;
 			marker.start = true;
-			marker.end = range.endLine == line;
 			marker.folded = d->foldedStarts.contains(line);
-			return marker;
 		}
-
 		for (const PagedFoldRange& block : d->foldBlocks) {
 			if (block.endLine == line) {
 				marker.valid = true;
 				marker.end = true;
-				return marker;
+				break;
 			}
 		}
 		return marker;
@@ -5361,31 +5604,29 @@ void PagedTextEditor::mousePressEvent(QMouseEvent* event) {
 	const int clickY = int(event->position().y());
 	const bool alt = (event->modifiers() & Qt::AltModifier) != 0;
 
-	// Кнопки блоков слева от текста: меню и сворачивание.
+	// Отдельная линейка кнопок блоков правее номеров строк.
 	const int foldWidth = d->foldGutterWidth();
-	if (foldWidth > 0 && clickX < foldWidth) {
+	const int foldLeft = d->foldGutterLeft();
+	if (foldWidth > 0 && clickX >= foldLeft && clickX < foldLeft + foldWidth) {
+		const int relative = clickX - foldLeft;
 		const int line = d->logicalLineAtY(clickY);
 		PagedFoldRange range;
 		if (d->foldRangeAtStart(line, range)) {
-			if (d->foldedStarts.contains(line)) {
+			if (relative >= foldWidth / 2) {
 				toggleFold(line);
 				event->accept();
 				return;
 			}
-
-			if (clickX >= foldWidth / 2) {
-				toggleFold(line);
-			}
-			else {
-				showBlockMenu(range.startLine, range.endLine);
-			}
+			// Меню доступно и у свёрнутого блока: его также можно открыть
+			// в отдельном редакторе и исправить.
+			showBlockMenu(range.startLine, range.endLine);
 			event->accept();
 			return;
 		}
 
 		for (const PagedFoldRange& block : d->foldBlocks) {
-			if (block.endLine == line && clickX >= foldWidth / 2) {
-				toggleFold(block.startLine);
+			if (block.endLine == line && relative >= foldWidth / 2) {
+				toggleFold(block.startLine, true);
 				event->accept();
 				return;
 			}
@@ -5449,6 +5690,13 @@ void PagedTextEditor::mouseMoveEvent(QMouseEvent* event) {
 		return;
 	}
 
+	// Над нарисованными кнопками блока — указатель, иначе обычная палочка.
+	const bool selecting = d->selecting || d->blockSelecting || d->gutterSelecting;
+	const bool overFoldButton = !selecting
+		&& d->foldButtonAt(int(event->position().x()), int(event->position().y()));
+	viewport()->setCursor(overFoldButton
+		? Qt::PointingHandCursor : Qt::IBeamCursor);
+
 	// Протягивание по полосе номеров строк: номер строки определяется по Y,
 	// горизонтальная координата не важна, поэтому тянем даже за полосу.
 	if (d->gutterSelecting) {
@@ -5495,6 +5743,14 @@ void PagedTextEditor::mouseMoveEvent(QMouseEvent* event) {
 
 	setCursorPosition(line, column, true);
 	event->accept();
+}
+
+void PagedTextEditor::leaveEvent(QEvent* event) {
+	// Указатель над кнопкой не должен «залипать» после выхода из редактора.
+	if (viewport()) {
+		viewport()->setCursor(Qt::IBeamCursor);
+	}
+	QAbstractScrollArea::leaveEvent(event);
 }
 
 void PagedTextEditor::mouseReleaseEvent(QMouseEvent* event) {
@@ -5705,7 +5961,7 @@ void PagedTextEditor::keyPressEvent(QKeyEvent* event) {
 		return;
 	case Qt::Key_Return:
 	case Qt::Key_Enter:
-		insertText(QStringLiteral("\n"));
+		d->insertNewLineWithIndent();
 		event->accept();
 		return;
 	default:

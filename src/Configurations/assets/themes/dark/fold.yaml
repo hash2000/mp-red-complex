@@ -1,0 +1,21 @@
+# Цвета блоков и кнопок сворачивания виртуального редактора.
+#
+# blockBackground — фон блока, в котором стоит единственный курсор.
+# buttonBackground/buttonBorder — обычная кнопка сворачивания.
+# startBorder/startGlyph — кнопка меню блока (открывающий блок).
+# endBorder/endGlyph — кнопка на закрывающем блоке.
+# foldedBackground/foldedBorder/foldedGlyph — свёрнутый блок.
+fold:
+  gutterBackground: "#282828"
+  gutterBorder: "#696969"
+  blockBackground: "#244678aa"
+  buttonBackground: "#343434"
+  buttonBorder: "#696969"
+  startBorder: "#6a9955"
+  startGlyph: "#9acd7a"
+  endBorder: "#d18616"
+  endGlyph: "#f0b35a"
+  glyph: "#cfcfcf"
+  foldedBackground: "#2f4358"
+  foldedBorder: "#4aa3df"
+  foldedGlyph: "#9ed8ff"

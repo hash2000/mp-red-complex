@@ -8,6 +8,7 @@
 #include <QDataStream>
 #include <QDateTime>
 #include <QDebug>
+#include <QFileInfo>
 #include <QIODevice>
 #include <QVariantMap>
 
@@ -34,17 +35,22 @@ QString sessionSelectSql() {
 	return QStringLiteral(
 		"SELECT id, path, encoding, title, modified, buffer_state, history_state,"
 		" cursor_line, cursor_column, anchor_line, anchor_column, scroll,"
-		" extra_cursors, updated_at FROM sessions WHERE id = :id");
+		" extra_cursors, updated_at, block_parent, block_start, block_end,"
+		" block_markers, block_hash, session_order, editor_settings"
+		" FROM sessions WHERE id = :id");
 }
 
 QString sessionUpsertSql() {
 	return QStringLiteral(
 		"INSERT INTO sessions (id, path, encoding, title, modified, buffer_state,"
 		" history_state, cursor_line, cursor_column, anchor_line, anchor_column,"
-		" scroll, extra_cursors, updated_at)"
+		" scroll, extra_cursors, updated_at, block_parent, block_start,"
+		" block_end, block_markers, block_hash, session_order, editor_settings)"
 		" VALUES (:id, :path, :encoding, :title, :modified, :buffer_state,"
 		" :history_state, :cursor_line, :cursor_column, :anchor_line,"
-		" :anchor_column, :scroll, :extra_cursors, :updated_at)"
+		" :anchor_column, :scroll, :extra_cursors, :updated_at,"
+		" :block_parent, :block_start, :block_end, :block_markers, :block_hash,"
+		" :session_order, :editor_settings)"
 		" ON CONFLICT(id) DO UPDATE SET path = excluded.path,"
 		" encoding = excluded.encoding, title = excluded.title,"
 		" modified = excluded.modified, buffer_state = excluded.buffer_state,"
@@ -52,7 +58,11 @@ QString sessionUpsertSql() {
 		" cursor_line = excluded.cursor_line, cursor_column = excluded.cursor_column,"
 		" anchor_line = excluded.anchor_line,"
 		" anchor_column = excluded.anchor_column, scroll = excluded.scroll,"
-		" extra_cursors = excluded.extra_cursors, updated_at = excluded.updated_at");
+		" extra_cursors = excluded.extra_cursors, updated_at = excluded.updated_at,"
+		" block_parent = excluded.block_parent, block_start = excluded.block_start,"
+		" block_end = excluded.block_end, block_markers = excluded.block_markers,"
+		" block_hash = excluded.block_hash, session_order = excluded.session_order,"
+		" editor_settings = excluded.editor_settings");
 }
 
 /// Сериализовать строки страницы в BLOB записи `spill`.
@@ -350,6 +360,13 @@ bool TextCacheService::saveSession(const TextCacheSession& session, QString* err
 		{ QStringLiteral(":anchor_column"), session.anchorColumn },
 		{ QStringLiteral(":scroll"), session.scroll },
 		{ QStringLiteral(":extra_cursors"), session.extraCursors },
+		{ QStringLiteral(":block_parent"), session.blockParent },
+		{ QStringLiteral(":block_start"), session.blockStart },
+		{ QStringLiteral(":block_end"), session.blockEnd },
+		{ QStringLiteral(":block_markers"), session.blockMarkers },
+		{ QStringLiteral(":block_hash"), session.blockHash },
+		{ QStringLiteral(":session_order"), session.order },
+		{ QStringLiteral(":editor_settings"), session.editorSettings },
 		{ QStringLiteral(":updated_at"),
 			QVariant::fromValue<qint64>(QDateTime::currentMSecsSinceEpoch()) },
 	};
@@ -408,6 +425,13 @@ std::optional<TextCacheSession> TextCacheService::loadSession(const QString& id,
 	session.anchorColumn = query->value(QStringLiteral("anchor_column")).toInt();
 	session.scroll = query->value(QStringLiteral("scroll")).toInt();
 	session.extraCursors = query->value(QStringLiteral("extra_cursors")).toByteArray();
+	session.blockParent = query->value(QStringLiteral("block_parent")).toString();
+	session.blockStart = query->value(QStringLiteral("block_start")).toInt();
+	session.blockEnd = query->value(QStringLiteral("block_end")).toInt();
+	session.blockMarkers = query->value(QStringLiteral("block_markers")).toInt() != 0;
+	session.blockHash = query->value(QStringLiteral("block_hash")).toString();
+	session.order = query->value(QStringLiteral("session_order")).toInt();
+	session.editorSettings = query->value(QStringLiteral("editor_settings")).toByteArray();
 	return session;
 }
 
@@ -488,6 +512,153 @@ bool TextCacheService::removeSession(const QString& id) {
 		qWarning() << "TextCacheService: cannot commit transaction:"
 			<< db->lastError();
 		return false;
+	}
+	return true;
+}
+
+bool TextCacheService::recordRecentFile(const QString& path,
+	const QString& title, QString* error) {
+	if (path.trimmed().isEmpty()) {
+		d->errorText = QStringLiteral("Пустой путь файла");
+		if (error) {
+			*error = d->errorText;
+		}
+		return false;
+	}
+
+	auto* db = d->connection();
+	if (!db) {
+		return d->fail(error, QStringLiteral("База text_editor недоступна"));
+	}
+
+	auto statement = db->prepare(QStringLiteral(
+		"INSERT INTO recent_files (path, title, opened_at) "
+		"VALUES (:path, :title, :opened_at) "
+		"ON CONFLICT(path) DO UPDATE SET title = excluded.title, "
+		"opened_at = excluded.opened_at"));
+	if (!statement) {
+		return d->fail(error, QStringLiteral("Не удалось подготовить запись недавнего файла: %1")
+			.arg(db->lastError()));
+	}
+
+	statement->bindValue(QStringLiteral(":path"), path);
+	statement->bindValue(QStringLiteral(":title"),
+		title.isEmpty() ? QFileInfo(path).fileName() : title);
+	statement->bindValue(QStringLiteral(":opened_at"),
+		QDateTime::currentMSecsSinceEpoch());
+	if (!statement->exec()) {
+		return d->fail(error, QStringLiteral("Не удалось записать недавний файл: %1")
+			.arg(db->lastError()));
+	}
+	return true;
+}
+
+QList<TextRecentFile> TextCacheService::recentFiles(int limit,
+	QString* error) const {
+	QList<TextRecentFile> result;
+	auto* db = d->connection();
+	if (!db) {
+		if (error) {
+			*error = QStringLiteral("База text_editor недоступна");
+		}
+		return result;
+	}
+
+	const int bounded = qBound(1, limit, 200);
+	auto reader = db->executeQuery(QStringLiteral(
+		"SELECT path, title, opened_at FROM recent_files "
+		"ORDER BY opened_at DESC, path ASC LIMIT %1").arg(bounded));
+	if (!reader) {
+		if (error) {
+			*error = QStringLiteral("Не удалось прочитать недавние файлы: %1")
+				.arg(db->lastError());
+		}
+		return result;
+	}
+
+	while (reader->next()) {
+		TextRecentFile file;
+		file.path = reader->value(QStringLiteral("path")).toString();
+		file.title = reader->value(QStringLiteral("title")).toString();
+		file.openedAt = reader->value(QStringLiteral("opened_at")).toLongLong();
+		if (!file.path.isEmpty()) {
+			result.append(file);
+		}
+	}
+	return result;
+}
+
+bool TextCacheService::replaceRecentFiles(const QList<TextRecentFile>& files,
+	QString* error) {
+	auto* db = d->connection();
+	if (!db) {
+		return d->fail(error, QStringLiteral("База text_editor недоступна"));
+	}
+
+	const bool ownTransaction = !db->inTransaction();
+	if (ownTransaction && !db->beginTransaction()) {
+		return d->fail(error, QStringLiteral("Не удалось начать транзакцию: %1")
+			.arg(db->lastError()));
+	}
+	const auto failTransaction = [this, db, ownTransaction, error](
+		const QString& message) {
+		if (ownTransaction) {
+			db->rollback();
+		}
+		return d->fail(error, message);
+	};
+
+	if (!db->execute(QStringLiteral("DELETE FROM recent_files"))) {
+		return failTransaction(QStringLiteral(
+			"Не удалось очистить недавние файлы: %1").arg(db->lastError()));
+	}
+
+	auto insert = db->prepare(QStringLiteral(
+		"INSERT INTO recent_files (path, title, opened_at) "
+		"VALUES (:path, :title, :opened_at) "
+		"ON CONFLICT(path) DO UPDATE SET title = excluded.title, "
+		"opened_at = excluded.opened_at"));
+	if (!insert) {
+		return failTransaction(QStringLiteral(
+			"Не удалось подготовить запись недавних файлов: %1")
+			.arg(db->lastError()));
+	}
+
+	const qint64 now = QDateTime::currentMSecsSinceEpoch();
+	for (int index = 0; index < files.size(); index++) {
+		const QString path = files.at(index).path.trimmed();
+		if (path.isEmpty()) {
+			continue;
+		}
+		insert->reset();
+		insert->clearBindings();
+		insert->bindValue(QStringLiteral(":path"), path);
+		insert->bindValue(QStringLiteral(":title"),
+			files.at(index).title.isEmpty()
+				? QFileInfo(path).fileName() : files.at(index).title);
+		insert->bindValue(QStringLiteral(":opened_at"), now - index);
+		if (!insert->exec()) {
+			return failTransaction(QStringLiteral(
+				"Не удалось записать недавний файл «%1»: %2")
+				.arg(path, db->lastError()));
+		}
+	}
+
+	if (ownTransaction && !db->commit()) {
+		return d->fail(error, QStringLiteral("Не удалось сохранить список: %1")
+			.arg(db->lastError()));
+	}
+	return true;
+}
+
+bool TextCacheService::clearRecentFiles(QString* error) {
+	auto* db = d->connection();
+	if (!db) {
+		return d->fail(error, QStringLiteral("База text_editor недоступна"));
+	}
+	if (!db->execute(QStringLiteral("DELETE FROM recent_files"))) {
+		return d->fail(error, QStringLiteral(
+			"Не удалось очистить недавние файлы: %1").arg(db->lastError()));
 	}
 	return true;
 }

@@ -28,6 +28,7 @@
 
 // LanguageService
 #include "Content/TextEditorModule/data_providers/language_db_provider.h"
+#include "Content/TextEditorModule/services/block_link_registry.h"
 #include "Content/TextEditorModule/services/text_cache_service.h"
 #include "Libs/BaseWidgets/editor/languages/language_service.h"
 #include "Libs/BaseWidgets/editor/formatters/formatter_plugin_manager.h"
@@ -148,6 +149,9 @@ public:
 			return std::make_unique<TextCacheService>(
 				databasesService.get(),
 				globalContext);
+		});
+		registerFactory<BlockLinkRegistry>([] {
+			return std::make_unique<BlockLinkRegistry>();
 		});
 	}
 };

@@ -20,6 +20,9 @@ struct LanguageInfo {
 	QString mimeType;
 	/// Все mime-типы языка; первый совпадает с mimeType.
 	QStringList mimeTypes;
+	/// Способ поиска сворачиваемых блоков: `none`, `rules`, `indent`,
+	/// `brackets`, `xml`, `fences` или их комбинация через `+`.
+	QString foldMode = QStringLiteral("rules");
 	/// Значок языка для интерфейса.
 	QIcon icon;
 };

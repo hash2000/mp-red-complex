@@ -90,7 +90,8 @@ bool LanguageDbProvider::loadLanguages(QList<HighlightLanguageSpec>& languages,
 	}
 
 	auto reader = db->prepare(QStringLiteral(
-		"SELECT id, name, mime, icon, extensions FROM languages ORDER BY name"));
+		"SELECT id, name, mime, icon, extensions, fold_mode "
+		"FROM languages ORDER BY name"));
 	if (!reader) {
 		assignError(error, QStringLiteral("Не удалось прочитать языки: %1")
 			.arg(db->lastError()));
@@ -110,10 +111,15 @@ bool LanguageDbProvider::loadLanguages(QList<HighlightLanguageSpec>& languages,
 			? QString() : reader->value(QStringLiteral("icon")).toString();
 		spec.extensions = splitExtensions(
 			reader->value(QStringLiteral("extensions")).toString());
+		spec.foldMode = reader->value(QStringLiteral("fold_mode")).toString()
+			.trimmed().toLower();
+		if (spec.foldMode.isEmpty()) {
+			spec.foldMode = QStringLiteral("rules");
+		}
 		spec.handler = handlerForLanguage(spec.id);
 
 		auto rules = db->prepare(QStringLiteral(
-			"SELECT pattern, end_pattern, style, priority FROM rules "
+			"SELECT pattern, end_pattern, style, priority, fold FROM rules "
 			"WHERE language_id = :language_id ORDER BY rowid"));
 		if (!rules) {
 			assignError(error, QStringLiteral("Не удалось прочитать правила языка «%1»: %2")
@@ -129,6 +135,7 @@ bool LanguageDbProvider::loadLanguages(QList<HighlightLanguageSpec>& languages,
 				? QString() : rules->value(QStringLiteral("end_pattern")).toString();
 			rule.style = rules->value(QStringLiteral("style")).toString();
 			rule.priority = rules->value(QStringLiteral("priority")).toInt();
+			rule.fold = rules->value(QStringLiteral("fold")).toInt() != 0;
 
 			if (rule.end.isEmpty()) {
 				rule.kind = QStringLiteral("pattern");
@@ -168,10 +175,11 @@ bool LanguageDbProvider::saveLanguage(const HighlightLanguageSpec& language, QSt
 	};
 
 	auto languageStatement = db->prepare(QStringLiteral(
-		"INSERT INTO languages (id, name, mime, icon, extensions) "
-		"VALUES (:id, :name, :mime, :icon, :extensions) "
+		"INSERT INTO languages (id, name, mime, icon, extensions, fold_mode) "
+		"VALUES (:id, :name, :mime, :icon, :extensions, :fold_mode) "
 		"ON CONFLICT(id) DO UPDATE SET name = excluded.name, mime = excluded.mime, "
-		"icon = excluded.icon, extensions = excluded.extensions"));
+		"icon = excluded.icon, extensions = excluded.extensions, "
+		"fold_mode = excluded.fold_mode"));
 	if (!languageStatement) {
 		rollback();
 		assignError(error, QStringLiteral("Не удалось записать язык: %1").arg(db->lastError()));
@@ -185,6 +193,8 @@ bool LanguageDbProvider::saveLanguage(const HighlightLanguageSpec& language, QSt
 		language.icon.isEmpty() ? QVariant() : QVariant(language.icon));
 	languageStatement->bindValue(QStringLiteral(":extensions"),
 		language.extensions.join(QLatin1Char(',')));
+	languageStatement->bindValue(QStringLiteral(":fold_mode"),
+		language.foldMode.isEmpty() ? QStringLiteral("rules") : language.foldMode);
 	if (!languageStatement->exec()) {
 		rollback();
 		assignError(error, QStringLiteral("Не удалось записать язык: %1").arg(db->lastError()));
@@ -210,8 +220,8 @@ bool LanguageDbProvider::saveLanguage(const HighlightLanguageSpec& language, QSt
 
 	for (const auto& rule : language.rules) {
 		auto statement = db->prepare(QStringLiteral(
-			"INSERT INTO rules (language_id, pattern, end_pattern, style, priority) "
-			"VALUES (:language_id, :pattern, :end_pattern, :style, :priority)"));
+			"INSERT INTO rules (language_id, pattern, end_pattern, style, priority, fold) "
+			"VALUES (:language_id, :pattern, :end_pattern, :style, :priority, :fold)"));
 		if (!statement) {
 			rollback();
 			assignError(error, QStringLiteral("Не удалось записать правило: %1")
@@ -227,6 +237,7 @@ bool LanguageDbProvider::saveLanguage(const HighlightLanguageSpec& language, QSt
 			block && !rule.end.isEmpty() ? QVariant(rule.end) : QVariant());
 		statement->bindValue(QStringLiteral(":style"), rule.style);
 		statement->bindValue(QStringLiteral(":priority"), rule.priority);
+		statement->bindValue(QStringLiteral(":fold"), rule.fold ? 1 : 0);
 		if (!statement->exec()) {
 			rollback();
 			assignError(error, QStringLiteral("Не удалось записать правило: %1")

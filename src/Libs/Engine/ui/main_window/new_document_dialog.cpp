@@ -150,6 +150,9 @@ public:
 	QList<VariableEntry> variableEntries;
 	/// Текущие значения параметров.
 	QVariantMap documentVariables;
+	/// Значения, заданные до выбора типа (например, путь перетаскиваемого
+	/// файла): заменяют значение переменной из контекста.
+	QVariantMap presetVariables;
 
 	void setupUi(NewDocumentDialog* q);
 	void fillTypes();
@@ -161,6 +164,8 @@ public:
 	void refreshVariableSelector(const QString& preferred = QString());
 	void updateVariableActions();
 	bool hasDocumentVariable(const QString& name) const;
+	/// Начальное значение переменной: заранее заданное, иначе из контекста.
+	QVariant initialValue(const DocumentVariable& variable) const;
 	PropertyData propertyDataFor(const DocumentVariable& variable, const QVariant& value) const;
 	std::optional<DocumentVariable> requestDocumentVariable();
 	void applyFilter(const QString& text);
@@ -484,9 +489,7 @@ void NewDocumentDialog::Private::fillDocumentVariables() {
 
 			variable.mimeTypes = normalizedMimeTypes(variable.mimeTypes);
 			variableEntries.append(VariableEntry{ variable, /*required*/ true });
-			const auto contextValue = context ? context->variable(variable.name) : QVariant();
-			const auto value = normalizeValue(contextValue,
-				primaryMimeType(variable.mimeTypes));
+			const auto value = initialValue(variable);
 			documentVariables.insert(variable.name, value);
 			properties.append(propertyDataFor(variable, value));
 		}
@@ -494,6 +497,16 @@ void NewDocumentDialog::Private::fillDocumentVariables() {
 
 	variablesList->setProperties(properties);
 	refreshVariableSelector();
+}
+
+QVariant NewDocumentDialog::Private::initialValue(const DocumentVariable& variable) const {
+	const auto mimeType = primaryMimeType(variable.mimeTypes);
+	if (presetVariables.contains(variable.name)) {
+		return normalizeValue(presetVariables.value(variable.name), mimeType);
+	}
+
+	const auto contextValue = context ? context->variable(variable.name) : QVariant();
+	return normalizeValue(contextValue, mimeType);
 }
 
 bool NewDocumentDialog::Private::hasDocumentVariable(const QString& name) const {
@@ -591,8 +604,7 @@ void NewDocumentDialog::Private::addDocumentVariable() {
 
 	variable->mimeTypes = normalizedMimeTypes(variable->mimeTypes);
 	variableEntries.append(VariableEntry{ *variable, /*required*/ false });
-	const auto contextValue = context ? context->variable(variable->name) : QVariant();
-	const auto value = normalizeValue(contextValue, primaryMimeType(variable->mimeTypes));
+	const auto value = initialValue(*variable);
 	documentVariables.insert(variable->name, value);
 	variablesList->addProperty(propertyDataFor(*variable, value));
 	refreshVariableSelector(variable->name);
@@ -905,6 +917,14 @@ void NewDocumentDialog::setSearchFilter(SearchField field, SearchMatch match,
 
 	d->updateFilterHint();
 	d->applyFilter(text);
+}
+
+void NewDocumentDialog::setVariableValues(const QVariantMap& values) {
+	d->presetVariables = values;
+
+	// Значения читаются при перестроении списка переменных выбранного типа,
+	// поэтому заполненные заранее переменные видны сразу.
+	d->fillDocumentVariables();
 }
 
 NewDocumentDialog::SearchField NewDocumentDialog::searchField() const {

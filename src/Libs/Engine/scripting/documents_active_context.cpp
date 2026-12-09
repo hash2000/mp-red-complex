@@ -19,9 +19,11 @@ void set(const std::shared_ptr<CommandContext>& globalContext, const QString& na
 		return;
 	}
 
-	QVariantMap value;
-	value.insert(namespaceKey(), nameSpace);
-	globalContext->setVariable(variableName(), value);
+	// Активным может быть только один документ, поэтому значение — строка
+	// с полным именем контекста, а не объект с полем `namespace`.
+	globalContext->setVariable(variableName(), nameSpace);
+	// Сбрасываем mime-тип прежнего объекта: переменная — обычная строка.
+	globalContext->setVariableMimeType(variableName(), QStringLiteral("text/plane"));
 }
 
 QString nameSpace(const std::shared_ptr<CommandContext>& globalContext) {
@@ -29,22 +31,18 @@ QString nameSpace(const std::shared_ptr<CommandContext>& globalContext) {
 		return {};
 	}
 
-	// Штатное значение переменной — объект с полем `namespace`.
 	const auto value = globalContext->variable(variableName());
+	if (value.metaType().id() == QMetaType::QString) {
+		return value.toString().trimmed();
+	}
+
+	// Совместимость со старыми узлами, где значение было объектом.
 	if (value.metaType().id() == QMetaType::QVariantMap) {
+		qWarning() << "DocumentsActiveContext: устаревший объект вместо строки";
 		return value.toMap().value(namespaceKey()).toString().trimmed();
 	}
 
-	// Посторонняя запись (например, `variable action=set-many` из узла
-	// роутера): строку трактуем как имя контекста, но предупреждаем —
-	// инвариант нарушен, и MainWindow вернёт переменной прежний вид.
-	const auto text = value.toString().trimmed();
-	if (!text.isEmpty()) {
-		qWarning() << "DocumentsActiveContext: ожидался объект с полем"
-			<< namespaceKey() << ", записано значение" << value;
-	}
-
-	return text;
+	return value.toString().trimmed();
 }
 
 } // namespace DocumentsActiveContext

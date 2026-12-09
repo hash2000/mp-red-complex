@@ -53,6 +53,7 @@ private slots:
 	void testContext_SystemOptionsDocument();
 	void testContext_InterceptorPriorityOverVariablesMode();
 	void testContext_SystemOptionsDescription();
+	void testContext_SystemOptionsStoreRoundTrip();
 
 	// test_context_buffer
 	void testContextBuffer_TextMetrics();
@@ -129,4 +130,9 @@ private slots:
 	void testTextCache_CommandContextBufferStorage();
 	void testTextCache_EditorStateRoundTrip();
 	void testTextCache_DocumentAutosaveRestore();
+	void testTextCache_CleanDocumentDoesNotRestore();
+	void testTextCache_LinkedBlockSavesIntoParent();
+	void testTextCache_LinkedBlockInnerOnly();
+	void testTextCache_LinkedBlockWaitsForParent();
+	void testTextCache_RecentFiles();
 };

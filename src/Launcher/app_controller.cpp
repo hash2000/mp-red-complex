@@ -27,6 +27,9 @@
 
 #include <QTimer>
 #include <QUuid>
+#include <QVector>
+
+#include <algorithm>
 
 class ApplicationController::Private {
 public:
@@ -86,24 +89,55 @@ void ApplicationController::initContext() {
 			return;
 		}
 
+		QVector<TextCacheSession> sessions;
 		for (const QString& sessionId : cache->sessionIds()) {
-			const auto session = cache->loadSession(sessionId);
+			auto session = cache->loadSession(sessionId);
 			if (!session) {
 				continue;
 			}
+			// Старые сессии блоков, сохранённые до появления связи с
+			// родителем, не должны открываться после ручного закрытия.
+			if (!session->modified && session->path.isEmpty()
+				&& session->blockParent.isEmpty()
+				&& session->title.startsWith(QStringLiteral("Блок "))) {
+				cache->removeSession(sessionId);
+				continue;
+			}
+			sessions.append(*session);
+		}
 
+		// Сохранённый порядок вкладок важнее времени последнего изменения.
+		std::stable_sort(sessions.begin(), sessions.end(),
+			[](const TextCacheSession& left, const TextCacheSession& right) {
+				if (left.order >= 0 && right.order >= 0) {
+					return left.order < right.order;
+				}
+				return left.order >= 0 && right.order < 0;
+			});
+
+		for (const TextCacheSession& session : sessions) {
 			QMap<QString, QString> arguments = {
 				{ QStringLiteral("action"), QStringLiteral("create") },
 				{ QStringLiteral("target"), QStringLiteral("text-editor") },
 				{ QStringLiteral("id"), QStringLiteral("restored-%1")
 					.arg(QUuid::createUuid().toString(QUuid::WithoutBraces)) },
-				{ QStringLiteral("text.session"), sessionId },
+				{ QStringLiteral("text.session"), session.id },
 			};
-			if (!session->path.isEmpty()) {
-				arguments.insert(QStringLiteral("path"), session->path);
+			if (!session.path.isEmpty()) {
+				arguments.insert(QStringLiteral("path"), session.path);
 			}
-			if (!session->title.isEmpty()) {
-				arguments.insert(QStringLiteral("title"), session->title);
+			if (!session.title.isEmpty()) {
+				arguments.insert(QStringLiteral("title"), session.title);
+			}
+			if (!session.blockParent.isEmpty()) {
+				arguments.insert(QStringLiteral("block.parent"), session.blockParent);
+				arguments.insert(QStringLiteral("block.start"),
+					QString::number(session.blockStart));
+				arguments.insert(QStringLiteral("block.end"),
+					QString::number(session.blockEnd));
+				arguments.insert(QStringLiteral("block.markers"),
+					session.blockMarkers ? QStringLiteral("1") : QStringLiteral("0"));
+				arguments.insert(QStringLiteral("block.hash"), session.blockHash);
 			}
 
 			executeCommand(QStringLiteral("documents"), arguments);

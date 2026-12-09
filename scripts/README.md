@@ -1,8 +1,9 @@
 # Скрипты RedComplex
 
-Каталог содержит обёртки над CMake и CTest для Windows: запуск тестов и сборка
-релизного пакета. Все скрипты работают с тем же деревом исходников, что и
-`CMakeSettings.json`, и не создают отдельную копию проекта.
+Каталог содержит обёртки над CMake и CTest для Windows: запуск тестов, сборка
+релизного пакета и пересборка значка приложения. Все скрипты работают с тем же
+деревом исходников, что и `CMakeSettings.json`, и не создают отдельную копию
+проекта.
 
 ## Требования
 
@@ -27,6 +28,9 @@
 ```powershell
 # Собрать релизный пакет (Release-сборка + zip в artifacts)
 .\scripts\build-release.ps1
+
+# Пересобрать PNG и ICO значка из SVG
+.\scripts\generate-icons.ps1
 
 # Собрать и запустить все тесты
 .\scripts\run-tests.ps1
@@ -128,6 +132,35 @@ CMake пересобирает только изменившиеся файлы.
 ```powershell
 # Переупаковать уже собранную релизную сборку
 .\scripts\package-release.ps1 -Version 0.0.0-local -KeepStaging
+```
+
+## generate-icons.ps1
+
+Пересобирает PNG и ICO значка из `src\Launcher\assets\icons\red-complex.svg`.
+Обычная сборка `Launcher` растровые файлы не генерирует: они лежат в
+репозитории готовыми, а SVG — их источник. Скрипт собирает служебную цель
+`IconGenerator` (консольный инструмент на Qt Svg) и рендерит SVG во все размеры.
+
+| Параметр | По умолчанию | Назначение |
+|----------|--------------|------------|
+| `-Svg` | `src\Launcher\assets\icons\red-complex.svg` | Исходный SVG. |
+| `-OutputDirectory` | каталог SVG | Куда писать PNG и ICO. |
+| `-BuildDirectory` | `build\x64-Clang-Debug` | Где собрать `IconGenerator`. |
+| `-Sizes` | `16,20,24,32,40,48,64,128,256,512,1024` | Размеры PNG; ICO получает кадры до 256 px. |
+| `-NoBuild` | выключен | Не собирать `IconGenerator`, использовать готовый. |
+
+```powershell
+# Штатный значок: перезаписать PNG и ICO рядом с SVG
+.\scripts\generate-icons.ps1
+
+# Свой SVG и отдельный каталог
+.\scripts\generate-icons.ps1 -Svg D:\art\icon.svg -OutputDirectory D:\art\out
+```
+
+После генерации пересоберите `Launcher`, чтобы ICO попал в exe:
+
+```powershell
+cmake --build build\x64-Clang-Debug --target Launcher
 ```
 
 ## Наборы тестов

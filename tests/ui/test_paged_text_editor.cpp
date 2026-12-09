@@ -11,6 +11,7 @@
 #include "Libs/BaseWidgets/editor/widgets/paged_text_editor.h"
 #include "Libs/BaseWidgets/editor/widgets/replace_dialog.h"
 #include "Libs/BaseWidgets/editor/widgets/paged_text_editor/paged_text_highlighter.h"
+#include "Libs/BaseWidgets/editor/widgets/fold_theme.h"
 #include "Libs/BaseWidgets/editor/widgets/paged_text_editor/paged_text_renderer.h"
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_context/context_buffer.h"
@@ -39,6 +40,8 @@
 #include <QTemporaryDir>
 #include <QTextBlock>
 #include <QTextCodec>
+#include <QDataStream>
+#include <QIODevice>
 #include <QTextDocument>
 #include <QTreeWidget>
 #include <QVBoxLayout>
@@ -101,12 +104,27 @@ private slots:
 	void formatsModifiedDocumentWithoutTouchingFile();
 	void formatsSavedDocumentInPlace();
 	void restoresCachedStateAndHistory();
+	void restoreRecoversZeroMaxLineLength();
 	void readingMarginsConstrainContent();
 	void foldingCollapsesBlock();
+	void foldingJsonBrackets();
+	void foldingXmlElements();
+	void foldingYamlIndentation();
+	void foldingUpdatesIncrementallyAfterEdit();
+	void foldingNestedBlocksCanBeDisabled();
+	void foldingKeepsVisibleArea();
+	void adjacentFoldedBlocksStaySeparate();
+	void foldingFromClosingButtonKeepsBottom();
+	void embeddedFoldingCanBeDisabled();
+	void blockHighlightIsBelowText();
+	void foldThemeLoadsColors();
+	void enterKeepsIndentation();
+	void enterIndentsAfterOpeningBracket();
 	void replaceDialogDoesNotBuildAllLargeResults();
 	void replaceDialogPaginatesResults();
 	void replaceDialogSearchFromDialogBuildsFirstPage();
 	void replaceAllIsSingleUndoStep();
+	void applicationCloseDoesNotAskForUnsavedDocument();
 	void formatsSharedBufferInMemory();
 	void globalTextOptionsApply();
 	void tabSettingsAndSaveConversion();
@@ -197,7 +215,8 @@ public:
 
 int editorGutterWidth(const PagedTextEditor& editor) {
 	const int digits = qMax(2, QString::number(qMax(1, editor.lineCount())).size());
-	return editor.fontMetrics().horizontalAdvance(QLatin1Char('9')) * digits + 14;
+	// Колонка номеров строк плюс отдельная линейка кнопок блоков (2×16).
+	return editor.fontMetrics().horizontalAdvance(QLatin1Char('9')) * digits + 14 + 32;
 }
 
 #ifdef Q_OS_WIN
@@ -565,6 +584,56 @@ void TestPagedTextEditor::longLineLoadsHorizontally() {
 	editor.horizontalScrollBar()->setValue(editor.horizontalScrollBar()->maximum());
 	QTRY_VERIFY(editor.displayedLineText(0).size() > before);
 	QCOMPARE(editor.lineText(0).size(), 5000);
+}
+
+void TestPagedTextEditor::blockHighlightIsBelowText() {
+	QImage image(200, 80, QImage::Format_ARGB32_Premultiplied);
+	image.fill(Qt::black);
+	QPainter painter(&image);
+
+	PagedTextPaintModel model;
+	model.viewport = image.rect();
+	model.palette.setColor(QPalette::Base, Qt::black);
+	model.palette.setColor(QPalette::Text, Qt::white);
+	model.palette.setColor(QPalette::Highlight, QColor(255, 0, 0));
+	model.font = QFont(QStringLiteral("Consolas"));
+	model.font.setPointSize(12);
+	model.lineCount = 2;
+	model.gutterWidth = 0;
+	model.blockHighlightStart = 0;
+	model.blockHighlightEnd = 1;
+	model.displayLine = [](int line) {
+		return QStringLiteral("line %1").arg(line);
+	};
+	model.rawLine = model.displayLine;
+
+	PagedTextRenderer::paint(painter, model);
+	painter.end();
+
+	// Фон блока окрашен даже далеко от текста, но остаётся полупрозрачным:
+	// текст и остальные слои рисуются поверх него.
+	const QColor blockPixel = image.pixelColor(180, 2);
+	const QColor outsidePixel = image.pixelColor(180, 70);
+	QVERIFY(blockPixel.red() > outsidePixel.red());
+	QVERIFY(blockPixel.red() < 200);
+}
+
+void TestPagedTextEditor::foldThemeLoadsColors() {
+	QTemporaryDir dir;
+	QVERIFY(dir.isValid());
+	QFile file(QDir(dir.path()).filePath(QStringLiteral("fold.yaml")));
+	QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Text));
+	file.write(
+		"fold:\n"
+		"  blockBackground: \"#44112233\"\n"
+		"  foldedBorder: [10, 20, 30, 200]\n"
+		"  endGlyph: \"#abcdef\"\n");
+	file.close();
+
+	const FoldTheme theme = FoldTheme::loadFromThemeDirectory(dir.path());
+	QCOMPARE(theme.blockBackground(), QColor(0x11, 0x22, 0x33, 0x44));
+	QCOMPARE(theme.foldedBorder(), QColor(10, 20, 30, 200));
+	QCOMPARE(theme.endGlyph(), QColor(QStringLiteral("#abcdef")));
 }
 
 void TestPagedTextEditor::gutterStaysOutsideHorizontalScroll() {
@@ -1782,6 +1851,125 @@ void TestPagedTextEditor::formatsSavedDocumentInPlace() {
 	QCOMPARE(readAllBytes(path), QByteArrayLiteral("good line\n"));
 }
 
+void TestPagedTextEditor::foldingKeepsVisibleArea() {
+	PagedTextEditor editor;
+	editor.resize(400, 160);
+	QStringList lines;
+	for (int line = 0; line < 200; line++) {
+		lines.append(QStringLiteral("line %1").arg(line));
+	}
+	lines[10] = QStringLiteral("{");
+	lines[12] = QStringLiteral("}");
+	editor.setText(lines.join(QLatin1Char('\n')));
+
+	auto language = std::make_shared<HighlightLanguage>();
+	language->info.id = QStringLiteral("json");
+	language->info.foldMode = QStringLiteral("brackets");
+	language->rules = std::make_shared<SimpleHighlightRules>();
+	editor.setHighlightingLanguage(language.get());
+	editor.setFoldingEnabled(true);
+
+	QTRY_VERIFY_WITH_TIMEOUT(!editor.foldableBlocks().isEmpty(), 5000);
+	editor.setCursorPosition(55, 0);
+	editor.verticalScrollBar()->setValue(50);
+	QCOMPARE(editor.verticalScrollBar()->value(), 50);
+
+	QVERIFY(editor.toggleFold(10));
+	// Две строки блока исчезли выше видимой области: номер экранной строки
+	// верхней логической строки уменьшился на две, текст остался на месте.
+	QCOMPARE(editor.verticalScrollBar()->value(), 48);
+	QVERIFY(editor.unfoldAll());
+	QCOMPARE(editor.verticalScrollBar()->value(), 50);
+}
+
+void TestPagedTextEditor::adjacentFoldedBlocksStaySeparate() {
+	PagedTextEditor editor;
+	editor.resize(400, 100);
+	QStringList lines;
+	for (int line = 0; line < 40; line++) {
+		lines.append(QStringLiteral("line %1").arg(line));
+	}
+	lines[5] = QStringLiteral("{");
+	lines[7] = QStringLiteral("}");
+	lines[8] = QStringLiteral("{");
+	lines[10] = QStringLiteral("}");
+	editor.setText(lines.join(QLatin1Char('\n')));
+
+	auto language = std::make_shared<HighlightLanguage>();
+	language->info.id = QStringLiteral("json");
+	language->info.foldMode = QStringLiteral("brackets");
+	language->rules = std::make_shared<SimpleHighlightRules>();
+	editor.setHighlightingLanguage(language.get());
+	editor.setFoldingEnabled(true);
+
+	QTRY_COMPARE_WITH_TIMEOUT(editor.foldableBlocks().size(), 2, 5000);
+	const int initialMaximum = editor.verticalScrollBar()->maximum();
+	QVERIFY(editor.toggleFold(5));
+	QVERIFY(editor.toggleFold(8));
+	// Скрыты по две строки в каждом блоке, а не пять строк общего диапазона.
+	QCOMPARE(editor.verticalScrollBar()->maximum(), initialMaximum - 4);
+}
+
+void TestPagedTextEditor::foldingFromClosingButtonKeepsBottom() {
+	PagedTextEditor editor;
+	editor.resize(400, 300);
+	QStringList lines;
+	for (int line = 0; line < 100; line++) {
+		lines.append(QStringLiteral("line %1").arg(line));
+	}
+	lines[55] = QStringLiteral("{");
+	lines[60] = QStringLiteral("}");
+	editor.setText(lines.join(QLatin1Char('\n')));
+
+	auto language = std::make_shared<HighlightLanguage>();
+	language->info.id = QStringLiteral("json");
+	language->info.foldMode = QStringLiteral("brackets");
+	language->rules = std::make_shared<SimpleHighlightRules>();
+	editor.setHighlightingLanguage(language.get());
+	editor.setFoldingEnabled(true);
+
+	QTRY_VERIFY_WITH_TIMEOUT(!editor.foldableBlocks().isEmpty(), 5000);
+	editor.setCursorPosition(65, 0);
+	editor.verticalScrollBar()->setValue(50);
+	QVERIFY(editor.toggleFold(55, true));
+	// Верх блока встал на место прежней нижней кнопки, нижний текст остался.
+	QCOMPARE(editor.verticalScrollBar()->value(), 45);
+}
+
+void TestPagedTextEditor::embeddedFoldingCanBeDisabled() {
+	PagedTextEditor editor;
+	editor.setText(QStringLiteral(
+		"<style>\n.a {\n  color: red;\n}\n</style>"));
+
+	auto language = std::make_shared<HighlightLanguage>();
+	language->info.id = QStringLiteral("html");
+	language->info.foldMode = QStringLiteral("xml");
+	language->rules = std::make_shared<SimpleHighlightRules>();
+	editor.setHighlightingLanguage(language.get());
+	editor.setFoldingEnabled(true);
+
+	QTRY_COMPARE_WITH_TIMEOUT(editor.foldableBlocks().size(), 2, 5000);
+	QCOMPARE(editor.blockLanguage(0), QStringLiteral("css"));
+	QCOMPARE(editor.blockLanguage(1), QStringLiteral("css"));
+
+	editor.setEmbeddedFoldingEnabled(false);
+	QTRY_COMPARE_WITH_TIMEOUT(editor.foldableBlocks().size(), 1, 5000);
+	QVERIFY(editor.blockLanguage(1).isEmpty());
+}
+
+void TestPagedTextEditor::applicationCloseDoesNotAskForUnsavedDocument() {
+	PagedTextDocument document;
+	document.editor()->setText(QStringLiteral("text"));
+	QVERIFY(document.editor()->insertText(QStringLiteral(" changed")));
+	QVERIFY(document.isModified());
+
+	QCoreApplication::instance()->setProperty(
+		"redcomplex.applicationClosing", true);
+	QVERIFY(document.maybeClose());
+	QCoreApplication::instance()->setProperty(
+		"redcomplex.applicationClosing", false);
+}
+
 void TestPagedTextEditor::formatsSharedBufferInMemory() {
 	Resources resources;
 	FormatterPluginManager formatters(&resources);
@@ -1825,6 +2013,11 @@ void TestPagedTextEditor::globalTextOptionsApply() {
 	QVERIFY(names.contains(QString::fromLatin1(SystemOptions::kDocumentsTextFontSize)));
 	QVERIFY(names.contains(QString::fromLatin1(SystemOptions::kDocumentsTextFontFamily)));
 	QVERIFY(names.contains(QString::fromLatin1(SystemOptions::kDocumentsTextEncoding)));
+	QVERIFY(names.contains(QString::fromLatin1(SystemOptions::kDocumentsTextReadingMode)));
+	QVERIFY(names.contains(QString::fromLatin1(SystemOptions::kDocumentsTextFolding)));
+	QVERIFY(names.contains(QString::fromLatin1(SystemOptions::kDocumentsTextNestedFolding)));
+	QVERIFY(names.contains(QString::fromLatin1(SystemOptions::kDocumentsTextEmbeddedFolding)));
+	QVERIFY(names.contains(QString::fromLatin1(SystemOptions::kDocumentsTextBlockHighlight)));
 
 	auto global = controller.globalContext();
 	global->setVariable(QString::fromLatin1(SystemOptions::kDocumentsTextFontFamily),
@@ -1841,6 +2034,11 @@ void TestPagedTextEditor::globalTextOptionsApply() {
 		QStringLiteral("spaces"));
 	global->setVariable(QString::fromLatin1(SystemOptions::kDocumentsTextNavigation),
 		QStringLiteral("words"));
+	global->setVariable(QString::fromLatin1(SystemOptions::kDocumentsTextReadingMode), true);
+	global->setVariable(QString::fromLatin1(SystemOptions::kDocumentsTextFolding), false);
+	global->setVariable(QString::fromLatin1(SystemOptions::kDocumentsTextNestedFolding), false);
+	global->setVariable(QString::fromLatin1(SystemOptions::kDocumentsTextEmbeddedFolding), false);
+	global->setVariable(QString::fromLatin1(SystemOptions::kDocumentsTextBlockHighlight), false);
 
 	PagedTextDocument paged;
 	paged.setContext(global->createDocumentContext(QStringLiteral("paged-options")));
@@ -1854,6 +2052,11 @@ void TestPagedTextEditor::globalTextOptionsApply() {
 	QCOMPARE(paged.editor()->saveTabMode(), Extensions::TextEdit::TabMode::Spaces);
 	QVERIFY(paged.editor()->navigationStrategy() != nullptr);
 	QCOMPARE(paged.editor()->navigationStrategy()->id(), QStringLiteral("words"));
+	QVERIFY(!paged.editor()->isFoldingEnabled());
+	QVERIFY(!paged.editor()->isNestedFoldingEnabled());
+	QVERIFY(!paged.editor()->isEmbeddedFoldingEnabled());
+	QVERIFY(!paged.editor()->isBlockHighlightEnabled());
+	QVERIFY(paged.editor()->contentMaxWidth() > 0);
 }
 
 void TestPagedTextEditor::tabSettingsAndSaveConversion() {
@@ -2319,7 +2522,7 @@ void TestPagedTextEditor::multiCursorManagement() {
 	// Alt+клик по строке, где уже есть курсор, убирает его.
 	const int charWidth = editor.fontMetrics().horizontalAdvance(QLatin1Char('W'));
 	const int lineHeight = editor.fontMetrics().height();
-	const int gutter = editor.fontMetrics().horizontalAdvance(QLatin1Char('9')) * 2 + 14;
+	const int gutter = editorGutterWidth(editor);
 	QTest::mouseClick(editor.viewport(), Qt::LeftButton, Qt::AltModifier,
 		QPoint(gutter + 2 * charWidth + 1, 2 * lineHeight + lineHeight / 2));
 	QCOMPARE(editor.cursorCount(), 1);
@@ -2460,7 +2663,7 @@ void TestPagedTextEditor::blockSelectionWithShiftAlt() {
 	editor.setCursorPosition(0, 0);
 	const int charWidth = editor.fontMetrics().horizontalAdvance(QLatin1Char('W'));
 	const int lineHeight = editor.fontMetrics().height();
-	const int gutter = editor.fontMetrics().horizontalAdvance(QLatin1Char('9')) * 2 + 14;
+	const int gutter = editorGutterWidth(editor);
 	const QPoint blockEnd(gutter + 3 * charWidth + 1,
 		2 * lineHeight + lineHeight / 2);
 	QTest::mousePress(editor.viewport(), Qt::LeftButton,
@@ -3062,6 +3265,47 @@ void TestPagedTextEditor::restoresCachedStateAndHistory() {
 	QCOMPARE(restored.text(), QStringLiteral("one\ntwo"));
 }
 
+void TestPagedTextEditor::restoreRecoversZeroMaxLineLength() {
+	PagedTextEditor source;
+	source.setText(QStringLiteral("one\ntwo"));
+	source.setCursorPosition(0, 0);
+	QVERIFY(source.insertText(QStringLiteral("zero\n")));
+	const QByteArray state = source.exportBufferState();
+	QVERIFY(!state.isEmpty());
+
+	// Портим максимальную длину строки, как в старых сессиях.
+	QDataStream in(state);
+	in.setVersion(QDataStream::Qt_6_0);
+	QByteArray magic;
+	qint32 version = 0;
+	QString path;
+	QByteArray codec;
+	QVector<qint64> starts;
+	qint64 size = 0;
+	QString newline;
+	bool bom = false;
+	qint32 maxLength = 0;
+	qint32 pages = 0;
+	in >> magic >> version >> path >> codec >> starts >> size >> newline
+		>> bom >> maxLength >> pages;
+	QVERIFY(in.status() == QDataStream::Ok);
+	const QByteArray tail = state.mid(in.device()->pos());
+
+	QByteArray broken;
+	QDataStream out(&broken, QIODevice::WriteOnly);
+	out.setVersion(QDataStream::Qt_6_0);
+	out << magic << version << path << codec << starts << size << newline
+		<< bom << qint32(0) << pages;
+	out.writeRawData(tail.constData(), tail.size());
+
+	PagedTextEditor restored;
+	QString error;
+	QVERIFY2(restored.restoreCachedState(broken, QByteArray(), &error),
+		qPrintable(error));
+	QCOMPARE(restored.text(), source.text());
+	QVERIFY(restored.maxLineLength() > 0);
+}
+
 void TestPagedTextEditor::readingMarginsConstrainContent() {
 	PagedTextEditor editor;
 	editor.resize(400, 200);
@@ -3088,6 +3332,7 @@ void TestPagedTextEditor::foldingCollapsesBlock() {
 	auto rules = std::make_shared<SimpleHighlightRules>();
 	HighlightRule rule;
 	rule.kind = HighlightRule::Kind::Block;
+	rule.fold = true;
 	rule.startText = QStringLiteral("/\\*");
 	rule.endText = QStringLiteral("\\*/");
 	rule.start = QRegularExpression(QStringLiteral("/\\*"));
@@ -3111,6 +3356,144 @@ void TestPagedTextEditor::foldingCollapsesBlock() {
 	QVERIFY(editor.verticalScrollBar()->maximum() < maximum);
 	QVERIFY(editor.toggleFold(1));
 	QCOMPARE(editor.verticalScrollBar()->maximum(), maximum);
+}
+
+void TestPagedTextEditor::foldingJsonBrackets() {
+	PagedTextEditor editor;
+	editor.resize(300, 200);
+	editor.setText(QStringLiteral("{\n  \"a\": 1\n}"));
+
+	auto language = std::make_shared<HighlightLanguage>();
+	language->info.id = QStringLiteral("json");
+	language->info.foldMode = QStringLiteral("brackets");
+	language->rules = std::make_shared<SimpleHighlightRules>();
+	editor.setHighlightingLanguage(language.get());
+	editor.setFoldingEnabled(true);
+
+	QTRY_VERIFY_WITH_TIMEOUT(!editor.foldableBlocks().isEmpty(), 5000);
+	const auto blocks = editor.foldableBlocks();
+	QCOMPARE(blocks.first().first, 0);
+	QCOMPARE(blocks.first().second, 2);
+}
+
+void TestPagedTextEditor::foldingXmlElements() {
+	PagedTextEditor editor;
+	editor.resize(300, 200);
+	editor.setText(QStringLiteral(
+		"<root>\n  <child>\n    value\n  </child>\n</root>"));
+
+	auto language = std::make_shared<HighlightLanguage>();
+	language->info.id = QStringLiteral("xml");
+	language->info.foldMode = QStringLiteral("xml");
+	language->rules = std::make_shared<SimpleHighlightRules>();
+	editor.setHighlightingLanguage(language.get());
+	editor.setFoldingEnabled(true);
+
+	QTRY_VERIFY_WITH_TIMEOUT(!editor.foldableBlocks().isEmpty(), 5000);
+	const auto blocks = editor.foldableBlocks();
+	QCOMPARE(blocks.first().first, 0);
+	QCOMPARE(blocks.first().second, 4);
+}
+
+void TestPagedTextEditor::foldingYamlIndentation() {
+	PagedTextEditor editor;
+	editor.resize(300, 200);
+	editor.setText(QStringLiteral(
+		"root:\n  child: 1\n  other: 2\nnext: 3"));
+
+	auto language = std::make_shared<HighlightLanguage>();
+	language->info.id = QStringLiteral("yaml");
+	language->info.foldMode = QStringLiteral("indent");
+	language->rules = std::make_shared<SimpleHighlightRules>();
+	editor.setHighlightingLanguage(language.get());
+	editor.setFoldingEnabled(true);
+
+	QTRY_VERIFY_WITH_TIMEOUT(!editor.foldableBlocks().isEmpty(), 5000);
+	const auto blocks = editor.foldableBlocks();
+	QCOMPARE(blocks.first().first, 0);
+	QCOMPARE(blocks.first().second, 2);
+}
+
+void TestPagedTextEditor::foldingUpdatesIncrementallyAfterEdit() {
+	PagedTextEditor editor;
+	QString text = QStringLiteral("{\n");
+	for (int line = 0; line < 1200; line++) {
+		text += QStringLiteral("  \"key%1\": 1,\n").arg(line);
+	}
+	text += QStringLiteral("}\n");
+	editor.setText(text);
+
+	auto language = std::make_shared<HighlightLanguage>();
+	language->info.id = QStringLiteral("json");
+	language->info.foldMode = QStringLiteral("brackets");
+	language->rules = std::make_shared<SimpleHighlightRules>();
+	editor.setHighlightingLanguage(language.get());
+	editor.setFoldingEnabled(true);
+
+	QTRY_VERIFY_WITH_TIMEOUT(!editor.foldableBlocks().isEmpty(), 5000);
+	const int originalEnd = editor.foldableBlocks().first().second;
+
+	// Правка в середине: локальный скан должен сохранить внешний блок и
+	// сдвинуть его конец на добавленную строку.
+	editor.setCursorPosition(600, 0);
+	QVERIFY(editor.insertText(QStringLiteral("\n")));
+	QTRY_VERIFY_WITH_TIMEOUT(!editor.foldableBlocks().isEmpty(), 5000);
+	const auto blocks = editor.foldableBlocks();
+	QCOMPARE(blocks.first().first, 0);
+	QCOMPARE(blocks.first().second, originalEnd + 1);
+}
+
+void TestPagedTextEditor::foldingNestedBlocksCanBeDisabled() {
+	PagedTextEditor editor;
+	editor.setText(QStringLiteral(
+		"<root>\n  <child>\n    value\n  </child>\n</root>"));
+
+	auto language = std::make_shared<HighlightLanguage>();
+	language->info.id = QStringLiteral("xml");
+	language->info.foldMode = QStringLiteral("xml");
+	language->rules = std::make_shared<SimpleHighlightRules>();
+	editor.setHighlightingLanguage(language.get());
+	editor.setFoldingEnabled(true);
+
+	QTRY_COMPARE_WITH_TIMEOUT(editor.foldableBlocks().size(), 2, 5000);
+	QVERIFY(editor.isNestedFoldingEnabled());
+
+	editor.setNestedFoldingEnabled(false);
+	QCOMPARE(editor.foldableBlocks().size(), 1);
+	QCOMPARE(editor.foldableBlocks().first().first, 0);
+	QCOMPARE(editor.foldableBlocks().first().second, 4);
+
+	editor.setNestedFoldingEnabled(true);
+	QCOMPARE(editor.foldableBlocks().size(), 2);
+}
+
+void TestPagedTextEditor::enterKeepsIndentation() {
+	PagedTextEditor editor;
+	editor.setText(QStringLiteral("    text"));
+	editor.setCursorPosition(0, 8);
+
+	QTest::keyClick(&editor, Qt::Key_Return);
+	QCOMPARE(editor.text(), QStringLiteral("    text\n    "));
+	QCOMPARE(editor.cursorLine(), 1);
+	QCOMPARE(editor.cursorColumn(), 4);
+}
+
+void TestPagedTextEditor::enterIndentsAfterOpeningBracket() {
+	PagedTextEditor editor;
+	editor.setTabWidth(4);
+	editor.setText(QStringLiteral("{"));
+	editor.setCursorPosition(0, 1);
+
+	auto language = std::make_shared<HighlightLanguage>();
+	language->info.id = QStringLiteral("json");
+	language->info.foldMode = QStringLiteral("brackets");
+	language->rules = std::make_shared<SimpleHighlightRules>();
+	editor.setHighlightingLanguage(language.get());
+
+	QTest::keyClick(&editor, Qt::Key_Return);
+	QCOMPARE(editor.text(), QStringLiteral("{\n    "));
+	QCOMPARE(editor.cursorLine(), 1);
+	QCOMPARE(editor.cursorColumn(), 4);
 }
 
 void TestPagedTextEditor::replaceDialogDoesNotBuildAllLargeResults() {

@@ -1,0 +1,3 @@
+// Launcher.exe file icon: Explorer, taskbar and shortcuts read this resource.
+// ID 101 is the lowest icon id, so Windows picks it as the application icon.
+101 ICON "@LAUNCHER_ICON_PATH@"

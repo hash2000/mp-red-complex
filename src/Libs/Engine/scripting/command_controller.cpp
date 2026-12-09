@@ -5,6 +5,7 @@
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/documents_active_context.h"
 #include "Libs/Engine/scripting/system_options/system_options_registry.h"
+#include "Libs/Engine/scripting/system_options/system_options_store.h"
 #include "Libs/Engine/console/console_table.h"
 #include "Libs/Engine/console/console_json.h"
 #include "Libs/Engine/scripting/widgets/widget_registry.h"
@@ -175,6 +176,31 @@ void CommandController::Private::registerSystemOptions() {
 		QStringLiteral("Переносить длинные строки в редакторе кода и в "
 			"виртуальном редакторе больших файлов."),
 		SystemOptionType::Boolean, false);
+	registerTextOption(SystemOptions::kDocumentsTextReadingMode,
+		QStringLiteral("Режим чтения текста"),
+		QStringLiteral("Показывать текстовые документы колонкой с отступами "
+			"и ограниченной шириной из темы."),
+		SystemOptionType::Boolean, false);
+	registerTextOption(SystemOptions::kDocumentsTextFolding,
+		QStringLiteral("Сворачивать блоки текста"),
+		QStringLiteral("Показывать кнопки сворачивания многострочных блоков "
+			"в редакторе."),
+		SystemOptionType::Boolean, true);
+	registerTextOption(SystemOptions::kDocumentsTextNestedFolding,
+		QStringLiteral("Показывать вложенные блоки"),
+		QStringLiteral("Показывать кнопки у вложенных блоков отдельно, "
+			"а не только у внешнего."),
+		SystemOptionType::Boolean, true);
+	registerTextOption(SystemOptions::kDocumentsTextEmbeddedFolding,
+		QStringLiteral("Сворачивать CSS/JavaScript в HTML"),
+		QStringLiteral("Искать блоки CSS и JavaScript внутри HTML и "
+			"сворачивать их."),
+		SystemOptionType::Boolean, true);
+	registerTextOption(SystemOptions::kDocumentsTextBlockHighlight,
+		QStringLiteral("Подсвечивать блок под курсором"),
+		QStringLiteral("Подсвечивать весь блок, в котором стоит курсор "
+			"(только при одном курсоре)."),
+		SystemOptionType::Boolean, true);
 	registerTextOption(SystemOptions::kDocumentsTextFontSize,
 		QStringLiteral("Размер шрифта текста"),
 		QStringLiteral("Размер шрифта текстовых документов в пунктах. "
@@ -282,6 +308,25 @@ void CommandController::initSystemContexts() {
 		if (applied > 0) {
 			qDebug() << "CommandController: applied" << applied << "system option defaults";
 		}
+
+		// Пользовательские значения профиля перекрывают значения по умолчанию.
+		if (d->resources) {
+			SystemOptionsStore::load(*d->resources, *d->systemOptions,
+				*d->globalContext);
+		}
+
+		// Любое изменение системного параметра (из UI или консоли) сразу
+		// сохраняется в options.yaml профиля.
+		connect(d->globalContext.get(), &CommandContext::variableChanged, this,
+			[this](const QString&, const QString& name, const QVariant&,
+				const QVariant&) {
+				if (!d->resources || !d->systemOptions
+					|| !d->systemOptions->option(name)) {
+					return;
+				}
+				SystemOptionsStore::save(*d->resources, *d->systemOptions,
+					*d->globalContext);
+			});
 	}
 }
 

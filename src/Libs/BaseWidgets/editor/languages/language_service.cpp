@@ -97,6 +97,7 @@ std::shared_ptr<SimpleHighlightRules> buildRules(const HighlightLanguageSpec& sp
 		rule.style = source.style;
 		rule.priority = source.priority;
 		rule.options = source.options;
+		rule.fold = source.fold;
 		rule.patternText = source.pattern;
 		rule.startText = source.start;
 		rule.endText = source.end;
@@ -324,6 +325,7 @@ bool LanguageService::reload() {
 		language->info.mimeTypes = spec.mimeType.isEmpty()
 			? QStringList() : QStringList{ spec.mimeType };
 		language->info.mimeType = spec.mimeType;
+		language->info.foldMode = spec.foldMode;
 		language->info.icon = spec.icon.isEmpty() ? QIcon() : QIcon(spec.icon);
 
 		QString error;

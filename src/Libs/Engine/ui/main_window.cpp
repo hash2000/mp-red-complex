@@ -19,6 +19,7 @@
 
 #include <QAction>
 #include <QCloseEvent>
+#include <QCoreApplication>
 #include <QDir>
 #include <QFileSystemModel>
 #include <QFileInfo>
@@ -284,6 +285,11 @@ void MainWindow::Private::wireSignals() {
 		activateDocument(idOfDocument(doc));
 		publishActiveDocumentContext(doc);
 	});
+	// Файл, брошенный мышью в область документов, открывается так же, как
+	// файл из проводника: диалог нового документа ищет переменную `path`.
+	QObject::connect(area, &DocumentArea::fileDropped, q, [this](const QString& path) {
+		openFile(path);
+	});
 
 	// Правая сторона
 	if (activity) {
@@ -499,16 +505,22 @@ void MainWindow::Private::openFile(const QString& path) {
 
 	// Показываем только документы, в метаданных которых есть переменная
 	// `path`: именно они умеют открывать файлы. Конкретный тип выбирает
-	// пользователь.
+	// пользователь. Путь передаётся в диалог заранее — переменная `path`
+	// сразу заполнена открываемым файлом и её можно изменить.
 	NewDocumentDialog dialog(registry, context, q);
 	dialog.setSearchFilter(NewDocumentDialog::SearchField::DocumentVariable,
 		NewDocumentDialog::SearchMatch::Exact, QStringLiteral("path"));
+	dialog.setVariableValues({ { QStringLiteral("path"), path } });
 	if (dialog.exec() != QDialog::Accepted) {
 		return;
 	}
 
 	auto variables = dialog.variables();
-	variables.insert(QStringLiteral("path"), path);
+	// Диалог уже заполнил `path`; тип без этой переменной в метаданных
+	// получает её здесь, чтобы документ открыл именно выбранный файл.
+	if (!variables.contains(QStringLiteral("path"))) {
+		variables.insert(QStringLiteral("path"), path);
+	}
 	auto variableMimeTypes = dialog.variableMimeTypes();
 	if (!variableMimeTypes.contains(QStringLiteral("path"))) {
 		variableMimeTypes.insert(QStringLiteral("path"),
@@ -629,21 +641,15 @@ MainWindow::MainWindow(std::shared_ptr<CommandContext> context, QWidget* parent,
 		d->controller->setMainWindow(this);
 	}
 
-	// `documents.active.context` — системная переменная (объект с полем
-	// `namespace`). Скрипты (`variable action=set-many` из узла роутера,
-	// восстановление состояния) могут записать в неё постороннее значение —
-	// тогда переменная перестаёт меняться при переключении документов.
-	// Возвращаем инвариант: значение всегда описывает активный документ.
+	// `documents.active.context` — системная строка с контекстом активного
+	// документа. Скрипты могут записать в неё постороннее значение — тогда
+	// переменная перестаёт соответствовать выбранной вкладке. Возвращаем
+	// инвариант: значение всегда описывает активный документ.
 	if (context) {
 		QObject::connect(context.get(), &CommandContext::variableChanged, this,
 			[this](const QString&, const QString& name, const QVariant&,
-				const QVariant& newValue) {
+				const QVariant&) {
 				if (name != DocumentsActiveContext::variableName()) {
-					return;
-				}
-
-				if (newValue.metaType().id() == QMetaType::QVariantMap
-					&& !newValue.toMap().isEmpty()) {
 					return;
 				}
 
@@ -1284,8 +1290,32 @@ void MainWindow::showEvent(QShowEvent* e) {
 }
 
 void MainWindow::closeEvent(QCloseEvent* e) {
-	if (d->area->closeAll())
+	// Порядок вкладок сохраняется в сессиях: при следующем запуске
+	// документы откроются в том же порядке, а не по времени последней правки.
+	if (d->tabs) {
+		int order = 0;
+		for (DocumentWidget* doc : d->tabs->documents()) {
+			if (doc && doc->context()) {
+				doc->context()->setVariable(
+					QStringLiteral("text.session.order"), order++);
+			}
+		}
+	}
+
+	// При завершении приложения документы не должны показывать диалог
+	// «несохранённые изменения»: правки восстанавливаются из сессий, а
+	// диалог остаётся только при закрытии конкретного редактора.
+	if (auto* application = QCoreApplication::instance()) {
+		application->setProperty("redcomplex.applicationClosing", true);
+	}
+
+	if (d->area->closeAll()) {
 		e->accept();
-	else
-		e->ignore();
+		return;
+	}
+
+	if (auto* application = QCoreApplication::instance()) {
+		application->setProperty("redcomplex.applicationClosing", false);
+	}
+	e->ignore();
 }

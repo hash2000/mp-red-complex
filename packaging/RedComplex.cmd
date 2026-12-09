@@ -27,6 +27,12 @@ if not exist "%PROFILE%\bootstrap.yaml" (
 	if errorlevel 1 goto :copy_failed
 )
 
+rem A shortcut is the only way to show the application icon for a .cmd file:
+rem Explorer draws the generic console icon otherwise. Created once, next to the
+rem launcher, so the portable package gets a proper icon without shipping a
+rem prebuilt .lnk whose absolute path would break after unpacking.
+call :ensure_shortcut
+
 start "" "%ROOT%Launcher.exe" %*
 exit /b 0
 
@@ -44,6 +50,17 @@ if not exist "%ROOT%Configurations\bootstrap.yaml" (
 )
 xcopy "%ROOT%Configurations" "%PROFILE%" /E /I /Y >nul
 exit /b %errorlevel%
+
+:ensure_shortcut
+if not exist "%ROOT%RedComplex.ico" exit /b 0
+if exist "%ROOT%RedComplex.lnk" exit /b 0
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut('%ROOT%RedComplex.lnk'); $s.TargetPath = '%ROOT%RedComplex.cmd'; $s.WorkingDirectory = '%ROOT%'; $s.IconLocation = '%ROOT%RedComplex.ico,0'; $s.Description = 'RedComplex'; $s.Save()" >nul 2>&1
+if errorlevel 1 (
+	echo [RedComplex] Could not create RedComplex.lnk; the application still starts.
+) else (
+	echo [RedComplex] Created RedComplex.lnk with the application icon.
+)
+exit /b 0
 
 :copy_failed
 echo [RedComplex] Failed to copy the configuration.

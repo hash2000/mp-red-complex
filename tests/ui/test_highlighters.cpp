@@ -143,6 +143,10 @@ void addHighlightingDatabaseType(TestController& controller,
 		QStringLiteral("Add JavaScript and TypeScript"),
 		readMigration(QStringLiteral("20261203120000-up-Add-javascript-typescript.sql")),
 		readMigration(QStringLiteral("20261203120000-down.sql")));
+	addMigration(migrations, 20261208120000LL,
+		QStringLiteral("Add fold modes"),
+		readMigration(QStringLiteral("20261208120000-up-Add-fold-modes.sql")),
+		readMigration(QStringLiteral("20261208120000-down.sql")));
 	for (const auto& migration : migrations) {
 		QVERIFY(!migration.toMap().value("up").toString().isEmpty());
 	}
@@ -747,6 +751,14 @@ void TestHighlighters::languagesAreLoadedFromDatabase() {
 	QVERIFY(service.usesDefinitionProvider());
 	QCOMPARE(static_cast<int>(service.languages().size()), 19);
 
+	// Режимы сворачивания приходят из базы.
+	QCOMPARE(service.language(QStringLiteral("json"))->info.foldMode,
+		QStringLiteral("brackets"));
+	QCOMPARE(service.language(QStringLiteral("yaml"))->info.foldMode,
+		QStringLiteral("indent"));
+	QCOMPARE(service.language(QStringLiteral("xml"))->info.foldMode,
+		QStringLiteral("xml"));
+
 	// Расширения из базы участвуют в автоопределении языка по файлу.
 	const auto* byFile = service.languageForFile(QStringLiteral("/tmp/readme.md"));
 	QVERIFY(byFile);
@@ -766,6 +778,7 @@ void TestHighlighters::languagesAreLoadedFromDatabase() {
 	for (const auto& rule : css->rules) {
 		if (rule.kind == QLatin1String("block")) {
 			hasBlockComment = true;
+			QVERIFY(rule.fold);
 			QCOMPARE(rule.start, QStringLiteral("/\\*"));
 			QCOMPARE(rule.end, QStringLiteral("\\*/"));
 		}
@@ -946,8 +959,8 @@ void TestHighlighters::oldHighlightingDescriptionGetsNewMigration() {
 		}
 	}
 	QVERIFY(textChunks);
-	QCOMPARE(textChunks->migrations.size(), size_t(3));
-	QCOMPARE(textChunks->migrations.back().version, qint64(20261203120000));
+	QCOMPARE(textChunks->migrations.size(), size_t(4));
+	QCOMPARE(textChunks->migrations.back().version, qint64(20261208120000));
 
 	// Старое описание в профиле не мешает применить вторую миграцию:
 	// после открытия базы в ней есть и популярные форматы.

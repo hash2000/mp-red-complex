@@ -1,6 +1,7 @@
 #include "Launcher/widgets_builder.h"
 #include "Content/TextEditorModule/documents/highlighting_rules_document.h"
 #include "Content/TextEditorModule/documents/paged_text_document.h"
+#include "Content/TextEditorModule/documents/recent_files_document.h"
 #include "Libs/BaseWidgets/editor/formatters/formatter_plugin_manager.h"
 #include "Libs/BaseWidgets/editor/languages/language_service.h"
 #include "Content/DatabaseModule/documents/database_backup_document.h"
@@ -323,6 +324,15 @@ void WidgetsBuilder::Private::registerAll() {
 		});
 	registry->registerDocumentMetadata(QStringLiteral("Content.TextEditor.PagedText"),
 		std::make_unique<PagedTextDocumentMetadata>());
+
+	// Документ «Недавние файлы»: редактирует список путей и названий,
+	// который хранится в базе text_editor.
+	registry->registerFactory({ "Content.TextEditor.RecentFiles",
+		"text-recent-files", /*singletone*/ false,
+		QStringLiteral("Недавние файлы") },
+		[](const QString&, const WidgetBuildHandler& handler) -> QWidget* {
+			return new RecentFilesDocument(handler.parent);
+		});
 
 	// Правила подсветки: документ добавляет, изменяет и удаляет языки в базе,
 	// эталонная конфигурация остаётся неизменной. Синглтон: одновременно

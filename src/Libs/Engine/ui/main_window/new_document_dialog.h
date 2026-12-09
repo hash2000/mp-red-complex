@@ -52,6 +52,13 @@ public:
 	SearchMatch searchMatch() const;
 	QString searchText() const;
 
+	/// Задать значения переменных заранее (например, путь перетаскиваемого
+	/// файла для переменной `path`). Вызывать до exec(): заданное значение
+	/// заменяет значение из контекста, показывается в редакторе сразу и
+	/// входит в variables(); для переменных, которых нет у типа, значение
+	/// не применяется.
+	void setVariableValues(const QVariantMap& values);
+
 	QString documentType() const;    ///< xtype выбранного типа
 	QString documentName() const;    ///< имя (id) документа
 	QString documentTitle() const;   ///< подпись документа

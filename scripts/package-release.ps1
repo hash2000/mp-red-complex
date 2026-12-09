@@ -199,6 +199,14 @@ Write-Host "Развёртывание: $staging"
 
 Copy-Item -LiteralPath $exePath -Destination (Join-Path $staging 'Launcher.exe')
 
+# Значок для ярлыка RedComplex.lnk: Launcher.exe несёт значок в своих
+# ресурсах, а .cmd в Проводнике без отдельного .ico выглядит консольным.
+$iconSource = Join-Path $root 'src\Launcher\assets\icons\red-complex.ico'
+if (-not (Test-Path -LiteralPath $iconSource)) {
+	throw "Не найден значок приложения '$iconSource'."
+}
+Copy-Item -LiteralPath $iconSource -Destination (Join-Path $staging 'RedComplex.ico')
+
 # --- 2. windeployqt: библиотеки Qt, плагины и runtime компилятора -----------
 
 $windeployqt = Join-Path $installedRoot 'tools\Qt6\bin\windeployqt.exe'
@@ -317,7 +325,7 @@ Set-Content -LiteralPath (Join-Path $staging 'version.txt') -Value $versionInfo 
 # --- 6. Проверка комплектности ---------------------------------------------
 
 $qtCore = if ($isDebug) { 'Qt6Cored.dll' } else { 'Qt6Core.dll' }
-$required = @('Launcher.exe', $qtCore, 'Configurations\bootstrap.yaml')
+$required = @('Launcher.exe', 'RedComplex.ico', $qtCore, 'Configurations\bootstrap.yaml')
 $missing = @()
 foreach ($relative in $required) {
 	if (-not (Test-Path -LiteralPath (Join-Path $staging $relative))) {

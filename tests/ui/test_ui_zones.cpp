@@ -23,16 +23,21 @@
 #include <QCoreApplication>
 #include <QDialog>
 #include <QDir>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QEvent>
 #include <QFile>
+#include <QFileInfo>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMimeData>
 #include <QMouseEvent>
 #include <QSpinBox>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QToolButton>
+#include <QUrl>
 #include <QtTest/QtTest>
 
 #include <algorithm>
@@ -152,6 +157,7 @@ private slots:
 	void newDocumentDialogUsesDocumentMetadata();
 	void openFileUsesDocumentPathVariable();
 	void openFileCreatesDocumentWithPathVariable();
+	void dropFileOnDocumentAreaOpensNewDocumentDialog();
 	void newDocumentDialogSortsByClass();
 	void newDocumentDialogShowsTypeGlyph();
 	void newDocumentDialogAcceptsOnDoubleClick();
@@ -499,8 +505,7 @@ void TestUiZones::activeDocumentContextIsPublished() {
 	QCOMPARE(DocumentsActiveContext::nameSpace(controller.globalContext()),
 		QStringLiteral(".documents.one"));
 	QCOMPARE(controller.globalContext()->variable(DocumentsActiveContext::variableName())
-		.toMap().value(DocumentsActiveContext::namespaceKey()).toString(),
-		QStringLiteral(".documents.one"));
+		.toString(), QStringLiteral(".documents.one"));
 }
 
 void TestUiZones::existingDocumentInvocationIsNotified() {
@@ -928,6 +933,110 @@ void TestUiZones::openFileCreatesDocumentWithPathVariable() {
 
 	// Повторное открытие того же файла активирует созданный документ.
 	window.openFile(path);
+	QCOMPARE(window.documentArea()->documents().size(), 1);
+	QCOMPARE(window.documentArea()->currentDocument(), document);
+}
+
+void TestUiZones::dropFileOnDocumentAreaOpensNewDocumentDialog() {
+	TestCommandController controller;
+	WidgetFixture fixture(controller);
+	controller.widgets()->registerDocumentMetadata(QStringLiteral("Test.Widget"),
+		std::make_unique<TestDocumentMetadata>());
+
+	QTemporaryDir temporary;
+	QVERIFY(temporary.isValid());
+	const auto path = temporary.filePath(QStringLiteral("dropped.txt"));
+	QFile file(path);
+	QVERIFY(file.open(QIODevice::WriteOnly));
+	file.write("dropped data");
+	file.close();
+	// Область документов отдаёт абсолютный путь файла.
+	const auto droppedPath = QFileInfo(path).absoluteFilePath();
+
+	MainWindow window(controller.globalContext(), nullptr, false);
+	auto* area = window.documentArea();
+	QVERIFY(area);
+	QVERIFY(area->acceptDrops());
+
+	// Текст и каталог область не принимает: она открывает только файлы.
+	{
+		QMimeData textData;
+		textData.setText(QStringLiteral("text"));
+		QDragEnterEvent textEvent(QPoint(10, 10), Qt::CopyAction, &textData,
+			Qt::LeftButton, Qt::NoModifier);
+		QApplication::sendEvent(area, &textEvent);
+		QVERIFY(!textEvent.isAccepted());
+
+		QMimeData directoryData;
+		directoryData.setUrls({ QUrl::fromLocalFile(temporary.path()) });
+		QDragEnterEvent directoryEvent(QPoint(10, 10), Qt::CopyAction, &directoryData,
+			Qt::LeftButton, Qt::NoModifier);
+		QApplication::sendEvent(area, &directoryEvent);
+		QVERIFY(!directoryEvent.isAccepted());
+	}
+
+	// Брошенный файл открывает диалог нового документа с поиском переменной
+	// `path` и заполненным в неё путём — как при открытии файла из проводника.
+	QMimeData data;
+	data.setUrls({ QUrl::fromLocalFile(path) });
+	QDragEnterEvent enterEvent(QPoint(10, 10), Qt::CopyAction, &data,
+		Qt::LeftButton, Qt::NoModifier);
+	QApplication::sendEvent(area, &enterEvent);
+	QVERIFY(enterEvent.isAccepted());
+
+	bool dialogSeen = false;
+	bool filterApplied = false;
+	bool pathPrefilled = false;
+	QTimer::singleShot(0, [&] {
+		auto* dialog = qobject_cast<NewDocumentDialog*>(
+			QApplication::activeModalWidget());
+		if (!dialog) {
+			return;
+		}
+
+		dialogSeen = true;
+		auto* list = dialog->findChild<QListWidget*>(
+			QStringLiteral("NewDocumentDialogTypes"));
+		if (list) {
+			int visible = 0;
+			for (int row = 0; row < list->count(); row++) {
+				if (!list->item(row)->isHidden()) {
+					visible++;
+				}
+			}
+			filterApplied = visible == 1;
+		}
+		pathPrefilled = dialog->variables().value(QStringLiteral("path")).toString()
+			== droppedPath;
+		dialog->accept();
+	});
+
+	QDropEvent dropEvent(QPointF(10, 10), Qt::CopyAction, &data,
+		Qt::LeftButton, Qt::NoModifier);
+	QApplication::sendEvent(area, &dropEvent);
+	QVERIFY(dropEvent.isAccepted());
+	QVERIFY(dialogSeen);
+	QVERIFY(filterApplied);
+	QVERIFY(pathPrefilled);
+	QCOMPARE(window.documentArea()->documents().size(), 1);
+
+	auto* document = window.documentArea()->currentDocument();
+	QVERIFY(document);
+	auto createdContext = document->context();
+	QVERIFY(createdContext);
+	QCOMPARE(createdContext->variable(QStringLiteral("path")).toString(), droppedPath);
+
+	// Повторный сброс того же файла активирует уже открытый документ.
+	// Как и в настоящем перетаскивании, сбросу предшествует вход курсора
+	// в область (иначе Qt событие сброса не доставляет).
+	QDragEnterEvent repeatedEnter(QPoint(10, 10), Qt::CopyAction, &data,
+		Qt::LeftButton, Qt::NoModifier);
+	QApplication::sendEvent(area, &repeatedEnter);
+	QVERIFY(repeatedEnter.isAccepted());
+	QDropEvent repeatedDrop(QPointF(10, 10), Qt::CopyAction, &data,
+		Qt::LeftButton, Qt::NoModifier);
+	QApplication::sendEvent(area, &repeatedDrop);
+	QVERIFY(repeatedDrop.isAccepted());
 	QCOMPARE(window.documentArea()->documents().size(), 1);
 	QCOMPARE(window.documentArea()->currentDocument(), document);
 }

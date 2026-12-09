@@ -11,6 +11,7 @@
 #include "Libs/Engine/scripting/command_context/context_buffer.h"
 #include "Libs/Engine/scripting/system_options/system_option.h"
 #include "Libs/Engine/scripting/system_options/system_options_registry.h"
+#include "Libs/Engine/scripting/system_options/system_options_store.h"
 #include "Libs/Resources/resources.h"
 
 #include <QDir>
@@ -57,6 +58,38 @@ public:
 		return false;
 	}
 };
+}
+
+void TestEngine::testContext_SystemOptionsStoreRoundTrip() {
+	QTemporaryDir dir;
+	QVERIFY(dir.isValid());
+
+	Resources resources;
+	resources.Directories.set(QStringLiteral("path.profiles.current"),
+		QDir(dir.path()));
+	TestCommandController controller(&resources);
+
+	SystemOptionsRegistry registry;
+	SystemOption option;
+	option.name = QStringLiteral("test.option");
+	option.title = QStringLiteral("Тестовая опция");
+	option.type = SystemOptionType::Boolean;
+	option.defaultValue = true;
+	registry.registerOption(option);
+
+	auto context = controller.globalContext();
+	context->setVariable(option.name, false);
+	QString error;
+	QVERIFY2(SystemOptionsStore::save(resources, registry, *context),
+		qPrintable(error));
+	QVERIFY(QFile::exists(SystemOptionsStore::filePath(resources)));
+	QVERIFY(!QFile::exists(QDir(dir.path()).filePath(
+		QStringLiteral("appearance.yaml"))));
+
+	context->setVariable(option.name, true);
+	QVERIFY2(SystemOptionsStore::load(resources, registry, *context),
+		qPrintable(error));
+	QCOMPARE(context->variable(option.name).toBool(), false);
 }
 
 void TestEngine::testContext_BuildChildContext() {
@@ -672,7 +705,7 @@ void TestEngine::testContext_ReferenceBootstrap() {
 	// миграции с seed-данными.
 	const auto* textChunks = findStore(QStringLiteral("text_chunks"));
 	QVERIFY(textChunks);
-	QCOMPARE(textChunks->migrations.size(), size_t(3));
+	QCOMPARE(textChunks->migrations.size(), size_t(4));
 	QVERIFY(textChunks->migrations.front().up.contains(
 		QStringLiteral("CREATE TABLE languages")));
 	QVERIFY(textChunks->migrations.front().up.contains(
@@ -680,8 +713,11 @@ void TestEngine::testContext_ReferenceBootstrap() {
 	auto secondMigration = textChunks->migrations.begin();
 	std::advance(secondMigration, 1);
 	QVERIFY(secondMigration->up.contains(QStringLiteral("'sql'")));
+	auto javascriptMigration = textChunks->migrations.begin();
+	std::advance(javascriptMigration, 2);
+	QVERIFY(javascriptMigration->up.contains(QStringLiteral("javascript")));
 	QVERIFY(textChunks->migrations.back().up.contains(
-		QStringLiteral("javascript")));
+		QStringLiteral("fold_mode")));
 
 	// Настройки вынесены в database_types/<имя>.yaml и читаются по списку database-types.items.
 	// Схему узлового хранилища задаёт отдельная миграция, вторые миграции
@@ -721,11 +757,19 @@ void TestEngine::testContext_ReferenceBootstrap() {
 	const auto* textEditor = findStore(QStringLiteral("text_editor"));
 	QVERIFY(textEditor);
 	QVERIFY(!textEditor->encrypted);
-	QCOMPARE(textEditor->migrations.size(), size_t(1));
+	QCOMPARE(textEditor->migrations.size(), size_t(5));
 	QVERIFY(textEditor->migrations.front().up.contains(
 		QStringLiteral("CREATE TABLE IF NOT EXISTS \"spill\"")));
 	QVERIFY(textEditor->migrations.front().up.contains(
 		QStringLiteral("CREATE TABLE IF NOT EXISTS \"sessions\"")));
+	QVERIFY(std::next(textEditor->migrations.begin(), 1)->up.contains(
+		QStringLiteral("recent_files")));
+	QVERIFY(std::next(textEditor->migrations.begin(), 2)->up.contains(
+		QStringLiteral("block_parent")));
+	QVERIFY(std::next(textEditor->migrations.begin(), 3)->up.contains(
+		QStringLiteral("session_order")));
+	QVERIFY(textEditor->migrations.back().up.contains(
+		QStringLiteral("editor_settings")));
 
 	// Способ хранения буферов задаётся в описании типа и по умолчанию — база.
 	const auto storage = textEditor->settings.find(QStringLiteral("buffer.storage"));

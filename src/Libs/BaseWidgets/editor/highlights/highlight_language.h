@@ -41,6 +41,8 @@ struct HighlightRuleSpec {
 	QString style;
 	QStringList options;
 	int priority = 0;
+	/// Участвует ли правило в поиске сворачиваемых блоков.
+	bool fold = false;
 };
 
 /// Описание языка для редактора пользовательских вариантов подсветки.
@@ -52,5 +54,8 @@ struct HighlightLanguageSpec {
 	QString icon;
 	/// `simple`, `markdown` или `html`.
 	QString handler = QStringLiteral("simple");
+	/// Режим поиска блоков: `none`, `rules`, `indent`, `brackets`, `xml`,
+	/// `fences` или комбинация через `+`.
+	QString foldMode = QStringLiteral("rules");
 	QList<HighlightRuleSpec> rules;
 };

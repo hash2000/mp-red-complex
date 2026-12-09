@@ -26,6 +26,16 @@ TextDocumentOptions TextDocumentOptions::fromContext(
 		SystemOptions::kDocumentsTextFontSize, 0).toInt());
 	options.wordWrap = optionValue(context,
 		SystemOptions::kDocumentsTextWordWrap, false).toBool();
+	options.readingMode = optionValue(context,
+		SystemOptions::kDocumentsTextReadingMode, false).toBool();
+	options.folding = optionValue(context,
+		SystemOptions::kDocumentsTextFolding, true).toBool();
+	options.nestedFolding = optionValue(context,
+		SystemOptions::kDocumentsTextNestedFolding, true).toBool();
+	options.embeddedFolding = optionValue(context,
+		SystemOptions::kDocumentsTextEmbeddedFolding, true).toBool();
+	options.blockHighlight = optionValue(context,
+		SystemOptions::kDocumentsTextBlockHighlight, true).toBool();
 	options.encoding = optionValue(context,
 		SystemOptions::kDocumentsTextEncoding,
 		QString::fromLatin1(SystemOptions::kDocumentsTextEncodingDefault)).toString();

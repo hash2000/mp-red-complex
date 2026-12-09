@@ -2,6 +2,9 @@
 #include "Libs/Engine/application.h"
 
 #include <QCoreApplication>
+#include <QIcon>
+
+#include <initializer_list>
 
 class LauncherApplication : public Application {
 public:
@@ -17,6 +20,16 @@ protected:
 	}
 	QString applicationName() const override {
 		return "red-complex";
+	}
+	// Набор размеров совпадает с assets/app_icon.qrc: Qt берёт ближайший
+	// размер под масштаб экрана, поэтому значок остаётся резким и в 100 %,
+	// и в 150/200 %.
+	QIcon applicationIcon() const override {
+		QIcon icon;
+		for (const int size : {16, 20, 24, 32, 40, 48, 64, 128, 256, 512}) {
+			icon.addFile(QStringLiteral(":/icons/app-%1.png").arg(size));
+		}
+		return icon;
 	}
 
 	CommandController* buildCommandController(Resources* resources) override {

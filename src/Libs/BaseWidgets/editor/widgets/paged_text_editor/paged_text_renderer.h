@@ -2,6 +2,7 @@
 #include "Libs/DataStream/paged_text/text_layout.h"
 #include "Libs/DataStream/paged_text/paged_search.h"
 #include "Libs/BaseWidgets/editor/widgets/paged_text_editor/paged_text_highlighter.h"
+#include "Libs/BaseWidgets/editor/widgets/fold_theme.h"
 
 #include <QFont>
 #include <QHash>
@@ -46,14 +47,21 @@ struct PagedTextPaintModel {
 	int horizontalScroll = 0;
 	int rowOffsetPx = 0;
 	int gutterWidth = 0;
-	/// Ширина колонки кнопок блоков внутри gutter (слева от номеров строк).
+	/// Ширина отдельной колонки кнопок блоков (правее номеров строк).
 	int foldGutterWidth = 0;
+	/// Начало колонки кнопок блоков внутри gutter (ширина номеров строк).
+	int foldGutterOffset = 0;
 	int tabWidth = TextLayout::kDefaultTabWidth;
 	bool wrapped = false;
 	bool lineNumbers = true;
 	bool hasFocus = false;
 	/// Подсвечивать строки, на которых стоят курсоры.
 	bool highlightCursorLines = true;
+	/// Цвета блоков и кнопок из темы.
+	FoldTheme foldTheme;
+	/// Границы блока, в котором стоит единственный курсор; -1 — нет блока.
+	int blockHighlightStart = -1;
+	int blockHighlightEnd = -1;
 
 	/// Курсоры и выделения многокурсорного режима.
 	QVector<PagedTextSelection> selections;

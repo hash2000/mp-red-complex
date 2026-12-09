@@ -1747,9 +1747,8 @@ void TestSystemRouter::scriptExecuteResolvesContextVariableSource() {
 		{ QString::fromLatin1(SystemRouterMime::kContextVariableSource) });
 
 	ProbeCommandController controller;
-	QVariantMap active;
-	active.insert(QStringLiteral("namespace"), QStringLiteral(".documents.notes"));
-	controller.globalContext()->setVariable(QStringLiteral("documents.active.context"), active);
+	controller.globalContext()->setVariable(QStringLiteral("documents.active.context"),
+		QStringLiteral(".documents.notes"));
 
 	const auto previews = SystemRouterScript::forNode(item);
 	QCOMPARE(previews.size(), 1);

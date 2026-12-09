@@ -108,6 +108,9 @@ public:
 		addMigration(20261203120000LL, QStringLiteral("Add JavaScript and TypeScript"),
 			readMigration(QStringLiteral("20261203120000-up-Add-javascript-typescript.sql")),
 			readMigration(QStringLiteral("20261203120000-down.sql")));
+		addMigration(20261208120000LL, QStringLiteral("Add fold modes"),
+			readMigration(QStringLiteral("20261208120000-up-Add-fold-modes.sql")),
+			readMigration(QStringLiteral("20261208120000-down.sql")));
 
 		textChunksContext->setVariable(QStringLiteral("encrypted"), false);
 		textChunksContext->setVariable(QStringLiteral("migrations"), migrations);
