@@ -22,6 +22,7 @@ target_link_libraries(RedComplexSystemRouterModule
 		Qt6::Widgets
 
 		RedComplexEngine
+		RedComplexDocumentsUI
 		RedComplexBase
 		RedComplexBaseWidgets
 		RedComplexResources

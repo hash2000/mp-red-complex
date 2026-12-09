@@ -1,17 +1,18 @@
 #include "Libs/BaseWidgets/properties/properties_list_widget.h"
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/DocumentsUI/documents_ui_controller.h"
 #include "Libs/Engine/scripting/command_processor.h"
 #include "Libs/Engine/scripting/system_options/system_option.h"
 #include "Libs/Engine/scripting/system_options/system_options_registry.h"
-#include "Libs/Engine/scripting/widgets/widget_registry.h"
+#include "Libs/DocumentsUI/scripting/widgets/widget_registry.h"
 #include "Libs/Engine/services/services_registry.h"
-#include "Libs/Engine/themes/document_tab_theme.h"
-#include "Libs/Engine/ui/doc_tab_panel.h"
-#include "Libs/Engine/ui/doc_tab_panel/document_tabs_order.h"
-#include "Libs/Engine/ui/doc_widget.h"
-#include "Libs/Engine/ui/main_window.h"
-#include "Libs/Engine/ui/main_window/system_options_document.h"
+#include "Libs/DocumentsUI/themes/document_tab_theme.h"
+#include "Libs/DocumentsUI/ui/doc_tab_panel.h"
+#include "Libs/DocumentsUI/ui/doc_tab_panel/document_tabs_order.h"
+#include "Libs/DocumentsUI/ui/doc_widget.h"
+#include "Libs/DocumentsUI/ui/main_window.h"
+#include "Libs/DocumentsUI/ui/main_window/system_options_document.h"
 #include "Libs/Resources/resources.h"
 
 #include <QComboBox>
@@ -35,10 +36,10 @@
 
 namespace {
 
-class TestCommandController : public CommandController {
+class TestCommandController : public DocumentsUiController {
 public:
-	TestCommandController() : CommandController(nullptr, nullptr) {}
-	explicit TestCommandController(Resources* resources) : CommandController(resources, nullptr) {}
+	TestCommandController() : DocumentsUiController(nullptr, nullptr) {}
+	explicit TestCommandController(Resources* resources) : DocumentsUiController(resources, nullptr) {}
 	~TestCommandController() override = default;
 
 	CommandProcessor* commandProcessor() const override {

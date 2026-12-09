@@ -16,6 +16,7 @@
 #include "Libs/BaseWidgets/editor/formatters/formatter_plugin_manager.h"
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/DocumentsUI/documents_ui_controller.h"
 #include "Libs/Engine/scripting/bootstrap/bootstrap_context_builder.h"
 #include "Libs/Engine/scripting/bootstrap/bootstrap_manager.h"
 #include "Libs/Resources/db/sqlite/sqlite_connection.h"
@@ -54,9 +55,9 @@ QColor spanColor(const HighlightSpan& span) {
 
 /// Контроллер без команд и сервисов: нужен только глобальный контекст
 /// с описанием типов баз.
-class TestController : public CommandController {
+class TestController : public DocumentsUiController {
 public:
-	explicit TestController(Resources* resources) : CommandController(resources) {}
+	explicit TestController(Resources* resources) : DocumentsUiController(resources) {}
 	CommandProcessor* commandProcessor() const override {
 		return nullptr;
 	}

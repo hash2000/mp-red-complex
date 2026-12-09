@@ -1,5 +1,5 @@
 #include "Launcher/app_controller.h"
-#include "Libs/Engine/application.h"
+#include "Libs/DocumentsUI/application.h"
 
 #include <QCoreApplication>
 #include <QIcon>
@@ -32,7 +32,7 @@ protected:
 		return icon;
 	}
 
-	CommandController* buildCommandController(Resources* resources) override {
+	DocumentsUiController* buildCommandController(Resources* resources) override {
 		appController = std::make_unique<ApplicationController>(resources);
 		return appController.get();
 	}

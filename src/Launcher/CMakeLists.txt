@@ -74,6 +74,7 @@ target_link_libraries(Launcher
 		RedComplexBaseWidgets
 		RedComplexGraphics
 		RedComplexEngine
+		RedComplexDocumentsUI
 
 		RedComplexTextEditorModule
 

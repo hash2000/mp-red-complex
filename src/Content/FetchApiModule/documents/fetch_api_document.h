@@ -1,6 +1,6 @@
 #pragma once
 #include "Content/FetchApiModule/models/fetch_api_result.h"
-#include "Libs/Engine/ui/doc_widget.h"
+#include "Libs/DocumentsUI/ui/doc_widget.h"
 
 #include <memory>
 

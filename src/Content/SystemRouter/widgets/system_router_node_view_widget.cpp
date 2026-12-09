@@ -8,8 +8,8 @@
 #include "Libs/BaseWidgets/properties/property_mime.h"
 #include "Libs/BaseWidgets/tree_view/tree_node_glyph.h"
 #include "Libs/Engine/scripting/system_options/system_option.h"
-#include "Libs/Engine/themes/reading_layout_theme.h"
-#include "Libs/Engine/ui/glyph_tool_button.h"
+#include "Libs/DocumentsUI/themes/reading_layout_theme.h"
+#include "Libs/DocumentsUI/ui/glyph_tool_button.h"
 
 #include <QAbstractTextDocumentLayout>
 #include <QCheckBox>

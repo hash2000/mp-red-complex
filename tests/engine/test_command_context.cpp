@@ -24,9 +24,10 @@
 namespace {
 class TestCommandController : public CommandController {
 public:
-	TestCommandController() : CommandController(nullptr, nullptr) {
+	TestCommandController() : TestCommandController(nullptr) {
 	}
 	explicit TestCommandController(Resources* resources) : CommandController(resources, nullptr) {
+		registerDocumentsTabsOrderOption();
 	}
 	~TestCommandController() override = default;
 	virtual CommandProcessor* commandProcessor() const override {
@@ -37,6 +38,22 @@ public:
 	}
 
 private:
+	/// UI-слой регистрирует этот параметр сам; движку для проверки контекстов
+	/// достаточно такого же описания, без зависимости от DocumentsUI.
+	void registerDocumentsTabsOrderOption() {
+		SystemOption option;
+		option.name = QString::fromLatin1(SystemOptions::kDocumentsTabsOrder);
+		option.title = QStringLiteral("Порядок вкладок");
+		option.description = QStringLiteral("Правило сортировки вкладок документов");
+		option.type = SystemOptionType::Enum;
+		option.values = { QStringLiteral("manual"), QStringLiteral("color"),
+			QStringLiteral("xtype") };
+		option.valueTitles = { QStringLiteral("Вручную"), QStringLiteral("По цвету"),
+			QStringLiteral("По типу") };
+		option.defaultValue = QStringLiteral("manual");
+		systemOptions()->registerOption(option);
+	}
+
 	void initContext() override {
 	}
 };

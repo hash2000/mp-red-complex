@@ -1,11 +1,11 @@
 #pragma once
-#include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/DocumentsUI/documents_ui_controller.h"
 #include <memory>
 
 class Resources;
 class Controllers;
 
-class ApplicationController : public CommandController {
+class ApplicationController : public DocumentsUiController {
 Q_OBJECT
 public:
 	ApplicationController(Resources* resources, QObject* parent = nullptr);

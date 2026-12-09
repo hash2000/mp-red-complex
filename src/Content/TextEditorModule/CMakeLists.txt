@@ -37,6 +37,7 @@ target_link_libraries(RedComplexTextEditorModule
 
 		RedComplexBaseWidgets
 		RedComplexEngine
+		RedComplexDocumentsUI
 		RedComplexDatabaseModule
 )
 

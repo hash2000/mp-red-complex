@@ -1,18 +1,19 @@
 #include "Libs/BaseWidgets/properties/properties_list_widget.h"
 #include "Libs/BaseWidgets/properties/tab_color_editor.h"
 #include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/DocumentsUI/documents_ui_controller.h"
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_processor.h"
 #include "Libs/Engine/scripting/documents_active_context.h"
 #include "Libs/Engine/services/services_registry.h"
-#include "Libs/Engine/ui/doc_area.h"
-#include "Libs/Engine/ui/doc_widget.h"
-#include "Libs/Engine/ui/main_window.h"
-#include "Libs/Engine/ui/main_window/new_document_dialog.h"
-#include "Libs/Engine/ui/doc_widget_stub.h"
-#include "Libs/Engine/scripting/widgets/i_document_metadata.h"
-#include "Libs/Engine/scripting/widgets/widget_registry.h"
-#include "Libs/Engine/commands/widget_zone_command.h"
+#include "Libs/DocumentsUI/ui/doc_area.h"
+#include "Libs/DocumentsUI/ui/doc_widget.h"
+#include "Libs/DocumentsUI/ui/main_window.h"
+#include "Libs/DocumentsUI/ui/main_window/new_document_dialog.h"
+#include "Libs/DocumentsUI/ui/doc_widget_stub.h"
+#include "Libs/DocumentsUI/scripting/widgets/i_document_metadata.h"
+#include "Libs/DocumentsUI/scripting/widgets/widget_registry.h"
+#include "Libs/DocumentsUI/commands/widget_zone_command.h"
 #include "Libs/Resources/resources.h"
 
 #include <QApplication>
@@ -45,10 +46,10 @@
 
 namespace {
 
-class TestCommandController : public CommandController {
+class TestCommandController : public DocumentsUiController {
 public:
 	explicit TestCommandController(Resources* resources = nullptr)
-		: CommandController(resources, nullptr) {}
+		: DocumentsUiController(resources, nullptr) {}
 	~TestCommandController() override = default;
 
 	CommandProcessor* commandProcessor() const override {
@@ -67,7 +68,7 @@ private:
 struct WidgetFixture {
 	int built = 0;
 
-	explicit WidgetFixture(CommandController& controller) {
+	explicit WidgetFixture(DocumentsUiController& controller) {
 		controller.widgets()->registerFactory({ "Test.Widget", "test-widget", /*singletone*/ false,
 			QStringLiteral("Тестовый виджет") },
 			[this](const QString&, const WidgetBuildHandler& handler) -> QWidget* {
@@ -111,7 +112,7 @@ T* findPropertyEditor(PropertiesListWidget* properties, const QString& id) {
 	return nullptr;
 }
 
-std::shared_ptr<CommandContext> commandContext(CommandController& controller,
+std::shared_ptr<CommandContext> commandContext(DocumentsUiController& controller,
 	const QMap<QString, QVariant>& variables) {
 	static int counter = 0;
 	auto context = controller.globalContext()->createScopedContext(

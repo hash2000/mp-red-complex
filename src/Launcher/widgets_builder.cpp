@@ -1,4 +1,5 @@
 #include "Launcher/widgets_builder.h"
+#include "Libs/DocumentsUI/documents_ui_controller.h"
 #include "Content/TextEditorModule/documents/highlighting_rules_document.h"
 #include "Content/TextEditorModule/documents/paged_text_document.h"
 #include "Content/TextEditorModule/documents/recent_files_document.h"
@@ -27,12 +28,12 @@
 #include "Libs/Engine/services/services_registry.h"
 #include "Libs/Engine/scripting/command_controller.h"
 #include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/ui/command_console.h"
-#include "Libs/Engine/ui/doc_area.h"
-#include "Libs/Engine/ui/main_window.h"
-#include "Libs/Engine/ui/main_window/system_options_document.h"
-#include "Libs/Engine/ui/properties_panel.h"
-#include "Libs/Engine/scripting/widgets/widget_registry.h"
+#include "Libs/DocumentsUI/ui/command_console.h"
+#include "Libs/DocumentsUI/ui/doc_area.h"
+#include "Libs/DocumentsUI/ui/main_window.h"
+#include "Libs/DocumentsUI/ui/main_window/system_options_document.h"
+#include "Libs/DocumentsUI/ui/properties_panel.h"
+#include "Libs/DocumentsUI/scripting/widgets/widget_registry.h"
 
 #include <QDebug>
 #include <QDir>
@@ -87,18 +88,18 @@ QWidget* makePlaceholderPanel(const WidgetBuildHandler& handler) {
 
 class WidgetsBuilder::Private {
 public:
-	Private(WidgetsBuilder* parent, CommandController* commandController)
+	Private(WidgetsBuilder* parent, DocumentsUiController* commandController)
 		: q(parent)
 		, commandController(commandController) {
 	}
 
 	WidgetsBuilder* q;
-	CommandController* commandController;
+	DocumentsUiController* commandController;
 
 	void registerAll();
 };
 
-WidgetsBuilder::WidgetsBuilder(CommandController* commandController)
+WidgetsBuilder::WidgetsBuilder(DocumentsUiController* commandController)
 	: d(std::make_unique<Private>(this, commandController)) {
 	d->registerAll();
 }

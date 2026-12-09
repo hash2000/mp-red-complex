@@ -20,14 +20,15 @@
 #include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_widget.h"
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/DocumentsUI/documents_ui_controller.h"
 #include "Libs/Engine/scripting/command_processor.h"
 #include "Libs/Engine/scripting/i_command.h"
 #include "Libs/Engine/scripting/system_options/system_option.h"
 #include "Libs/Engine/services/services_registry.h"
-#include "Libs/Engine/scripting/widgets/i_document_metadata.h"
-#include "Libs/Engine/scripting/widgets/widget_registry.h"
-#include "Libs/Engine/themes/reading_layout_theme.h"
-#include "Libs/Engine/ui/main_window.h"
+#include "Libs/DocumentsUI/scripting/widgets/i_document_metadata.h"
+#include "Libs/DocumentsUI/scripting/widgets/widget_registry.h"
+#include "Libs/DocumentsUI/themes/reading_layout_theme.h"
+#include "Libs/DocumentsUI/ui/main_window.h"
 #include "Libs/Resources/resources.h"
 #include "basewidgets/test_language_database.h"
 #include "basewidgets/mock_lazy_tree_provider.h"
@@ -63,10 +64,10 @@ const QString kScript = QStringLiteral("authorize url={{url}}");
 
 /// Контроллер команд без процессора и сервисов: нужен только для контекста
 /// документов и оболочки MainWindow в тестах активации узла.
-class TestCommandController : public CommandController {
+class TestCommandController : public DocumentsUiController {
 public:
 	explicit TestCommandController(Resources* resources = nullptr)
-		: CommandController(resources, nullptr) {
+		: DocumentsUiController(resources, nullptr) {
 	}
 
 	~TestCommandController() override = default;

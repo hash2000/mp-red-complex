@@ -1,5 +1,5 @@
 #pragma once
-#include "Libs/Engine/ui/doc_widget_stub.h"
+#include "Libs/DocumentsUI/ui/doc_widget_stub.h"
 
 class UsersService;
 

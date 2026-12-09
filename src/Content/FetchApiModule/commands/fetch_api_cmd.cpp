@@ -6,7 +6,8 @@
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_controller.h"
 #include "Libs/Engine/services/services_registry.h"
-#include "Libs/Engine/ui/main_window.h"
+#include "Libs/DocumentsUI/documents_ui_controller.h"
+#include "Libs/DocumentsUI/ui/main_window.h"
 
 #include <QJsonDocument>
 #include <QMap>
@@ -151,9 +152,11 @@ bool FetchApiCommand::Private::openResponseInEditor(
 
 	// Исходные байты тела сохраняем в контекст документа: редактор сможет
 	// переоткрыть данные в любой кодировке без сохранения в файл.
-	if (auto* window = controller->mainWindow()) {
-		if (auto documentContext = window->documentContext(documentId)) {
-			documentContext->setVariable(QStringLiteral("data-bytes"), result.data);
+	if (auto* ui = DocumentsUiController::from(controller)) {
+		if (auto* window = ui->mainWindow()) {
+			if (auto documentContext = window->documentContext(documentId)) {
+				documentContext->setVariable(QStringLiteral("data-bytes"), result.data);
+			}
 		}
 	}
 

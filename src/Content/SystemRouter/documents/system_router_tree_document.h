@@ -1,6 +1,6 @@
 #pragma once
 #include "Libs/BaseWidgets/tree_view/i_tree_node.h"
-#include "Libs/Engine/ui/doc_widget.h"
+#include "Libs/DocumentsUI/ui/doc_widget.h"
 
 #include <functional>
 #include <memory>

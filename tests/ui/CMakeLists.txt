@@ -20,6 +20,7 @@ target_link_libraries(TestUiZones PRIVATE
     Qt6::Test
 
     RedComplexEngine
+    RedComplexDocumentsUI
     RedComplexBase
     RedComplexResources
 )
@@ -49,6 +50,7 @@ target_link_libraries(TestDocumentTabs PRIVATE
     Qt6::Test
 
     RedComplexEngine
+    RedComplexDocumentsUI
     RedComplexBase
     RedComplexBaseWidgets
     RedComplexResources
@@ -79,6 +81,7 @@ target_link_libraries(TestReadingLayout PRIVATE
     Qt6::Test
 
     RedComplexEngine
+    RedComplexDocumentsUI
     RedComplexBase
     RedComplexResources
 )
@@ -106,6 +109,7 @@ target_link_libraries(TestPropertiesPanel PRIVATE
     Qt6::Test
 
     RedComplexEngine
+    RedComplexDocumentsUI
     RedComplexBase
     RedComplexBaseWidgets
     RedComplexResources
@@ -129,6 +133,7 @@ target_link_libraries(TestClassManager PRIVATE
     Qt6::Test
 
     RedComplexEngine
+    RedComplexDocumentsUI
     RedComplexBase
     RedComplexResources
 )
@@ -158,6 +163,7 @@ target_link_libraries(TestHighlighters PRIVATE
 
     RedComplexTextEditorModule
     RedComplexEngine
+    RedComplexDocumentsUI
     RedComplexBase
     RedComplexResources
     RedComplexDatabaseModule
@@ -186,6 +192,7 @@ target_link_libraries(TestPagedTextEditor PRIVATE
 
     RedComplexTextEditorModule
     RedComplexEngine
+    RedComplexDocumentsUI
     RedComplexBase
     RedComplexResources
 )

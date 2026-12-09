@@ -7,10 +7,10 @@
 
 Основные классы:
 
-- `MainWindow` — `src/Libs/Engine/ui/main_window.h`;
-- `DocumentWidget` — `src/Libs/Engine/ui/doc_widget.h`;
-- `WidgetRegistry` — `src/Libs/Engine/scripting/widgets/widget_registry.h`;
-- `WidgetZoneCommand` — `src/Libs/Engine/commands/widget_zone_command.cpp`.
+- `MainWindow` — `src/Libs/DocumentsUI/ui/main_window.h`;
+- `DocumentWidget` — `src/Libs/DocumentsUI/ui/doc_widget.h`;
+- `WidgetRegistry` — `src/Libs/DocumentsUI/scripting/widgets/widget_registry.h`;
+- `WidgetZoneCommand` — `src/Libs/DocumentsUI/commands/widget_zone_command.cpp`.
 
 ## 1. Создание из консоли
 
@@ -302,7 +302,7 @@ registry->registerFactory(
 
 ## 6. Метаданные документа
 
-`IDocumentMetadata` (`src/Libs/Engine/scripting/widgets/i_document_metadata.h`)
+`IDocumentMetadata` (`src/Libs/DocumentsUI/scripting/widgets/i_document_metadata.h`)
 описывает обязательные переменные типа. Метаданные регистрируются по полному
 имени класса:
 
@@ -575,9 +575,9 @@ mime-типы снимаются. Сам узел вставляется в де
 ## 10. Вкладки: цвет, порядок и группировка
 
 Панель открытых документов (`DocumentTabsPanel`,
-`src/Libs/Engine/ui/doc_tab_panel.*`) показывает вкладки так, как решило
+`src/Libs/DocumentsUI/ui/doc_tab_panel.*`) показывает вкладки так, как решило
 **правило сортировки/группировки**. Правила лежат в
-`src/Libs/Engine/ui/doc_tab_panel/document_tabs_order.*`:
+`src/Libs/DocumentsUI/ui/doc_tab_panel/document_tabs_order.*`:
 
 | Правило (`id`) | Что делает | Ручная сортировка |
 |---|---|---|
@@ -698,7 +698,7 @@ registry->registerFactory({ SystemOptionsDocument::className(),
   при запуске, поэтому настройки существуют независимо от открытого документа.
 
 Документ настроек — `SystemOptionsDocument`
-(`src/Libs/Engine/ui/main_window/system_options_document.*`), xtype
+(`src/Libs/DocumentsUI/ui/main_window/system_options_document.*`), xtype
 `system-options`. Он открывается кнопкой ⚙ на панели кнопок справа или
 командой:
 

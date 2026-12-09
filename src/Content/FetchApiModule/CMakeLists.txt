@@ -23,6 +23,7 @@ target_link_libraries(RedComplexFetchApiModule
 		Qt6::Network
 
 		RedComplexEngine
+		RedComplexDocumentsUI
 		RedComplexBase
 		RedComplexBaseWidgets
 		RedComplexResources

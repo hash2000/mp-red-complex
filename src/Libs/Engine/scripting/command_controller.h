@@ -8,9 +8,7 @@ class CommandProcessor;
 class CommandContext;
 class ServicesRegistry;
 class SystemOptionsRegistry;
-class WidgetRegistry;
 class BackgroundTaskRegistry;
-class MainWindow;
 class Resources;
 class ConsoleTable;
 class ConsoleJson;
@@ -35,7 +33,6 @@ public:
 
 	virtual CommandProcessor* commandProcessor() const = 0;
 	virtual ServicesRegistry* services() const = 0;
-	WidgetRegistry* widgets() const;
 	/// Реестр описаний системных параметров (переменных глобального контекста).
 	SystemOptionsRegistry* systemOptions() const;
 	/// Реестр фоновых задач приложения: индексация файлов, поиск,
@@ -43,10 +40,6 @@ public:
 	/// контекст документа, а не из глобального синглтона.
 	BackgroundTaskRegistry* backgroundTasks() const;
 	Resources* resources() const;
-
-	/// Активная оболочка; указатель не владеет окном и может быть nullptr.
-	MainWindow* mainWindow() const;
-	void setMainWindow(MainWindow* window);
 
 	std::shared_ptr<CommandContext> globalContext();
 

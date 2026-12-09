@@ -141,11 +141,11 @@ system action=hard-reset
 - `src/Libs/Engine/configuration/configuration_updater.*` — архивирование,
   check reset и hard reset;
 - `src/Libs/Engine/commands/system_command.*` — команда `system`;
-- `src/Libs/Engine/application.cpp` — порядок запуска: аргументы → ресурсы →
+- `src/Libs/DocumentsUI/application.cpp` — порядок запуска: аргументы → ресурсы →
   сброс конфигурации или bootstrap;
 - `src/Libs/Engine/scripting/bootstrap/bootstrap_manager.*` — перекрытие темы и
   приложения после чтения профиля;
-- `src/Libs/Engine/scripting/application/class_manager.cpp` — вьюпорт из
+- `src/Libs/DocumentsUI/scripting/application/class_manager.cpp` — вьюпорт из
   `main.yaml`, когда `--application` перекрыл профиль.
 
 ## Тесты

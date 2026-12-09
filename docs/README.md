@@ -64,7 +64,7 @@ system-router-routes
 ## Исходники
 
 - `src/Libs/Engine/scripting/` — контексты, команды, парсер.
-- `src/Libs/Engine/ui/` — `MainWindow`, `DocumentWidget`, панели.
+- `src/Libs/DocumentsUI/ui/` — `Application`, `MainWindow`, `DocumentWidget`, панели; библиотека `RedComplexDocumentsUI` зависит от `RedComplexEngine`, а не наоборот.
 - `src/Libs/BaseWidgets/tree_view/` — общие классы узлов дерева, ленивое дерево (`lazy_load/`) и пошаговое дерево уровня (`drill_down/`).
 - `src/Content/DatabaseModule/` — доступ к SQLite/SQLCipher и резервное копирование.
 - `src/Content/DirectoryExplorerModule/` — двухпанельный проводник: адреса `file`/`lan`/`zip`/`http`, источники, `DrillDownTree`, `BreadCrumbsTree`, документ и команда.

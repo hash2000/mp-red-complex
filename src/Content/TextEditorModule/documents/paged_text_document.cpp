@@ -21,8 +21,9 @@
 #include "Libs/Engine/services/services_registry.h"
 #include "Content/TextEditorModule/services/block_link_registry.h"
 #include "Libs/BaseWidgets/editor/widgets/fold_theme.h"
-#include "Libs/Engine/themes/reading_layout_theme.h"
-#include "Libs/Engine/ui/main_window.h"
+#include "Libs/DocumentsUI/documents_ui_controller.h"
+#include "Libs/DocumentsUI/themes/reading_layout_theme.h"
+#include "Libs/DocumentsUI/ui/main_window.h"
 #include "Libs/Resources/resources.h"
 
 #include <QAction>
@@ -434,7 +435,7 @@ QWidget* PagedTextDocument::Private::createSearchBar() {
 	// Кнопка настроек ведёт в группу «Параметры поиска» панели свойств.
 	connect(search, &SearchBar::settingsRequested, q, [this] {
 		auto context = q->context();
-		auto* controller = context ? context->commandController() : nullptr;
+		auto* controller = DocumentsUiController::from(context);
 		auto* window = controller ? controller->mainWindow() : nullptr;
 		if (window) {
 			window->showDocumentProperties(q, QStringLiteral("search"));

@@ -1,14 +1,9 @@
 #include "Libs/Engine/scripting/bootstrap/bootstrap_manager.h"
 #include "Libs/Engine/scripting/bootstrap/bootstrap_config.h"
 #include "Libs/Engine/profiles/profile.h"
-#include "Libs/Engine/themes/theme_manager.h"
-#include "Libs/Engine/themes/palette_parser.h"
 #include "Libs/Resources/resources.h"
-#include <QApplication>
 #include <QDir>
 #include <QFileInfo>
-#include <QPalette>
-#include <QStyleHints>
 #include <QDebug>
 #include <QSet>
 
@@ -183,43 +178,22 @@ bool BootstrapManager::reload() {
 			throw std::runtime_error("Theme name not specified in bootstrap or profile");
 		}
 
-		// 2. Инициализация менеджера темы
-		// Путь к теме: assets/themes/{theme_name}/
+		// Каталог темы: assets/themes/{theme_name}/. Сам Stylesheet и палитру
+		// применяет UI-слой (DocumentsUI::Application): Engine остаётся
+		// независимым от QApplication и виджетов.
 		QString themeDir = basePath->filePath("assets/themes/" + d->config.appearance.themeName);
-		ThemeManager themeMgr(themeDir);
-
 		qDebug() << "Using theme directory:" << themeDir;
+
+		// Конфигурация проверяет существование темы, даже если применение
+		// оформления выполняет UI-слой: отсутствующая тема — ошибка запуска.
+		if (!QDir(themeDir).exists()) {
+			throw std::runtime_error("Theme directory does not exist: "
+				+ themeDir.toStdString());
+		}
 
 		// Каталог темы доступен остальным частям приложения (например,
 		// консоли для console-document.css).
 		d->resources->Directories.set("path.theme", QDir(themeDir));
-
-		// 3. Загрузка и применение Stylesheet
-		QByteArray cssData = themeMgr.loadStylesheet();
-		if (!cssData.isEmpty()) {
-			qApp->setStyleSheet(QString::fromUtf8(cssData));
-			qDebug() << "Stylesheet applied:" << cssData.size() << "bytes";
-		}
-		else {
-			qWarning() << "Empty stylesheet loaded.";
-		}
-
-		// 4. Загрузка и применение Palette
-		// Используем наш парсер.
-		// Примечание: В реальной системе здесь мог бы вызываться DataFlow граф
-		// (cfg.processorPath), который вернул бы готовый QPalette.
-		// Сейчас мы делаем прямую загрузку для демонстрации механики.
-
-		QString paletteFile = themeMgr.getPaletteFilePath();
-		qDebug() << "Loading palette from:" << paletteFile;
-
-		QPalette palette = PaletteParser::parseFromFile(paletteFile);
-		qApp->setPalette(palette);
-		qApp->styleHints()->setColorScheme(themeMgr.getColorScheme(d->config.appearance.themeName));
-		qDebug() << "Palette applied: window" << palette.color(QPalette::Window).name()
-			<< "base" << palette.color(QPalette::Base).name()
-			<< "button" << palette.color(QPalette::Button).name()
-			<< "text" << palette.color(QPalette::Text).name();
 	}
 	catch (const std::exception& e) {
 		qCritical() << "Fatal error during startup:" << e.what();

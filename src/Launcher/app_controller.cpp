@@ -6,7 +6,7 @@
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/services/services_registry.h"
 
-#include "Libs/Engine/commands/widget_zone_command.h"
+#include "Libs/DocumentsUI/commands/widget_zone_command.h"
 #include "Libs/Engine/commands/system_command.h"
 
 #include "Content/ConsoleModule/commands/help_cmd.h"
@@ -43,7 +43,7 @@ public:
 };
 
 ApplicationController::ApplicationController(Resources* resources, QObject* parent)
-	: CommandController(resources, parent)
+	: DocumentsUiController(resources, parent)
 	, d(std::make_unique<Private>(this)) {
 }
 

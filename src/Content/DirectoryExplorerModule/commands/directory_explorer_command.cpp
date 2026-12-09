@@ -6,7 +6,8 @@
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_controller.h"
 #include "Libs/Engine/services/services_registry.h"
-#include "Libs/Engine/ui/main_window.h"
+#include "Libs/DocumentsUI/documents_ui_controller.h"
+#include "Libs/DocumentsUI/ui/main_window.h"
 
 #include <QDateTime>
 #include <QJsonArray>
@@ -172,7 +173,10 @@ bool DirectoryExplorerCommand::execute(std::shared_ptr<CommandContext> context) 
 
 bool DirectoryExplorerCommand::Private::open(
 	const std::shared_ptr<CommandContext>& context) {
-	auto* controller = context->commandController();
+	auto* controller = DocumentsUiController::from(context);
+	if (!controller) {
+		return false;
+	}
 	auto* window = controller->mainWindow();
 	if (!window) {
 		controller->printError(QStringLiteral(
@@ -497,7 +501,10 @@ bool DirectoryExplorerCommand::Private::rename(
 
 bool DirectoryExplorerCommand::Private::navigate(
 	const std::shared_ptr<CommandContext>& context) {
-	auto* controller = context->commandController();
+	auto* controller = DocumentsUiController::from(context);
+	if (!controller) {
+		return false;
+	}
 	auto* window = controller->mainWindow();
 	if (!window) {
 		controller->printError(QStringLiteral(
@@ -564,7 +571,10 @@ bool DirectoryExplorerCommand::Private::navigate(
 
 bool DirectoryExplorerCommand::Private::columns(
 	const std::shared_ptr<CommandContext>& context) {
-	auto* controller = context->commandController();
+	auto* controller = DocumentsUiController::from(context);
+	if (!controller) {
+		return false;
+	}
 	auto* window = controller->mainWindow();
 	if (!window) {
 		controller->printError(QStringLiteral(

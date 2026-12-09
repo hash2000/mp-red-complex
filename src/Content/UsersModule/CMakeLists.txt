@@ -27,6 +27,7 @@ target_link_libraries(RedComplexUsersModule
 		unofficial-sodium::sodium
 
 		RedComplexEngine
+		RedComplexDocumentsUI
 		RedComplexBase
 		RedComplexDataStream
 		RedComplexResources
