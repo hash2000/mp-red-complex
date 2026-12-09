@@ -15,6 +15,12 @@ set_target_properties(RedComplexDiag PROPERTIES CMAKE_AUTOMOC ON)
 target_link_libraries(RedComplexDiag
 	PUBLIC
 		Qt6::Core
+		Qt6::Network
 
 		ZLIB::ZLIB
 )
+
+if(WIN32)
+	# MiniDumpWriteDump для аварийных дампов.
+	target_link_libraries(RedComplexDiag PRIVATE dbghelp)
+endif()

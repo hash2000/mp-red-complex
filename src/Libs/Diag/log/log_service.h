@@ -71,6 +71,9 @@ public:
 	const Breadcrumbs& breadcrumbs() const;
 	void addBreadcrumb(const QString& category, const QString& message,
 		const QVariantMap& data = {});
+	/// Дублирует breadcrumbs в файл, чтобы события пережили падение.
+	void enableBreadcrumbJournal(const QString& path);
+	QString breadcrumbJournalPath() const;
 
 	QDateTime startedAt() const;
 	/// Причина последней ошибки: запуск занят другим экземпляром, каталог

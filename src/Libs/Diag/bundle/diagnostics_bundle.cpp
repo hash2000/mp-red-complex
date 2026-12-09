@@ -1,6 +1,7 @@
 #include "Libs/Diag/bundle/diagnostics_bundle.h"
 #include "Libs/Diag/bundle/diagnostics_zip_writer.h"
 #include "Libs/Diag/bundle/environment_snapshot.h"
+#include "Libs/Diag/crash/crash_report.h"
 #include "Libs/Diag/log/log_record.h"
 #include "Libs/Diag/log/log_service.h"
 
@@ -13,6 +14,8 @@
 
 namespace {
 
+constexpr qint64 kMaxDumpBytes = 64 * 1024 * 1024;
+
 QStringList baseNames(const QStringList& paths) {
 	QStringList names;
 	names.reserve(paths.size());
@@ -21,6 +24,21 @@ QStringList baseNames(const QStringList& paths) {
 		names.append(QFileInfo(path).fileName());
 	}
 	return names;
+}
+
+QJsonArray crashSummary(const QString& directory, int maxReports) {
+	QJsonArray array;
+	const auto reports = scanCrashReports(directory);
+	for (int index = 0; index < reports.size() && index < maxReports; index++) {
+		const auto& report = reports.at(index);
+		QJsonObject object;
+		object.insert(QStringLiteral("kind"), report.kind);
+		object.insert(QStringLiteral("summary"), report.summary);
+		object.insert(QStringLiteral("timestampMs"), report.timestampMs);
+		object.insert(QStringLiteral("hasDump"), report.hasDump());
+		array.append(object);
+	}
+	return array;
 }
 
 } // namespace
@@ -46,6 +64,11 @@ QJsonObject DiagnosticsBundle::buildManifest(
 		QJsonArray::fromStringList(baseNames(log.logFiles())));
 	manifest.insert(QStringLiteral("breadcrumbs"), log.breadcrumbs().size());
 	manifest.insert(QStringLiteral("redaction"), log.isRedactionEnabled());
+
+	if (!request.crashDirectory.isEmpty()) {
+		manifest.insert(QStringLiteral("crash.reports"),
+			crashSummary(request.crashDirectory, request.maxCrashReports));
+	}
 
 	if (!request.extraManifest.isEmpty()) {
 		manifest.insert(QStringLiteral("extra"), request.extraManifest);
@@ -106,6 +129,39 @@ bool DiagnosticsBundle::write(const DiagnosticsBundleRequest& request,
 		writer.addTextFile(QStringLiteral("breadcrumbs.json"),
 			QString::fromUtf8(QJsonDocument(log.breadcrumbs().toJson())
 				.toJson(QJsonDocument::Indented)));
+
+		if (const auto journal = log.breadcrumbJournalPath(); !journal.isEmpty()) {
+			QFile journalFile(journal);
+			if (journalFile.open(QIODevice::ReadOnly)) {
+				writer.addFile(QStringLiteral("crashes/") + QFileInfo(journal).fileName(),
+					journalFile.readAll());
+			}
+		}
+	}
+
+	if (!request.crashDirectory.isEmpty()) {
+		const auto reports = scanCrashReports(request.crashDirectory);
+		for (int index = 0; index < reports.size() && index < request.maxCrashReports; index++) {
+			const auto& report = reports.at(index);
+
+			QFile reportFile(report.reportPath);
+			if (reportFile.open(QIODevice::ReadOnly)) {
+				writer.addFile(
+					QStringLiteral("crashes/") + QFileInfo(report.reportPath).fileName(),
+					reportFile.readAll());
+			}
+
+			if (!report.hasDump() || QFileInfo(report.dumpPath).size() > kMaxDumpBytes) {
+				continue;
+			}
+
+			QFile dumpFile(report.dumpPath);
+			if (dumpFile.open(QIODevice::ReadOnly)) {
+				writer.addFile(
+					QStringLiteral("crashes/") + QFileInfo(report.dumpPath).fileName(),
+					dumpFile.readAll());
+			}
+		}
 	}
 
 	return writer.writeTo(archivePath, error);

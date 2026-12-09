@@ -37,4 +37,13 @@ private slots:
 	// bundle
 	void testZip_WritesReadableArchive();
 	void testBundle_ContainsManifestLogsAndBreadcrumbs();
+
+	// crash
+	void testCrash_WritesMinidumpForCurrentProcess();
+	void testCrash_ReportsAreScannedAndPruned();
+	void testCrash_DetectsPreviousSession();
+	void testCrash_HangWatchdogWritesReport();
+	void testCrash_HelperProcessCrashProducesDump();
+	void testCrash_BreadcrumbsJournalSurvivesRestart();
+	void testUploader_UploadsReportToServer();
 };

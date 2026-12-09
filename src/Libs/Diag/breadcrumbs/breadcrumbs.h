@@ -2,6 +2,7 @@
 #include "Libs/Diag/breadcrumbs/breadcrumb.h"
 #include "Libs/Diag/util/circular_buffer.h"
 
+#include <QFile>
 #include <QJsonArray>
 #include <QMutex>
 #include <QVector>
@@ -22,7 +23,16 @@ public:
 	int size() const;
 	int capacity() const;
 
+	/// Журнал на диске: каждое событие дописывается строкой JSON. Нужен,
+	/// чтобы breadcrumbs пережили падение процесса и попали в архив.
+	void enableJournal(const QString& path);
+	void disableJournal();
+	QString journalPath() const;
+
 private:
 	mutable QMutex mutex;
 	CircularBuffer<Breadcrumb> buffer;
+	QFile journal;
+	QString journalFilePath;
 };
+

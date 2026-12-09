@@ -1,5 +1,8 @@
 #include "Libs/Diag/breadcrumbs/breadcrumbs.h"
 
+#include <QDir>
+#include <QFileInfo>
+#include <QJsonDocument>
 #include <QMutexLocker>
 #include <QVariant>
 
@@ -32,6 +35,13 @@ void Breadcrumbs::add(const QString& category, const QString& message,
 
 	QMutexLocker locker(&mutex);
 	buffer.push(breadcrumb);
+
+	if (journal.isOpen()) {
+		journal.write(QJsonDocument(breadcrumbToJson(breadcrumb))
+			.toJson(QJsonDocument::Compact));
+		journal.write("\n");
+		journal.flush();
+	}
 }
 
 QVector<Breadcrumb> Breadcrumbs::items() const {
@@ -60,4 +70,44 @@ int Breadcrumbs::size() const {
 int Breadcrumbs::capacity() const {
 	QMutexLocker locker(&mutex);
 	return buffer.capacity();
+}
+
+void Breadcrumbs::enableJournal(const QString& path) {
+	QMutexLocker locker(&mutex);
+
+	if (journal.isOpen()) {
+		journal.flush();
+		journal.close();
+	}
+
+	journalFilePath.clear();
+	if (path.isEmpty()) {
+		return;
+	}
+
+	QDir().mkpath(QFileInfo(path).absolutePath());
+
+	journal.setFileName(path);
+	if (!journal.open(QIODevice::WriteOnly | QIODevice::Append)) {
+		journal.setFileName(QString());
+		return;
+	}
+
+	journalFilePath = QFileInfo(path).absoluteFilePath();
+}
+
+void Breadcrumbs::disableJournal() {
+	QMutexLocker locker(&mutex);
+
+	if (journal.isOpen()) {
+		journal.flush();
+		journal.close();
+	}
+
+	journalFilePath.clear();
+}
+
+QString Breadcrumbs::journalPath() const {
+	QMutexLocker locker(&mutex);
+	return journalFilePath;
 }

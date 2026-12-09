@@ -2,7 +2,8 @@
 
 Инфраструктурная библиотека без зависимостей от GUI, `Engine` и модулей:
 подключается и к `Launcher`, и к консольному серверу, и к игровому клиенту.
-Зависимости — `Qt6::Core` и `ZLIB` (для ZIP-архива отчёта).
+Зависимости — `Qt6::Core`, `Qt6::Network` и `ZLIB` (ZIP-архив отчёта);
+на Windows дополнительно `dbghelp` (minidump).
 
 ## Что внутри
 
@@ -14,13 +15,16 @@ log/log_ring_buffer_sink.*   последние записи в памяти (к
 log/log_rotating_file_sink.* файл с ротацией: <base>.log, <base>.1.log, ...
 log/log_redactor.*           обезличивание: домашние пути, почта, секреты
 log/log_service.*            установка обработчика Qt, уровни, flush, breadcrumbs
-breadcrumbs/*                последние действия приложения
+breadcrumbs/*                последние действия приложения + журнал на диске
 bundle/environment_snapshot.* снимок окружения для манифеста
 bundle/diagnostics_zip_writer.* минимальный писатель ZIP (store/deflate)
-bundle/diagnostics_bundle.*  сборка архива: manifest.json + логи + breadcrumbs
+bundle/diagnostics_bundle.*  сборка архива: manifest + логи + breadcrumbs + дампы
+crash/crash_report.*         отчёт: пара json+dmp, сканирование, ротация
+crash/crash_reporter.*       обработчики исключений, minidump, watchdog зависаний
+crash/crash_uploader.*       догрузка отчётов на приёмник (офлайн-очередь)
 ```
 
-## Подключение
+## Журнал
 
 ```cpp
 auto log = std::make_unique<LogService>();
@@ -43,6 +47,90 @@ log->addBreadcrumb("app", "viewport created");
 журнал; предыдущий обработчик Qt сохраняется и получает сообщения дальше,
 поэтому вывод в консоль не пропадает.
 
+## Отчёты о падениях
+
+```cpp
+CrashReporterOptions options;
+options.directory = profileDir->absoluteFilePath(QStringLiteral("crashes"));
+options.applicationName = "red-complex";
+options.hangTimeoutSeconds = 20;
+
+CrashReporter reporter;
+reporter.install(options);
+reporter.setBreadcrumbsJournal(&log->breadcrumbs(),
+    profileDir->absoluteFilePath(QStringLiteral("crashes/breadcrumbs.jsonl")));
+
+if (const auto previous = reporter.previousSessionReport()) {
+    qCritical() << "Прошлая сессия завершилась аварийно:" << previous->summary
+                << previous->dumpPath;
+}
+```
+
+Что перехватывается:
+
+- необработанное исключение (`SetUnhandledExceptionFilter`) — основной путь;
+- `std::terminate` и обращение к чисто виртуальной функции;
+- зависание интерфейса: watchdog-поток снимает дамп всех потоков, если
+  heartbeat из GUI-потока не менялся дольше `hangTimeoutSeconds`;
+- `captureDump(kind, summary)` — снимок по требованию (кнопка «Диагностика»,
+  тесты).
+
+Как устроено и почему так:
+
+- Дамп пишется **внутри процесса** (`MiniDumpWriteDump`): только там доступен
+  `EXCEPTION_POINTERS`, а с ним в дампе появляются код исключения, адрес и
+  модуль. Отчёт-обработчик при этом пишет только Win32-вызовами, без Qt и
+  выделения памяти, чтобы пережить повреждённое состояние.
+- Дампы по умолчанию небольшие (`MiniDumpNormal` + thread info + unloaded
+  modules), `fullMemory` включает полную память.
+- Отчёты ротируются: хранится `maxReports` последних пар json+dmp.
+- Breadcrumbs дублируются в `crashes/breadcrumbs.jsonl`, поэтому события до
+  падения не теряются и попадают в архив.
+- **Ограничение:** fast-fail (`abort()`, переполнение стека, повреждение кучи)
+  обходит `SetUnhandledExceptionFilter` и дампа не даст. Для этих случаев
+  нужен out-of-process обработчик с регистрацией в WER — следующий шаг.
+
+### Отправка на приёмник
+
+Отчёты копятся на диске и отправляются при следующих запусках, поэтому
+работает и офлайн:
+
+```bash
+set REDCOMPLEX_DIAG_UPLOAD_URL=https://diag.example.com/api/crash
+set REDCOMPLEX_DIAG_UPLOAD_TOKEN=<необязательный токен>
+```
+
+`CrashReportUploader` шлёт `multipart/form-data` с полями `report` (JSON) и
+`dump` (minidump), повторяет попытки и переносит отправленное в `uploaded/`.
+Приёмник — любой HTTP-сервис, принимающий multipart; при пустом адресе
+отправка выключена и всё остаётся локально.
+
+### Символизация
+
+Release собирается с `/Z7` и линкуется с `/DEBUG`: рядом с бинарником лежит
+`.pdb`. Разбор дампа:
+
+```bat
+cdb -z crashes\report-...dmp -y <каталог с .pdb> -c "!analyze -v; q"
+```
+
+Без `.pdb` от той же сборки дамп содержит только адреса. В CI `.pdb` нужно
+складывать в символьный сервер или артефакт релиза.
+
+## Диагностический архив
+
+```cpp
+DiagnosticsBundleRequest request;
+request.archivePath = QStringLiteral("diagnostics.zip");
+request.crashDirectory = crashesDir;
+request.extraManifest.insert(QStringLiteral("profile"), profileName);
+DiagnosticsBundle::write(request, *log, &error);
+```
+
+Внутри: `manifest.json` (окружение, версия, время сессии, состав журнала,
+сводка отчётов), `logs/records.jsonl`, `logs/<имя>.log`, `breadcrumbs.json`,
+`crashes/<имя>.json`, `crashes/<имя>.dmp`, `crashes/breadcrumbs.jsonl`.
+
 ## Правила
 
 - Обработчик сообщений Qt глобальный: одновременно работает один `LogService`,
@@ -53,27 +141,13 @@ log->addBreadcrumb("app", "viewport created");
 - IP-адреса не скрываются: они нужны для разбора сетевых проблем.
 - Длинные записи обрезаются до 32 КБ.
 - Файл журнала сбрасывается на диск после каждой записи: хвост должен пережить
-  падение процесса. Это осознанный обмен скорости на надёжность; при массовом
-  `qDebug` в отладочной сборке файловый приёмник лучше отключать.
+  падение процесса.
 - Записи, накопленные в кольцевом буфере до подключения файла (ранний старт),
-  дописываются в файл при `enableFileLogging()`: начало журнала не теряется.
-
-## Диагностический архив
-
-```cpp
-DiagnosticsBundleRequest request;
-request.archivePath = QStringLiteral("diagnostics.zip");
-request.extraManifest.insert(QStringLiteral("profile"), profileName);
-DiagnosticsBundle::write(request, *log, &error);
-```
-
-Внутри: `manifest.json` (окружение, версия, время сессии, состав журнала),
-`logs/records.jsonl` (последние записи), `logs/<имя>.log` (текущий файл),
-`breadcrumbs.json`. Архив можно отправить вручную — сервер не нужен.
+  дописываются в файл при `enableFileLogging()`.
 
 ## Дальше
 
-- `Content/DiagnosticsModule`: команды `diag status/logs/bundle/send` и
-  документ «Диагностика».
-- Краш-репорты (Фаза 2): Crashpad + символы в CI, watchdog зависаний.
-- Метрики (Фаза 3): OTLP-экспорт через `otel-collector`, Prometheus на серверах.
+- `Content/DiagnosticsModule`: команды `diag status/logs/bundle/send/crash-test`
+  и документ «Диагностика».
+- Out-of-process обработчик + WER для fast-fail и переполнения стека.
+- Метрики (OTLP → `otel-collector` → Prometheus) на серверах.

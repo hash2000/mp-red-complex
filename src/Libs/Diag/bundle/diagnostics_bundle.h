@@ -15,6 +15,9 @@ struct DiagnosticsBundleRequest {
 	/// Приложить текущий файл журнала целиком.
 	bool includeLogFiles = true;
 	bool includeBreadcrumbs = true;
+	/// Каталог отчётов о падениях; пусто — отчёты не включаются.
+	QString crashDirectory;
+	int maxCrashReports = 3;
 };
 
 /// Диагностический архив: manifest.json, logs/records.jsonl, текущий файл

@@ -1,4 +1,6 @@
 #include "Libs/DocumentsUI/application.h"
+#include "Libs/Diag/crash/crash_reporter.h"
+#include "Libs/Diag/crash/crash_uploader.h"
 #include "Libs/Diag/log/log_service.h"
 #include "Libs/Engine/configuration/configuration_updater.h"
 #include "Libs/Engine/launch/launch_options.h"
@@ -80,6 +82,8 @@ public:
 	Private(Application* parent) : q(parent) { }
 	Application* q;
 	std::unique_ptr<LogService> logService;
+	std::unique_ptr<CrashReporter> crashReporter;
+	std::unique_ptr<CrashReportUploader> crashUploader;
 	std::unique_ptr<Resources> resources;
 	std::unique_ptr<BootstrapContextBuilder> contextBuilder;
 	BootstrapConfig::Config bootstrapConfig;
@@ -100,6 +104,7 @@ private:
 	void registerTypes();
 	void installMessageHandler();
 	void setupLogging();
+	void setupCrashReporting();
 };
 
 Application::Application()
@@ -155,6 +160,7 @@ int Application::Private::tryRun(int& argc, char** argv) {
 	}
 
 	setupLogging();
+	setupCrashReporting();
 
 	if (options.systemAction() != LaunchOptions::SystemAction::None) {
 		return runConfigurationUpdate(options.systemAction());
@@ -435,6 +441,81 @@ void Application::Private::setupLogging() {
 	}
 
 	qInfo() << "Log file:" << logService->logFiles().value(0);
+}
+
+void Application::Private::setupCrashReporting() {
+	if (!resources || crashReporter) {
+		return;
+	}
+
+	const auto profileDir = resources->Directories.get(QStringLiteral("path.profile"));
+	if (!profileDir) {
+		qWarning() << "Profile directory is not set: crash reports are disabled.";
+		return;
+	}
+
+	CrashReporterOptions options;
+	options.directory = profileDir->absoluteFilePath(QStringLiteral("crashes"));
+	options.applicationName = q->applicationName();
+	options.version = QCoreApplication::applicationVersion();
+	options.maxReports = 10;
+	options.hangTimeoutSeconds = 20;
+
+	crashReporter = std::make_unique<CrashReporter>();
+	if (!crashReporter->install(options)) {
+		qWarning() << "Crash reporter is not available.";
+		crashReporter.reset();
+		return;
+	}
+
+	QObject::connect(crashReporter.get(), &CrashReporter::crashDetected,
+		crashReporter.get(), [this](const CrashReportInfo& report) {
+			qCritical().noquote()
+				<< QStringLiteral("Hang detected: %1, dump: %2")
+					.arg(report.summary, report.dumpPath);
+
+			if (logService) {
+				logService->addBreadcrumb(QStringLiteral("crash"),
+					QStringLiteral("hang detected"),
+					{ { QStringLiteral("summary"), report.summary } });
+			}
+		});
+
+	if (logService) {
+		crashReporter->setBreadcrumbsJournal(&logService->breadcrumbs(),
+			profileDir->absoluteFilePath(QStringLiteral("crashes/breadcrumbs.jsonl")));
+
+		if (const auto previous = crashReporter->previousSessionReport()) {
+			qCritical().noquote()
+				<< QStringLiteral("Previous session ended abnormally: %1 (%2), dump: %3")
+					.arg(previous->kind, previous->summary, previous->dumpPath);
+
+			logService->addBreadcrumb(QStringLiteral("crash"),
+				QStringLiteral("previous session ended abnormally"),
+				{
+					{ QStringLiteral("kind"), previous->kind },
+					{ QStringLiteral("summary"), previous->summary },
+				});
+		}
+	}
+
+	// Адрес приёмника задаётся окружением: без него отчёты остаются на диске
+	// и попадают в диагностический архив.
+	const auto endpoint = qEnvironmentVariable("REDCOMPLEX_DIAG_UPLOAD_URL");
+	if (endpoint.isEmpty()) {
+		return;
+	}
+
+	CrashUploaderOptions uploaderOptions;
+	uploaderOptions.endpoint = QUrl(endpoint);
+	uploaderOptions.directory = options.directory;
+	uploaderOptions.token = qEnvironmentVariable("REDCOMPLEX_DIAG_UPLOAD_TOKEN");
+
+	crashUploader = std::make_unique<CrashReportUploader>();
+	if (!crashUploader->start(uploaderOptions)) {
+		qWarning() << "Crash uploader is not available:" << endpoint;
+		crashUploader.reset();
+	}
 }
 
 void Application::Private::registerTypes() {

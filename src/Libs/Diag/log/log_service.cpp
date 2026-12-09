@@ -239,6 +239,14 @@ void LogService::addBreadcrumb(const QString& category, const QString& message,
 	d->breadcrumbs.add(category, message, data);
 }
 
+void LogService::enableBreadcrumbJournal(const QString& path) {
+	d->breadcrumbs.enableJournal(path);
+}
+
+QString LogService::breadcrumbJournalPath() const {
+	return d->breadcrumbs.journalPath();
+}
+
 QDateTime LogService::startedAt() const {
 	return d->startedAt;
 }
