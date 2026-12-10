@@ -1,6 +1,8 @@
 # ADR: сетевой слой и многопользовательские документы
 
-- **Статус:** предложено, реализации нет.
+- **Статус:** принято. Этап 1 (контракт `IPeerTransport`/`IPeerChannel`,
+  рукопожатие на карточках, loopback-транспорт и тесты) реализован.
+  GNS-адаптер — следующий шаг.
 - **Дата:** 2026-12-10.
 - **Контекст:** `Launcher` — набор инструментов (документы, чат, доска), отдельно
   будет игра-лутер-шутер с серверами. Первый этап — локальная сеть, P2P без
@@ -72,10 +74,10 @@ Qt6::Core, Qt6::Network (адреса, таймеры, мультикаст)
 GameNetworkingSockets (vcpkg, static, ICE)
 OpenSSL (транзитивно через GNS)
 RedComplexIdentity (карточка, подпись, отпечаток ключа)
-RedComplexDiag (метрики; без обратной зависимости)
+RedComplexDiag (планируется: метрики redcomplex.net.*)
 ```
 
-Метрики транспорта (через `Libs/Diag`): `redcomplex.net.rtt_ms`,
+Метрики транспорта (планируются через `Libs/Diag`): `redcomplex.net.rtt_ms`,
 `redcomplex.net.bytes_sent`, `redcomplex.net.bytes_received`,
 `redcomplex.net.messages_dropped`, `redcomplex.net.peers`.
 
@@ -328,6 +330,11 @@ A ↔ B: открыты каналы плана; control: Ping каждые 2 с
 | 10 | 4 | длина тела, `uint32` little-endian |
 | 14 | N | тело (JSON UTF-8), не больше 64 КиБ |
 
+Тип `7` — `ChannelData`: тело канала, а не JSON. Формат тела:
+`[channel u16 LE][reliability u8][flags u8][payload]`. Кадры данных идут только
+после успешного рукопожатия; `payload.size()` не больше согласованного
+`maxPayload` канала.
+
 `Hello` отправляет инициатор; `HelloAck` — принимающий; до `HelloAck` другие
 каналы не открываются. Тело `Hello`:
 
@@ -474,12 +481,13 @@ roomMac         = base64url(HMAC-SHA256(psk, ackTranscript))
 src/
   Libs/
     Identity/             RedComplexIdentity   ключи из seed, карточка, подпись, seal/open
-    Net/                  RedComplexNet        Qt Core/Network + GNS + Identity + Diag
-      transport/          IPeerTransport, IPeerChannel, PeerId, ошибки
-      gns/                реализация GNS (не протекает в заголовки)
-      discovery/          UDP-мультикаст-маяк, ручной адрес
-      session/            рукопожатие, проверка карточки, таймеры, реестр пиров
-      metrics/            счётчики redcomplex.net.*
+    Net/                  RedComplexNet        Qt Core/Network + Identity (+ GNS позже)
+      net_types.h         PeerId, ChannelId, Reliability, PeerInfo, TransportConfig
+      i_peer_transport.h  IPeerTransport, IPeerChannel, IPeerTransportListener
+      protocol/           кадр RCN1, Hello/HelloAck, транскрипт и проверка
+      session/            PeerConnection: рукопожатие, каналы, ping, таймауты
+      loopback/           LoopbackNetwork/Transport/Link — эталон и тесты
+      gns/                адаптер GNS (следующий шаг)
     Collab/               RedComplexCollab     реплики документов, операции
     Media/                RedComplexMedia      Opus/VP8, захват, jitter (этап 2)
   Content/
@@ -612,11 +620,33 @@ collab action=status
 
 Формат игровых сообщений — внутреннее дело игры; `Libs/Net` передаёт байты.
 
+## Реализация этапа 1
+
+Что уже есть в `Libs/Net`:
+
+- `net_types.h` и интерфейсы `IPeerTransport`/`IPeerChannel`/`IPeerTransportListener`
+  — контракт из этой ADR, без GNS в публичных заголовках.
+- `protocol/` — кадр `RCN1`, сборка и разбор `Hello`/`HelloAck`, транскрипты,
+  проверка карточки, `peerId`, подписи и пароля комнаты.
+- `session/PeerConnection` — состояние рукопожатия, каналы, `ChannelData`,
+  ping/pong, таймауты рукопожатия и простоя, backpressure через `maxPayload`.
+- `loopback/` — `LoopbackNetwork`, `LoopbackTransport`, `LoopbackLink`: тот же
+  контракт и рукопожатие, байты ходят через event loop. Используется в
+  `tests/net` и как эталон для будущего GNS-адаптера.
+- `tests/net` (`TestNet`): кадры, подпись транскрипта, `peerId`, успешное
+  соединение и обмен сообщениями, пересечение фич, чужой `appId`, пароль
+  комнаты, слишком большое сообщение, удалённое отключение.
+
+GNS-адаптер (`gns/`) добавляется следующим шагом: он реализует те же
+`IPeerLink`/`IPeerTransport` поверх `ISteamNetworkingSockets`; контракт и
+рукопожатие при этом не меняются.
+
 ## Этапы
 
-1. **Сеть и документы (LAN).** `Libs/Net` + `Libs/Collab`, рукопожатие,
-   обнаружение, текстовый документ и доска, чат сообщениями; тесты на
-   `FakePeerTransport` и на двух процессах в localhost.
+1. **Сеть и документы (LAN).** `Libs/Net` + `Libs/Collab`: контракт и
+   рукопожатие реализованы на loopback; следующий шаг — GNS-адаптер,
+   обнаружение в локальной сети, затем текстовый документ и доска, чат
+   сообщениями; тесты на `FakePeerTransport` и на двух процессах в localhost.
 2. **Медиа.** `Libs/Media`: голос → видео → экран; `call_document`; адаптивный
    битрейт; метрики задержки/потерь.
 3. **Интернет и серверы.** `Servers/Rendezvous` (сигналинг, ICE), релей для

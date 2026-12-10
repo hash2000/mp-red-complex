@@ -1,0 +1,403 @@
+#include <QtTest/QtTest>
+
+#include "Libs/Identity/identity.h"
+#include "Libs/Net/i_peer_transport_listener.h"
+#include "Libs/Net/loopback/loopback_network.h"
+#include "Libs/Net/loopback/loopback_transport.h"
+#include "Libs/Net/protocol/handshake.h"
+#include "Libs/Net/protocol/handshake_frame.h"
+
+#include <QJsonDocument>
+
+namespace {
+
+QByteArray makeSeed(quint8 start) {
+	QByteArray seed(64, '\0');
+	for (int index = 0; index < seed.size(); index++) {
+		seed[index] = static_cast<char>((start + index) & 0xff);
+	}
+	return seed;
+}
+
+TransportConfig makeConfig(const IdentityKeys& keys, const QString& name,
+	const QByteArray& appId, const QStringList& features,
+	const QString& roomPassword = {}) {
+	TransportConfig config;
+	config.appId = appId;
+	config.displayName = name;
+	config.appVersion = QStringLiteral("test");
+	config.identity = Identity::createCard(keys, name);
+	config.signTranscript = [keys](const QByteArray& transcript) {
+		return Identity::sign(keys, transcript);
+	};
+	config.channels = {
+		{ 0, QStringLiteral("control"), Reliability::ReliableOrdered, 64 * 1024 },
+		{ 1, QStringLiteral("document"), Reliability::ReliableOrdered, 256 * 1024 },
+	};
+	config.features = features;
+	config.roomPassword = roomPassword.toUtf8();
+	return config;
+}
+
+class RecordingListener : public IPeerTransportListener {
+public:
+	struct Message {
+		PeerId peer;
+		ChannelId channel = 0;
+		QByteArray payload;
+	};
+
+	void onPeerConnected(const PeerSessionInfo& session) override {
+		connected.append(session);
+	}
+
+	void onPeerDisconnected(const PeerId& peer, DisconnectReason reason) override {
+		disconnected.append(peer);
+		reasons.append(reason);
+	}
+
+	void onChannelOpened(const PeerId& peer, const ChannelSpec& channel) override {
+		Q_UNUSED(peer);
+		Q_UNUSED(channel);
+		openedChannels++;
+	}
+
+	void onMessage(const PeerId& peer, ChannelId channel,
+		const QByteArray& payload) override {
+		messages.append({ peer, channel, payload });
+	}
+
+	void onTransportError(const QString& context, const QString& message) override {
+		Q_UNUSED(context);
+		errors.append(message);
+	}
+
+	QVector<PeerSessionInfo> connected;
+	QVector<PeerId> disconnected;
+	QVector<DisconnectReason> reasons;
+	QVector<Message> messages;
+	QStringList errors;
+	int openedChannels = 0;
+};
+
+} // namespace
+
+class TestNet : public QObject {
+	Q_OBJECT
+
+private slots:
+	void testFrame_RoundTrip();
+	void testFrame_RejectsBrokenData();
+	void testHandshake_VerifiesTranscript();
+	void testHandshake_RejectsPeerIdMismatch();
+	void testTransport_ConnectsAndExchangesMessages();
+	void testTransport_IntersectsFeatures();
+	void testTransport_RejectsWrongAppId();
+	void testTransport_RequiresRoomPassword();
+	void testTransport_AcceptsRoomPassword();
+	void testTransport_RejectsTooLargePayload();
+	void testTransport_DisconnectsRemote();
+};
+
+void TestNet::testFrame_RoundTrip() {
+	const auto frame = HandshakeFrameCodec::encode(FrameType::Hello,
+		QByteArrayLiteral("{\"a\":1}"), 1, 3);
+	QCOMPARE(frame.left(4), QByteArrayLiteral("RCN1"));
+
+	QString error;
+	const auto decoded = HandshakeFrameCodec::decode(frame, &error);
+	QVERIFY2(decoded.has_value(), qPrintable(error));
+	QCOMPARE(decoded->type, FrameType::Hello);
+	QCOMPARE(decoded->major, quint16(1));
+	QCOMPARE(decoded->minor, quint16(3));
+	QCOMPARE(decoded->body, QByteArrayLiteral("{\"a\":1}"));
+}
+
+void TestNet::testFrame_RejectsBrokenData() {
+	QString error;
+	QVERIFY(!HandshakeFrameCodec::decode(QByteArrayLiteral("RCN1"), &error).has_value());
+
+	auto frame = HandshakeFrameCodec::encode(FrameType::Ping, {});
+	frame[0] = 'X';
+	QVERIFY(!HandshakeFrameCodec::decode(frame, &error).has_value());
+
+	frame = HandshakeFrameCodec::encode(FrameType::Ping, {});
+	frame.chop(1);
+	QVERIFY(!HandshakeFrameCodec::decode(frame, &error).has_value());
+
+	const auto oversized = HandshakeFrameCodec::encode(FrameType::Hello,
+		QByteArray(HandshakeFrameCodec::kMaxBodySize + 1, 'x'));
+	QVERIFY(!HandshakeFrameCodec::decode(oversized, &error).has_value());
+}
+
+void TestNet::testHandshake_VerifiesTranscript() {
+	const auto keys = Identity::fromMasterSeed(makeSeed(1));
+	QVERIFY(keys.has_value());
+
+	const auto config = makeConfig(*keys, QStringLiteral("Алиса"),
+		QByteArrayLiteral("redcomplex.tools"),
+		{ QStringLiteral("doc.text"), QStringLiteral("doc.whiteboard") },
+		QStringLiteral("secret"));
+
+	QString error;
+	const auto nonce = QByteArray(16, '\x07');
+	const auto helloBytes = Handshake::buildHello(config,
+		QStringLiteral("session-1"), nonce, &error);
+	QVERIFY2(!helloBytes.isEmpty(), qPrintable(error));
+
+	const auto frame = HandshakeFrameCodec::decode(helloBytes, &error);
+	QVERIFY2(frame.has_value(), qPrintable(error));
+
+	const auto hello = Handshake::parse(frame->body, false, &error);
+	QVERIFY2(hello.has_value(), qPrintable(error));
+	QCOMPARE(hello->peerId,
+		Identity::peerId(config.identity.signPublicKey).toLatin1());
+
+	QVERIFY(Handshake::verify(*hello, Handshake::helloTranscript(*hello),
+		QByteArrayLiteral("secret"), &error));
+
+	// Неверный пароль комнаты.
+	QVERIFY(!Handshake::verify(*hello, Handshake::helloTranscript(*hello),
+		QByteArrayLiteral("wrong"), &error));
+
+	// Подпись не сходится, если изменить транскрипт.
+	auto transcript = Handshake::helloTranscript(*hello);
+	transcript += "\n!";
+	QVERIFY(!Handshake::verify(*hello, transcript, QByteArrayLiteral("secret"), &error));
+}
+
+void TestNet::testHandshake_RejectsPeerIdMismatch() {
+	const auto keys = Identity::fromMasterSeed(makeSeed(2));
+	QVERIFY(keys.has_value());
+
+	const auto config = makeConfig(*keys, QStringLiteral("Алиса"),
+		QByteArrayLiteral("redcomplex.tools"), { QStringLiteral("doc.text") });
+
+	QString error;
+	const auto helloBytes = Handshake::buildHello(config, QStringLiteral("s"),
+		QByteArray(16, '\x01'), &error);
+	const auto frame = HandshakeFrameCodec::decode(helloBytes, &error);
+	QVERIFY(frame.has_value());
+
+	auto hello = Handshake::parse(frame->body, false, &error);
+	QVERIFY(hello.has_value());
+
+	hello->peerId = QByteArray(32, '0');
+	QString verifyError;
+	QVERIFY(!Handshake::verify(*hello, Handshake::helloTranscript(*hello), {}, &verifyError));
+	QVERIFY(verifyError.contains(QStringLiteral("peerId")));
+}
+
+void TestNet::testTransport_ConnectsAndExchangesMessages() {
+	LoopbackNetwork network;
+
+	const auto aliceKeys = Identity::fromMasterSeed(makeSeed(3));
+	const auto bobKeys = Identity::fromMasterSeed(makeSeed(4));
+	QVERIFY(aliceKeys.has_value());
+	QVERIFY(bobKeys.has_value());
+
+	LoopbackTransport alice(&network);
+	LoopbackTransport bob(&network);
+	RecordingListener aliceListener;
+	RecordingListener bobListener;
+	alice.setListener(&aliceListener);
+	bob.setListener(&bobListener);
+
+	QVERIFY(alice.start(makeConfig(*aliceKeys, QStringLiteral("Алиса"),
+		QByteArrayLiteral("redcomplex.tools"),
+		{ QStringLiteral("doc.text"), QStringLiteral("doc.whiteboard") })));
+	QVERIFY(bob.start(makeConfig(*bobKeys, QStringLiteral("Борис"),
+		QByteArrayLiteral("redcomplex.tools"),
+		{ QStringLiteral("doc.text"), QStringLiteral("media.voice") })));
+
+	const auto peers = alice.discoveredPeers();
+	QCOMPARE(peers.size(), 1);
+	QCOMPARE(peers.first().id, bob.localPeerId());
+
+	QVERIFY(alice.connectTo(peers.first()));
+	QTRY_VERIFY_WITH_TIMEOUT(aliceListener.connected.size() == 1
+		&& bobListener.connected.size() == 1, 5000);
+
+	QCOMPARE(aliceListener.connected.first().id, bob.localPeerId());
+	QCOMPARE(aliceListener.connected.first().displayName, QStringLiteral("Борис"));
+	QCOMPARE(aliceListener.connected.first().features,
+		QStringList{ QStringLiteral("doc.text") });
+	QCOMPARE(bobListener.connected.first().id, alice.localPeerId());
+
+	QVERIFY(aliceListener.openedChannels >= 2);
+	QVERIFY(bobListener.openedChannels >= 2);
+
+	auto* aliceDocument = alice.channel(bob.localPeerId(), 1);
+	QVERIFY(aliceDocument);
+	QVERIFY(aliceDocument->isOpen());
+	QCOMPARE(aliceDocument->send(QByteArrayLiteral("привет")), SendStatus::Ok);
+
+	QTRY_VERIFY_WITH_TIMEOUT(bobListener.messages.size() == 1, 5000);
+	QCOMPARE(bobListener.messages.first().channel, quint16(1));
+	QCOMPARE(bobListener.messages.first().payload, QByteArrayLiteral("привет"));
+
+	auto* bobDocument = bob.channel(alice.localPeerId(), 1);
+	QVERIFY(bobDocument);
+	QCOMPARE(bobDocument->send(QByteArrayLiteral("ответ")), SendStatus::Ok);
+	QTRY_VERIFY_WITH_TIMEOUT(aliceListener.messages.size() == 1, 5000);
+	QCOMPARE(aliceListener.messages.first().payload, QByteArrayLiteral("ответ"));
+}
+
+void TestNet::testTransport_IntersectsFeatures() {
+	LoopbackNetwork network;
+	const auto aliceKeys = Identity::fromMasterSeed(makeSeed(5));
+	const auto bobKeys = Identity::fromMasterSeed(makeSeed(6));
+	QVERIFY(aliceKeys.has_value());
+	QVERIFY(bobKeys.has_value());
+
+	LoopbackTransport alice(&network);
+	LoopbackTransport bob(&network);
+	RecordingListener aliceListener;
+	RecordingListener bobListener;
+	alice.setListener(&aliceListener);
+	bob.setListener(&bobListener);
+
+	QVERIFY(alice.start(makeConfig(*aliceKeys, QStringLiteral("Алиса"),
+		QByteArrayLiteral("app"),
+		{ QStringLiteral("a"), QStringLiteral("b") })));
+	QVERIFY(bob.start(makeConfig(*bobKeys, QStringLiteral("Борис"),
+		QByteArrayLiteral("app"),
+		{ QStringLiteral("b"), QStringLiteral("c") })));
+
+	QVERIFY(alice.connectTo(alice.discoveredPeers().first()));
+	QTRY_VERIFY_WITH_TIMEOUT(aliceListener.connected.size() == 1, 5000);
+	QCOMPARE(aliceListener.connected.first().features, QStringList{ QStringLiteral("b") });
+}
+
+void TestNet::testTransport_RejectsWrongAppId() {
+	LoopbackNetwork network;
+	const auto aliceKeys = Identity::fromMasterSeed(makeSeed(7));
+	const auto bobKeys = Identity::fromMasterSeed(makeSeed(8));
+	QVERIFY(aliceKeys.has_value());
+	QVERIFY(bobKeys.has_value());
+
+	LoopbackTransport alice(&network);
+	LoopbackTransport bob(&network);
+	RecordingListener aliceListener;
+	RecordingListener bobListener;
+	alice.setListener(&aliceListener);
+	bob.setListener(&bobListener);
+
+	QVERIFY(alice.start(makeConfig(*aliceKeys, QStringLiteral("Алиса"),
+		QByteArrayLiteral("redcomplex.tools"), {})));
+	QVERIFY(bob.start(makeConfig(*bobKeys, QStringLiteral("Борис"),
+		QByteArrayLiteral("redcomplex.game"), {})));
+
+	QVERIFY(alice.connectTo(alice.discoveredPeers().first()));
+	QTRY_VERIFY_WITH_TIMEOUT(!aliceListener.disconnected.isEmpty(), 5000);
+	QCOMPARE(aliceListener.reasons.last(), DisconnectReason::HandshakeFailed);
+	QVERIFY(!aliceListener.errors.isEmpty());
+}
+
+void TestNet::testTransport_RequiresRoomPassword() {
+	LoopbackNetwork network;
+	const auto aliceKeys = Identity::fromMasterSeed(makeSeed(9));
+	const auto bobKeys = Identity::fromMasterSeed(makeSeed(10));
+	QVERIFY(aliceKeys.has_value());
+	QVERIFY(bobKeys.has_value());
+
+	LoopbackTransport alice(&network);
+	LoopbackTransport bob(&network);
+	RecordingListener aliceListener;
+	RecordingListener bobListener;
+	alice.setListener(&aliceListener);
+	bob.setListener(&bobListener);
+
+	QVERIFY(alice.start(makeConfig(*aliceKeys, QStringLiteral("Алиса"),
+		QByteArrayLiteral("app"), {}, QStringLiteral("secret"))));
+	QVERIFY(bob.start(makeConfig(*bobKeys, QStringLiteral("Борис"),
+		QByteArrayLiteral("app"), {}, QStringLiteral("other"))));
+
+	QVERIFY(alice.connectTo(alice.discoveredPeers().first()));
+	QTRY_VERIFY_WITH_TIMEOUT(!aliceListener.disconnected.isEmpty(), 5000);
+	QCOMPARE(aliceListener.reasons.last(), DisconnectReason::HandshakeFailed);
+}
+
+void TestNet::testTransport_AcceptsRoomPassword() {
+	LoopbackNetwork network;
+	const auto aliceKeys = Identity::fromMasterSeed(makeSeed(11));
+	const auto bobKeys = Identity::fromMasterSeed(makeSeed(12));
+	QVERIFY(aliceKeys.has_value());
+	QVERIFY(bobKeys.has_value());
+
+	LoopbackTransport alice(&network);
+	LoopbackTransport bob(&network);
+	RecordingListener aliceListener;
+	RecordingListener bobListener;
+	alice.setListener(&aliceListener);
+	bob.setListener(&bobListener);
+
+	QVERIFY(alice.start(makeConfig(*aliceKeys, QStringLiteral("Алиса"),
+		QByteArrayLiteral("app"), {}, QStringLiteral("secret"))));
+	QVERIFY(bob.start(makeConfig(*bobKeys, QStringLiteral("Борис"),
+		QByteArrayLiteral("app"), {}, QStringLiteral("secret"))));
+
+	QVERIFY(alice.connectTo(alice.discoveredPeers().first()));
+	QTRY_VERIFY_WITH_TIMEOUT(aliceListener.connected.size() == 1
+		&& bobListener.connected.size() == 1, 5000);
+	QVERIFY(aliceListener.errors.isEmpty());
+}
+
+void TestNet::testTransport_RejectsTooLargePayload() {
+	LoopbackNetwork network;
+	const auto aliceKeys = Identity::fromMasterSeed(makeSeed(13));
+	const auto bobKeys = Identity::fromMasterSeed(makeSeed(14));
+	QVERIFY(aliceKeys.has_value());
+	QVERIFY(bobKeys.has_value());
+
+	LoopbackTransport alice(&network);
+	LoopbackTransport bob(&network);
+	RecordingListener aliceListener;
+	alice.setListener(&aliceListener);
+
+	QVERIFY(alice.start(makeConfig(*aliceKeys, QStringLiteral("Алиса"),
+		QByteArrayLiteral("app"), {})));
+	QVERIFY(bob.start(makeConfig(*bobKeys, QStringLiteral("Борис"),
+		QByteArrayLiteral("app"), {})));
+
+	QVERIFY(alice.connectTo(alice.discoveredPeers().first()));
+	QTRY_VERIFY_WITH_TIMEOUT(aliceListener.connected.size() == 1, 5000);
+
+	auto* control = alice.channel(bob.localPeerId(), 0);
+	QVERIFY(control);
+	QCOMPARE(control->maxPayloadBytes(), quint32(64 * 1024));
+	QCOMPARE(control->send(QByteArray(64 * 1024 + 1, 'x')), SendStatus::TooLarge);
+}
+
+void TestNet::testTransport_DisconnectsRemote() {
+	LoopbackNetwork network;
+	const auto aliceKeys = Identity::fromMasterSeed(makeSeed(15));
+	const auto bobKeys = Identity::fromMasterSeed(makeSeed(16));
+	QVERIFY(aliceKeys.has_value());
+	QVERIFY(bobKeys.has_value());
+
+	LoopbackTransport alice(&network);
+	LoopbackTransport bob(&network);
+	RecordingListener aliceListener;
+	RecordingListener bobListener;
+	alice.setListener(&aliceListener);
+	bob.setListener(&bobListener);
+
+	QVERIFY(alice.start(makeConfig(*aliceKeys, QStringLiteral("Алиса"),
+		QByteArrayLiteral("app"), {})));
+	QVERIFY(bob.start(makeConfig(*bobKeys, QStringLiteral("Борис"),
+		QByteArrayLiteral("app"), {})));
+
+	QVERIFY(alice.connectTo(alice.discoveredPeers().first()));
+	QTRY_VERIFY_WITH_TIMEOUT(aliceListener.connected.size() == 1
+		&& bobListener.connected.size() == 1, 5000);
+
+	alice.disconnect(bob.localPeerId(), DisconnectReason::LocalRequest);
+	QTRY_VERIFY_WITH_TIMEOUT(!bobListener.disconnected.isEmpty(), 5000);
+	QCOMPARE(bobListener.reasons.last(), DisconnectReason::RemoteRequest);
+	QVERIFY(alice.peers().isEmpty());
+}
+
+QTEST_MAIN(TestNet)
+
+#include "test_net.moc"

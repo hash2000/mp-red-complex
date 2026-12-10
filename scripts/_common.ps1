@@ -62,6 +62,11 @@ function Get-RedComplexTestSuites {
 			Tests       = @('TestIdentity')
 		},
 		[pscustomobject]@{
+			Name        = 'net'
+			Description = 'Сеть: контракт транспорта, рукопожатие, loopback-каналы'
+			Tests       = @('TestNet')
+		},
+		[pscustomobject]@{
 			Name        = 'diag'
 			Description = 'Диагностика: журнал, отчёты о падениях, метрики'
 			Tests       = @('TestDiag', 'TestDiagnostics')

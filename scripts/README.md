@@ -176,6 +176,9 @@ cmake --build build\x64-Clang-Debug --target Launcher
 | `system-router` | `TestSystemRouter`, `TestSystemRouterDb` |
 | `ui` | `TestUiZones`, `TestDocumentTabs`, `TestPropertiesPanel`, `TestClassManager`, `TestHighlighters`, `TestCodeEditorSearch` |
 | `basewidgets` | `TestLazyTreeView`, `TestLazyTreeWidget` |
+| `identity` | `TestIdentity` |
+| `net` | `TestNet` |
+| `diag` | `TestDiag`, `TestDiagnostics` |
 | `all` | Объединение всех наборов (по умолчанию) |
 
 ## run-tests.ps1
