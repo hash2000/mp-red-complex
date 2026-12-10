@@ -92,6 +92,22 @@ Launcher.exe --system-hard-reset    # архив текущей конфигур
 Те же действия доступны командой `system action=check-reset` и
 `system action=hard-reset` в консоли приложения.
 
+### Отдельный профиль для тестов
+
+Переменная окружения `REDCOMPLEX_PROFILE_DIR` заменяет `path.profile`
+(`%LOCALAPPDATA%\Hash2000\red-complex`) указанным каталогом. Так проверки
+запускаются в изолированном профиле и не трогают настройки, журнал и отчёты
+пользователя:
+
+```powershell
+$env:REDCOMPLEX_PROFILE_DIR = 'C:\temp\redcomplex-profile'
+.\build\x64-Clang-Debug\Launcher.exe
+```
+
+Каталог должен содержать рабочую копию конфигурации (`bootstrap.yaml`,
+`applications`, `assets`, `database_types`): скопируйте туда содержимое
+`src\Configurations`. Этим пользуется `scripts\run-crash-test.ps1`.
+
 ## Доступ к базам данных
 
 Профилю неавторизованного пользователя доступны только открытые

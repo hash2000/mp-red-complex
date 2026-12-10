@@ -115,6 +115,7 @@ private slots:
 	void testLaunchOptions_ResetActions();
 	void testLaunchOptions_HelpAndInvalidArguments();
 	void testLaunchOptions_RejectsPathNames();
+	void testLaunchOptions_CommandOption();
 
 	// test_configuration_updater
 	void testConfigurationUpdater_CheckResetKeepsExtras();

@@ -47,6 +47,9 @@
 # Одна тестовая функция
 .\scripts\run-test.ps1 -Name TestEngine -TestFunction testContext_VariablesLazyMode
 
+# Проверка отчёта о падении: запуск diag action=crash-test и валидация дампа
+.\scripts\run-crash-test.ps1
+
 # Список наборов и тестов
 .\scripts\list-tests.ps1
 
@@ -208,6 +211,48 @@ cmake --build build\x64-Clang-Debug --target Launcher
 | `-BuildDirectory` | `build\x64-Clang-Debug` | Каталог сборки. |
 | `-Platform` | не задан | Значение `QT_QPA_PLATFORM`. |
 | `-NoVsEnvironment` | выключен | Не инициализировать окружение Visual Studio. |
+
+## run-crash-test.ps1
+
+Регрессия на весь диагностический пайплайн. Скрипт запускает `Launcher` с
+`--command "diag action=crash-test"`, дожидается падения и проверяет:
+
+- код завершения процесса — `0xC0000005`;
+- JSON-отчёт: тип `unhandled-exception`, код исключения `3221225477`, pid
+  процесса, `hasDump = true`;
+- minidump: сигнатура `MDMP`, каталог потоков, `ExceptionStream` (контекст
+  падения), `ModuleListStream` и наличие `Launcher.exe` в списке модулей;
+- журнал приложения в профиле.
+
+Запуск изолирован: временный рабочий каталог с копией `Configurations` и профиль
+через `REDCOMPLEX_PROFILE_DIR`, поэтому профиль пользователя не затрагивается.
+Эталонная конфигурация копируется в профиль заранее — первый запуск не должен
+показывать модальный диалог обновления конфигурации. Отчёт, дамп и журнал
+копируются в `<build>\crash-test-artifacts`.
+
+| Параметр | По умолчанию | Назначение |
+|----------|--------------|------------|
+| `-BuildDirectory` | `build\x64-Clang-Debug` | Каталог сборки с `Launcher.exe`. |
+| `-TimeoutSeconds` | `180` | Сколько ждать завершения процесса. |
+| `-Platform` | не задан | `QT_QPA_PLATFORM`, например `offscreen` для headless-агента. |
+| `-KeepArtifacts` | выключен | Оставить временный рабочий каталог и профиль. |
+| `-NoVsEnvironment` | выключен | Не инициализировать окружение Visual Studio. |
+
+```powershell
+# Обычная проверка локально
+.\scripts\run-crash-test.ps1
+
+# Headless-агент CI: сборка уже готова, Qt работает без экрана
+.\scripts\run-crash-test.ps1 -Platform offscreen
+
+# Оставить каталог запуска для разбора
+.\scripts\run-crash-test.ps1 -KeepArtifacts
+```
+
+Скрипт не собирает приложение: в CI сначала выполните
+`cmake --build <build> --target Launcher`, затем запускайте проверку. Код
+возврата `0` — пайплайн исправен, `1` — отчёт или дамп не соответствуют
+ожиданиям (сообщение указывает, какая проверка не прошла).
 
 ## build-tests.ps1
 

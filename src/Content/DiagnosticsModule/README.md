@@ -55,4 +55,13 @@ diag action=open
 
 `tests/test_diagnostics.cpp` (цель `TestDiagnostics`): сводка состояния с
 поднятым журналом и отчётом, пустое состояние, сборка архива, команды
-`status`, `bundle`, `send` без приёмника и неизвестное действие.
+`status`, `bundle`, `send` без приёмника и неизвестное действие, оформление
+вкладки в теме, диалог сведений и кнопки панели.
+
+## Проверка в CI
+
+`scripts\run-crash-test.ps1` — регрессия на весь пайплайн: запускает приложение
+с `--command "diag action=crash-test"`, ждёт падения и проверяет код завершения,
+JSON-отчёт, minidump (`MDMP`, `ExceptionStream`, список модулей) и журнал.
+Запуск изолирован через `REDCOMPLEX_PROFILE_DIR`; для headless-агента есть
+`-Platform offscreen`. Артефакты складываются в `<build>\crash-test-artifacts`.

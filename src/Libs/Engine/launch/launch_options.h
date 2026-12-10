@@ -4,14 +4,16 @@
 
 /// Параметры запуска приложения, разобранные из командной строки.
 ///
-/// Длинные имена параметров: `--theme`, `--application`,
+/// Длинные имена параметров: `--theme`, `--application`, `--command`,
 /// `--system-hard-reset`, `--system-check-reset`. Короткие и упрощённые:
-/// `-t`, `-a`, `-H`/`--hard-reset`, `-C`/`--check-reset`.
+/// `-t`, `-a`, `-c`, `-H`/`--hard-reset`, `-C`/`--check-reset`.
 ///
 /// Параметры темы и приложения имеют наивысший приоритет: они перекрывают
 /// значения профиля (`profiles/<имя>/appearance.yaml`), но не записываются
 /// в него. Параметры сброса конфигурации — отдельное действие обслуживания:
 /// приложение выполняет его и завершается, не создавая главное окно.
+/// `--command` выполняет команду консоли после построения оболочки — режим
+/// для автоматизации и CI.
 class LaunchOptions {
 public:
 	/// Что сделать с рабочей копией конфигурации при запуске.
@@ -33,6 +35,8 @@ public:
 
 	QString theme() const;
 	QString application() const;
+	/// Команда консоли, которую нужно выполнить после запуска оболочки.
+	QString command() const;
 	SystemAction systemAction() const;
 	bool helpRequested() const;
 
@@ -44,6 +48,7 @@ public:
 private:
 	QString _theme;
 	QString _application;
+	QString _command;
 	SystemAction _systemAction = SystemAction::None;
 	bool _helpRequested = false;
 	QString _error;

@@ -173,11 +173,11 @@ void writeCrashFromFilter(EXCEPTION_POINTERS* exceptionPointers, const char* kin
 
 	const bool dumped = writeMinidumpW(dumpPath, exceptionPointers, gContext.fullMemory);
 
-	auto exceptionCode = 0L;
+	DWORD exceptionCode = 0;
 	const auto* exceptionAddress = static_cast<const void*>(nullptr);
 	char module[64] = {};
 	if (exceptionPointers && exceptionPointers->ExceptionRecord) {
-		exceptionCode = static_cast<long>(exceptionPointers->ExceptionRecord->ExceptionCode);
+		exceptionCode = exceptionPointers->ExceptionRecord->ExceptionCode;
 		exceptionAddress = exceptionPointers->ExceptionRecord->ExceptionAddress;
 		describeModule(exceptionAddress, module, sizeof(module));
 	}
@@ -188,12 +188,13 @@ void writeCrashFromFilter(EXCEPTION_POINTERS* exceptionPointers, const char* kin
 	char buffer[1024] = {};
 	const auto length = snprintf(buffer, sizeof(buffer),
 		"{\"kind\":\"%s\",\"summary\":\"%s\",\"timestampMs\":%lld,\"pid\":%lld,"
-		"\"exceptionCode\":%ld,\"exceptionAddress\":\"%s\",\"module\":\"%s\","
+		"\"exceptionCode\":%lu,\"exceptionAddress\":\"%s\",\"module\":\"%s\","
 		"\"application\":\"%s\",\"version\":\"%s\",\"commit\":\"%s\","
 		"\"breadcrumbs\":\"%s\",\"hasDump\":%s}",
 		kind, summary, static_cast<long long>(timestampMs), static_cast<long long>(pid),
-		exceptionCode, addressText, module, gContext.application, gContext.version,
-		gContext.commit, gContext.breadcrumbs, dumped ? "true" : "false");
+		static_cast<unsigned long>(exceptionCode), addressText, module,
+		gContext.application, gContext.version, gContext.commit, gContext.breadcrumbs,
+		dumped ? "true" : "false");
 
 	if (length <= 0) {
 		return;
@@ -219,15 +220,16 @@ LONG WINAPI crashUnhandledExceptionFilter(EXCEPTION_POINTERS* exceptionPointers)
 	gContext.active = 0;
 
 	char summary[192] = {};
-	auto exceptionCode = 0L;
+	DWORD exceptionCode = 0;
 	char module[64] = {};
 	if (exceptionPointers && exceptionPointers->ExceptionRecord) {
-		exceptionCode = static_cast<long>(exceptionPointers->ExceptionRecord->ExceptionCode);
+		exceptionCode = exceptionPointers->ExceptionRecord->ExceptionCode;
 		describeModule(exceptionPointers->ExceptionRecord->ExceptionAddress, module,
 			sizeof(module));
 	}
 	snprintf(summary, sizeof(summary), "Unhandled exception 0x%08lX in %s",
-		exceptionCode, module[0] != '\0' ? module : "unknown module");
+		static_cast<unsigned long>(exceptionCode),
+		module[0] != '\0' ? module : "unknown module");
 
 	writeCrashFromFilter(exceptionPointers, "unhandled-exception", summary);
 

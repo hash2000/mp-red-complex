@@ -84,6 +84,8 @@ if (const auto previous = reporter.previousSessionReport()) {
 - Дампы по умолчанию небольшие (`MiniDumpNormal` + thread info + unloaded
   modules), `fullMemory` включает полную память.
 - Отчёты ротируются: хранится `maxReports` последних пар json+dmp.
+- В JSON-отчёте `exceptionCode` — беззнаковый код (`0xC0000005` = `3221225477`),
+  по нему удобно проверять пайплайн в CI.
 - Breadcrumbs дублируются в `crashes/breadcrumbs.jsonl`, поэтому события до
   падения не теряются и попадают в архив.
 - **Ограничение:** fast-fail (`abort()`, переполнение стека, повреждение кучи)

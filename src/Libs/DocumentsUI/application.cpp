@@ -204,6 +204,16 @@ int Application::Private::tryRun(int& argc, char** argv) {
 		logService->addBreadcrumb(QStringLiteral("ui"), QStringLiteral("viewport shown"));
 	}
 
+	// Команда из командной строки выполняется после построения оболочки:
+	// к этому моменту зарегистрированы команды, службы и журнал.
+	if (!options.command().isEmpty()) {
+		const auto command = options.command();
+		qInfo().noquote() << "Startup command:" << command;
+		QTimer::singleShot(0, commandController, [commandController, command] {
+			commandController->execute(command);
+		});
+	}
+
 	qDebug() << "Start application";
 	const int result = QApplication::exec();
 

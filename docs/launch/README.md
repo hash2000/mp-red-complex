@@ -16,6 +16,7 @@ Launcher.exe -t dark
 |---|---|---|---|---|
 | `--theme` | `-t` | — | имя темы | тема из `assets/themes/<имя>` |
 | `--application` | `-a` | — | имя приложения | `applications/<имя>/main.yaml` |
+| `--command` | `-c` | — | текст команды | выполнить команду консоли после построения оболочки |
 | `--system-hard-reset` | `-H` | `--hard-reset` | — | полное обновление конфигурации с архивом и удалением лишнего |
 | `--system-check-reset` | `-C` | `--check-reset` | — | обновление без удаления: только файлы из `Configurations` |
 | `--help` | `-h` | — | — | справка по параметрам |
@@ -35,6 +36,23 @@ Launcher.exe --system-hard-reset
 
 Прежний аргумент `RedComplex.cmd /update-config` сохранён как синоним
 `--system-check-reset`.
+
+## Команда после запуска
+
+`--command` выполняет команду консоли после того, как построена оболочка:
+зарегистрированы команды, службы и журнал. Приложение остаётся запущенным —
+параметр нужен для автоматизации и проверок в CI.
+
+```text
+Launcher.exe --command "diag action=status"
+Launcher.exe --command="diag action=bundle, path=D:/tmp/diag.zip"
+Launcher.exe -c "diag action=crash-test"
+```
+
+`diag action=crash-test` намеренно роняет процесс: код завершения — `0xC0000005`,
+а в `<профиль>/crashes/` появляется отчёт и minidump. Полная проверка пайплайна
+оформлена скриптом `scripts\run-crash-test.ps1`: он запускает приложение в
+изолированном профиле (`REDCOMPLEX_PROFILE_DIR`) и проверяет отчёт, дамп и журнал.
 
 ## Приоритет темы и приложения
 
@@ -151,7 +169,7 @@ system action=hard-reset
 ## Тесты
 
 - `tests/engine/test_launch_options.cpp` — длинные, короткие и упрощённые имена,
-  `=`, `/update-config`, ошибки и справка;
+  `=`, `/update-config`, `--command`, ошибки и справка;
 - `tests/engine/test_configuration_updater.cpp` — check reset без удаления,
   hard reset с архивом и удалением лишнего, сохранение пользовательских данных,
   запрет совпадающих и вложенных каталогов;

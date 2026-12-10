@@ -88,6 +88,7 @@ void TestEngine::testLaunchOptions_HelpAndInvalidArguments() {
 	QVERIFY(help.isValid());
 	QVERIFY(help.helpRequested());
 	QVERIFY(help.helpText().contains(QStringLiteral("--theme")));
+	QVERIFY(help.helpText().contains(QStringLiteral("--command")));
 	QVERIFY(help.helpText().contains(QStringLiteral("--system-hard-reset")));
 	QVERIFY(help.helpText().contains(QStringLiteral("--system-check-reset")));
 
@@ -125,4 +126,39 @@ void TestEngine::testLaunchOptions_RejectsPathNames() {
 		QStringLiteral("--theme"), QString(),
 	});
 	QVERIFY(!empty.isValid());
+}
+
+void TestEngine::testLaunchOptions_CommandOption() {
+	// Команда для CI и автоматизации: выполняется после построения оболочки.
+	const auto longForm = LaunchOptions::parse({
+		QStringLiteral("Launcher.exe"),
+		QStringLiteral("--command"), QStringLiteral("diag action=crash-test"),
+	});
+	QVERIFY2(longForm.isValid(), qPrintable(longForm.error()));
+	QCOMPARE(longForm.command(), QStringLiteral("diag action=crash-test"));
+
+	const auto equalsForm = LaunchOptions::parse({
+		QStringLiteral("Launcher.exe"),
+		QStringLiteral("--command=diag action=bundle, path=C:/tmp/diag.zip"),
+	});
+	QVERIFY2(equalsForm.isValid(), qPrintable(equalsForm.error()));
+	QCOMPARE(equalsForm.command(), QStringLiteral("diag action=bundle, path=C:/tmp/diag.zip"));
+
+	const auto shortForm = LaunchOptions::parse({
+		QStringLiteral("Launcher.exe"),
+		QStringLiteral("-c"), QStringLiteral("diag action=logs"),
+	});
+	QVERIFY2(shortForm.isValid(), qPrintable(shortForm.error()));
+	QCOMPARE(shortForm.command(), QStringLiteral("diag action=logs"));
+
+	const auto emptyCommand = LaunchOptions::parse({
+		QStringLiteral("Launcher.exe"),
+		QStringLiteral("--command"), QStringLiteral("   "),
+	});
+	QVERIFY(!emptyCommand.isValid());
+	QVERIFY(!emptyCommand.error().isEmpty());
+
+	const auto withoutCommand = LaunchOptions::parse({ QStringLiteral("Launcher.exe") });
+	QVERIFY(withoutCommand.isValid());
+	QVERIFY(withoutCommand.command().isEmpty());
 }

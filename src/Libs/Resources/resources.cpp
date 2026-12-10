@@ -64,7 +64,16 @@ bool Resources::load() {
 	qDebug() << "Load resources";
 	const auto bootstrapDir = QDir::current();
 	const auto bootstrapPath = bootstrapDir.path();
-	const auto configPath = QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation);
+
+	// Рабочий каталог профиля. Переменная окружения нужна тестам и
+	// переносимым запускам: проверка падений не должна трогать профиль
+	// пользователя и оставлять в нём отчёты.
+	auto configPath = QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation);
+	const auto profileOverride = qEnvironmentVariable("REDCOMPLEX_PROFILE_DIR");
+	if (!profileOverride.trimmed().isEmpty()) {
+		configPath = QDir(profileOverride).absolutePath();
+		qInfo() << "Profile directory override:" << configPath;
+	}
 
 	qDebug() << "Bootstrap path:" << bootstrapPath;
 	d->defaultsDirectories.set("path.bootstrap", bootstrapPath);
