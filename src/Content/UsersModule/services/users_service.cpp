@@ -10,7 +10,7 @@
 #include <QCryptographicHash>
 #include <QByteArray>
 #include <QFile>
-#include <QCryptographicHash>
+#include <QJsonDocument>
 
 #include <sodium.h>
 
@@ -23,7 +23,10 @@ public:
 	DatabasesService* databasesService = nullptr;
 	Resources* resources;
 	QString currentUserHash;
+	QString currentUserName;
 	QByteArray encryptedSeed;
+	IdentityKeys identity;
+	bool hasIdentity = false;
 
 	// Читаем зашифрованную seed-фразу из файла
 	static bool loadEncryptedSeed(
@@ -110,14 +113,40 @@ bool UsersService::login(const QString& username, const QString& password) {
 			throw std::runtime_error("Invalid master seed");
 		}
 
-		// 8. Устанавливаем контекст пользователя
+		// 8. Выводим ключи идентичности: ими подписывается рукопожатие и
+		// шифруются сообщения. Ключи детерминированы seed-фразой и не
+		// передаются серверам.
+		QString identityError;
+		auto identity = Identity::fromMasterSeed(masterSeed, &identityError);
+		if (!identity) {
+			sodium_memzero(masterSeed.data(), masterSeed.size());
+			sodium_memzero(encKey.data(), encKey.size());
+			sodium_memzero(dbKey.data(), dbKey.size());
+			throw std::runtime_error(identityError.toStdString());
+		}
+		if (identity->userHash != userHash) {
+			identity->wipe();
+			sodium_memzero(masterSeed.data(), masterSeed.size());
+			sodium_memzero(encKey.data(), encKey.size());
+			sodium_memzero(dbKey.data(), dbKey.size());
+			throw std::runtime_error("Identity hash mismatch (data corruption?)");
+		}
+
+		// 9. Устанавливаем контекст пользователя
 		d->currentUserHash = userHash;
+		d->currentUserName = username;
+		d->identity = *identity;
+		d->hasIdentity = true;
 		d->resources->loadProfile(userHash);
 		d->databasesService->setEncryptionKey(dbKey);
 		d->databasesService->reloadAliases();
 		d->encryptedSeed = encryptedSeed;
 
-		// 9. Очищаем чувствительные данные
+		// 10. Отмечаем вход в локальном реестре (только на этой машине)
+		d->usersRegistryDataProvider->updateLastLogin(userHash);
+
+		// 11. Очищаем чувствительные данные
+		identity->wipe();
 		sodium_memzero(masterSeed.data(), masterSeed.size());
 		sodium_memzero(encKey.data(), encKey.size());
 		sodium_memzero(dbKey.data(), dbKey.size());
@@ -133,8 +162,15 @@ bool UsersService::login(const QString& username, const QString& password) {
 }
 
 void UsersService::logout() {
+	if (d->hasIdentity) {
+		d->identity.wipe();
+		d->hasIdentity = false;
+	}
+	d->identity = IdentityKeys{};
+
 	d->encryptedSeed.clear();
 	d->currentUserHash.clear();
+	d->currentUserName.clear();
 	d->resources->loadProfile();
 	d->databasesService->cleadEncryptionKey();
 	d->databasesService->reloadAliases();
@@ -143,7 +179,59 @@ void UsersService::logout() {
 }
 
 bool UsersService::isAuthenticated() const {
-	return !d->currentUserHash.isEmpty();
+	return d->hasIdentity && !d->currentUserHash.isEmpty();
+}
+
+bool UsersService::hasIdentity() const {
+	return d->hasIdentity && d->identity.isValid();
+}
+
+QString UsersService::currentUserName() const {
+	return d->currentUserName;
+}
+
+std::optional<IdentityCard> UsersService::identityCard() const {
+	if (!hasIdentity()) {
+		return std::nullopt;
+	}
+
+	return Identity::createCard(d->identity,
+		d->currentUserName.isEmpty() ? d->currentUserHash : d->currentUserName);
+}
+
+QString UsersService::publicIdentityJson() const {
+	const auto card = identityCard();
+	if (!card) {
+		return {};
+	}
+
+	return QString::fromUtf8(QJsonDocument(card->toJson()).toJson(QJsonDocument::Compact));
+}
+
+QByteArray UsersService::signMessage(const QByteArray& message) const {
+	if (!hasIdentity()) {
+		return {};
+	}
+
+	return Identity::sign(d->identity, message);
+}
+
+QByteArray UsersService::sealMessage(const QByteArray& recipientBoxPublicKey,
+	const QByteArray& plaintext) const {
+	if (!hasIdentity()) {
+		return {};
+	}
+
+	return Identity::seal(d->identity, recipientBoxPublicKey, plaintext);
+}
+
+std::optional<QByteArray> UsersService::openMessage(
+	const QByteArray& senderBoxPublicKey, const QByteArray& sealed) const {
+	if (!hasIdentity()) {
+		return std::nullopt;
+	}
+
+	return Identity::open(d->identity, senderBoxPublicKey, sealed);
 }
 
 // Читаем зашифрованную seed-фразу из файла

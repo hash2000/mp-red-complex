@@ -90,7 +90,7 @@ bool UsersRegistryDataProviderDb::updateLastLogin(const QString& userHash) {
 	auto update = conn->prepare(kSql_lastLoginUpdate);
 	update->bindValues({
 		{ ":last_login", QDateTime::currentSecsSinceEpoch() },
-		{ ":username", userHash },
+		{ ":user_hash", userHash },
 		});
 
 	if (!update->exec()) {
@@ -109,7 +109,7 @@ bool UsersRegistryDataProviderDb::removeUser(const QString& userHash) {
 
 	auto deleteRow = conn->prepare(kSql_accountDelete);
 	deleteRow->bindValues({
-		{ ":user_hash", QDateTime::currentSecsSinceEpoch() },
+		{ ":user_hash", userHash },
 		});
 
 	if (!deleteRow->exec()) {

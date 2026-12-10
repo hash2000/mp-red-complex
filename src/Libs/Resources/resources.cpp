@@ -189,7 +189,20 @@ bool Resources::loadProfile(const QString& userHash) {
 	}
 
 	auto userBasePathOpt = createProfilePath(userHash);
-	return userBasePathOpt.has_value();
+	if (!userBasePathOpt) {
+		return false;
+	}
+
+	// Закрытые базы пользователя лежат в его каталоге, а не в общем data/:
+	// иначе после смены пользователя файлы остаются зашифрованными чужим
+	// ключом, а реестр баз смешивает разных пользователей.
+	const auto userBasePath = userBasePathOpt.value();
+	Directories.set("path.databases", userBasePath.filePath("data"));
+	Directories.set("path.databases.registry", userBasePath.filePath("databases.yaml"));
+	Directories.set("path.databases.fetch_api.file",
+		userBasePath.filePath("data/fetch_api.db"));
+
+	return true;
 }
 
 std::optional<QDir> Resources::createProfilePath(const QString& userHash, bool checkOnly) {

@@ -16,7 +16,8 @@ public:
 	~UsersRegistryService() override;
 
 	bool registerUser(const QString& username, const QString& password, QStringList& outSeedPhrase);
-	bool restoreFromSeed(const QStringList& seedPhrase, const QString& newPassword);
+	bool restoreFromSeed(const QStringList& seedPhrase, const QString& newPassword,
+		const QString& username = {});
 
 private:
 	class Private;

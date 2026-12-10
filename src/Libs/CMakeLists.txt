@@ -1,4 +1,5 @@
 add_subdirectory(Base)
+add_subdirectory(Identity)
 add_subdirectory(Diag)
 add_subdirectory(DataStream)
 add_subdirectory(Resources)

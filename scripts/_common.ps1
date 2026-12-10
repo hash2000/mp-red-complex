@@ -55,6 +55,16 @@ function Get-RedComplexTestSuites {
 			Name        = 'basewidgets'
 			Description = 'Базовые виджеты: ленивое дерево'
 			Tests       = @('TestLazyTreeView', 'TestLazyTreeWidget')
+		},
+		[pscustomobject]@{
+			Name        = 'identity'
+			Description = 'Идентичность: ключи из seed, карточка, подпись и сообщения'
+			Tests       = @('TestIdentity')
+		},
+		[pscustomobject]@{
+			Name        = 'diag'
+			Description = 'Диагностика: журнал, отчёты о падениях, метрики'
+			Tests       = @('TestDiag', 'TestDiagnostics')
 		}
 	)
 }

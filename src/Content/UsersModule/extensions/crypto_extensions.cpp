@@ -27,7 +27,12 @@ QByteArray deriveEncryptionKey(const QString& password, const QByteArray& salt) 
 		throw std::runtime_error("Key derivation failed (out of memory?)");
 	}
 
-	return QByteArray::fromRawData(reinterpret_cast<const char*>(enc_key.data()), enc_key.size());
+	// fromRawData здесь нельзя: вектор живёт до конца функции, а ключ нужен
+	// вызывающему. Копируем и затираем временный буфер.
+	QByteArray result(reinterpret_cast<const char*>(enc_key.data()),
+		static_cast<int>(enc_key.size()));
+	sodium_memzero(enc_key.data(), enc_key.size());
+	return result;
 }
 
 QByteArray encryptSeedPhrase(const QString& seedPhrase, const QByteArray& encKey) {
@@ -54,6 +59,7 @@ QByteArray encryptSeedPhrase(const QString& seedPhrase, const QByteArray& encKey
 	result.append(QByteArray::fromRawData(reinterpret_cast<const char*>(nonce.data()), nonce.size()));
 	result.append(QByteArray::fromRawData(reinterpret_cast<const char*>(ciphertext.data()), ciphertext_len));
 
+	sodium_memzero(seedBytes.data(), seedBytes.size());
 	return result;
 }
 
@@ -69,7 +75,10 @@ QByteArray deriveDatabaseKey(const QByteArray& masterSeed) {
 		reinterpret_cast<const uint8_t*>(masterSeed.constData())
 	);
 
-	return QByteArray::fromRawData(reinterpret_cast<const char*>(db_key.data()), db_key.size());
+	QByteArray result(reinterpret_cast<const char*>(db_key.data()),
+		static_cast<int>(db_key.size()));
+	sodium_memzero(db_key.data(), db_key.size());
+	return result;
 }
 
 // Расшифровываем seed-фразу паролем
@@ -98,6 +107,10 @@ QString decryptSeedPhrase(const QByteArray& encryptedData, const QByteArray& enc
 		throw std::runtime_error("Decryption failed (wrong password or corrupted data)");
 	}
 
-	return QString::fromUtf8(reinterpret_cast<const char*>(plaintext.data()), plaintext_len);
+	QString decrypted = QString::fromUtf8(
+		reinterpret_cast<const char*>(plaintext.data()),
+		static_cast<int>(plaintext_len));
+	sodium_memzero(plaintext.data(), plaintext.size());
+	return decrypted;
 }
 }

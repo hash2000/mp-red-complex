@@ -141,6 +141,12 @@ public:
 			return {};
 		}
 
+		// У вошедшего пользователя реестр свой: <users>/<hash>/databases.yaml.
+		if (const auto registry = resources->Directories.get(
+				QStringLiteral("path.databases.registry"))) {
+			return registry->absolutePath();
+		}
+
 		const auto profile = resources->Directories.get(QStringLiteral("path.profile"));
 		if (!profile) {
 			return {};
@@ -187,7 +193,17 @@ public:
 			if (name.isEmpty()) {
 				return {};
 			}
-			result = databases->filePath(name + QStringLiteral(".db"));
+
+			// Явный путь из конфигурации (path.databases.<имя>.file) важнее
+			// каталога: так accounts.db остаётся общим локальным реестром,
+			// а приватные базы пользователя — в его каталоге.
+			const auto explicitPath = resources
+				? resources->Directories.get(
+					QStringLiteral("path.databases.%1.file").arg(name))
+				: std::nullopt;
+			result = explicitPath
+				? explicitPath->absolutePath()
+				: databases->filePath(name + QStringLiteral(".db"));
 		}
 		else if (QDir::isRelativePath(path)) {
 			result = databases->filePath(path);
