@@ -1,8 +1,8 @@
 # ADR: сетевой слой и многопользовательские документы
 
 - **Статус:** принято. Этап 1 (контракт `IPeerTransport`/`IPeerChannel`,
-  рукопожатие на карточках, loopback-транспорт и тесты) реализован.
-  GNS-адаптер — следующий шаг.
+  рукопожатие на карточках, loopback и GNS-транспорт) реализован.
+  Обнаружение в локальной сети и ICE/`ConnectP2P` — следующие шаги.
 - **Дата:** 2026-12-10.
 - **Контекст:** `Launcher` — набор инструментов (документы, чат, доска), отдельно
   будет игра-лутер-шутер с серверами. Первый этап — локальная сеть, P2P без
@@ -71,7 +71,7 @@
 
 ```text
 Qt6::Core, Qt6::Network (адреса, таймеры, мультикаст)
-GameNetworkingSockets (vcpkg, static, ICE)
+GameNetworkingSockets (vcpkg, ICE)
 OpenSSL (транзитивно через GNS)
 RedComplexIdentity (карточка, подпись, отпечаток ключа)
 RedComplexDiag (планируется: метрики redcomplex.net.*)
@@ -487,7 +487,7 @@ src/
       protocol/           кадр RCN1, Hello/HelloAck, транскрипт и проверка
       session/            PeerConnection: рукопожатие, каналы, ping, таймауты
       loopback/           LoopbackNetwork/Transport/Link — эталон и тесты
-      gns/                адаптер GNS (следующий шаг)
+      gns/                GNS-адаптер: listen/connect, callbacks, poll, linger
     Collab/               RedComplexCollab     реплики документов, операции
     Media/                RedComplexMedia      Opus/VP8, захват, jitter (этап 2)
   Content/
@@ -632,21 +632,27 @@ collab action=status
   ping/pong, таймауты рукопожатия и простоя, backpressure через `maxPayload`.
 - `loopback/` — `LoopbackNetwork`, `LoopbackTransport`, `LoopbackLink`: тот же
   контракт и рукопожатие, байты ходят через event loop. Используется в
-  `tests/net` и как эталон для будущего GNS-адаптера.
+  `tests/net` и как эталон поведения.
+- `gns/` — `GnsRuntime` (глобальный callback GNS, опрос сообщений раз в 10 мс),
+  `GnsPeerLink` (очередь до Connected, надёжная отправка, linger при закрытии)
+  и `GnsPeerTransport` (`CreateListenSocketIP`, `ConnectByIPAddress`,
+  `AcceptConnection`). Контракт и рукопожатие те же, что у loopback.
 - `tests/net` (`TestNet`): кадры, подпись транскрипта, `peerId`, успешное
-  соединение и обмен сообщениями, пересечение фич, чужой `appId`, пароль
-  комнаты, слишком большое сообщение, удалённое отключение.
+  соединение и обмен сообщениями (loopback и GNS на localhost), пересечение
+  фич, чужой `appId`, пароль комнаты, слишком большое сообщение, удалённое
+  отключение.
 
-GNS-адаптер (`gns/`) добавляется следующим шагом: он реализует те же
-`IPeerLink`/`IPeerTransport` поверх `ISteamNetworkingSockets`; контракт и
-рукопожатие при этом не меняются.
+GNS-адаптер реализован для прямого подключения по IPv4: `ConnectByIPAddress` +
+listen-сокет, рукопожатие и каналы поверх `IPeerLink`. Ограничения этапа:
+`discoveredPeers()` пока пуст (мультикаст-обнаружение — следующий шаг),
+поддерживается IPv4, `ConnectP2P`/ICE и релей появятся на этапе интернета.
 
 ## Этапы
 
 1. **Сеть и документы (LAN).** `Libs/Net` + `Libs/Collab`: контракт и
-   рукопожатие реализованы на loopback; следующий шаг — GNS-адаптер,
-   обнаружение в локальной сети, затем текстовый документ и доска, чат
-   сообщениями; тесты на `FakePeerTransport` и на двух процессах в localhost.
+   рукопожатие реализованы на loopback и GNS; следующий шаг — обнаружение в
+   локальной сети, затем текстовый документ и доска, чат сообщениями; тесты на
+   двух процессах в localhost.
 2. **Медиа.** `Libs/Media`: голос → видео → экран; `call_document`; адаптивный
    битрейт; метрики задержки/потерь.
 3. **Интернет и серверы.** `Servers/Rendezvous` (сигналинг, ICE), релей для

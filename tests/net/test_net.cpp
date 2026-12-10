@@ -7,6 +7,10 @@
 #include "Libs/Net/protocol/handshake.h"
 #include "Libs/Net/protocol/handshake_frame.h"
 
+#ifdef REDCOMPLEX_WITH_GNS
+#include "Libs/Net/gns/gns_peer_transport.h"
+#endif
+
 #include <QJsonDocument>
 
 namespace {
@@ -97,6 +101,9 @@ private slots:
 	void testTransport_AcceptsRoomPassword();
 	void testTransport_RejectsTooLargePayload();
 	void testTransport_DisconnectsRemote();
+#ifdef REDCOMPLEX_WITH_GNS
+	void testGns_ConnectsOverLocalhost();
+#endif
 };
 
 void TestNet::testFrame_RoundTrip() {
@@ -397,6 +404,50 @@ void TestNet::testTransport_DisconnectsRemote() {
 	QCOMPARE(bobListener.reasons.last(), DisconnectReason::RemoteRequest);
 	QVERIFY(alice.peers().isEmpty());
 }
+
+#ifdef REDCOMPLEX_WITH_GNS
+void TestNet::testGns_ConnectsOverLocalhost() {
+	const auto aliceKeys = Identity::fromMasterSeed(makeSeed(21));
+	const auto bobKeys = Identity::fromMasterSeed(makeSeed(22));
+	QVERIFY(aliceKeys.has_value());
+	QVERIFY(bobKeys.has_value());
+
+	GnsPeerTransport alice;
+	GnsPeerTransport bob;
+	RecordingListener aliceListener;
+	RecordingListener bobListener;
+	alice.setListener(&aliceListener);
+	bob.setListener(&bobListener);
+
+	QVERIFY(alice.start(makeConfig(*aliceKeys, QStringLiteral("Алиса"),
+		QByteArrayLiteral("redcomplex.tools"), { QStringLiteral("doc.text") })));
+	QVERIFY(bob.start(makeConfig(*bobKeys, QStringLiteral("Борис"),
+		QByteArrayLiteral("redcomplex.tools"), { QStringLiteral("doc.text") })));
+	QVERIFY(alice.localPort() != 0);
+	QVERIFY(bob.localPort() != 0);
+
+	PeerInfo peer;
+	peer.id = bob.localPeerId();
+	peer.displayName = QStringLiteral("Борис");
+	peer.address = QHostAddress::LocalHost;
+	peer.port = bob.localPort();
+	peer.appId = QByteArrayLiteral("redcomplex.tools");
+
+	QVERIFY(alice.connectTo(peer));
+	QTRY_VERIFY_WITH_TIMEOUT(aliceListener.connected.size() == 1
+		&& bobListener.connected.size() == 1, 15000);
+
+	auto* channel = alice.channel(bob.localPeerId(), 1);
+	QVERIFY(channel);
+	QCOMPARE(channel->send(QByteArrayLiteral("gns")), SendStatus::Ok);
+	QTRY_VERIFY_WITH_TIMEOUT(bobListener.messages.size() == 1, 10000);
+	QCOMPARE(bobListener.messages.first().payload, QByteArrayLiteral("gns"));
+
+	alice.disconnect(bob.localPeerId(), DisconnectReason::LocalRequest);
+	QTRY_VERIFY_WITH_TIMEOUT(!bobListener.disconnected.isEmpty(), 10000);
+	QCOMPARE(bobListener.reasons.last(), DisconnectReason::RemoteRequest);
+}
+#endif
 
 QTEST_MAIN(TestNet)
 
