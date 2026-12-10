@@ -2,7 +2,9 @@
 
 #include "Libs/Identity/identity.h"
 #include "Libs/Net/i_peer_transport_listener.h"
+#include "Libs/Net/discovery/lan_discovery.h"
 #include "Libs/Net/loopback/loopback_network.h"
+#include "Libs/Net/discovery/lan_discovery.h"
 #include "Libs/Net/loopback/loopback_transport.h"
 #include "Libs/Net/protocol/handshake.h"
 #include "Libs/Net/protocol/handshake_frame.h"
@@ -21,6 +23,10 @@ QByteArray makeSeed(quint8 start) {
 		seed[index] = static_cast<char>((start + index) & 0xff);
 	}
 	return seed;
+}
+
+quint16 randomDiscoveryPort() {
+	return static_cast<quint16>(QRandomGenerator::global()->bounded(41000, 60000));
 }
 
 TransportConfig makeConfig(const IdentityKeys& keys, const QString& name,
@@ -51,6 +57,14 @@ public:
 		QByteArray payload;
 	};
 
+	void onPeerDiscovered(const PeerInfo& peer) override {
+		discovered.append(peer);
+	}
+
+	void onPeerLost(const PeerId& peer) override {
+		lost.append(peer);
+	}
+
 	void onPeerConnected(const PeerSessionInfo& session) override {
 		connected.append(session);
 	}
@@ -76,6 +90,8 @@ public:
 		errors.append(message);
 	}
 
+	QVector<PeerInfo> discovered;
+	QVector<PeerId> lost;
 	QVector<PeerSessionInfo> connected;
 	QVector<PeerId> disconnected;
 	QVector<DisconnectReason> reasons;
@@ -101,6 +117,8 @@ private slots:
 	void testTransport_AcceptsRoomPassword();
 	void testTransport_RejectsTooLargePayload();
 	void testTransport_DisconnectsRemote();
+	void testDiscovery_FindsPeer();
+	void testDiscovery_FiltersAppId();
 #ifdef REDCOMPLEX_WITH_GNS
 	void testGns_ConnectsOverLocalhost();
 #endif
@@ -405,6 +423,101 @@ void TestNet::testTransport_DisconnectsRemote() {
 	QVERIFY(alice.peers().isEmpty());
 }
 
+void TestNet::testDiscovery_FindsPeer() {
+	const auto aliceKeys = Identity::fromMasterSeed(makeSeed(31));
+	const auto bobKeys = Identity::fromMasterSeed(makeSeed(32));
+	QVERIFY(aliceKeys.has_value());
+	QVERIFY(bobKeys.has_value());
+
+	const auto aliceId = Identity::peerId(aliceKeys->signPublicKey).toLatin1();
+	const auto bobId = Identity::peerId(bobKeys->signPublicKey).toLatin1();
+	const quint16 discoveryPort = randomDiscoveryPort();
+
+	LanDiscovery alice;
+	LanDiscovery bob;
+
+	LanDiscoveryConfig aliceConfig;
+	aliceConfig.appId = QByteArrayLiteral("redcomplex.tools");
+	aliceConfig.peerId = aliceId;
+	aliceConfig.displayName = QStringLiteral("Alice");
+	aliceConfig.appVersion = QStringLiteral("test");
+	aliceConfig.listenPort = 41001;
+	aliceConfig.port = discoveryPort;
+	aliceConfig.announceIntervalMs = 100;
+	aliceConfig.peerTimeoutMs = 800;
+
+	LanDiscoveryConfig bobConfig = aliceConfig;
+	bobConfig.peerId = bobId;
+	bobConfig.displayName = QStringLiteral("Bob");
+	bobConfig.listenPort = 42002;
+
+	QVector<PeerInfo> seenByAlice;
+	QVector<PeerId> lostByAlice;
+	aliceConfig.onPeerDiscovered = [&seenByAlice](const PeerInfo& peer) {
+		seenByAlice.append(peer);
+	};
+	aliceConfig.onPeerLost = [&lostByAlice](const PeerId& peer) {
+		lostByAlice.append(peer);
+	};
+
+	QString error;
+	QVERIFY2(alice.start(aliceConfig, &error), qPrintable(error));
+	QVERIFY2(bob.start(bobConfig, &error), qPrintable(error));
+
+	QTRY_VERIFY_WITH_TIMEOUT(!alice.peers().isEmpty() && !bob.peers().isEmpty(), 5000);
+
+	const auto peer = alice.peers().first();
+	QCOMPARE(peer.id, bobId);
+	QCOMPARE(peer.displayName, QStringLiteral("Bob"));
+	QCOMPARE(peer.port, quint16(42002));
+	QVERIFY(!peer.address.isNull());
+	QVERIFY(!seenByAlice.isEmpty());
+
+	bob.stop();
+	QTRY_VERIFY_WITH_TIMEOUT(alice.peers().isEmpty(), 3000);
+	QVERIFY(!lostByAlice.isEmpty());
+
+	alice.stop();
+}
+
+void TestNet::testDiscovery_FiltersAppId() {
+	const auto aliceKeys = Identity::fromMasterSeed(makeSeed(33));
+	const auto bobKeys = Identity::fromMasterSeed(makeSeed(34));
+	QVERIFY(aliceKeys.has_value());
+	QVERIFY(bobKeys.has_value());
+
+	const quint16 discoveryPort = randomDiscoveryPort();
+
+	LanDiscovery alice;
+	LanDiscovery bob;
+
+	LanDiscoveryConfig aliceConfig;
+	aliceConfig.appId = QByteArrayLiteral("redcomplex.tools");
+	aliceConfig.peerId = Identity::peerId(aliceKeys->signPublicKey).toLatin1();
+	aliceConfig.displayName = QStringLiteral("Alice");
+	aliceConfig.listenPort = 41003;
+	aliceConfig.port = discoveryPort;
+	aliceConfig.announceIntervalMs = 100;
+	aliceConfig.peerTimeoutMs = 800;
+
+	LanDiscoveryConfig bobConfig = aliceConfig;
+	bobConfig.appId = QByteArrayLiteral("redcomplex.game.looter");
+	bobConfig.peerId = Identity::peerId(bobKeys->signPublicKey).toLatin1();
+	bobConfig.displayName = QStringLiteral("Bob");
+	bobConfig.listenPort = 42004;
+
+	QString error;
+	QVERIFY2(alice.start(aliceConfig, &error), qPrintable(error));
+	QVERIFY2(bob.start(bobConfig, &error), qPrintable(error));
+
+	QTest::qWait(800);
+	QVERIFY(alice.peers().isEmpty());
+	QVERIFY(bob.peers().isEmpty());
+
+	alice.stop();
+	bob.stop();
+}
+
 #ifdef REDCOMPLEX_WITH_GNS
 void TestNet::testGns_ConnectsOverLocalhost() {
 	const auto aliceKeys = Identity::fromMasterSeed(makeSeed(21));
@@ -419,19 +532,27 @@ void TestNet::testGns_ConnectsOverLocalhost() {
 	alice.setListener(&aliceListener);
 	bob.setListener(&bobListener);
 
-	QVERIFY(alice.start(makeConfig(*aliceKeys, QStringLiteral("Алиса"),
-		QByteArrayLiteral("redcomplex.tools"), { QStringLiteral("doc.text") })));
-	QVERIFY(bob.start(makeConfig(*bobKeys, QStringLiteral("Борис"),
-		QByteArrayLiteral("redcomplex.tools"), { QStringLiteral("doc.text") })));
+	auto aliceConfig = makeConfig(*aliceKeys, QStringLiteral("Alice"),
+		QByteArrayLiteral("redcomplex.tools"), { QStringLiteral("doc.text") });
+	auto bobConfig = makeConfig(*bobKeys, QStringLiteral("Bob"),
+		QByteArrayLiteral("redcomplex.tools"), { QStringLiteral("doc.text") });
+	const quint16 discoveryPort = randomDiscoveryPort();
+	aliceConfig.discoveryPort = discoveryPort;
+	bobConfig.discoveryPort = discoveryPort;
+	aliceConfig.discoveryIntervalMs = 100;
+	bobConfig.discoveryIntervalMs = 100;
+	aliceConfig.discoveryTimeoutMs = 1000;
+	bobConfig.discoveryTimeoutMs = 1000;
+	QVERIFY(alice.start(aliceConfig));
+	QVERIFY(bob.start(bobConfig));
 	QVERIFY(alice.localPort() != 0);
 	QVERIFY(bob.localPort() != 0);
 
-	PeerInfo peer;
-	peer.id = bob.localPeerId();
-	peer.displayName = QStringLiteral("Борис");
-	peer.address = QHostAddress::LocalHost;
-	peer.port = bob.localPort();
-	peer.appId = QByteArrayLiteral("redcomplex.tools");
+	QTRY_VERIFY_WITH_TIMEOUT(alice.discoveredPeers().size() == 1, 5000);
+	const auto peer = alice.discoveredPeers().first();
+	QCOMPARE(peer.id, bob.localPeerId());
+	QCOMPARE(peer.port, bob.localPort());
+	QVERIFY(!peer.address.isNull());
 
 	QVERIFY(alice.connectTo(peer));
 	QTRY_VERIFY_WITH_TIMEOUT(aliceListener.connected.size() == 1

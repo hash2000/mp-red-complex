@@ -97,6 +97,12 @@ struct TransportConfig {
 	quint32 maxPeers = 16;
 	QString appVersion;
 
+	/// Обнаружение в локальной сети.
+	QHostAddress discoveryGroup = QHostAddress(QStringLiteral("239.255.77.77"));
+	quint16 discoveryPort = 48610;
+	int discoveryIntervalMs = 2000;
+	int discoveryTimeoutMs = 6000;
+
 	/// Публичная карточка пользователя (см. Libs/Identity).
 	IdentityCard identity;
 

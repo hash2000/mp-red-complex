@@ -1,6 +1,7 @@
 #include "Libs/Net/gns/gns_peer_transport.h"
 #include "Libs/Net/gns/gns_peer_link.h"
 #include "Libs/Net/gns/gns_runtime.h"
+#include "Libs/Net/discovery/lan_discovery.h"
 #include "Libs/Net/i_peer_transport_listener.h"
 
 #include <QAbstractSocket>
@@ -72,6 +73,7 @@ bool GnsPeerTransport::start(const TransportConfig& newConfig) {
 	GnsRuntime::instance().registerListen(listenSocket, this);
 	GnsRuntime::instance().addTransport(this);
 	running = true;
+	startDiscovery();
 	return true;
 }
 
@@ -81,6 +83,11 @@ void GnsPeerTransport::stop() {
 	}
 
 	running = false;
+
+	if (discovery) {
+		discovery->stop();
+		discovery.reset();
+	}
 
 	const auto allConnections = connections;
 	connections.clear();
@@ -117,11 +124,74 @@ PeerId GnsPeerTransport::localPeerId() const {
 
 void GnsPeerTransport::setLanDiscoveryEnabled(bool enabled) {
 	discoveryEnabled = enabled;
+	if (!running) {
+		return;
+	}
+
+	if (!enabled) {
+		if (discovery) {
+			discovery->stop();
+			discovery.reset();
+		}
+		return;
+	}
+	startDiscovery();
 }
 
 QVector<PeerInfo> GnsPeerTransport::discoveredPeers() const {
-	// Обнаружение в локальной сети — следующий шаг (мультикаст-маяк).
-	return {};
+	if (!running || !discoveryEnabled || !discovery) {
+		return {};
+	}
+
+	QVector<PeerInfo> result;
+	for (const auto& peer : discovery->peers()) {
+		if (peer.id != localId) {
+			result.append(peer);
+		}
+	}
+	return result;
+}
+
+void GnsPeerTransport::startDiscovery() {
+	if (!running || discovery || !discoveryEnabled || !config.lanDiscovery) {
+		return;
+	}
+
+	LanDiscoveryConfig discoveryConfig;
+	discoveryConfig.appId = config.appId;
+	discoveryConfig.peerId = localId;
+	discoveryConfig.displayName = config.displayName;
+	discoveryConfig.appVersion = config.appVersion;
+	discoveryConfig.listenPort = port;
+	discoveryConfig.group = config.discoveryGroup;
+	discoveryConfig.port = config.discoveryPort;
+	discoveryConfig.announceIntervalMs = config.discoveryIntervalMs;
+	discoveryConfig.peerTimeoutMs = config.discoveryTimeoutMs;
+	discoveryConfig.onPeerDiscovered = [this](const PeerInfo& peer) {
+		if (listener) {
+			listener->onPeerDiscovered(peer);
+		}
+	};
+	discoveryConfig.onPeerLost = [this](const PeerId& peer) {
+		if (listener) {
+			listener->onPeerLost(peer);
+		}
+	};
+	discoveryConfig.onError = [this](const QString& error) {
+		if (listener) {
+			listener->onTransportError(QStringLiteral("discovery"), error);
+		}
+	};
+
+	auto newDiscovery = std::make_unique<LanDiscovery>();
+	QString error;
+	if (!newDiscovery->start(discoveryConfig, &error)) {
+		if (listener) {
+			listener->onTransportError(QStringLiteral("discovery"), error);
+		}
+		return;
+	}
+	discovery = std::move(newDiscovery);
 }
 
 bool GnsPeerTransport::connectTo(const PeerInfo& peer, const QString& roomPassword) {

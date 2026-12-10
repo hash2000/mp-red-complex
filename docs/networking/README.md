@@ -1,8 +1,8 @@
 # ADR: сетевой слой и многопользовательские документы
 
 - **Статус:** принято. Этап 1 (контракт `IPeerTransport`/`IPeerChannel`,
-  рукопожатие на карточках, loopback и GNS-транспорт) реализован.
-  Обнаружение в локальной сети и ICE/`ConnectP2P` — следующие шаги.
+  рукопожатие на карточках, loopback, GNS-транспорт и мультикаст-обнаружение)
+  реализован. ICE/`ConnectP2P` — следующий шаг.
 - **Дата:** 2026-12-10.
 - **Контекст:** `Launcher` — набор инструментов (документы, чат, доска), отдельно
   будет игра-лутер-шутер с серверами. Первый этап — локальная сеть, P2P без
@@ -148,6 +148,10 @@ struct TransportConfig {
 	QString displayName;
 	quint16 listenPort = 0;        // 0 — выбрать свободный
 	bool lanDiscovery = true;
+	QHostAddress discoveryGroup;   // по умолчанию 239.255.77.77
+	quint16 discoveryPort = 48610;
+	int discoveryIntervalMs = 2000;
+	int discoveryTimeoutMs = 6000;
 	QByteArray roomPassword;       // пусто — без пароля комнаты
 	QVector<ChannelSpec> channels;
 	quint32 maxPeers = 16;
@@ -486,6 +490,7 @@ src/
       i_peer_transport.h  IPeerTransport, IPeerChannel, IPeerTransportListener
       protocol/           кадр RCN1, Hello/HelloAck, транскрипт и проверка
       session/            PeerConnection: рукопожатие, каналы, ping, таймауты
+      discovery/          LanDiscovery: UDP-мультикаст, маяк RCD1, потеря пиров
       loopback/           LoopbackNetwork/Transport/Link — эталон и тесты
       gns/                GNS-адаптер: listen/connect, callbacks, poll, linger
     Collab/               RedComplexCollab     реплики документов, операции
@@ -620,6 +625,24 @@ collab action=status
 
 Формат игровых сообщений — внутреннее дело игры; `Libs/Net` передаёт байты.
 
+## Обнаружение в локальной сети
+
+- UDP-мультикаст `239.255.77.77:48610` (группа и порт настраиваются в
+  `TransportConfig`), TTL 1, loopback включён для тестов и двух экземпляров на
+  одной машине.
+- Маяк — `RCD1` + JSON `{app, peer, name, port, version}`; отправляется сразу
+  при старте и далее раз в 2 с. Пир считается потерянным, если маяков не было
+  6 с; `onPeerLost` приходит по истечении.
+- Пакет отбрасывается, если `appId` не совпадает, `peerId` свой или не является
+  32 hex-символами, порт равен 0 или пакет больше 2 КиБ. Адрес берётся из
+  IP-отправителя, а не из JSON: подменить его содержимым нельзя.
+- В маяке нет ключей, карточки идентичности и пароля комнаты — карточка
+  проверяется уже в рукопожатии. Имя и `peerId` видны в локальной сети; это
+  осознанный компромисс, `lanDiscovery=false` отключает объявления.
+- `IPeerTransport::discoveredPeers()` отдаёт живых пиров, `onPeerDiscovered` /
+  `onPeerLost` уведомляют подписчика. `GnsPeerTransport` поднимает обнаружение
+  после listen-сокета и использует его же порт.
+
 ## Реализация этапа 1
 
 Что уже есть в `Libs/Net`:
@@ -630,6 +653,10 @@ collab action=status
   проверка карточки, `peerId`, подписи и пароля комнаты.
 - `session/PeerConnection` — состояние рукопожатия, каналы, `ChannelData`,
   ping/pong, таймауты рукопожатия и простоя, backpressure через `maxPayload`.
+- `discovery/` — `LanDiscovery`: UDP-мультикаст-маяк, фильтр по `appId`,
+  собственный `peerId`, срок жизни пиров, события обнаружения/потери.
+  `GnsPeerTransport` запускает его после listen-сокета, поэтому
+  `discoveredPeers()` отдаёт живых пиров, а не пустой список.
 - `loopback/` — `LoopbackNetwork`, `LoopbackTransport`, `LoopbackLink`: тот же
   контракт и рукопожатие, байты ходят через event loop. Используется в
   `tests/net` и как эталон поведения.
@@ -640,19 +667,19 @@ collab action=status
 - `tests/net` (`TestNet`): кадры, подпись транскрипта, `peerId`, успешное
   соединение и обмен сообщениями (loopback и GNS на localhost), пересечение
   фич, чужой `appId`, пароль комнаты, слишком большое сообщение, удалённое
-  отключение.
+  отключение, обнаружение пиров и отсев чужого `appId`.
 
 GNS-адаптер реализован для прямого подключения по IPv4: `ConnectByIPAddress` +
-listen-сокет, рукопожатие и каналы поверх `IPeerLink`. Ограничения этапа:
-`discoveredPeers()` пока пуст (мультикаст-обнаружение — следующий шаг),
-поддерживается IPv4, `ConnectP2P`/ICE и релей появятся на этапе интернета.
+listen-сокет, рукопожатие и каналы поверх `IPeerLink`. Обнаружение в локальной
+сети работает через мультикаст-маяк и питает `discoveredPeers()`; ограничения
+этапа — IPv4, `ConnectP2P`/ICE и релей появятся на этапе интернета.
 
 ## Этапы
 
-1. **Сеть и документы (LAN).** `Libs/Net` + `Libs/Collab`: контракт и
-   рукопожатие реализованы на loopback и GNS; следующий шаг — обнаружение в
-   локальной сети, затем текстовый документ и доска, чат сообщениями; тесты на
-   двух процессах в localhost.
+1. **Сеть и документы (LAN).** `Libs/Net` + `Libs/Collab`: контракт,
+   рукопожатие и обнаружение реализованы на loopback и GNS; следующий шаг —
+   текстовый документ и доска, чат сообщениями; тесты на двух процессах в
+   localhost.
 2. **Медиа.** `Libs/Media`: голос → видео → экран; `call_document`; адаптивный
    битрейт; метрики задержки/потерь.
 3. **Интернет и серверы.** `Servers/Rendezvous` (сигналинг, ICE), релей для

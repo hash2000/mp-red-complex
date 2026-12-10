@@ -9,6 +9,8 @@
 
 #include <steam/steamnetworkingsockets.h>
 
+class LanDiscovery;
+
 /// Транспорт GNS для локальной сети: прямой ConnectByIPAddress и listen-сокет.
 ///
 /// P2P через ICE/ConnectP2P появится позже; контракт и рукопожатие те же.
@@ -52,6 +54,7 @@ public:
 	void onConnectionError(PeerConnection& connection, const QString& error) override;
 
 private:
+	void startDiscovery();
 	void cleanupClosedLater();
 
 	TransportConfig config;
@@ -61,6 +64,7 @@ private:
 	HSteamListenSocket listenSocket = k_HSteamListenSocket_Invalid;
 	quint16 port = 0;
 	IPeerTransportListener* listener = nullptr;
+	std::unique_ptr<LanDiscovery> discovery;
 
 	QHash<PeerId, std::shared_ptr<PeerConnection>> connections;
 	QHash<HSteamNetConnection, std::shared_ptr<PeerConnection>> pending;
