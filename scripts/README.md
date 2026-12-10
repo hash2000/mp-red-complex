@@ -178,6 +178,7 @@ cmake --build build\x64-Clang-Debug --target Launcher
 | `basewidgets` | `TestLazyTreeView`, `TestLazyTreeWidget` |
 | `identity` | `TestIdentity` |
 | `net` | `TestNet` |
+| `collab` | `TestCollab` |
 | `diag` | `TestDiag`, `TestDiagnostics` |
 | `all` | Объединение всех наборов (по умолчанию) |
 

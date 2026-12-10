@@ -90,6 +90,7 @@ target_link_libraries(Launcher
 		RedComplexMessagerModule
 		RedComplexSystemRouterModule
 		RedComplexUsersModule
+		RedComplexCollabModule
 
 )
 

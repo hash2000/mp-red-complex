@@ -29,6 +29,9 @@
 #include "Content/UsersModule/services/users_registry_service.h"
 #include "Content/UsersModule/data_providers/users_registry/users_registry_data_provider_db.h"
 
+// CollabModule
+#include "Content/CollabModule/services/collab_service.h"
+
 // LanguageService
 #include "Content/TextEditorModule/data_providers/language_db_provider.h"
 #include "Content/TextEditorModule/services/block_link_registry.h"
@@ -91,6 +94,10 @@ public:
 				resources,
 				databasesService.get(),
 				usersRegistryDataProvider.get());
+		});
+
+		registerFactory<CollabService>([this] {
+			return std::make_unique<CollabService>(get<UsersService>());
 		});
 
 		registerFactory<UsersRegistryService>([this] {

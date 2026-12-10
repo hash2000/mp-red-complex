@@ -8,6 +8,9 @@
 #include "Content/DatabaseModule/documents/database_backup_document.h"
 #include "Content/DatabaseModule/documents/database_backup_document_metadata.h"
 #include "Content/DatabaseModule/services/database_backup_service.h"
+#include "Content/CollabModule/documents/collab_text_document.h"
+#include "Content/CollabModule/documents/collab_whiteboard_document.h"
+#include "Content/CollabModule/services/collab_service.h"
 #include "Content/DiagnosticsModule/documents/diagnostics_document.h"
 #include "Content/DiagnosticsModule/services/diagnostics_service.h"
 #include "Content/DirectoryExplorerModule/documents/dual_explorer_document.h"
@@ -311,6 +314,22 @@ void WidgetsBuilder::Private::registerAll() {
 	// по ней документ восстанавливает выбранную базу.
 	registry->registerDocumentMetadata(QStringLiteral("Content.Database.DatabaseBackup"),
 		std::make_unique<DatabaseBackupDocumentMetadata>());
+
+	// Совместная работа: текст и доска поверх CollabService.
+	registry->registerFactory({ "Content.Collab.CollabTextDocument", "collab-text",
+		/*singletone*/ false, QStringLiteral("Совместный текст") },
+		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
+			auto* service = requiredService<CollabService>(servicesFor(type, handler),
+				type, "CollabService");
+			return service ? new CollabTextDocument(service, handler.parent) : nullptr;
+		});
+	registry->registerFactory({ "Content.Collab.CollabWhiteboardDocument",
+		"collab-whiteboard", /*singletone*/ false, QStringLiteral("Доска") },
+		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
+			auto* service = requiredService<CollabService>(servicesFor(type, handler),
+				type, "CollabService");
+			return service ? new CollabWhiteboardDocument(service, handler.parent) : nullptr;
+		});
 
 	// Диагностика: журнал, отчёты о падениях, сборка архива и отправка.
 	// Документ-синглтон: состояние одно на приложение.

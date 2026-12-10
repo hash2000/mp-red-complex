@@ -67,6 +67,11 @@ function Get-RedComplexTestSuites {
 			Tests       = @('TestNet')
 		},
 		[pscustomobject]@{
+			Name        = 'collab'
+			Description = 'Совместная работа: текстовая CRDT, доска, сессия поверх рукопожатия'
+			Tests       = @('TestCollab')
+		},
+		[pscustomobject]@{
 			Name        = 'diag'
 			Description = 'Диагностика: журнал, отчёты о падениях, метрики'
 			Tests       = @('TestDiag', 'TestDiagnostics')

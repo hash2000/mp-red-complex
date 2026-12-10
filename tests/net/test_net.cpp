@@ -127,6 +127,7 @@ private slots:
 	void testGns_PeerIdIdentity();
 	void testGns_P2PListen();
 	void testGns_ConnectsOverLocalhost();
+	void testGns_ConnectsByAddressWithoutPeerId();
 #endif
 };
 
@@ -659,6 +660,38 @@ void TestNet::testGns_ConnectsOverLocalhost() {
 	alice.disconnect(bob.localPeerId(), DisconnectReason::LocalRequest);
 	QTRY_VERIFY_WITH_TIMEOUT(!bobListener.disconnected.isEmpty(), 10000);
 	QCOMPARE(bobListener.reasons.last(), DisconnectReason::RemoteRequest);
+}
+
+void TestNet::testGns_ConnectsByAddressWithoutPeerId() {
+	const auto aliceKeys = Identity::fromMasterSeed(makeSeed(25));
+	const auto bobKeys = Identity::fromMasterSeed(makeSeed(26));
+	QVERIFY(aliceKeys.has_value());
+	QVERIFY(bobKeys.has_value());
+
+	GnsPeerTransport alice;
+	GnsPeerTransport bob;
+	RecordingListener aliceListener;
+	RecordingListener bobListener;
+	alice.setListener(&aliceListener);
+	bob.setListener(&bobListener);
+
+	auto aliceConfig = makeConfig(*aliceKeys, QStringLiteral("Alice"),
+		QByteArrayLiteral("redcomplex.tools"), { QStringLiteral("doc.text") });
+	auto bobConfig = makeConfig(*bobKeys, QStringLiteral("Bob"),
+		QByteArrayLiteral("redcomplex.tools"), { QStringLiteral("doc.text") });
+	aliceConfig.lanDiscovery = false;
+	bobConfig.lanDiscovery = false;
+	QVERIFY(alice.start(aliceConfig));
+	QVERIFY(bob.start(bobConfig));
+
+	// Так делает collab join: адрес известен, peerId узнаётся из рукопожатия.
+	PeerInfo peer;
+	peer.address = QHostAddress::LocalHost;
+	peer.port = bob.localPort();
+	QVERIFY(alice.connectTo(peer));
+	QTRY_VERIFY_WITH_TIMEOUT(aliceListener.connected.size() == 1
+		&& bobListener.connected.size() == 1, 10000);
+	QCOMPARE(aliceListener.connected.first().id, bob.localPeerId());
 }
 #endif
 

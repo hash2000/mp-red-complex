@@ -257,7 +257,9 @@ bool GnsPeerTransport::connectTo(const PeerInfo& peer, const QString& roomPasswo
 	auto session = std::make_shared<PeerConnection>(connectionConfig, this);
 	session->setLink(std::move(link));
 
-	connections.insert(peer.id, session);
+	if (!peer.id.isEmpty()) {
+		connections.insert(peer.id, session);
+	}
 	pending.insert(connection, session);
 	session->startInitiator();
 	return true;

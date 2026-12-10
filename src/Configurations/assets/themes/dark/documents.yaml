@@ -43,6 +43,12 @@ tabs:
     Content.Diagnostics.Diagnostics: "#c678dd"
     diagnostics: "#c678dd"
 
+    # CollabModule
+    Content.Collab.CollabTextDocument: "#56b6c2"
+    collab-text: "#56b6c2"
+    Content.Collab.CollabWhiteboardDocument: "#e5c07b"
+    collab-whiteboard: "#e5c07b"
+
     # DirectoryExplorerModule
     Content.DirectoryExplorer.DualExplorer: "#e5c07b"
     dual-explorer: "#e5c07b"
@@ -104,6 +110,12 @@ tabs:
     # DiagnosticsModule
     Content.Diagnostics.Diagnostics: "🩺"
     diagnostics: "🩺"
+
+    # CollabModule
+    Content.Collab.CollabTextDocument: "✏"
+    collab-text: "✏"
+    Content.Collab.CollabWhiteboardDocument: "▦"
+    collab-whiteboard: "▦"
 
     # DirectoryExplorerModule
     Content.DirectoryExplorer.DualExplorer: "🗂"

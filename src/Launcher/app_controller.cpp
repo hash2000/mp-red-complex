@@ -18,6 +18,7 @@
 #include "Content/UsersModule/commands/users_cmd.h"
 #include "Content/ConsoleModule/commands/echo_cmd.h"
 #include "Content/DiagnosticsModule/commands/diag_command.h"
+#include "Content/CollabModule/commands/collab_command.h"
 #include "Content/SystemRouter/commands/system_router_routes_command.h"
 #include "Content/SystemRouter/commands/system_router_save_node_command.h"
 #include "Content/TextEditorModule/commands/buffer_command.h"
@@ -81,6 +82,7 @@ void ApplicationController::initContext() {
 	commands->registerCommand(std::make_unique<BufferEditCommand>(this));
 	commands->registerCommand(std::make_unique<BufferReadCommand>(this));
 	commands->registerCommand(std::make_unique<DiagCommand>(this));
+	commands->registerCommand(std::make_unique<CollabCommand>(this));
 
 	// Восстановление несохранённых редакторов — после того, как оболочка
 	// построена: команда создания документа найдёт главное окно.
