@@ -52,6 +52,8 @@ public:
 	QLineEdit* logDirectory = nullptr;
 	QLineEdit* logState = nullptr;
 	QLineEdit* crashDirectory = nullptr;
+	QLineEdit* crashHandler = nullptr;
+	QLineEdit* wer = nullptr;
 	QLineEdit* crashState = nullptr;
 	QLineEdit* crashDump = nullptr;
 	QLineEdit* uploader = nullptr;
@@ -142,6 +144,12 @@ DiagnosticsInfoDialog::DiagnosticsInfoDialog(DiagnosticsService* service, QWidge
 
 	form->addRow(tr("Отчёты о падениях:"), crashRow);
 
+	d->crashHandler = Private::createValue(this);
+	form->addRow(tr("Обработчик:"), d->crashHandler);
+
+	d->wer = Private::createValue(this);
+	form->addRow(tr("WER:"), d->wer);
+
 	d->crashState = Private::createValue(this);
 	form->addRow(tr("Последний сбой:"), d->crashState);
 
@@ -175,6 +183,13 @@ void DiagnosticsInfoDialog::refresh() {
 		.arg(status.logRecords)
 		.arg(status.logCapacity));
 	Private::setValue(d->crashDirectory, status.crashDirectory);
+	Private::setValue(d->crashHandler, status.outOfProcess
+		? QStringLiteral("внешний (RedComplexCrashHandler.exe)")
+		: QStringLiteral("внутрипроцессный SEH-фильтр"));
+	Private::setValue(d->wer, status.werLocalDumpsConfigured
+		? QStringLiteral("LocalDumps: %1, импортировано дампов: %2")
+			.arg(status.werDumpFolder).arg(status.werImported)
+		: QStringLiteral("LocalDumps не настроен (см. scripts/enable-wer-dumps.ps1)"));
 	Private::setValue(d->crashState, status.crashReports == 0
 		? QStringLiteral("нет")
 		: QStringLiteral("%1: %2").arg(status.lastCrashKind, status.lastCrashSummary));

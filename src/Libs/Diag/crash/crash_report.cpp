@@ -44,6 +44,7 @@ QJsonObject CrashReportInfo::toJson() const {
 	object.insert(QLatin1String(kVersionKey), version);
 	object.insert(QLatin1String(kCommitKey), commit);
 	object.insert(QLatin1String(kBreadcrumbsKey), breadcrumbs);
+	object.insert(QStringLiteral("hasDump"), hasDump());
 	return object;
 }
 

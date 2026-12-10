@@ -46,6 +46,10 @@ qt_add_executable(Launcher
 	${Launcher-Resources}
 )
 
+# Обработчик падений лежит рядом с Launcher.exe и запускается при старте:
+# без него остаётся только внутрипроцессный SEH-фильтр.
+add_dependencies(Launcher RedComplexCrashHandler)
+
 set_target_properties(Launcher PROPERTIES AUTOMOC ON)
 set_target_properties(Launcher PROPERTIES AUTORCC ON)
 set_target_properties(Launcher PROPERTIES AUTOUIC ON)

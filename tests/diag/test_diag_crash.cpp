@@ -3,7 +3,9 @@
 #include "Libs/Diag/crash/crash_report.h"
 #include "Libs/Diag/crash/crash_reporter.h"
 #include "Libs/Diag/crash/crash_uploader.h"
+#include "Libs/Diag/crash/wer_support.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -15,8 +17,66 @@
 #include <QTemporaryDir>
 #include <QThread>
 #include <QUrl>
+#include <QtEndian>
+
+#include <optional>
 
 namespace {
+
+/// Типы потоков minidump: 3 — ThreadList, 6 — ExceptionStream.
+QVector<quint32> dumpStreamTypes(const QString& path) {
+	QVector<quint32> types;
+
+	QFile file(path);
+	if (!file.open(QIODevice::ReadOnly)) {
+		return types;
+	}
+
+	const auto data = file.readAll();
+	if (data.size() < 32) {
+		return types;
+	}
+
+	const auto count = qFromLittleEndian<quint32>(data.constData() + 8);
+	const auto directoryRva = qFromLittleEndian<quint32>(data.constData() + 12);
+
+	for (quint32 index = 0; index < count; index++) {
+		const auto offset = static_cast<int>(directoryRva + index * 12);
+		if (offset + 4 > data.size()) {
+			break;
+		}
+		types.append(qFromLittleEndian<quint32>(data.constData() + offset));
+	}
+
+	return types;
+}
+
+/// Запускает вспомогательный процесс с выбранным способом падения.
+std::optional<CrashReportInfo> runCrashHelper(const QString& directory,
+	const QString& mode) {
+	QProcess process;
+	auto environment = QProcessEnvironment::systemEnvironment();
+	environment.insert(QStringLiteral("PATH"),
+		QCoreApplication::applicationDirPath() + QLatin1Char(';')
+			+ environment.value(QStringLiteral("PATH")));
+	process.setProcessEnvironment(environment);
+	process.start(QStringLiteral(TEST_CRASH_HELPER), { directory, mode });
+
+	if (!process.waitForStarted(15000)) {
+		return std::nullopt;
+	}
+	if (!process.waitForFinished(120000)) {
+		process.kill();
+		return std::nullopt;
+	}
+
+	const auto reports = scanCrashReports(directory);
+	if (reports.isEmpty()) {
+		return std::nullopt;
+	}
+
+	return reports.first();
+}
 
 /// Создаёт пару json+dmp, как это сделал бы аварийный обработчик.
 QString writeFakeCrashReport(const QString& directory, qint64 timestampMs, qint64 pid,
@@ -192,6 +252,86 @@ void TestDiag::testCrash_HelperProcessCrashProducesDump() {
 	QFile dump(report.dumpPath);
 	QVERIFY(dump.open(QIODevice::ReadOnly));
 	QCOMPARE(dump.read(4), QByteArray("MDMP", 4));
+}
+
+void TestDiag::testCrash_FastFailProducesReport() {
+	// Fast-fail обходит SEH-фильтр: отчёт пишет внешний обработчик,
+	// который видит второе прохождение исключения.
+	QTemporaryDir directory;
+	QVERIFY(directory.isValid());
+
+	const auto report = runCrashHelper(directory.path(), QStringLiteral("fast-fail"));
+	QVERIFY(report.has_value());
+	QCOMPARE(report->kind, QStringLiteral("fast-fail"));
+	QVERIFY2(report->hasDump(), qPrintable(report->reportPath));
+	QVERIFY(report->exceptionCode == 0xC0000602 || report->exceptionCode == 0xC0000409);
+
+	const auto types = dumpStreamTypes(report->dumpPath);
+	QVERIFY2(types.contains(3), "нет ThreadListStream");
+	QVERIFY2(types.contains(6), "нет ExceptionStream");
+}
+
+void TestDiag::testCrash_StackOverflowProducesReport() {
+	// Переполнение стека: дамп снимается на втором прохождении исключения,
+	// пока процесс жив, поэтому стеки потоков сохраняются.
+	QTemporaryDir directory;
+	QVERIFY(directory.isValid());
+
+	const auto report = runCrashHelper(directory.path(), QStringLiteral("stack-overflow"));
+	QVERIFY(report.has_value());
+	QCOMPARE(report->kind, QStringLiteral("stack-overflow"));
+	QVERIFY2(report->hasDump(), qPrintable(report->reportPath));
+	QCOMPARE(report->exceptionCode, qint64(0xC00000FD));
+
+	const auto types = dumpStreamTypes(report->dumpPath);
+	QVERIFY2(types.contains(3), "нет ThreadListStream");
+	QVERIFY2(types.contains(6), "нет ExceptionStream");
+}
+
+void TestDiag::testWer_ImportsDumpsOnceAndSkipsHandledCrashes() {
+	QTemporaryDir directory;
+	QVERIFY(directory.isValid());
+
+	const auto werFolder = directory.filePath(QStringLiteral("wer"));
+	const auto crashesFolder = directory.filePath(QStringLiteral("crashes"));
+	QVERIFY(QDir().mkpath(werFolder));
+	QVERIFY(QDir().mkpath(crashesFolder));
+
+	const auto exeName = QFileInfo(QCoreApplication::applicationFilePath()).fileName();
+	const auto dumpPath = QDir(werFolder).absoluteFilePath(
+		QStringLiteral("%1.4242.dmp").arg(exeName));
+
+	QFile dump(dumpPath);
+	QVERIFY(dump.open(QIODevice::WriteOnly));
+	dump.write("MDMP");
+	dump.close();
+
+	WerSettings settings;
+	settings.localDumpsConfigured = true;
+	settings.dumpFolder = werFolder;
+
+	const auto imported = WerSupport::importDumps(crashesFolder, 5, settings);
+	QCOMPARE(imported.size(), 1);
+	QCOMPARE(imported.first().kind, QStringLiteral("wer-dump"));
+	QVERIFY(imported.first().hasDump());
+
+	// Повторный импорт не дублирует отчёт.
+	QVERIFY(WerSupport::importDumps(crashesFolder, 5, settings).isEmpty());
+
+	// Дамп, для которого обработчик уже написал отчёт (тот же pid и время),
+	// не импортируется: иначе один сбой давал бы два отчёта.
+	const auto handledDump = QDir(werFolder).absoluteFilePath(
+		QStringLiteral("%1.5151.dmp").arg(exeName));
+	QFile handled(handledDump);
+	QVERIFY(handled.open(QIODevice::WriteOnly));
+	handled.write("MDMP");
+	handled.close();
+
+	writeFakeCrashReport(crashesFolder,
+		QDateTime::currentMSecsSinceEpoch(), 5151,
+		QStringLiteral("unhandled-exception"));
+
+	QVERIFY(WerSupport::importDumps(crashesFolder, 5, settings).isEmpty());
 }
 
 void TestDiag::testCrash_BreadcrumbsJournalSurvivesRestart() {

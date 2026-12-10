@@ -22,6 +22,13 @@ struct CrashReporterOptions {
 	bool fullMemory = false;
 	/// Порог зависания интерфейса в секундах; 0 — watchdog выключен.
 	int hangTimeoutSeconds = 20;
+	/// Внешний обработчик: отладочный цикл и дамп живого процесса. Покрывает
+	/// fast-fail и переполнение стека, которые не ловит SEH-фильтр.
+	bool outOfProcess = true;
+	/// Путь к обработчику; пусто — RedComplexCrashHandler.exe рядом с exe.
+	QString handlerPath;
+	/// Сколько ждать подключения обработчика при старте.
+	int handlerReadyTimeoutMs = 3000;
 };
 
 /// Пишет minidump при необработанном исключении, вызове terminate и
@@ -45,6 +52,14 @@ public:
 	bool isInstalled() const;
 
 	QString directory() const;
+
+	/// true — падения пишет внешний обработчик (отладочный цикл), иначе
+	/// используется внутрипроцессный SEH-фильтр.
+	bool isOutOfProcess() const;
+	QString handlerPath() const;
+
+	/// Дампы WER, импортированные при старте (для журнала и диагностики).
+	QVector<CrashReportInfo> importedWerDumps() const;
 
 	/// Снимок текущего процесса без завершения: ручная диагностика,
 	/// зависание и тесты.

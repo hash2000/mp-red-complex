@@ -24,6 +24,10 @@ struct DiagnosticsStatus {
 	QString lastCrashKind;
 	QString lastCrashSummary;
 	QString lastCrashDump;
+	bool outOfProcess = false;
+	bool werLocalDumpsConfigured = false;
+	QString werDumpFolder;
+	int werImported = 0;
 	bool uploaderActive = false;
 	QString uploaderEndpoint;
 };

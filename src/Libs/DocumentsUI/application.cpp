@@ -472,10 +472,27 @@ void Application::Private::setupCrashReporting() {
 	options.hangTimeoutSeconds = 20;
 
 	crashReporter = std::make_unique<CrashReporter>();
+
+	// Журнал breadcrumbs подключается до установки обработчика: путь к нему
+	// передаётся внешнему обработчику в аргументах запуска.
+	if (logService) {
+		crashReporter->setBreadcrumbsJournal(&logService->breadcrumbs(),
+			profileDir->absoluteFilePath(QStringLiteral("crashes/breadcrumbs.jsonl")));
+	}
+
 	if (!crashReporter->install(options)) {
 		qWarning() << "Crash reporter is not available.";
 		crashReporter.reset();
 		return;
+	}
+
+	qInfo().noquote() << (crashReporter->isOutOfProcess()
+		? QStringLiteral("Crash reporter: out-of-process handler %1")
+			.arg(crashReporter->handlerPath())
+		: QStringLiteral("Crash reporter: in-process SEH filter"));
+
+	for (const auto& imported : crashReporter->importedWerDumps()) {
+		qInfo().noquote() << "Crash reporter: imported WER dump" << imported.dumpPath;
 	}
 
 	QObject::connect(crashReporter.get(), &CrashReporter::crashDetected,
@@ -492,9 +509,6 @@ void Application::Private::setupCrashReporting() {
 		});
 
 	if (logService) {
-		crashReporter->setBreadcrumbsJournal(&logService->breadcrumbs(),
-			profileDir->absoluteFilePath(QStringLiteral("crashes/breadcrumbs.jsonl")));
-
 		if (const auto previous = crashReporter->previousSessionReport()) {
 			qCritical().noquote()
 				<< QStringLiteral("Previous session ended abnormally: %1 (%2), dump: %3")

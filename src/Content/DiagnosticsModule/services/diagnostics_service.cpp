@@ -2,6 +2,7 @@
 #include "Libs/Diag/bundle/diagnostics_bundle.h"
 #include "Libs/Diag/crash/crash_reporter.h"
 #include "Libs/Diag/crash/crash_uploader.h"
+#include "Libs/Diag/crash/wer_support.h"
 #include "Libs/Diag/log/log_service.h"
 #include "Libs/Resources/resources.h"
 
@@ -58,6 +59,8 @@ DiagnosticsStatus DiagnosticsService::status() const {
 
 	if (const auto* reporter = crashes()) {
 		result.crashDirectory = reporter->directory();
+		result.outOfProcess = reporter->isOutOfProcess();
+		result.werImported = reporter->importedWerDumps().size();
 
 		const auto reports = reporter->reports();
 		result.crashReports = reports.size();
@@ -69,6 +72,10 @@ DiagnosticsStatus DiagnosticsService::status() const {
 			result.lastCrashDump = last.dumpPath;
 		}
 	}
+
+	const auto wer = WerSupport::settings();
+	result.werLocalDumpsConfigured = wer.localDumpsConfigured;
+	result.werDumpFolder = wer.dumpFolder;
 
 	if (const auto* uploader = CrashReportUploader::active()) {
 		result.uploaderActive = uploader->isActive();

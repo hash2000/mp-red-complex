@@ -44,6 +44,9 @@ private slots:
 	void testCrash_DetectsPreviousSession();
 	void testCrash_HangWatchdogWritesReport();
 	void testCrash_HelperProcessCrashProducesDump();
+	void testCrash_FastFailProducesReport();
+	void testCrash_StackOverflowProducesReport();
 	void testCrash_BreadcrumbsJournalSurvivesRestart();
+	void testWer_ImportsDumpsOnceAndSkipsHandledCrashes();
 	void testUploader_UploadsReportToServer();
 };

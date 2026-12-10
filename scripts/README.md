@@ -214,32 +214,39 @@ cmake --build build\x64-Clang-Debug --target Launcher
 
 ## run-crash-test.ps1
 
-Регрессия на весь диагностический пайплайн. Скрипт запускает `Launcher` с
-`--command "diag action=crash-test"`, дожидается падения и проверяет:
+Регрессия на весь диагностический пайплайн. Скрипт проверяет три сценария:
 
-- код завершения процесса — `0xC0000005`;
-- JSON-отчёт: тип `unhandled-exception`, код исключения `3221225477`, pid
-  процесса, `hasDump = true`;
-- minidump: сигнатура `MDMP`, каталог потоков, `ExceptionStream` (контекст
-  падения), `ModuleListStream` и наличие `Launcher.exe` в списке модулей;
-- журнал приложения в профиле.
+| Сценарий | Что запускается | Ожидаемый тип отчёта |
+|---|---|---|
+| `seh` | `Launcher --command "diag action=crash-test"` | `unhandled-exception`, `0xC0000005` |
+| `fast-fail` | `TestCrashHelper <dir> fast-fail` | `fast-fail`, `0xC0000602` |
+| `stack-overflow` | `TestCrashHelper <dir> stack-overflow` | `stack-overflow`, `0xC00000FD` |
+
+Для каждого проверяются код завершения, JSON-отчёт (тип, код исключения, pid,
+`hasDump`), minidump (сигнатура `MDMP`, каталог потоков, `ExceptionStream`,
+`ModuleListStream`, имя модуля) и журнал приложения. Отчёты и дампы копируются
+в `<build>\crash-test-artifacts\<сценарий>`.
+
+Сценарии `fast-fail` и `stack-overflow` требуют `TestCrashHelper.exe` в каталоге
+сборки (собирается вместе с `TestDiag`); без него они пропускаются с
+предупреждением — отключить их можно `-NoHelperScenarios`.
 
 Запуск изолирован: временный рабочий каталог с копией `Configurations` и профиль
 через `REDCOMPLEX_PROFILE_DIR`, поэтому профиль пользователя не затрагивается.
 Эталонная конфигурация копируется в профиль заранее — первый запуск не должен
-показывать модальный диалог обновления конфигурации. Отчёт, дамп и журнал
-копируются в `<build>\crash-test-artifacts`.
+показывать модальный диалог обновления конфигурации.
 
 | Параметр | По умолчанию | Назначение |
 |----------|--------------|------------|
 | `-BuildDirectory` | `build\x64-Clang-Debug` | Каталог сборки с `Launcher.exe`. |
 | `-TimeoutSeconds` | `180` | Сколько ждать завершения процесса. |
 | `-Platform` | не задан | `QT_QPA_PLATFORM`, например `offscreen` для headless-агента. |
+| `-NoHelperScenarios` | выключен | Только сценарий приложения, без fast-fail и stack-overflow. |
 | `-KeepArtifacts` | выключен | Оставить временный рабочий каталог и профиль. |
 | `-NoVsEnvironment` | выключен | Не инициализировать окружение Visual Studio. |
 
 ```powershell
-# Обычная проверка локально
+# Все три сценария
 .\scripts\run-crash-test.ps1
 
 # Headless-агент CI: сборка уже готова, Qt работает без экрана
@@ -250,9 +257,32 @@ cmake --build build\x64-Clang-Debug --target Launcher
 ```
 
 Скрипт не собирает приложение: в CI сначала выполните
-`cmake --build <build> --target Launcher`, затем запускайте проверку. Код
-возврата `0` — пайплайн исправен, `1` — отчёт или дамп не соответствуют
-ожиданиям (сообщение указывает, какая проверка не прошла).
+`cmake --build <build> --target Launcher` (обработчик падений собирается вместе
+с ним) и `cmake --build <build> --target TestCrashHelper`, затем запускайте
+проверку. Код возврата `0` — пайплайн исправен, `1` — отчёт или дамп не
+соответствуют ожиданиям (сообщение указывает, какая проверка не прошла).
+
+## enable-wer-dumps.ps1
+
+Включает локальные дампы Windows Error Reporting для `Launcher.exe` — вторую
+линию после внешнего обработчика. Нужны права администратора: настройка
+хранится в `HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps`.
+
+```powershell
+# Полный дамп в %LOCALAPPDATA%\CrashDumps, хранить 10 штук
+.\scripts\enable-wer-dumps.ps1
+
+# Только mini-дампы, 5 штук
+.\scripts\enable-wer-dumps.ps1 -DumpType 1 -DumpCount 5
+
+# Убрать настройку
+.\scripts\enable-wer-dumps.ps1 -Remove
+```
+
+WER пишет дамп сам, в том числе при fast-fail и переполнении стека. Приложение
+при следующем запуске импортирует найденные дампы в каталог отчётов профиля и
+показывает их в `diag status` и диагностическом архиве. Полный дамп занимает
+сотни мегабайт — на CI обычно достаточно `-DumpType 1`.
 
 ## build-tests.ps1
 

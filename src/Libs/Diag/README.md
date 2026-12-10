@@ -20,8 +20,10 @@ bundle/environment_snapshot.* снимок окружения для маниф�
 bundle/diagnostics_zip_writer.* минимальный писатель ZIP (store/deflate)
 bundle/diagnostics_bundle.*  сборка архива: manifest + логи + breadcrumbs + дампы
 crash/crash_report.*         отчёт: пара json+dmp, сканирование, ротация
-crash/crash_reporter.*       обработчики исключений, minidump, watchdog зависаний
+crash/crash_reporter.*       установка обработчиков, дамп, watchdog, WER-импорт
 crash/crash_uploader.*       догрузка отчётов на приёмник (офлайн-очередь)
+crash/wer_support.*          настройки WER и импорт его дампов
+handler/main.cpp             RedComplexCrashHandler.exe: отладочный цикл
 ```
 
 ## Журнал
@@ -56,9 +58,9 @@ options.applicationName = "red-complex";
 options.hangTimeoutSeconds = 20;
 
 CrashReporter reporter;
-reporter.install(options);
 reporter.setBreadcrumbsJournal(&log->breadcrumbs(),
     profileDir->absoluteFilePath(QStringLiteral("crashes/breadcrumbs.jsonl")));
+reporter.install(options);
 
 if (const auto previous = reporter.previousSessionReport()) {
     qCritical() << "Прошлая сессия завершилась аварийно:" << previous->summary
@@ -68,19 +70,54 @@ if (const auto previous = reporter.previousSessionReport()) {
 
 Что перехватывается:
 
-- необработанное исключение (`SetUnhandledExceptionFilter`) — основной путь;
-- `std::terminate` и обращение к чисто виртуальной функции;
-- зависание интерфейса: watchdog-поток снимает дамп всех потоков, если
-  heartbeat из GUI-потока не менялся дольше `hangTimeoutSeconds`;
-- `captureDump(kind, summary)` — снимок по требованию (кнопка «Диагностика»,
-  тесты).
+| Сбой | Механизм |
+|---|---|
+| необработанное исключение SEH | внешний обработчик, второе прохождение |
+| fast-fail (`abort`, `__fastfail`, `/GS`) | внешний обработчик (`0xC0000409`, `0xC0000602`) |
+| переполнение стека | внешний обработчик (`0xC00000FD`) |
+| `std::terminate`, purecall | fast-fail → внешний обработчик |
+| зависание интерфейса | watchdog-поток внутри процесса |
+| снимок по требованию | `captureDump()` внутри процесса |
+| дамп WER от прошлого запуска | импорт при старте |
 
-Как устроено и почему так:
+### Внешний обработчик
 
-- Дамп пишется **внутри процесса** (`MiniDumpWriteDump`): только там доступен
-  `EXCEPTION_POINTERS`, а с ним в дампе появляются код исключения, адрес и
-  модуль. Отчёт-обработчик при этом пишет только Win32-вызовами, без Qt и
-  выделения памяти, чтобы пережить повреждённое состояние.
+`RedComplexCrashHandler.exe` запускается приложением при старте и подключается
+отладчиком к своему родителю (`DebugActiveProcess`). Отладчик получает **второе
+прохождение** исключения: процесс ещё жив, поэтому `MiniDumpWriteDump` снимает
+полный дамп с `ExceptionStream`, стеками потоков и списком модулей. Первые
+прохождения всегда отдаются приложению (`DBG_EXCEPTION_NOT_HANDLED`), поэтому
+SEH, `catch` и vectored-обработчики работают как без отладчика.
+
+Почему отладчик, а не «дамп после завершения процесса»: после выхода процесса
+`MiniDumpWriteDump` по его handle не работает (проверено), а fast-fail и
+переполнение стека не доходят до `SetUnhandledExceptionFilter`. Отладочный цикл
+даёт такие дампы без прав администратора.
+
+Ограничения: если приложение уже под отладчиком (Visual Studio), обработчик не
+подключится и останется внутрипроцессный SEH-фильтр; `outOfProcess = false`
+отключает обработчик принудительно. Подключённый отладчик отключает WER для
+этого процесса — поэтому обработчик обязан снимать дамп сам.
+
+### WER
+
+WER — вторая линия на случай, когда обработчик не подключился. Локальные дампы
+настраиваются в HKLM и требуют прав администратора:
+
+```powershell
+# Однократно, от имени администратора
+.\scripts\enable-wer-dumps.ps1
+```
+
+Скрипт создаёт `HKLM\...\LocalDumps\Launcher.exe` с `DumpFolder`, `DumpType=2`
+и `DumpCount`. WER пишет дамп сам, в том числе при fast-fail и переполнении
+стека. При следующем запуске `CrashReporter::install()` импортирует дампы
+(`WerSupport::importDumps`) в каталог отчётов как `wer-*.dmp` с JSON того же
+формата; дамп, для которого обработчик уже написал отчёт (тот же pid и время
+в пределах двух минут), пропускается. `-Remove` у скрипта убирает настройку.
+
+### Как устроено
+
 - Дампы по умолчанию небольшие (`MiniDumpNormal` + thread info + unloaded
   modules), `fullMemory` включает полную память.
 - Отчёты ротируются: хранится `maxReports` последних пар json+dmp.
@@ -88,9 +125,9 @@ if (const auto previous = reporter.previousSessionReport()) {
   по нему удобно проверять пайплайн в CI.
 - Breadcrumbs дублируются в `crashes/breadcrumbs.jsonl`, поэтому события до
   падения не теряются и попадают в архив.
-- **Ограничение:** fast-fail (`abort()`, переполнение стека, повреждение кучи)
-  обходит `SetUnhandledExceptionFilter` и дампа не даст. Для этих случаев
-  нужен out-of-process обработчик с регистрацией в WER — следующий шаг.
+- Завершение без исключения отчётом не считается: обработчик пишет отчёт
+  только для аварийных кодов (≥ `0xC0000000`), чтобы закрытие приложения и
+  `TerminateProcess` не засоряли каталог.
 
 ### Отправка на приёмник
 
@@ -152,5 +189,4 @@ DiagnosticsBundle::write(request, *log, &error);
 - `Content/DiagnosticsModule` (`diag`-команда и документ «Диагностика») уже
   использует библиотеку через `LogService::active()`, `CrashReporter::active()`
   и `CrashReportUploader::active()`.
-- Out-of-process обработчик + WER для fast-fail и переполнения стека.
 - Метрики (OTLP → `otel-collector` → Prometheus) на серверах.

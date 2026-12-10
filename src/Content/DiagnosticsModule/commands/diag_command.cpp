@@ -41,6 +41,13 @@ void printStatus(CommandController* controller, const DiagnosticsService& servic
 		QStringLiteral("%1 из %2").arg(status.logRecords).arg(status.logCapacity) });
 	table.addRow({ QStringLiteral("Журнал breadcrumbs"), status.breadcrumbJournal });
 	table.addRow({ QStringLiteral("Каталог отчётов"), status.crashDirectory });
+	table.addRow({ QStringLiteral("Обработчик падений"),
+		status.outOfProcess ? QStringLiteral("внешний") : QStringLiteral("внутрипроцессный") });
+	table.addRow({ QStringLiteral("WER LocalDumps"),
+		status.werLocalDumpsConfigured
+			? QStringLiteral("настроен: %1").arg(status.werDumpFolder)
+			: QStringLiteral("не настроен") });
+	table.addRow({ QStringLiteral("Дампов WER импортировано"), status.werImported });
 	table.addRow({ QStringLiteral("Отчётов о падениях"), status.crashReports });
 	table.addRow({ QStringLiteral("Последний сбой"),
 		status.lastCrashKind.isEmpty()

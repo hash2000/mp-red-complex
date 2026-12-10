@@ -1,12 +1,16 @@
 #include "Libs/Diag/crash/crash_reporter.h"
 #include "Libs/Diag/breadcrumbs/breadcrumbs.h"
+#include "Libs/Diag/crash/wer_support.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QJsonDocument>
+#include <QProcess>
 #include <QSaveFile>
+#include <QThread>
 #include <QTimer>
 
 #include <atomic>
@@ -319,9 +323,17 @@ public:
 	std::atomic<bool> hangReported{ false };
 	std::thread watchdog;
 
+	QProcess* handlerProcess = nullptr;
+	QString readyFile;
+	bool outOfProcess = false;
+	bool filtersInstalled = false;
+	QVector<CrashReportInfo> importedWerDumps;
+
 	std::optional<CrashReportInfo> writeReport(const QString& kind, const QString& summary);
 	void startWatchdog();
 	void stopWatchdog();
+	bool startHandler(const QString& breadcrumbsFile);
+	void stopHandler();
 };
 
 std::optional<CrashReportInfo> CrashReporter::Private::writeReport(const QString& kind,
@@ -431,6 +443,101 @@ void CrashReporter::Private::stopWatchdog() {
 	}
 }
 
+bool CrashReporter::Private::startHandler(const QString& breadcrumbsName) {
+	if (!options.outOfProcess) {
+		return false;
+	}
+
+	auto path = options.handlerPath;
+	if (path.isEmpty()) {
+		path = QDir(QCoreApplication::applicationDirPath())
+			.absoluteFilePath(QStringLiteral("RedComplexCrashHandler.exe"));
+	}
+
+	if (!QFileInfo::exists(path)) {
+		qInfo() << "Crash handler is not found:" << path;
+		return false;
+	}
+
+	readyFile = QDir(directory)
+		.absoluteFilePath(QStringLiteral(".handler-%1.ready")
+			.arg(QCoreApplication::applicationPid()));
+	QFile::remove(readyFile);
+
+	handlerProcess = new QProcess(q);
+	handlerProcess->setProgram(path);
+	handlerProcess->setWorkingDirectory(directory);
+
+	QStringList arguments{
+		QStringLiteral("--parent"), QString::number(QCoreApplication::applicationPid()),
+		QStringLiteral("--directory"), directory,
+		QStringLiteral("--application"), options.applicationName,
+		QStringLiteral("--version"), options.version,
+		QStringLiteral("--commit"), options.commit,
+		QStringLiteral("--breadcrumbs"), breadcrumbsName,
+		QStringLiteral("--ready"), readyFile,
+		QStringLiteral("--max-reports"), QString::number(options.maxReports),
+		QStringLiteral("--full-memory"), options.fullMemory
+			? QStringLiteral("1") : QStringLiteral("0"),
+	};
+	handlerProcess->setArguments(arguments);
+	handlerProcess->start();
+
+	if (!handlerProcess->waitForStarted(3000)) {
+		qWarning() << "Crash handler did not start:" << path;
+		stopHandler();
+		return false;
+	}
+
+	// Готовность обработчика подтверждается файлом: успешное подключение
+	// отладчика нельзя узнать по коду возврата живого процесса.
+	QElapsedTimer timer;
+	timer.start();
+	while (timer.elapsed() < qMax(options.handlerReadyTimeoutMs, 100)) {
+		if (QFileInfo::exists(readyFile)) {
+			QFile file(readyFile);
+			if (file.open(QIODevice::ReadOnly)) {
+				const auto status = QString::fromUtf8(file.readAll()).trimmed();
+				QFile::remove(readyFile);
+				if (status == QLatin1String("ok")) {
+					readyFile.clear();
+					qInfo().noquote() << "Crash handler attached:" << path;
+					return true;
+				}
+			}
+			break;
+		}
+
+		if (handlerProcess->state() == QProcess::NotRunning) {
+			break;
+		}
+
+		QThread::msleep(10);
+	}
+
+	qInfo() << "Crash handler is not available, using in-process dump:" << path;
+	stopHandler();
+	return false;
+}
+
+void CrashReporter::Private::stopHandler() {
+	if (handlerProcess) {
+		if (handlerProcess->state() != QProcess::NotRunning) {
+			handlerProcess->kill();
+			handlerProcess->waitForFinished(2000);
+		}
+		delete handlerProcess;
+		handlerProcess = nullptr;
+	}
+
+	if (!readyFile.isEmpty()) {
+		QFile::remove(readyFile);
+		readyFile.clear();
+	}
+
+	outOfProcess = false;
+}
+
 CrashReporter::CrashReporter(QObject* parent)
 	: QObject(parent)
 	, d(std::make_unique<Private>()) {
@@ -458,13 +565,28 @@ bool CrashReporter::install(const CrashReporterOptions& options) {
 	d->directory = QDir(options.directory).absolutePath();
 	d->sessionStartedMs = QDateTime::currentMSecsSinceEpoch();
 
+	// Диалоги WER не должны блокировать автоматические запуски.
+	WerSupport::prepareProcess();
+
+	// Дампы WER от прошлых падений (например, fast-fail без обработчика)
+	// попадают в общий каталог отчётов и дальше в архив.
+	d->importedWerDumps = WerSupport::importDumps(d->directory,
+		qMin(options.maxReports, 5), WerSupport::settings());
+	if (!d->importedWerDumps.isEmpty()) {
+		qInfo() << "Crash reports: imported WER dumps:" << d->importedWerDumps.size();
+	}
+
 	pruneCrashReports(d->directory, options.maxReports);
 
 	const auto breadcrumbsFile = d->breadcrumbsFile.isEmpty()
 		? QString()
 		: QFileInfo(d->breadcrumbsFile).fileName();
 
-	installCrashFilter(options, d->directory, breadcrumbsFile);
+	d->outOfProcess = d->startHandler(breadcrumbsFile);
+	if (!d->outOfProcess) {
+		installCrashFilter(options, d->directory, breadcrumbsFile);
+		d->filtersInstalled = true;
+	}
 
 	qRegisterMetaType<CrashReportInfo>("CrashReportInfo");
 	d->installed = true;
@@ -483,7 +605,13 @@ void CrashReporter::uninstall() {
 	}
 
 	d->stopWatchdog();
-	uninstallCrashFilter();
+
+	if (d->filtersInstalled) {
+		uninstallCrashFilter();
+		d->filtersInstalled = false;
+	}
+
+	d->stopHandler();
 	d->installed = false;
 
 	CrashReporter* expected = this;
@@ -497,6 +625,23 @@ bool CrashReporter::isInstalled() const {
 
 QString CrashReporter::directory() const {
 	return d->directory;
+}
+
+bool CrashReporter::isOutOfProcess() const {
+	return d->outOfProcess;
+}
+
+QString CrashReporter::handlerPath() const {
+	if (!d->options.handlerPath.isEmpty()) {
+		return d->options.handlerPath;
+	}
+
+	return QDir(QCoreApplication::applicationDirPath())
+		.absoluteFilePath(QStringLiteral("RedComplexCrashHandler.exe"));
+}
+
+QVector<CrashReportInfo> CrashReporter::importedWerDumps() const {
+	return d->importedWerDumps;
 }
 
 CrashReporter* CrashReporter::active() {

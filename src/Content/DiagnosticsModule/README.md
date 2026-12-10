@@ -60,8 +60,13 @@ diag action=open
 
 ## Проверка в CI
 
-`scripts\run-crash-test.ps1` — регрессия на весь пайплайн: запускает приложение
-с `--command "diag action=crash-test"`, ждёт падения и проверяет код завершения,
-JSON-отчёт, minidump (`MDMP`, `ExceptionStream`, список модулей) и журнал.
-Запуск изолирован через `REDCOMPLEX_PROFILE_DIR`; для headless-агента есть
-`-Platform offscreen`. Артефакты складываются в `<build>\crash-test-artifacts`.
+`scripts\run-crash-test.ps1` — регрессия на весь пайплайн, три сценария:
+
+1. `Launcher --command "diag action=crash-test"` — SEH через внешний обработчик;
+2. `TestCrashHelper fast-fail` — `0xC0000602`/`0xC0000409`;
+3. `TestCrashHelper stack-overflow` — `0xC00000FD`.
+
+Для каждого проверяются код завершения, JSON-отчёт (тип, код, наличие дампа) и
+minidump (`MDMP`, `ExceptionStream`, список модулей). Запуск изолирован через
+`REDCOMPLEX_PROFILE_DIR`; для headless-агента есть `-Platform offscreen`.
+Артефакты складываются в `<build>\crash-test-artifacts\<сценарий>`.

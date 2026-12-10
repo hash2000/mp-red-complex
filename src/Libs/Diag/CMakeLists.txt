@@ -5,6 +5,8 @@ set(Diag-Sources
 )
 
 file(GLOB_RECURSE SRCS ${Diag-Sources}/*.cpp)
+# Обработчик падений — отдельное приложение, а не часть библиотеки.
+list(FILTER SRCS EXCLUDE REGEX "/handler/")
 
 qt_add_library(RedComplexDiag STATIC
 	${SRCS}
@@ -23,4 +25,23 @@ target_link_libraries(RedComplexDiag
 if(WIN32)
 	# MiniDumpWriteDump для аварийных дампов.
 	target_link_libraries(RedComplexDiag PRIVATE dbghelp)
+endif()
+
+# Внешний обработчик падений: отладочный цикл и minidump. Запускается
+# приложением при старте; WIN32_EXECUTABLE — без лишнего окна консоли.
+qt_add_executable(RedComplexCrashHandler
+	${Diag-Sources}/handler/main.cpp
+)
+
+target_link_libraries(RedComplexCrashHandler
+	PRIVATE
+		Qt6::Core
+		RedComplexDiag
+)
+
+set_target_properties(RedComplexCrashHandler PROPERTIES CMAKE_AUTOMOC ON)
+
+if(WIN32)
+	target_link_libraries(RedComplexCrashHandler PRIVATE dbghelp)
+	set_target_properties(RedComplexCrashHandler PROPERTIES WIN32_EXECUTABLE TRUE)
 endif()
