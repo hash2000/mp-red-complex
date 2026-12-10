@@ -1,0 +1,596 @@
+# ADR: сетевой слой и многопользовательские документы
+
+- **Статус:** предложено, реализации нет.
+- **Дата:** 2026-12-10.
+- **Контекст:** `Launcher` — набор инструментов (документы, чат, доска), отдельно
+  будет игра-лутер-шутер с серверами. Первый этап — локальная сеть, P2P без
+  выделенного сервера. Нужны текстовый документ с картинками и видео, голосовой
+  и видеочат, демонстрация экрана, многопользовательская доска, а также игровой
+  обмен (снапшоты, ввод) и будущие серверы.
+
+## Решение
+
+1. **Транспорт — GameNetworkingSockets (GNS) 1.6.1 из vcpkg.** Он даёт
+   шифрование, надёжную и ненадёжную доставку, фрагментацию сообщений до 512 КиБ,
+   несколько полос (lanes) и P2P через ICE (STUN/TURN) — без собственной
+   реализации reliability/криптографии.
+2. **`Libs/Net` — тонкая обёртка над GNS, ничего не знающая о документах,
+   медиа и игре.** Только поиск пиров в локальной сети, соединения, каналы,
+   рукопожатие, keepalive, backpressure и статистика.
+3. **`Libs/Collab` — репликация документов** (операции, снапшоты, presence,
+   права) поверх каналов `Libs/Net`. Не зависит от `DocumentsUI`, `Engine` и
+   `Content`.
+4. **`Libs/Media` — захват и кодеки** (голос, камера, экран), поверх каналов
+   `Libs/Net`. Появляется на втором этапе.
+5. **Документы — как обычные документы `Content`.** Пользователь открывает
+   сетевой текстовый документ, доску или звонок командой `documents`; внутри
+   `Content/CollabModule` документ связан с репликой `Libs/Collab`. Никакого
+   отдельного «сетевого приложения» нет.
+6. **Игры и серверы — отдельные цели `src/Games/*` и `src/Servers/*`.**
+   Они линкуют `RedComplexNet` (и при необходимости `RedComplexCollab`), но не
+   `DocumentsUI` и не `Content`: сервер без GUI, игра со своей логикой.
+7. **Первый этап — только локальная сеть:** обнаружение UDP-мультикастом,
+   прямое подключение по IP:порт, необязательный пароль сессии. Интернет (ICE,
+   релей, выделенные серверы) — следующий этап, интерфейсы под него уже
+   рассчитаны.
+
+## Контекст и силы
+
+- Приложение на C++20/Qt6, Windows-first (clang-cl, vcpkg). Сборка статическая,
+  зависимости ставятся через vcpkg.
+- `Libs/Net` не должен тянуть `DocumentsUI`, `Engine` или `Content`: его будут
+  использовать и GUI-приложение, и headless-сервер, и игра.
+- Медиа (голос/видео/экран) требует ненадёжной доставки с малыми задержками;
+  документы — надёжной упорядоченной; игра — и того, и другого.
+- GNS уже проверен в индустрии, vcpkg-порт `gamenetworkingsockets` 1.6.1
+  (зависимости: `openssl`, `protobuf`; фича `ice` — STUN/TURN).
+- Альтернативы (см. ниже) либо не дают нужного, либо тянут слишком много.
+
+## Границы `Libs/Net`
+
+| Входит в `Libs/Net` | Не входит |
+|---|---|
+| Обнаружение пиров в LAN (мультикаст-маяк) | Поиск в интернете, matchmaking, лобби |
+| Соединение/разъединение, идентичность пира | Аккаунты, профили пользователей, токены |
+| Логические каналы, надёжность, фрагментация | Семантика документов, CRDT/OT, права |
+| Рукопожатие, версии протокола, пароль сессии | Кодеки, захват экрана, jitter buffer |
+| Шифрование и аутентификация канала (GNS + PSK) | Шифрование файлов на диске |
+| Keepalive, RTT, backpressure, статистика | Метрики бизнес-логики |
+| Интеграция с `Libs/Diag` (счётчики `redcomplex.net.*`) | UI, консольные команды, документы |
+
+Зависимости библиотеки:
+
+```text
+Qt6::Core, Qt6::Network (адреса, таймеры, мультикаст)
+GameNetworkingSockets (vcpkg, static, ICE)
+OpenSSL (транзитивно через GNS; им же HMAC в рукопожатии)
+RedComplexDiag (метрики; без обратной зависимости)
+```
+
+Метрики транспорта (через `Libs/Diag`): `redcomplex.net.rtt_ms`,
+`redcomplex.net.bytes_sent`, `redcomplex.net.bytes_received`,
+`redcomplex.net.messages_dropped`, `redcomplex.net.peers`.
+
+Правила:
+
+- Никаких `QWidget`, `DocumentsUI`, `Engine`, `Resources`, `Content`.
+- Публичные заголовки — только интерфейсы и типы значений; реализация GNS — в
+  `gns/` и не протекает наружу (в заголовках нет `steam/...`).
+- Колбэки вызываются в сетевом потоке `Libs/Net`; потребитель обязан
+  маршалить в свой поток (в GUI — через `QMetaObject::invokeMethod`).
+- `send` потокобезопасен и неблокирующий; копирует полезную нагрузку.
+- Один экземпляр транспорта на процесс; создаётся фабрикой
+  `createPeerTransport()`; в тестах подменяется `FakePeerTransport`.
+
+## Контракт
+
+### Типы
+
+```cpp
+// Libs/Net/net_types.h
+using PeerId = QByteArray;      // 16 байт, UUID без дефисов
+using ChannelId = quint16;
+
+enum class PeerRole { Host, Guest };
+
+enum class Reliability {
+	Unreliable,          // как есть; потеря — норма
+	UnreliableOrdered,   // порядок в пределах канала, потери допустимы
+	Reliable,            // доставка, порядок не гарантирован
+	ReliableOrdered,     // доставка и порядок
+};
+
+enum class SendStatus {
+	Ok,
+	Backpressure,   // очередь переполнена, повторите позже
+	TooLarge,       // больше maxPayloadBytes канала
+	ChannelClosed,
+	PeerGone,
+};
+
+enum class DisconnectReason {
+	LocalRequest,
+	RemoteRequest,
+	Timeout,
+	HandshakeFailed,
+	TransportError,
+	ProtocolError,
+};
+
+struct PeerInfo {
+	PeerId id;
+	QString displayName;
+	QHostAddress address;
+	quint16 port = 0;
+	QByteArray appId;
+	QString version;
+};
+
+struct ChannelSpec {
+	ChannelId id = 0;
+	QString name;
+	Reliability defaultReliability = Reliability::ReliableOrdered;
+	quint32 maxPayloadBytes = 256 * 1024;
+};
+
+struct TransportConfig {
+	QByteArray appId;              // "redcomplex.tools" | "redcomplex.game.looter"
+	QString displayName;
+	quint16 listenPort = 0;        // 0 — выбрать свободный
+	bool lanDiscovery = true;
+	QByteArray sessionPassword;    // пусто — без пароля
+	QVector<ChannelSpec> channels;
+	quint32 maxPeers = 16;
+};
+
+struct PeerSessionInfo {
+	PeerId id;
+	QString displayName;
+	PeerRole role = PeerRole::Guest;
+	QStringList features;          // пересечение возможностей
+	qint64 rttMs = 0;
+	qint64 connectedAtMs = 0;
+};
+
+struct TransportStats {
+	qint64 bytesSent = 0;
+	qint64 bytesReceived = 0;
+	qint64 messagesSent = 0;
+	qint64 messagesReceived = 0;
+	qint64 messagesDropped = 0;
+	int peers = 0;
+};
+
+struct ChannelStats {
+	qint64 messagesSent = 0;
+	qint64 messagesReceived = 0;
+	qint64 bytesSent = 0;
+	qint64 bytesReceived = 0;
+	qint64 messagesDropped = 0;
+	QString lastError;
+};
+```
+
+### `IPeerTransport`
+
+```cpp
+class IPeerTransportListener;
+class IPeerChannel;
+
+class IPeerTransport {
+public:
+	virtual ~IPeerTransport() = default;
+
+	virtual bool start(const TransportConfig& config) = 0;
+	virtual void stop() = 0;
+	virtual bool isRunning() const = 0;
+	virtual PeerId localPeerId() const = 0;
+
+	// Обнаружение в локальной сети.
+	virtual void setLanDiscoveryEnabled(bool enabled) = 0;
+	virtual QVector<PeerInfo> discoveredPeers() const = 0;
+
+	// Соединения. Для LAN — прямой адрес; для интернета позже появится
+	// connectToPeer(identity) с сигналингом/ICE.
+	virtual bool connectTo(const PeerInfo& peer,
+		const QString& password = {}) = 0;
+	virtual void disconnect(const PeerId& peer, DisconnectReason reason) = 0;
+	virtual QVector<PeerSessionInfo> peers() const = 0;
+
+	// Каналы открываются после рукопожатия по согласованному плану.
+	virtual IPeerChannel* channel(const PeerId& peer, ChannelId id) = 0;
+	virtual const IPeerChannel* channel(const PeerId& peer, ChannelId id) const = 0;
+
+	virtual void setListener(IPeerTransportListener* listener) = 0;
+	virtual TransportStats stats() const = 0;
+};
+```
+
+### `IPeerChannel`
+
+```cpp
+class IPeerChannel {
+public:
+	virtual ~IPeerChannel() = default;
+
+	virtual ChannelId id() const = 0;
+	virtual QString name() const = 0;
+	virtual bool isOpen() const = 0;
+
+	// Неблокирующая отправка. payload копируется.
+	virtual SendStatus send(const QByteArray& payload,
+		Reliability reliability) = 0;
+	virtual SendStatus send(const QByteArray& payload) = 0; // defaultReliability
+
+	// Байты, ждущие отправки: для backpressure и адаптивного битрейта.
+	virtual qint64 pendingBytes() const = 0;
+	// Ограничение полезной нагрузки, согласованное в рукопожатии.
+	virtual quint32 maxPayloadBytes() const = 0;
+
+	virtual ChannelStats stats() const = 0;
+};
+```
+
+`ChannelStats`: `messagesSent`, `messagesReceived`, `bytesSent`,
+`bytesReceived`, `messagesDropped`, `lastError` (поля — в `net_types.h` выше).
+
+### Слушатель
+
+```cpp
+class IPeerTransportListener {
+public:
+	virtual ~IPeerTransportListener() = default;
+
+	virtual void onPeerDiscovered(const PeerInfo& peer) { Q_UNUSED(peer); }
+	virtual void onPeerLost(const PeerId& peer) { Q_UNUSED(peer); }
+	virtual void onPeerConnected(const PeerSessionInfo& session) { Q_UNUSED(session); }
+	virtual void onPeerDisconnected(const PeerId& peer, DisconnectReason reason) {
+		Q_UNUSED(peer); Q_UNUSED(reason);
+	}
+	virtual void onChannelOpened(const PeerId& peer, const ChannelSpec& channel) {
+		Q_UNUSED(peer); Q_UNUSED(channel);
+	}
+	virtual void onMessage(const PeerId& peer, ChannelId channel,
+		const QByteArray& payload) = 0;
+	virtual void onTransportError(const QString& context, const QString& message) {
+		Q_UNUSED(context); Q_UNUSED(message);
+	}
+};
+```
+
+Правила контракта:
+
+- `start` идемпотентен: повторный вызов возвращает `true`, если уже запущен.
+- `connectTo` асинхронен: результат приходит в `onPeerConnected` или
+  `onPeerDisconnected` (`HandshakeFailed`/`TransportError`).
+- `disconnect` идемпотентен; после `onPeerDisconnected` каналы пира считаются
+  закрытыми, указатели `IPeerChannel*` недействительны.
+- `channel()` возвращает `nullptr` для незапущенного пира, неизвестного канала
+  или до завершения рукопожатия. Указатель живёт до разъединения пира.
+- `onMessage` вызывается в сетевом потоке; полезная нагрузка — ровно то, что
+  отправил `send`, без заголовков транспорта.
+- `send` при `Backpressure` не ставит в очередь: вызывающий сам решает
+  (подождать, отбросить кадр, снизить битрейт).
+- Максимальный размер сообщения — `min(maxPayloadBytes канала,
+  512 КиБ)` (ограничение GNS); больше — `TooLarge`.
+
+### Каналы
+
+| Id | Имя | Надёжность по умолчанию | Назначение |
+|----|-----|--------------------------|------------|
+| 0 | `control` | `ReliableOrdered` | рукопожатие, ping, presence, ошибки |
+| 1 | `document` | `ReliableOrdered` | операции и снапшоты документов |
+| 2 | `assets` | `Reliable` | картинки, видеофайлы, вложения (чанки) |
+| 3 | `voice` | `Unreliable` | кадры Opus |
+| 4 | `video` | `Unreliable` | кадры камеры (ключевые — надёжно) |
+| 5 | `screen` | `Unreliable` | кадры экрана (ключевые — надёжно) |
+| 6 | `game` | `Unreliable` | снапшоты, ввод игры |
+| 7 | `presence` | `Unreliable` | курсоры, набор текста, «кто где» |
+
+Канал `control` (0) существует всегда и не требует согласования — по нему идёт
+рукопожатие; остальные каналы открываются после `HelloAck`. Каналы
+`document`/`assets` использует приложение инструментов, `game` — игра;
+неиспользуемые каналы не открываются. Игра и инструменты не соединяются:
+разные `appId` отвергаются рукопожатием.
+
+## Формат рукопожатия
+
+```text
+A → B: GNS: подключение по IP:порт
+A → B: control: Hello      (версия, appId, пир, возможности, каналы, auth)
+B → A: control: HelloAck    (согласованные версия/возможности/каналы, auth)
+A ↔ B: открыты каналы плана; control: Ping каждые 2 с
+```
+
+Рукопожатие идёт поверх GNS-сообщений канала `control` (`ReliableOrdered`),
+после того как GNS сообщил `Connected`. Каждое сообщение — кадр:
+
+| Смещение | Размер | Поле |
+|----------|--------|------|
+| 0 | 4 | magic `RCN1` |
+| 4 | 2 | major, `uint16` little-endian |
+| 6 | 2 | minor, `uint16` little-endian |
+| 8 | 1 | тип: `1` Hello, `2` HelloAck, `3` Error, `4` Ping, `5` Pong, `6` Bye |
+| 9 | 1 | флаги: бит 0 — тело в JSON; остальные биты зарезервированы и в v1 равны 0 |
+| 10 | 4 | длина тела, `uint32` little-endian |
+| 14 | N | тело (JSON UTF-8), не больше 64 КиБ |
+
+`Hello` отправляет инициатор; `HelloAck` — принимающий; до `HelloAck` другие
+каналы не открываются. Тело `Hello`:
+
+```json
+{
+	"protocol": { "major": 1, "minor": 3 },
+	"appId": "redcomplex.tools",
+	"appVersion": "0.4.0",
+	"peerId": "5c3f0e5b9d2a4c2f8b1d8f0a1e2b3c4d",
+	"sessionId": "0f8e7d6c5b4a39281706f5e4d3c2b1a0",
+	"displayName": "Анна",
+	"role": "host",
+	"features": [ "doc.text", "doc.whiteboard", "doc.chat",
+		"media.voice", "media.video", "media.screen" ],
+	"channels": [
+		{ "id": 0, "name": "control", "reliability": "reliable-ordered",
+			"maxPayload": 65536 },
+		{ "id": 1, "name": "document", "reliability": "reliable-ordered",
+			"maxPayload": 262144 },
+		{ "id": 2, "name": "assets", "reliability": "reliable",
+			"maxPayload": 262144 }
+	],
+	"capabilities": {
+		"codecs": [ "opus", "vp8" ],
+		"maxSendRateKbps": 4000,
+		"screens": 1
+	},
+	"auth": {
+		"type": "psk-hmac-sha256",
+		"nonce": "0pX6...b64url",
+		"mac": "kL9...b64url"
+	},
+	"resume": ""
+}
+```
+
+`HelloAck` — та же структура; значимые отличия:
+
+```json
+{
+	"accepted": { "major": 1, "minor": 3 },
+	"peerId": "9a8b...",
+	"sessionId": "0f8e...",
+	"role": "guest",
+	"features": [ "doc.text", "media.voice" ],
+	"channels": [ /* согласованный план */ ],
+	"auth": { "type": "psk-hmac-sha256", "mac": "..." }
+}
+```
+
+Правила согласования:
+
+1. `major` должен совпасть, иначе `Error` с `unsupported-version`.
+2. `minor` — берётся минимум; неизвестные поля игнорируются.
+3. `appId` должен совпасть, иначе `bad-app-id` (инструменты и игра не смешиваются).
+4. `features` — пересечение; отсутствие нужной возможности не ошибка, документ
+   покажет, что она недоступна.
+5. Канал `0` обязателен; каналы с одинаковым `id` должны совпасть по имени и
+   надёжности, иначе `channel-mismatch`. `maxPayload` = минимум из двух.
+6. `capabilities` — уточняющие данные (кодеки, битрейт); пересечение множеств.
+
+Аутентификация при заданном пароле сессии:
+
+```text
+canonical = "RCN1\n" + major + "." + minor + "\n" + appId + "\n" +
+            peerId + "\n" + sessionId + "\n" + nonce + "\n" +
+            join(sorted(features), ",")
+mac = base64url(HMAC-SHA256(psk, canonical))
+```
+
+`nonce` — 16 случайных байт, base64url без паддинга; `features` сортируются
+лексикографически, чтобы строка не зависела от порядка в массиве. Принимающий
+проверяет MAC после проверки версии и `appId`; несовпадение — `auth-failed`.
+`HelloAck` подписывает **тот же** canonical (с `nonce` и `features` инициатора):
+так обе стороны доказывают знание пароля. Без пароля `auth.type` = `"none"`:
+трафик всё равно шифруется GNS, но любой в локальной сети может подключиться.
+`peerId` на этом этапе случаен для сеанса; на этапе интернета он станет
+публичным ключом устойчивой идентичности.
+
+Ошибки:
+
+```json
+{ "code": "auth-failed", "message": "Неверный пароль сессии" }
+```
+
+| `code` | Когда |
+|--------|-------|
+| `unsupported-version` | несовпадение major |
+| `bad-app-id` | чужое приложение |
+| `auth-failed` | неверный MAC/пароль |
+| `too-many-peers` | превышен `maxPeers` |
+| `channel-mismatch` | несовместимый план каналов |
+| `payload-too-large` | тело Hello больше 64 КиБ |
+| `busy` | уже идёт другое рукопожатие |
+| `internal` | ошибка транспорта |
+
+Таймауты: рукопожатие — 5 с, ping — 2 с, простой — 15 с. После `HelloAck`
+обе стороны считают соединение установленным и открывают каналы из плана.
+`resume` зарезервирован под переподключение (пока пустой).
+
+## Раскладка целей
+
+```text
+src/
+  Libs/
+    Net/                  RedComplexNet        Qt Core/Network + GNS + Diag
+      transport/          IPeerTransport, IPeerChannel, PeerId, ошибки
+      gns/                реализация GNS (не протекает в заголовки)
+      discovery/          UDP-мультикаст-маяк, ручной адрес
+      session/            рукопожатие, таймеры, реестр пиров
+      metrics/            счётчики redcomplex.net.*
+    Collab/               RedComplexCollab     реплики документов, операции
+    Media/                RedComplexMedia      Opus/VP8, захват, jitter (этап 2)
+  Content/
+    CollabModule/         RedComplexCollabModule
+      services/collab_service.*
+      commands/collab_command.*
+      documents/*.h/.cpp
+      widgets/
+  Games/
+    LooterShooter/        LooterShooter.exe    Net + игровые библиотеки
+  Servers/
+    GameServer/           GameServer.exe       Net, headless
+    CollabRoom/           CollabRoom.exe       Net + Collab, headless (этап 3)
+    Rendezvous/           Rendezvous.exe       сигналинг/релей (этап 3)
+tests/
+  net/                    TestNet
+  collab/                 TestCollab
+```
+
+Зависимости:
+
+```text
+Content/CollabModule ──► Libs/Collab ──► Libs/Net ──► Qt Core/Network + GNS
+        │                                   │
+        └────► Libs/DocumentsUI             └────► Libs/Diag
+
+Games/*     ──► Libs/Net (+ свои игровые библиотеки)
+Servers/*   ──► Libs/Net (+ Libs/Collab для комнат документов)
+```
+
+`src/Games` и `src/Servers` добавляются в корневой `CMakeLists.txt` отдельными
+`add_subdirectory`; каждый каталог — отдельная исполняемая цель. Они не линкуют
+`DocumentsUI` и `Content`, поэтому сервер запускается без экрана.
+
+Каталоги живут под `src/`, а не в корне репозитория: все include-пути проекта
+относительны `src`, и цели игр/серверов ведут себя как `Launcher` — отдельный
+исполняемый файл, собираемый из общего дерева.
+
+### Путь документа: от библиотеки до документа
+
+```text
+Libs/Collab
+  Replica (модель документа: операции, снапшоты, разрешение конфликтов)
+  Session (набор реплик на пира, presence, права)
+        │
+        ▼
+Content/CollabModule/services/collab_service.*
+  связывает транспорт с репликами: кто хост, кто гость,
+  какой документ какой реплике соответствует
+        │
+        ▼
+Content/CollabModule/documents/
+  collab_text_document.*      xtype collab-text      (текст, картинки, видео)
+  collab_whiteboard_document.* xtype collab-whiteboard
+  chat_document.*             xtype collab-chat      (сообщения, вложения, звонок)
+  call_document.*             xtype collab-call      (голос/видео/экран)
+        │
+        ▼
+WidgetsBuilder::registerFactory(...) + documents.yaml (цвет и глиф)
+```
+
+Документы открываются как любые другие:
+
+```text
+documents action=create, target=collab-text, id=notes
+documents action=create, target=collab-whiteboard, id=board
+documents action=create, target=collab-chat, id=team
+```
+
+Для каждого нового класса документа обязательны записи в
+`src/Configurations/assets/themes/<тема>/documents.yaml` — по полному имени
+класса и по `xtype` (правило в `AGENTS.md`), иначе вкладка потеряется среди
+остальных.
+
+Команда модуля (план):
+
+```text
+collab action=host, port=7777, password=secret
+collab action=join, address=192.168.1.10:7777, password=secret
+collab action=leave
+collab action=status
+```
+
+## Документы и медиа поверх каналов
+
+| Сценарий | Каналы | Что делает библиотека |
+|---|---|---|
+| Текстовый документ (текст, картинки, видео) | `document` + `assets` | CRDT-операции текста; картинки и видео — чанками с SHA-256 и докачкой |
+| Доска | `document` + `presence` + `assets` | операции фигур/штрихов; курсоры — ненадёжно |
+| Чат | `document` + `assets` + `voice`/`video`/`screen` | сообщения надёжно, вложения чанками, медиа покадрово |
+| Голос | `voice` | Opus 48 кГц, 20 мс, 32–64 кбит/с, jitter buffer 60–120 мс |
+| Видео | `video` | VP8 (libvpx) как базовый кодек, H.264 через Media Foundation — оптимизация; 640×360@15 для камеры |
+| Демонстрация экрана | `screen` | DXGI Desktop Duplication, 1280×720@10, адаптивный битрейт 0.5–4 Мбит/с |
+
+Правила медиа (в `Libs/Media`, не в `Libs/Net`):
+
+- Кадр режется на чанки ≤ 1200 байт, у каждого чанка 8-байтовый заголовок
+  (`frameId`, `index`, `count`, флаги). Ключевые кадры повторяются надёжно,
+  дельта-кадры — ненадёжно; потеря чанка отбрасывает кадр.
+- Запрос ключевого кадра (PLI/NACK) идёт по `control` или `document`.
+- `pendingBytes()` канала — сигнал для снижения битрейта; при
+  `Backpressure` кадр пропускается, а не копится.
+
+Игра использует собственные каналы:
+
+| Поток | Надёжность | Пример |
+|---|---|---|
+| Ввод игрока | `UnreliableOrdered` | нажатия, позиция мыши |
+| Снапшоты мира | `Unreliable` | состояние сущностей |
+| События | `ReliableOrdered` | подбор предмета, урон, лут |
+| Чат/лобби | `ReliableOrdered` | сообщения, готовность |
+
+Формат игровых сообщений — внутреннее дело игры; `Libs/Net` передаёт байты.
+
+## Этапы
+
+1. **Сеть и документы (LAN).** `Libs/Net` + `Libs/Collab`, рукопожатие,
+   обнаружение, текстовый документ и доска, чат сообщениями; тесты на
+   `FakePeerTransport` и на двух процессах в localhost.
+2. **Медиа.** `Libs/Media`: голос → видео → экран; `call_document`; адаптивный
+   битрейт; метрики задержки/потерь.
+3. **Интернет и серверы.** `Servers/Rendezvous` (сигналинг, ICE), релей для
+   NAT, `Servers/CollabRoom` (headless-комната документов), `Servers/GameServer`
+   (авторитетная игра); аутентификация по токенам вместо пароля сессии.
+
+## Альтернативы
+
+| Вариант | Почему нет |
+|---|---|
+| **netcode.io** | Нет фрагментации больших сообщений, NAT-пробива и релея; только клиент-сервер; проект менее активен. Для документов и медиа неудобен. |
+| **ENet** | Хорош для игр, но нет шифрования и готового P2P/ICE; пришлось бы писать криптографию и обход NAT. |
+| **Собственный UDP + reliability** | Дорого в разработке и сопровождении; GNS уже закрывает доставку, шифрование, фрагментацию и ICE. |
+| **WebRTC (libwebrtc)** | Лучший выбор для медиа в интернете, но огромная сборка и сложная интеграция с Qt/MSVC; для LAN и документов избыточен. Медиа на LAN закрывается Opus/VP8 напрямую. |
+| **Qt Network (TCP/UDP)** | TCP даёт head-of-line blocking, UDP — без надёжности и шифрования; годится только для обнаружения (мультикаст) и HTTP-выгрузок. |
+
+## Последствия и риски
+
+- Плюс: одна проверенная транспортная библиотека на игру, документы и серверы;
+  шифрование и P2P «из коробки»; `Libs/Net` можно тестировать без сокетов.
+- Минус: +`protobuf` и `openssl` в зависимостях (уже есть OpenSSL); GNS
+  статически линкуется в каждый исполняемый файл — размер бинарника растёт.
+- Минус: GNS-специфика (соединения, poll groups, сообщения) должна остаться
+  внутри `gns/`; при замене транспорта меняется только реализация.
+- Риск: интернет-этап потребует сигналинга и релея; интерфейсы
+  `connectTo(PeerInfo)` под это расширяются, но публичный контракт каналов
+  остаётся.
+- Риск: медиа на LAN без WebRTC потребует своего jitter buffer и адаптации
+  битрейта — это `Libs/Media`, а не `Libs/Net`.
+- Безопасность: пароль сессии — HMAC, но без защиты от перебора в LAN;
+  ограничение попыток и бан — на этапе интернета. Документы не доверяют
+  операциям пира: реплика валидирует их так же, как локальные правки.
+
+## Открытые вопросы
+
+- CRDT или OT для текста: предварительно CRDT (Yjs-подобная модель) — проще
+  офлайн и переподключение; решение оформить отдельным ADR.
+- Формат снапшота документа и сжатие: тело кадра — JSON; для больших снапшотов
+  рассматриваем zstd/gzip отдельным полем кадра.
+- Права: кто может менять документ, как передаются роли (хост/гость/наблюдатель).
+- Кодеки видео: VP8 или H.264 по умолчанию; нужен ли аппаратный захват.
+- Нужен ли релей в локальной сети (обычно нет) и как его включать.
+
+## Ссылки
+
+- [Документы](../documents/README.md) — документы и их контексты.
+- [Контексты](../contexts/README.md) — контексты и буферы, которыми обмениваются документы.
+- [Метрики](../metrics/README.md) — метрики `redcomplex.net.*` (RTT, потери, байты).
+- [Диагностика](../../src/Content/DiagnosticsModule/README.md) — как устроена диагностика.
