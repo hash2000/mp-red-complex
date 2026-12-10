@@ -2,6 +2,7 @@
 #include "Libs/Diag/bundle/diagnostics_zip_writer.h"
 #include "Libs/Diag/bundle/environment_snapshot.h"
 #include "Libs/Diag/crash/crash_report.h"
+#include "Libs/Diag/metrics/metrics_service.h"
 #include "Libs/Diag/log/log_record.h"
 #include "Libs/Diag/log/log_service.h"
 
@@ -164,5 +165,13 @@ bool DiagnosticsBundle::write(const DiagnosticsBundleRequest& request,
 		}
 	}
 
-	return writer.writeTo(archivePath, error);
+	const bool written = writer.writeTo(archivePath, error);
+	if (written) {
+		if (auto* metrics = MetricsService::active()) {
+			metrics->addCounter(QStringLiteral("redcomplex.bundle.created"), 1,
+				QStringLiteral("1"), QStringLiteral("Собранные диагностические архивы"));
+		}
+	}
+
+	return written;
 }

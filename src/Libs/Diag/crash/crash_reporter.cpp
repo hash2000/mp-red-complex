@@ -1,6 +1,7 @@
 #include "Libs/Diag/crash/crash_reporter.h"
 #include "Libs/Diag/breadcrumbs/breadcrumbs.h"
 #include "Libs/Diag/crash/wer_support.h"
+#include "Libs/Diag/metrics/metrics_service.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -372,6 +373,12 @@ std::optional<CrashReportInfo> CrashReporter::Private::writeReport(const QString
 		return std::nullopt;
 	}
 
+	if (auto* metrics = MetricsService::active()) {
+		metrics->addCounter(QStringLiteral("redcomplex.crash.reports"), 1,
+			QStringLiteral("1"), QStringLiteral("Отчёты о падениях"),
+			{ { QStringLiteral("kind"), kind } });
+	}
+
 	return info;
 }
 
@@ -574,6 +581,12 @@ bool CrashReporter::install(const CrashReporterOptions& options) {
 		qMin(options.maxReports, 5), WerSupport::settings());
 	if (!d->importedWerDumps.isEmpty()) {
 		qInfo() << "Crash reports: imported WER dumps:" << d->importedWerDumps.size();
+
+		if (auto* metrics = MetricsService::active()) {
+			metrics->addCounter(QStringLiteral("redcomplex.crash.wer_imported"),
+				d->importedWerDumps.size(), QStringLiteral("1"),
+				QStringLiteral("Импортированные дампы WER"));
+		}
 	}
 
 	pruneCrashReports(d->directory, options.maxReports);

@@ -48,6 +48,13 @@ void printStatus(CommandController* controller, const DiagnosticsService& servic
 			? QStringLiteral("настроен: %1").arg(status.werDumpFolder)
 			: QStringLiteral("не настроен") });
 	table.addRow({ QStringLiteral("Дампов WER импортировано"), status.werImported });
+	table.addRow({ QStringLiteral("OTLP: приёмник"),
+		status.otlpEnabled
+			? QStringLiteral("%1, период %2 с").arg(status.otlpEndpoint).arg(status.otlpIntervalSeconds)
+			: QStringLiteral("выключен") });
+	table.addRow({ QStringLiteral("OTLP: отправлено"),
+		QStringLiteral("батчей %1, точек %2, ошибок %3")
+			.arg(status.otlpBatches).arg(status.otlpPoints).arg(status.otlpFailures) });
 	table.addRow({ QStringLiteral("Отчётов о падениях"), status.crashReports });
 	table.addRow({ QStringLiteral("Последний сбой"),
 		status.lastCrashKind.isEmpty()

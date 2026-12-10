@@ -38,6 +38,12 @@ private slots:
 	void testZip_WritesReadableArchive();
 	void testBundle_ContainsManifestLogsAndBreadcrumbs();
 
+	// metrics
+	void testMetrics_CounterGaugeAndProviders();
+	void testMetrics_EncoderBuildsOtlpJson();
+	void testMetrics_LogServiceCountsRecords();
+	void testMetrics_ExporterPostsSnapshot();
+
 	// crash
 	void testCrash_WritesMinidumpForCurrentProcess();
 	void testCrash_ReportsAreScannedAndPruned();

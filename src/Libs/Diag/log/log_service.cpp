@@ -2,10 +2,13 @@
 #include "Libs/Diag/log/log_redactor.h"
 #include "Libs/Diag/log/log_ring_buffer_sink.h"
 #include "Libs/Diag/log/log_rotating_file_sink.h"
+#include "Libs/Diag/metrics/metric_types.h"
+#include "Libs/Diag/metrics/metrics_service.h"
 
 #include <QDateTime>
 #include <QStringList>
 
+#include <array>
 #include <atomic>
 #include <cstdlib>
 #include <memory>
@@ -54,12 +57,51 @@ public:
 	QDateTime startedAt;
 	QString lastError;
 
+	/// Счётчики метрик привязываются к реестру при первой записи: журнал
+	/// может стартовать раньше сервиса метрик.
+	mutable std::mutex metricsMutex;
+	std::atomic<bool> metricsBound{ false };
+	MetricCounter recordsCounter;
+	std::array<MetricCounter, 5> levelCounters{};
+	MetricCounter breadcrumbsCounter;
+
+	void bindMetrics();
+
 	/// Копия указателя под замком: запись в файл выполняется уже без него.
 	std::shared_ptr<LogRotatingFileSink> takeFileSink() const {
 		std::lock_guard<std::mutex> lock(sinkMutex);
 		return fileSink;
 	}
 };
+
+void LogService::Private::bindMetrics() {
+	if (metricsBound.load(std::memory_order_acquire)) {
+		return;
+	}
+
+	std::lock_guard<std::mutex> lock(metricsMutex);
+	if (metricsBound.load(std::memory_order_relaxed)) {
+		return;
+	}
+
+	auto* metrics = MetricsService::active();
+	if (!metrics) {
+		return;
+	}
+
+	recordsCounter = metrics->counter(QStringLiteral("redcomplex.log.records"),
+		QStringLiteral("1"), QStringLiteral("Записи журнала"));
+	breadcrumbsCounter = metrics->counter(QStringLiteral("redcomplex.log.breadcrumbs"),
+		QStringLiteral("1"), QStringLiteral("Записи breadcrumbs"));
+
+	for (int index = 0; index < static_cast<int>(levelCounters.size()); index++) {
+		levelCounters[index] = metrics->counter(QStringLiteral("redcomplex.log.records"),
+			QStringLiteral("1"), QStringLiteral("Записи журнала"),
+			{ { QStringLiteral("level"), logLevelName(static_cast<LogLevel>(index)) } });
+	}
+
+	metricsBound.store(true, std::memory_order_release);
+}
 
 LogService::LogService(QObject* parent)
 	: QObject(parent)
@@ -241,6 +283,11 @@ const Breadcrumbs& LogService::breadcrumbs() const {
 void LogService::addBreadcrumb(const QString& category, const QString& message,
 	const QVariantMap& data) {
 	d->breadcrumbs.add(category, message, data);
+
+	if (!d->metricsBound.load(std::memory_order_relaxed)) {
+		d->bindMetrics();
+	}
+	d->breadcrumbsCounter.add();
 }
 
 void LogService::enableBreadcrumbJournal(const QString& path) {
@@ -290,6 +337,14 @@ void LogService::writeQtMessage(QtMsgType type, const QMessageLogContext& contex
 
 		if (const auto sink = d->takeFileSink()) {
 			sink->write(record);
+		}
+
+		if (!d->metricsBound.load(std::memory_order_relaxed)) {
+			d->bindMetrics();
+		}
+		if (d->recordsCounter.isValid()) {
+			d->recordsCounter.add();
+			d->levelCounters[static_cast<int>(level)].add();
 		}
 
 		emit recordWritten(record);

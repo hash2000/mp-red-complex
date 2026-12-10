@@ -28,6 +28,13 @@ struct DiagnosticsStatus {
 	bool werLocalDumpsConfigured = false;
 	QString werDumpFolder;
 	int werImported = 0;
+	bool otlpEnabled = false;
+	QString otlpEndpoint;
+	int otlpIntervalSeconds = 0;
+	qint64 otlpBatches = 0;
+	qint64 otlpPoints = 0;
+	qint64 otlpFailures = 0;
+	QString otlpLastError;
 	bool uploaderActive = false;
 	QString uploaderEndpoint;
 };

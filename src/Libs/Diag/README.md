@@ -24,6 +24,10 @@ crash/crash_reporter.*       установка обработчиков, дам
 crash/crash_uploader.*       догрузка отчётов на приёмник (офлайн-очередь)
 crash/wer_support.*          настройки WER и импорт его дампов
 handler/main.cpp             RedComplexCrashHandler.exe: отладочный цикл
+metrics/metric_types.*       дескрипторы счётчика и измерения, снимок метрик
+metrics/metrics_service.*    реестр серий, поток экспортёра, OTLP-статистика
+metrics/otlp_encoder.*       OTLP/HTTP JSON: ExportMetricsServiceRequest
+metrics/otlp_exporter.*      отправка снимков в коллектор OpenTelemetry
 ```
 
 ## Журнал
@@ -156,6 +160,43 @@ cdb -z crashes\report-...dmp -y <каталог с .pdb> -c "!analyze -v; q"
 Без `.pdb` от той же сборки дамп содержит только адреса. В CI `.pdb` нужно
 складывать в символьный сервер или артефакт релиза.
 
+## Метрики
+
+```cpp
+MetricsOptions options;
+options.endpoint = qEnvironmentVariable("REDCOMPLEX_OTLP_ENDPOINT",
+    QStringLiteral("http://127.0.0.1:4318"));
+options.serviceName = "red-complex";
+options.serviceVersion = "0.1.0";
+options.intervalSeconds = 15;
+
+MetricsService metrics;
+metrics.start(options);
+
+auto counter = metrics.counter("redcomplex.log.records", "1", "Записи журнала",
+    { { "level", "warning" } });
+counter.add();
+metrics.setGauge("redcomplex.process.uptime", 42.0, "s", "Время работы");
+```
+
+Метрики отправляются по **OTLP/HTTP (JSON)** на `<endpoint>/v1/metrics`
+в отдельном потоке: зависание интерфейса выгрузку не останавливает. Ресурс
+содержит `service.name`, `service.version`, `service.instance.id`, `host.name`
+и `telemetry.sdk.*`; счётчики монотонны с момента создания серии, измерения
+отдают текущее значение.
+
+Настройка — переменные окружения: `REDCOMPLEX_OTLP_ENDPOINT` (по умолчанию
+`http://127.0.0.1:4318`, `off` — выключено), `REDCOMPLEX_OTLP_INTERVAL_SECONDS`
+(15), `REDCOMPLEX_OTLP_TOKEN`. Состояние экспортёра видно в `diag status` и в
+диалоге «Инфо». Подробности, список метрик, конфигурация коллектора и PromQL —
+в [docs/metrics/README.md](../../../docs/metrics/README.md).
+
+Встроенные счётчики: `redcomplex.log.records` (атрибут `level`),
+`redcomplex.log.breadcrumbs`, `redcomplex.crash.reports` (`kind`),
+`redcomplex.crash.wer_imported`, `redcomplex.uploader.batches` (`result`),
+`redcomplex.bundle.created`; измерения — `redcomplex.process.uptime` и
+`redcomplex.process.memory.rss`.
+
 ## Диагностический архив
 
 ```cpp
@@ -186,7 +227,5 @@ DiagnosticsBundle::write(request, *log, &error);
 
 ## Дальше
 
-- `Content/DiagnosticsModule` (`diag`-команда и документ «Диагностика») уже
-  использует библиотеку через `LogService::active()`, `CrashReporter::active()`
-  и `CrashReportUploader::active()`.
-- Метрики (OTLP → `otel-collector` → Prometheus) на серверах.
+- Трассировка запросов (OTLP traces): сейчас экспортируются только метрики.
+- Метрики серверных компонентов и агрегация в Prometheus на стороне серверов.

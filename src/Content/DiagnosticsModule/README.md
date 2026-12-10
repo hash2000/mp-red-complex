@@ -49,7 +49,9 @@ diag action=open
 `DiagnosticsService` зарегистрирована в `ServicesFactory` и обращается к
 активным экземплярам `LogService`, `CrashReporter` и `CrashReportUploader`
 (`Libs/Diag`), поэтому документ и команда всегда видят актуальное состояние,
-а отсутствие журнала обрабатывается как штатный случай.
+а отсутствие журнала обрабатывается как штатный случай. Строки `status` также
+показывают режим обработчика падений, состояние WER и OTLP-экспорт метрик
+(`MetricsService`, см. `docs/metrics/README.md`).
 
 ## Тесты
 

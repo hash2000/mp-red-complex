@@ -2,6 +2,7 @@
 #include "Libs/Diag/crash/crash_reporter.h"
 #include "Libs/Diag/crash/crash_uploader.h"
 #include "Libs/Diag/log/log_service.h"
+#include "Libs/Diag/metrics/metrics_service.h"
 #include "Libs/Engine/configuration/configuration_updater.h"
 #include "Libs/Engine/launch/launch_options.h"
 #include "Libs/Engine/scripting/command_controller.h"
@@ -81,6 +82,7 @@ class Application::Private {
 public:
 	Private(Application* parent) : q(parent) { }
 	Application* q;
+	std::unique_ptr<MetricsService> metricsService;
 	std::unique_ptr<LogService> logService;
 	std::unique_ptr<CrashReporter> crashReporter;
 	std::unique_ptr<CrashReportUploader> crashUploader;
@@ -103,6 +105,7 @@ private:
 	std::unique_ptr<QWidget> createViewport(DocumentsUiController* commandController);
 	void registerTypes();
 	void installMessageHandler();
+	void setupMetrics();
 	void setupLogging();
 	void setupCrashReporting();
 };
@@ -154,6 +157,10 @@ int Application::Private::tryRun(int& argc, char** argv) {
 	}
 
 	setupAppearance();
+
+	// Метрики стартуют до журнала и обработчика падений: счётчики записей
+	// и отчётов должны видеть весь запуск.
+	setupMetrics();
 
 	if (!setupResources()) {
 		return 1;
@@ -216,6 +223,12 @@ int Application::Private::tryRun(int& argc, char** argv) {
 
 	qDebug() << "Start application";
 	const int result = QApplication::exec();
+
+	// Останавливаем метрики первыми: у них последняя выгрузка с таймаутом.
+	if (metricsService) {
+		metricsService->stop();
+		metricsService.reset();
+	}
 
 	if (logService) {
 		logService->flush();
@@ -425,6 +438,53 @@ void Application::Private::installMessageHandler() {
 
 	if (!logService->start(options)) {
 		qWarning() << "Log service is not available:" << logService->lastError();
+	}
+}
+
+void Application::Private::setupMetrics() {
+	if (metricsService) {
+		return;
+	}
+
+	// По умолчанию метрики идут в локальный коллектор: он есть на машинах
+	// разработчиков и в CI. Пустое значение переменной выключает экспорт.
+	QString endpoint;
+	if (qEnvironmentVariableIsSet("REDCOMPLEX_OTLP_ENDPOINT")) {
+		endpoint = qEnvironmentVariable("REDCOMPLEX_OTLP_ENDPOINT").trimmed();
+
+		// Пустую переменную окружения Windows удаляет, поэтому выключение
+		// задаётся явным словом.
+		if (endpoint.compare(QLatin1String("off"), Qt::CaseInsensitive) == 0
+			|| endpoint.compare(QLatin1String("none"), Qt::CaseInsensitive) == 0
+			|| endpoint.compare(QLatin1String("disabled"), Qt::CaseInsensitive) == 0) {
+			endpoint.clear();
+		}
+	}
+	else {
+		endpoint = QStringLiteral("http://127.0.0.1:4318");
+	}
+
+	if (endpoint.isEmpty()) {
+		qInfo() << "Metrics: export disabled";
+		return;
+	}
+
+	MetricsOptions options;
+	options.endpoint = endpoint;
+	options.serviceName = q->applicationName();
+	options.serviceVersion = QCoreApplication::applicationVersion();
+	options.token = qEnvironmentVariable("REDCOMPLEX_OTLP_TOKEN");
+
+	bool ok = false;
+	const int interval = qEnvironmentVariableIntValue("REDCOMPLEX_OTLP_INTERVAL_SECONDS", &ok);
+	if (ok) {
+		options.intervalSeconds = qBound(1, interval, 3600);
+	}
+
+	metricsService = std::make_unique<MetricsService>();
+	if (!metricsService->start(options)) {
+		qWarning() << "Metrics service is not available.";
+		metricsService.reset();
 	}
 }
 

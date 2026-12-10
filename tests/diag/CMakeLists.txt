@@ -10,6 +10,7 @@ add_executable(TestDiag
 	test_diag.cpp
 	test_diag_bundle.cpp
 	test_diag_crash.cpp
+	test_metrics.cpp
 )
 
 target_include_directories(TestDiag PRIVATE

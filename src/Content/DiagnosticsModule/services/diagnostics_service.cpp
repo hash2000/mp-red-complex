@@ -4,6 +4,7 @@
 #include "Libs/Diag/crash/crash_uploader.h"
 #include "Libs/Diag/crash/wer_support.h"
 #include "Libs/Diag/log/log_service.h"
+#include "Libs/Diag/metrics/metrics_service.h"
 #include "Libs/Resources/resources.h"
 
 #include <QCoreApplication>
@@ -76,6 +77,16 @@ DiagnosticsStatus DiagnosticsService::status() const {
 	const auto wer = WerSupport::settings();
 	result.werLocalDumpsConfigured = wer.localDumpsConfigured;
 	result.werDumpFolder = wer.dumpFolder;
+
+	if (const auto* metrics = MetricsService::active()) {
+		result.otlpEnabled = metrics->isExporting();
+		result.otlpEndpoint = metrics->endpoint();
+		result.otlpIntervalSeconds = metrics->intervalSeconds();
+		result.otlpBatches = metrics->exportedBatches();
+		result.otlpPoints = metrics->exportedPoints();
+		result.otlpFailures = metrics->failedBatches();
+		result.otlpLastError = metrics->lastError();
+	}
 
 	if (const auto* uploader = CrashReportUploader::active()) {
 		result.uploaderActive = uploader->isActive();

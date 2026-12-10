@@ -1,5 +1,6 @@
 #include "Libs/Diag/crash/crash_uploader.h"
 #include "Libs/Diag/crash/crash_report.h"
+#include "Libs/Diag/metrics/metrics_service.h"
 
 #include <QDateTime>
 #include <QDir>
@@ -131,10 +132,22 @@ bool CrashReportUploader::Private::post(const QString& reportPath) {
 		if (networkError == QNetworkReply::NoError && status >= 200 && status < 300) {
 			moveToUploaded(path);
 			emit q->reportUploaded(path);
+
+			if (auto* metrics = MetricsService::active()) {
+				metrics->addCounter(QStringLiteral("redcomplex.uploader.batches"), 1,
+					QStringLiteral("1"), QStringLiteral("Отправки отчётов"),
+					{ { QStringLiteral("result"), QStringLiteral("ok") } });
+			}
 		}
 		else {
 			attempts[path] += 1;
 			emit q->uploadFailed(path, errorText);
+
+			if (auto* metrics = MetricsService::active()) {
+				metrics->addCounter(QStringLiteral("redcomplex.uploader.batches"), 1,
+					QStringLiteral("1"), QStringLiteral("Отправки отчётов"),
+					{ { QStringLiteral("result"), QStringLiteral("failed") } });
+			}
 		}
 
 		reply->deleteLater();

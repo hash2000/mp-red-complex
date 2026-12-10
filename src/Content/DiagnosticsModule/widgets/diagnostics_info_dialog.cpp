@@ -54,6 +54,7 @@ public:
 	QLineEdit* crashDirectory = nullptr;
 	QLineEdit* crashHandler = nullptr;
 	QLineEdit* wer = nullptr;
+	QLineEdit* metrics = nullptr;
 	QLineEdit* crashState = nullptr;
 	QLineEdit* crashDump = nullptr;
 	QLineEdit* uploader = nullptr;
@@ -150,6 +151,9 @@ DiagnosticsInfoDialog::DiagnosticsInfoDialog(DiagnosticsService* service, QWidge
 	d->wer = Private::createValue(this);
 	form->addRow(tr("WER:"), d->wer);
 
+	d->metrics = Private::createValue(this);
+	form->addRow(tr("Метрики:"), d->metrics);
+
 	d->crashState = Private::createValue(this);
 	form->addRow(tr("Последний сбой:"), d->crashState);
 
@@ -190,6 +194,14 @@ void DiagnosticsInfoDialog::refresh() {
 		? QStringLiteral("LocalDumps: %1, импортировано дампов: %2")
 			.arg(status.werDumpFolder).arg(status.werImported)
 		: QStringLiteral("LocalDumps не настроен (см. scripts/enable-wer-dumps.ps1)"));
+	Private::setValue(d->metrics, status.otlpEnabled
+		? QStringLiteral("%1, период %2 с; батчей %3, точек %4, ошибок %5%6")
+			.arg(status.otlpEndpoint).arg(status.otlpIntervalSeconds)
+			.arg(status.otlpBatches).arg(status.otlpPoints).arg(status.otlpFailures)
+			.arg(status.otlpLastError.isEmpty()
+				? QString()
+				: QStringLiteral("; ") + status.otlpLastError)
+		: QStringLiteral("экспорт выключен"));
 	Private::setValue(d->crashState, status.crashReports == 0
 		? QStringLiteral("нет")
 		: QStringLiteral("%1: %2").arg(status.lastCrashKind, status.lastCrashSummary));

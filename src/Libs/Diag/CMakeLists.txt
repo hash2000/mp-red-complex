@@ -23,8 +23,8 @@ target_link_libraries(RedComplexDiag
 )
 
 if(WIN32)
-	# MiniDumpWriteDump для аварийных дампов.
-	target_link_libraries(RedComplexDiag PRIVATE dbghelp)
+	# MiniDumpWriteDump для аварийных дампов, GetProcessMemoryInfo для метрик.
+	target_link_libraries(RedComplexDiag PRIVATE dbghelp psapi)
 endif()
 
 # Внешний обработчик падений: отладочный цикл и minidump. Запускается
