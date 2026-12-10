@@ -7,18 +7,46 @@
 #include <steam/isteamnetworkingutils.h>
 #include <steam/steamnetworkingtypes.h>
 
+bool gnsIdentityFromPeerId(const PeerId& peerId, SteamNetworkingIdentity* identity) {
+	if (!identity || peerId.size() != 32) {
+		return false;
+	}
+	for (const char symbol : peerId) {
+		if (!((symbol >= '0' && symbol <= '9')
+			|| (symbol >= 'a' && symbol <= 'f')
+			|| (symbol >= 'A' && symbol <= 'F'))) {
+			return false;
+		}
+	}
+
+	const auto bytes = QByteArray::fromHex(peerId);
+	if (bytes.size() != 16) {
+		return false;
+	}
+
+	identity->Clear();
+	return identity->SetGenericBytes(bytes.constData(), 16);
+}
+
 GnsRuntime& GnsRuntime::instance() {
 	static GnsRuntime runtime;
 	return runtime;
 }
 
-bool GnsRuntime::ensureStarted(QString* error) {
+bool GnsRuntime::ensureStarted(const SteamNetworkingIdentity* identity, bool relay,
+	QString* error) {
 	if (initialized) {
+		if (identity && !identity->IsInvalid() && links.isEmpty() && listeners.isEmpty()) {
+			SteamNetworkingSockets()->ResetIdentity(identity);
+		}
+		if (relay) {
+			SteamNetworkingUtils()->InitRelayNetworkAccess();
+		}
 		return true;
 	}
 
 	SteamNetworkingErrMsg errorMessage = {};
-	if (!GameNetworkingSockets_Init(nullptr, errorMessage)) {
+	if (!GameNetworkingSockets_Init(identity, errorMessage)) {
 		if (error) {
 			*error = QString::fromUtf8(errorMessage);
 		}
@@ -32,6 +60,10 @@ bool GnsRuntime::ensureStarted(QString* error) {
 		}
 		GameNetworkingSockets_Kill();
 		return false;
+	}
+
+	if (relay) {
+		SteamNetworkingUtils()->InitRelayNetworkAccess();
 	}
 
 	pollTimer = new QTimer(this);

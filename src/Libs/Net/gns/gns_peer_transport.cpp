@@ -36,15 +36,21 @@ bool GnsPeerTransport::start(const TransportConfig& newConfig) {
 		return true;
 	}
 
-	QString error;
-	if (!GnsRuntime::instance().ensureStarted(&error)) {
-		qWarning() << "GNS is not available:" << error;
-		return false;
-	}
-
 	config = newConfig;
 	localId = Identity::peerId(config.identity.signPublicKey).toLatin1();
 	if (localId.isEmpty()) {
+		return false;
+	}
+
+	SteamNetworkingIdentity localIdentity;
+	if (!gnsIdentityFromPeerId(localId, &localIdentity)) {
+		qWarning() << "GNS: cannot derive identity from peer id";
+		return false;
+	}
+
+	QString error;
+	if (!GnsRuntime::instance().ensureStarted(&localIdentity, config.enableP2P, &error)) {
+		qWarning() << "GNS is not available:" << error;
 		return false;
 	}
 
@@ -67,6 +73,18 @@ bool GnsPeerTransport::start(const TransportConfig& newConfig) {
 	if (listenSocket == k_HSteamListenSocket_Invalid) {
 		qWarning() << "GNS: cannot create listen socket";
 		return false;
+	}
+
+	if (config.enableP2P) {
+		p2pListenSocket = SteamNetworkingSockets()->CreateListenSocketP2P(
+			config.p2pVirtualPort, 0, nullptr);
+		if (p2pListenSocket == k_HSteamListenSocket_Invalid) {
+			SteamNetworkingSockets()->CloseListenSocket(listenSocket);
+			listenSocket = k_HSteamListenSocket_Invalid;
+			qWarning() << "GNS: cannot create P2P listen socket";
+			return false;
+		}
+		GnsRuntime::instance().registerListen(p2pListenSocket, this);
 	}
 
 	discoveryEnabled = config.lanDiscovery;
@@ -109,6 +127,11 @@ void GnsPeerTransport::stop() {
 		SteamNetworkingSockets()->CloseListenSocket(listenSocket);
 		GnsRuntime::instance().unregisterListen(listenSocket);
 		listenSocket = k_HSteamListenSocket_Invalid;
+	}
+	if (p2pListenSocket != k_HSteamListenSocket_Invalid) {
+		SteamNetworkingSockets()->CloseListenSocket(p2pListenSocket);
+		GnsRuntime::instance().unregisterListen(p2pListenSocket);
+		p2pListenSocket = k_HSteamListenSocket_Invalid;
 	}
 
 	GnsRuntime::instance().removeTransport(this);
@@ -198,16 +221,28 @@ bool GnsPeerTransport::connectTo(const PeerInfo& peer, const QString& roomPasswo
 	if (!running || peer.id == localId || connections.contains(peer.id)) {
 		return false;
 	}
-	if (peer.address.isNull() || peer.port == 0
-		|| peer.address.protocol() != QAbstractSocket::IPv4Protocol) {
+
+	const bool hasDirectAddress = !peer.address.isNull() && peer.port != 0;
+	if (hasDirectAddress && peer.address.protocol() != QAbstractSocket::IPv4Protocol) {
 		return false;
 	}
 
-	SteamNetworkingIPAddr address;
-	address.Clear();
-	address.SetIPv4(peer.address.toIPv4Address(), peer.port);
+	HSteamNetConnection connection = k_HSteamNetConnection_Invalid;
+	if (hasDirectAddress) {
+		SteamNetworkingIPAddr address;
+		address.Clear();
+		address.SetIPv4(peer.address.toIPv4Address(), peer.port);
+		connection = SteamNetworkingSockets()->ConnectByIPAddress(address, 0, nullptr);
+	}
+	else if (config.enableP2P) {
+		SteamNetworkingIdentity remoteIdentity;
+		if (!gnsIdentityFromPeerId(peer.id, &remoteIdentity)) {
+			return false;
+		}
+		connection = SteamNetworkingSockets()->ConnectP2P(remoteIdentity,
+			config.p2pVirtualPort, 0, nullptr);
+	}
 
-	const auto connection = SteamNetworkingSockets()->ConnectByIPAddress(address, 0, nullptr);
 	if (connection == k_HSteamNetConnection_Invalid) {
 		return false;
 	}
@@ -284,6 +319,14 @@ TransportStats GnsPeerTransport::stats() const {
 
 quint16 GnsPeerTransport::localPort() const {
 	return port;
+}
+
+quint16 GnsPeerTransport::p2pVirtualPort() const {
+	return p2pListenSocket != k_HSteamListenSocket_Invalid ? config.p2pVirtualPort : 0;
+}
+
+bool GnsPeerTransport::isP2PListening() const {
+	return p2pListenSocket != k_HSteamListenSocket_Invalid;
 }
 
 bool GnsPeerTransport::acceptIncoming(HSteamNetConnection) {

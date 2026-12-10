@@ -1,8 +1,8 @@
 # ADR: сетевой слой и многопользовательские документы
 
-- **Статус:** принято. Этап 1 (контракт `IPeerTransport`/`IPeerChannel`,
-  рукопожатие на карточках, loopback, GNS-транспорт и мультикаст-обнаружение)
-  реализован. ICE/`ConnectP2P` — следующий шаг.
+- **Статус:** принято. Транспорт (LAN, GNS P2P/ICE/SDR и резервный TCP-релей),
+  рукопожатие на карточках и мультикаст-обнаружение реализованы. Документы,
+  медиа и серверные приложения — следующие этапы.
 - **Дата:** 2026-12-10.
 - **Контекст:** `Launcher` — набор инструментов (документы, чат, доска), отдельно
   будет игра-лутер-шутер с серверами. Первый этап — локальная сеть, P2P без
@@ -152,6 +152,13 @@ struct TransportConfig {
 	quint16 discoveryPort = 48610;
 	int discoveryIntervalMs = 2000;
 	int discoveryTimeoutMs = 6000;
+
+	// Интернет.
+	bool enableP2P = false;        // GNS ConnectP2P + P2P-listen
+	quint16 p2pVirtualPort = 0;
+	QHostAddress relayAddress;     // TCP-релей, 0 — выключен
+	quint16 relayPort = 0;
+
 	QByteArray roomPassword;       // пусто — без пароля комнаты
 	QVector<ChannelSpec> channels;
 	quint32 maxPeers = 16;
@@ -492,7 +499,8 @@ src/
       session/            PeerConnection: рукопожатие, каналы, ping, таймауты
       discovery/          LanDiscovery: UDP-мультикаст, маяк RCD1, потеря пиров
       loopback/           LoopbackNetwork/Transport/Link — эталон и тесты
-      gns/                GNS-адаптер: listen/connect, callbacks, poll, linger
+      gns/                GNS: IP + P2P/ICE/SDR, callbacks, poll, linger
+      relay/              RelayServer/RelayTransport: резервный TCP-релей
     Collab/               RedComplexCollab     реплики документов, операции
     Media/                RedComplexMedia      Opus/VP8, захват, jitter (этап 2)
   Content/
@@ -507,7 +515,7 @@ src/
   Servers/
     GameServer/           GameServer.exe       Net, headless
     CollabRoom/           CollabRoom.exe       Net + Collab, headless (этап 3)
-    Rendezvous/           Rendezvous.exe       сигналинг/релей (этап 3)
+    Rendezvous/           Rendezvous.exe       RelayServer + сигналинг (этап 3)
 tests/
   identity/               TestIdentity
   net/                    TestNet
@@ -643,6 +651,31 @@ collab action=status
   `onPeerLost` уведомляют подписчика. `GnsPeerTransport` поднимает обнаружение
   после listen-сокета и использует его же порт.
 
+## Интернет: P2P, ICE и релей
+
+- **GNS P2P.** Локальная идентичность GNS — это `peerId`, упакованный в 16 байт
+  `GenericBytes`; она задаётся при первом `GameNetworkingSockets_Init`.
+  При `enableP2P=true` транспорт создаёт `CreateListenSocketP2P(p2pVirtualPort)`,
+  а `connectTo(PeerInfo)` без адреса вызывает `ConnectP2P` по идентичности пира.
+  `InitRelayNetworkAccess()` включает SDR; GNS сам выбирает прямой путь, ICE
+  (STUN/TURN) или зашифрованный SDR-релей. Порт и адрес пира для интернета не
+  нужны — достаточно `peerId`; LAN-обнаружение по-прежнему даёт прямой адрес и
+  используется первым.
+- **Ограничение P2P.** GNS-рантайм один на процесс, идентичность фиксируется при
+  старте; для двух P2P-пиров нужны два процесса. В тестах проверены вывод
+  идентичности и P2P-listen; полноценное интернет-соединение требует двух
+  хостов и доступного SDR/ICE.
+- **TCP-релей.** `RelayServer` + `RelayTransport` — резервный путь, когда
+  прямой адрес, ICE и SDR недоступны. Кадры `RCR1`: `Hello`, `Connect`,
+  `Incoming`, `Connected`, `Data`, `Close`, `Error`. Сервер хранит только
+  `peerId`, `appId` и пару соединений, полезную нагрузку пересылает сразу и не
+  сохраняет. Клиент подключается по `relayAddress:relayPort` и вызывает
+  `connectTo` только с `peerId`.
+- **Безопасность релея.** Текущий TCP-релей не добавляет TLS и предназначен для
+  доверенной сети/разработки; для недоверенного интернета используйте GNS
+  SDR/ICE или разверните релей за TLS/VPN. Верхний слой (документы и сообщения)
+  должен дополнительно закрывать полезную нагрузку `Identity::seal`.
+
 ## Реализация этапа 1
 
 Что уже есть в `Libs/Net`:
@@ -660,19 +693,27 @@ collab action=status
 - `loopback/` — `LoopbackNetwork`, `LoopbackTransport`, `LoopbackLink`: тот же
   контракт и рукопожатие, байты ходят через event loop. Используется в
   `tests/net` и как эталон поведения.
-- `gns/` — `GnsRuntime` (глобальный callback GNS, опрос сообщений раз в 10 мс),
-  `GnsPeerLink` (очередь до Connected, надёжная отправка, linger при закрытии)
-  и `GnsPeerTransport` (`CreateListenSocketIP`, `ConnectByIPAddress`,
-  `AcceptConnection`). Контракт и рукопожатие те же, что у loopback.
+- `gns/` — `GnsRuntime` (глобальный callback GNS, опрос сообщений раз в 10 мс,
+  идентичность из `peerId`), `GnsPeerLink` (очередь до Connected, надёжная
+  отправка, linger при закрытии) и `GnsPeerTransport` (`CreateListenSocketIP`,
+  `CreateListenSocketP2P`, `ConnectByIPAddress`, `ConnectP2P`, `AcceptConnection`).
+  Контракт и рукопожатие те же, что у loopback.
+- `relay/` — `RelayServer` (TCP, только `peerId`/`appId`, пересылка без
+  хранения) и `RelayTransport` (`IPeerTransport`/`IPeerLink` поверх TCP) —
+  резервный интернет-путь без ICE/SDR. `Servers/Rendezvous` — исполняемый файл
+  `Rendezvous.exe`, который поднимает `RelayServer`.
 - `tests/net` (`TestNet`): кадры, подпись транскрипта, `peerId`, успешное
-  соединение и обмен сообщениями (loopback и GNS на localhost), пересечение
-  фич, чужой `appId`, пароль комнаты, слишком большое сообщение, удалённое
-  отключение, обнаружение пиров и отсев чужого `appId`.
+  соединение и обмен сообщениями (loopback, GNS на localhost, TCP-релей),
+  пересечение фич, чужой `appId`, пароль комнаты, слишком большое сообщение,
+  удалённое отключение, обнаружение пиров, отсев чужого `appId`, вывод
+  GNS-идентичности из `peerId` и P2P-listen.
 
-GNS-адаптер реализован для прямого подключения по IPv4: `ConnectByIPAddress` +
-listen-сокет, рукопожатие и каналы поверх `IPeerLink`. Обнаружение в локальной
-сети работает через мультикаст-маяк и питает `discoveredPeers()`; ограничения
-этапа — IPv4, `ConnectP2P`/ICE и релей появятся на этапе интернета.
+GNS-адаптер реализован для прямого IPv4 и P2P: `ConnectByIPAddress` +
+`CreateListenSocketIP` для LAN, `ConnectP2P` + `CreateListenSocketP2P` для
+интернета; ICE/STUN/TURN и SDR-релей — внутри GNS. TCP-релей остаётся
+резервным путём для сетей без ICE/SDR. Ограничения: GNS-рантайм один на
+процесс, для двух P2P-пиров нужны два процесса; TCP-релей без TLS — только
+для доверенной сети.
 
 ## Этапы
 
@@ -682,9 +723,10 @@ listen-сокет, рукопожатие и каналы поверх `IPeerLin
    localhost.
 2. **Медиа.** `Libs/Media`: голос → видео → экран; `call_document`; адаптивный
    битрейт; метрики задержки/потерь.
-3. **Интернет и серверы.** `Servers/Rendezvous` (сигналинг, ICE), релей для
-   NAT, `Servers/CollabRoom` (headless-комната документов), `Servers/GameServer`
-   (авторитетная игра); аутентификация по токенам вместо пароля сессии.
+3. **Интернет и серверы.** Транспорт P2P/ICE/SDR, `Rendezvous.exe`
+   (TCP-релей и основа для сигналинга), `Servers/CollabRoom`
+   (headless-комната документов), `Servers/GameServer` (авторитетная игра);
+   аутентификация по токенам вместо пароля сессии.
 
 ## Альтернативы
 

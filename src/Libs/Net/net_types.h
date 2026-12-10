@@ -103,6 +103,15 @@ struct TransportConfig {
 	int discoveryIntervalMs = 2000;
 	int discoveryTimeoutMs = 6000;
 
+	/// Интернет: P2P через GNS (ICE/STUN/TURN и SDR-релей).
+	/// Идентичность GNS выводится из peerId; P2P-listen использует virtual port.
+	bool enableP2P = false;
+	quint16 p2pVirtualPort = 0;
+
+	/// Резервный TCP-релей (RelayTransport/RelayServer).
+	QHostAddress relayAddress = QHostAddress::LocalHost;
+	quint16 relayPort = 0;
+
 	/// Публичная карточка пользователя (см. Libs/Identity).
 	IdentityCard identity;
 

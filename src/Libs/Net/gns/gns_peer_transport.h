@@ -11,9 +11,10 @@
 
 class LanDiscovery;
 
-/// Транспорт GNS для локальной сети: прямой ConnectByIPAddress и listen-сокет.
+/// Транспорт GNS: прямой ConnectByIPAddress для LAN и ConnectP2P для интернета.
 ///
-/// P2P через ICE/ConnectP2P появится позже; контракт и рукопожатие те же.
+/// В P2P-режиме GNS сам выполняет ICE (STUN/TURN) и при неудаче уходит в
+/// SDR-релей; рукопожатие и каналы остаются теми же.
 class GnsPeerTransport final : public QObject,
 	public IPeerTransport,
 	public PeerConnectionHost {
@@ -40,6 +41,8 @@ public:
 	TransportStats stats() const override;
 
 	quint16 localPort() const;
+	quint16 p2pVirtualPort() const;
+	bool isP2PListening() const;
 
 	// Вызываются рантаймом GNS.
 	bool acceptIncoming(HSteamNetConnection connection);
@@ -62,6 +65,7 @@ private:
 	bool discoveryEnabled = true;
 	PeerId localId;
 	HSteamListenSocket listenSocket = k_HSteamListenSocket_Invalid;
+	HSteamListenSocket p2pListenSocket = k_HSteamListenSocket_Invalid;
 	quint16 port = 0;
 	IPeerTransportListener* listener = nullptr;
 	std::unique_ptr<LanDiscovery> discovery;

@@ -8,9 +8,12 @@
 #include "Libs/Net/loopback/loopback_transport.h"
 #include "Libs/Net/protocol/handshake.h"
 #include "Libs/Net/protocol/handshake_frame.h"
+#include "Libs/Net/relay/relay_server.h"
+#include "Libs/Net/relay/relay_transport.h"
 
 #ifdef REDCOMPLEX_WITH_GNS
 #include "Libs/Net/gns/gns_peer_transport.h"
+#include "Libs/Net/gns/gns_runtime.h"
 #endif
 
 #include <QJsonDocument>
@@ -119,7 +122,10 @@ private slots:
 	void testTransport_DisconnectsRemote();
 	void testDiscovery_FindsPeer();
 	void testDiscovery_FiltersAppId();
+	void testRelay_ConnectsAndExchangesMessages();
 #ifdef REDCOMPLEX_WITH_GNS
+	void testGns_PeerIdIdentity();
+	void testGns_P2PListen();
 	void testGns_ConnectsOverLocalhost();
 #endif
 };
@@ -518,7 +524,93 @@ void TestNet::testDiscovery_FiltersAppId() {
 	bob.stop();
 }
 
+void TestNet::testRelay_ConnectsAndExchangesMessages() {
+	const auto aliceKeys = Identity::fromMasterSeed(makeSeed(35));
+	const auto bobKeys = Identity::fromMasterSeed(makeSeed(36));
+	QVERIFY(aliceKeys.has_value());
+	QVERIFY(bobKeys.has_value());
+
+	RelayServer server;
+	QVERIFY(server.start(0));
+	QVERIFY(server.port() != 0);
+
+	RelayTransport alice;
+	RelayTransport bob;
+	RecordingListener aliceListener;
+	RecordingListener bobListener;
+	alice.setListener(&aliceListener);
+	bob.setListener(&bobListener);
+
+	auto aliceConfig = makeConfig(*aliceKeys, QStringLiteral("Alice"),
+		QByteArrayLiteral("redcomplex.tools"), { QStringLiteral("doc.text") });
+	auto bobConfig = makeConfig(*bobKeys, QStringLiteral("Bob"),
+		QByteArrayLiteral("redcomplex.tools"), { QStringLiteral("doc.text") });
+	aliceConfig.relayPort = server.port();
+	bobConfig.relayPort = server.port();
+	aliceConfig.lanDiscovery = false;
+	bobConfig.lanDiscovery = false;
+
+	QVERIFY(alice.start(aliceConfig));
+	QVERIFY(bob.start(bobConfig));
+	QTRY_VERIFY_WITH_TIMEOUT(alice.isRegistered() && bob.isRegistered(), 5000);
+
+	PeerInfo peer;
+	peer.id = bob.localPeerId();
+	QVERIFY(alice.connectTo(peer));
+	QTRY_VERIFY_WITH_TIMEOUT(aliceListener.connected.size() == 1
+		&& bobListener.connected.size() == 1, 5000);
+
+	auto* channel = alice.channel(bob.localPeerId(), 1);
+	QVERIFY(channel);
+	QCOMPARE(channel->send(QByteArrayLiteral("relay")), SendStatus::Ok);
+	QTRY_VERIFY_WITH_TIMEOUT(bobListener.messages.size() == 1, 5000);
+	QCOMPARE(bobListener.messages.first().payload, QByteArrayLiteral("relay"));
+
+	alice.disconnect(bob.localPeerId(), DisconnectReason::LocalRequest);
+	QTRY_VERIFY_WITH_TIMEOUT(!bobListener.disconnected.isEmpty(), 5000);
+	QCOMPARE(bobListener.reasons.last(), DisconnectReason::RemoteRequest);
+
+	server.stop();
+}
+
 #ifdef REDCOMPLEX_WITH_GNS
+void TestNet::testGns_PeerIdIdentity() {
+	const auto keys = Identity::fromMasterSeed(makeSeed(23));
+	QVERIFY(keys.has_value());
+	const auto peerId = Identity::peerId(keys->signPublicKey).toLatin1();
+
+	SteamNetworkingIdentity identity;
+	QVERIFY(gnsIdentityFromPeerId(peerId, &identity));
+
+	int length = 0;
+	const auto* bytes = identity.GetGenericBytes(length);
+	QVERIFY(bytes);
+	QCOMPARE(length, 16);
+	QCOMPARE(QByteArray(reinterpret_cast<const char*>(bytes), length),
+		QByteArray::fromHex(peerId));
+
+	QVERIFY(!gnsIdentityFromPeerId(QByteArrayLiteral("not-a-valid-peer-id"), &identity));
+	QVERIFY(!gnsIdentityFromPeerId(QByteArrayLiteral("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"),
+		&identity));
+}
+
+void TestNet::testGns_P2PListen() {
+	const auto keys = Identity::fromMasterSeed(makeSeed(24));
+	QVERIFY(keys.has_value());
+
+	GnsPeerTransport transport;
+	auto config = makeConfig(*keys, QStringLiteral("Alice"),
+		QByteArrayLiteral("redcomplex.tools"), { QStringLiteral("doc.text") });
+	config.enableP2P = true;
+	config.lanDiscovery = false;
+
+	QVERIFY(transport.start(config));
+	QVERIFY(transport.isP2PListening());
+	QVERIFY(transport.localPort() != 0);
+	transport.stop();
+	QVERIFY(!transport.isP2PListening());
+}
+
 void TestNet::testGns_ConnectsOverLocalhost() {
 	const auto aliceKeys = Identity::fromMasterSeed(makeSeed(21));
 	const auto bobKeys = Identity::fromMasterSeed(makeSeed(22));
