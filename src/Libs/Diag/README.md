@@ -147,7 +147,8 @@ DiagnosticsBundle::write(request, *log, &error);
 
 ## Дальше
 
-- `Content/DiagnosticsModule`: команды `diag status/logs/bundle/send/crash-test`
-  и документ «Диагностика».
+- `Content/DiagnosticsModule` (`diag`-команда и документ «Диагностика») уже
+  использует библиотеку через `LogService::active()`, `CrashReporter::active()`
+  и `CrashReportUploader::active()`.
 - Out-of-process обработчик + WER для fast-fail и переполнения стека.
 - Метрики (OTLP → `otel-collector` → Prometheus) на серверах.

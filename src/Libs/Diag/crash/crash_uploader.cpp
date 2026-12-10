@@ -15,7 +15,11 @@
 #include <QTimer>
 #include <QUuid>
 
+#include <atomic>
+
 namespace {
+
+std::atomic<CrashReportUploader*> gActiveUploader{ nullptr };
 
 constexpr auto kReportFieldName = "report";
 constexpr auto kDumpFieldName = "dump";
@@ -204,6 +208,7 @@ bool CrashReportUploader::start(const CrashUploaderOptions& options) {
 	d->timer->start();
 
 	d->active = true;
+	gActiveUploader.store(this, std::memory_order_release);
 
 	// Первая попытка — после запуска цикла событий, чтобы не задерживать старт.
 	QTimer::singleShot(0, this, [this] { uploadPending(); });
@@ -217,6 +222,10 @@ void CrashReportUploader::stop() {
 
 	d->active = false;
 
+	CrashReportUploader* expected = this;
+	gActiveUploader.compare_exchange_strong(expected, nullptr,
+		std::memory_order_acq_rel);
+
 	if (d->timer) {
 		d->timer->stop();
 		d->timer->deleteLater();
@@ -226,6 +235,14 @@ void CrashReportUploader::stop() {
 
 bool CrashReportUploader::isActive() const {
 	return d->active;
+}
+
+QUrl CrashReportUploader::endpoint() const {
+	return d->options.endpoint;
+}
+
+CrashReportUploader* CrashReportUploader::active() {
+	return gActiveUploader.load(std::memory_order_acquire);
 }
 
 void CrashReportUploader::uploadPending() {

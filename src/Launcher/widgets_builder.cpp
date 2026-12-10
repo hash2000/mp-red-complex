@@ -8,6 +8,8 @@
 #include "Content/DatabaseModule/documents/database_backup_document.h"
 #include "Content/DatabaseModule/documents/database_backup_document_metadata.h"
 #include "Content/DatabaseModule/services/database_backup_service.h"
+#include "Content/DiagnosticsModule/documents/diagnostics_document.h"
+#include "Content/DiagnosticsModule/services/diagnostics_service.h"
 #include "Content/DirectoryExplorerModule/documents/dual_explorer_document.h"
 #include "Content/DirectoryExplorerModule/documents/dual_explorer_document_metadata.h"
 #include "Content/DirectoryExplorerModule/documents/single_explorer_document.h"
@@ -309,6 +311,16 @@ void WidgetsBuilder::Private::registerAll() {
 	// по ней документ восстанавливает выбранную базу.
 	registry->registerDocumentMetadata(QStringLiteral("Content.Database.DatabaseBackup"),
 		std::make_unique<DatabaseBackupDocumentMetadata>());
+
+	// Диагностика: журнал, отчёты о падениях, сборка архива и отправка.
+	// Документ-синглтон: состояние одно на приложение.
+	registry->registerFactory({ "Content.Diagnostics.Diagnostics", "diagnostics",
+		/*singletone*/ true, QStringLiteral("Диагностика") },
+		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
+			auto* service = requiredService<DiagnosticsService>(servicesFor(type, handler),
+				type, "DiagnosticsService");
+			return service ? new DiagnosticsDocument(service, handler.parent) : nullptr;
+		});
 
 	// Текстовый редактор (text-editor): виртуальный редактор для больших
 	// файлов, страницы читаются с диска, в памяти только индекс строк и кэш.

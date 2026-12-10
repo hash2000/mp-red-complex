@@ -80,6 +80,7 @@ target_link_libraries(Launcher
 
 		RedComplexConsoleModule
 		RedComplexDatabaseModule
+		RedComplexDiagnosticsModule
 		RedComplexDirectoryExplorerModule
 		RedComplexFetchApiModule
 		RedComplexMessagerModule

@@ -34,7 +34,11 @@ public:
 	bool start(const CrashUploaderOptions& options);
 	void stop();
 	bool isActive() const;
+	QUrl endpoint() const;
 	void uploadPending();
+
+	/// Активный загрузчик отчётов; nullptr — отправка не настроена.
+	static CrashReportUploader* active();
 
 signals:
 	void reportUploaded(const QString& reportPath);

@@ -18,6 +18,9 @@
 #include "Content/DatabaseModule/services/database_backup_service.h"
 #include "Content/DatabaseModule/services/databases_service.h"
 
+// DiagnosticsModule
+#include "Content/DiagnosticsModule/services/diagnostics_service.h"
+
 // DirectoryExplorerModule
 #include "Content/DirectoryExplorerModule/services/directory_explorer_service.h"
 
@@ -111,6 +114,12 @@ public:
 
 		registerFactory<SystemRouterService>([this]() {
 			return std::make_unique<SystemRouterService>(databasesService.get());
+		});
+
+		// Диагностика: журнал и аварийные отчёты создаются приложением до
+		// команд, поэтому служба обращается к активным экземплярам Libs/Diag.
+		registerFactory<DiagnosticsService>([this]() {
+			return std::make_unique<DiagnosticsService>(resources);
 		});
 
 

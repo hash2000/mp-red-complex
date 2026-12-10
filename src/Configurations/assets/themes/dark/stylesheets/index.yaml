@@ -8,3 +8,4 @@ items:
   - database-backup # модуль DatabaseModule: резервное копирование
   - directory-explorer # модуль DirectoryExplorer: панели проводника
   - system-router # модуль SystemRouter: просмотр узла
+  - diagnostics # модуль DiagnosticsModule: документ «Диагностика»

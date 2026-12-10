@@ -58,6 +58,9 @@ public:
 	/// Журнал breadcrumbs на диске: переживает падение, попадает в архив.
 	void setBreadcrumbsJournal(Breadcrumbs* breadcrumbs, const QString& path);
 
+	/// Установленный обработчик падений; nullptr — обработчик не установлен.
+	static CrashReporter* active();
+
 signals:
 	/// Зависание зафиксировано во время работы; сигнал приходит из
 	/// watchdog-потока, подписчик получит его через соединение в очередь.

@@ -25,6 +25,7 @@ tabs:
     Content.TextEditor.HighlightingRules: "#e5c07b"
     text-chunks: "#e5c07b"
     Content.TextEditor.RecentFiles: "#e5c07b"
+    text-recent-files: "#e5c07b"
 
     # SystemRouter
     Content.SystemRouter.SystemRouterTree: "#e06c75"
@@ -37,6 +38,10 @@ tabs:
     # DatabaseModule
     Content.Database.DatabaseBackup: "#4ec9b0"
     database-backup: "#4ec9b0"
+
+    # DiagnosticsModule
+    Content.Diagnostics.Diagnostics: "#c678dd"
+    diagnostics: "#c678dd"
 
     # DirectoryExplorerModule
     Content.DirectoryExplorer.DualExplorer: "#e5c07b"
@@ -82,6 +87,7 @@ tabs:
     Content.TextEditor.HighlightingRules: "🎨"
     text-chunks: "🎨"
     Content.TextEditor.RecentFiles: "📝"
+    text-recent-files: "📝"
 
     # SystemRouter
     Content.SystemRouter.SystemRouterTree: "🗂"
@@ -94,6 +100,10 @@ tabs:
     # DatabaseModule
     Content.Database.DatabaseBackup: "💾"
     database-backup: "💾"
+
+    # DiagnosticsModule
+    Content.Diagnostics.Diagnostics: "🩺"
+    diagnostics: "🩺"
 
     # DirectoryExplorerModule
     Content.DirectoryExplorer.DualExplorer: "🗂"

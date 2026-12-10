@@ -29,6 +29,8 @@
 
 namespace {
 
+std::atomic<CrashReporter*> gActiveReporter{ nullptr };
+
 #ifdef Q_OS_WIN
 
 constexpr qint64 kFiletimeUnixEpoch = 116444736000000000LL;
@@ -464,6 +466,7 @@ bool CrashReporter::install(const CrashReporterOptions& options) {
 
 	qRegisterMetaType<CrashReportInfo>("CrashReportInfo");
 	d->installed = true;
+	gActiveReporter.store(this, std::memory_order_release);
 
 	if (options.hangTimeoutSeconds > 0) {
 		d->startWatchdog();
@@ -480,6 +483,10 @@ void CrashReporter::uninstall() {
 	d->stopWatchdog();
 	uninstallCrashFilter();
 	d->installed = false;
+
+	CrashReporter* expected = this;
+	gActiveReporter.compare_exchange_strong(expected, nullptr,
+		std::memory_order_acq_rel);
 }
 
 bool CrashReporter::isInstalled() const {
@@ -488,6 +495,10 @@ bool CrashReporter::isInstalled() const {
 
 QString CrashReporter::directory() const {
 	return d->directory;
+}
+
+CrashReporter* CrashReporter::active() {
+	return gActiveReporter.load(std::memory_order_acquire);
 }
 
 std::optional<CrashReportInfo> CrashReporter::captureDump(const QString& kind,

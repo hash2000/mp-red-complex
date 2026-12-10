@@ -206,6 +206,10 @@ QVector<LogRecord> LogService::recentRecords() const {
 	return d->ring ? d->ring->records() : QVector<LogRecord>();
 }
 
+int LogService::recentCapacity() const {
+	return d->ring ? d->ring->capacity() : 0;
+}
+
 QStringList LogService::recentLines(int maxRecords) const {
 	const auto records = recentRecords();
 	const int start = (maxRecords > 0 && records.size() > maxRecords)
@@ -253,6 +257,10 @@ QDateTime LogService::startedAt() const {
 
 QString LogService::lastError() const {
 	return d->lastError;
+}
+
+LogService* LogService::active() {
+	return gActiveService.load(std::memory_order_acquire);
 }
 
 void LogService::writeQtMessage(QtMsgType type, const QMessageLogContext& context,
