@@ -4126,6 +4126,13 @@ void PagedTextEditor::selectAll() {
 		return;
 	}
 
+	// Курсор уходит в конец выделения (так выделение и ориентировано), но вид
+	// при этом не прокручивается: иначе после Ctrl+A документ прыгает в самый
+	// низ, и пользователь теряет место, на котором читал. Прокрутка и
+	// подстрочный сдвиг остаются такими же, как до выделения.
+	const int scrollValue = verticalScrollBar()->value();
+	const int rowOffset = d->rowOffsetPx;
+
 	d->clearExtraCursors();
 	d->clearBlockState();
 	d->anchorLine = 0;
@@ -4133,7 +4140,8 @@ void PagedTextEditor::selectAll() {
 	d->cursorLine = qMax(0, d->lines - 1);
 	d->cursorColumn = d->lineAt(d->cursorLine).size();
 	d->searchSelectionActive = false;
-	d->ensureCursorVisible();
+	verticalScrollBar()->setValue(scrollValue);
+	d->rowOffsetPx = rowOffset;
 	d->updateCurrentForCursor();
 	viewport()->update();
 	emit cursorPositionChanged(d->cursorLine, d->cursorColumn);
