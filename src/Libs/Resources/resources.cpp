@@ -169,6 +169,11 @@ bool Resources::Private::loadDefaults() {
 }
 
 bool Resources::loadProfile(const QString& userHash) {
+	// Тема не входит в defaults: её публикует BootstrapManager после выбора
+	// профиля. При смене пользователя сохраняем текущий каталог темы, иначе
+	// после входа исчезают глифы/оформление (в том числе в диалоге создания
+	// документа).
+	const auto previousTheme = Directories.get(QStringLiteral("path.theme"));
 
 	Directories.clear();
 	Variables.clear();
@@ -182,6 +187,10 @@ bool Resources::loadProfile(const QString& userHash) {
 	const auto profileName = userHash.isEmpty() ? Profiles::defaultName() : userHash;
 	if (!selectProfile(profileName)) {
 		return false;
+	}
+
+	if (previousTheme && QDir(previousTheme->absolutePath()).exists()) {
+		Directories.set(QStringLiteral("path.theme"), previousTheme.value());
 	}
 
 	if (userHash.isEmpty()) {

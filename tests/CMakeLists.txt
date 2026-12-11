@@ -20,6 +20,7 @@ add_subdirectory(diag)
 add_subdirectory(identity)
 add_subdirectory(net)
 add_subdirectory(collab)
+add_subdirectory(users)
 
 # Включаем тесты в CTest
 enable_testing()
@@ -37,10 +38,11 @@ add_test(NAME TestDiagnostics COMMAND TestDiagnostics)
 add_test(NAME TestIdentity COMMAND TestIdentity)
 add_test(NAME TestNet COMMAND TestNet)
 add_test(NAME TestCollab COMMAND TestCollab)
+add_test(NAME TestUsers COMMAND TestUsers)
 
 # Цель для запуска всех тестов
 add_custom_target(run_tests
     COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure
-    DEPENDS TestItemsService TestInventoriesService TestEngine TestDatabasesService TestDatabaseBackup TestUiZones TestDocumentTabs TestReadingLayout TestPropertiesPanel TestClassManager TestHighlighters TestPagedTextEditor TestLazyTreeView TestLazyTreeWidget TestLazyNodesDataProviderDb TestSystemRouter TestSystemRouterDb TestFetchApi TestDocumentsModule TestDirectoryExplorer TestBufferCommands TestContextCommands TestDiag TestDiagnostics TestIdentity TestNet TestCollab
+    DEPENDS TestItemsService TestInventoriesService TestEngine TestDatabasesService TestDatabaseBackup TestUiZones TestDocumentTabs TestReadingLayout TestPropertiesPanel TestClassManager TestHighlighters TestPagedTextEditor TestLazyTreeView TestLazyTreeWidget TestLazyNodesDataProviderDb TestSystemRouter TestSystemRouterDb TestFetchApi TestDocumentsModule TestDirectoryExplorer TestBufferCommands TestContextCommands TestDiag TestDiagnostics TestIdentity TestNet TestCollab TestUsers
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
 )

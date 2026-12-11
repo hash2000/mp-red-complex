@@ -206,8 +206,12 @@ void WidgetsBuilder::Private::registerAll() {
 	registry->registerFactory({ "Content.Users.Login", "user-login", /*singletone*/ true,
 		QStringLiteral("Вход") },
 		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
-			auto* service = requiredService<UsersService>(servicesFor(type, handler), type, "UsersService");
-			return service ? new LoginDocument(service, handler.parent) : nullptr;
+			auto* services = servicesFor(type, handler);
+			auto* users = requiredService<UsersService>(services, type, "UsersService");
+			auto* registry = requiredService<UsersRegistryService>(
+				services, type, "UsersRegistryService");
+			return users && registry
+				? new LoginDocument(users, registry, handler.parent) : nullptr;
 		});
 
 	registry->registerFactory({ "Content.Users.Register", "user-register", /*singletone*/ true,

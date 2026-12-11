@@ -576,7 +576,7 @@ void MainWindow::Private::resizeBottomPanel(int desiredHeight) {
 }
 
 void MainWindow::Private::updateWindowTitle(DocumentWidget* doc) {
-	const QString app = QStringLiteral("StudioShell");
+	const QString app = QStringLiteral("RedComplex");
 	q->setWindowTitle(doc ? doc->title() + QStringLiteral(" — ") + app : app);
 	statusDoc->setText(doc ? doc->title() : QString());
 }

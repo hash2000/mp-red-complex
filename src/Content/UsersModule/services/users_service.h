@@ -2,10 +2,9 @@
 #include "Libs/Identity/identity.h"
 
 #include <QObject>
+#include <QStringList>
 #include <memory>
 #include <optional>
-#include <map>
-#include <list>
 
 class IUsersRegistryDataProvider;
 class UserView;
@@ -39,7 +38,20 @@ public:
 
 	QString currentUserHash();
 	QString currentUserName() const;
+	/// Отображаемое имя из карточки (может отличаться от логина).
+	QString currentDisplayName() const;
 	QByteArray currentUserEncryptedSeed();
+
+	/// Профиль вошедшего пользователя (nullptr, если вход не выполнен).
+	std::shared_ptr<UserView> currentUser() const;
+	/// peerId текущего пользователя; пустая строка без входа.
+	QString currentUserPeerId() const;
+
+	/// Имена всех локальных учётных записей этой машины.
+	QStringList registeredUsernames() const;
+
+	/// Последняя ошибка входа (для формы), пустая после успеха.
+	QString lastError() const;
 
 	/// Публичная карточка для обмена по сети (или nullopt, пока нет входа).
 	std::optional<IdentityCard> identityCard() const;
@@ -55,7 +67,6 @@ public:
 signals:
 	void loginSuccess(const UserView& user);
 	void loggedOut();
-
 private:
 	class Private;
 	std::unique_ptr<Private> d;

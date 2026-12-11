@@ -15,9 +15,13 @@ public:
 
 	~UsersRegistryService() override;
 
-	bool registerUser(const QString& username, const QString& password, QStringList& outSeedPhrase);
+	bool registerUser(const QString& username, const QString& password,
+		QStringList& outSeedPhrase, const QString& displayName = {});
 	bool restoreFromSeed(const QStringList& seedPhrase, const QString& newPassword,
 		const QString& username = {});
+
+	/// Последняя ошибка регистрации/восстановления для формы.
+	QString lastError() const;
 
 private:
 	class Private;

@@ -1,6 +1,7 @@
 #include "Content/UsersModule/services/users_service.h"
 #include "Content/UsersModule/data_providers/users_registry/i_users_registry_data_provider.h"
 #include "Content/UsersModule/models/user_view.h"
+#include "Content/UsersModule/models/user.h"
 #include "Content/DatabaseModule/services/databases_service.h"
 #include "Content/UsersModule/extensions/crypto_extensions.h"
 
@@ -24,9 +25,12 @@ public:
 	Resources* resources;
 	QString currentUserHash;
 	QString currentUserName;
+	QString currentDisplayName;
 	QByteArray encryptedSeed;
 	IdentityKeys identity;
 	bool hasIdentity = false;
+	std::shared_ptr<UserView> currentUser;
+	QString lastError;
 
 	// Читаем зашифрованную seed-фразу из файла
 	static bool loadEncryptedSeed(
@@ -53,6 +57,7 @@ UsersService::~UsersService() = default;
 bool UsersService::login(const QString& username, const QString& password) {
 	using namespace Extensions::Users::Crypto;
 
+	d->lastError.clear();
 	if (isAuthenticated()) {
 		logout();
 	}
@@ -132,9 +137,23 @@ bool UsersService::login(const QString& username, const QString& password) {
 			throw std::runtime_error("Identity hash mismatch (data corruption?)");
 		}
 
-		// 9. Устанавливаем контекст пользователя
+		// 9. Устанавливаем контекст пользователя. Отображаемое имя берём из
+		// локальной карточки (никнейм), а не из логина.
+		QString displayName = username;
+		QFile cardFile(profile_path.value().filePath(QStringLiteral("identity.json")));
+		if (cardFile.open(QIODevice::ReadOnly)) {
+			const auto card = IdentityCard::fromJson(
+				QJsonDocument::fromJson(cardFile.readAll()).object());
+			QString cardError;
+			if (card && card->userHash == userHash
+				&& Identity::verifyCard(*card, &cardError)
+				&& !card->displayName.trimmed().isEmpty()) {
+				displayName = card->displayName.trimmed();
+			}
+		}
 		d->currentUserHash = userHash;
 		d->currentUserName = username;
+		d->currentDisplayName = displayName;
 		d->identity = *identity;
 		d->hasIdentity = true;
 		d->resources->loadProfile(userHash);
@@ -145,6 +164,12 @@ bool UsersService::login(const QString& username, const QString& password) {
 		// 10. Отмечаем вход в локальном реестре (только на этой машине)
 		d->usersRegistryDataProvider->updateLastLogin(userHash);
 
+		auto view = std::make_shared<UserView>();
+		view->data = std::make_shared<UserData>();
+		view->data->loginHash = userHash;
+		view->data->displayName = displayName;
+		d->currentUser = view;
+
 		// 11. Очищаем чувствительные данные
 		identity->wipe();
 		sodium_memzero(masterSeed.data(), masterSeed.size());
@@ -152,8 +177,10 @@ bool UsersService::login(const QString& username, const QString& password) {
 		sodium_memzero(dbKey.data(), dbKey.size());
 
 		qDebug() << "User logged in successfully. Hash:" << userHash;
+		emit loginSuccess(*view);
 	}
 	catch (const std::exception& e) {
+		d->lastError = QString::fromUtf8(e.what());
 		qCritical() << "Login failed:" << e.what();
 		return false;
 	}
@@ -171,6 +198,9 @@ void UsersService::logout() {
 	d->encryptedSeed.clear();
 	d->currentUserHash.clear();
 	d->currentUserName.clear();
+	d->currentDisplayName.clear();
+	d->currentUser.reset();
+	d->lastError.clear();
 	d->resources->loadProfile();
 	d->databasesService->cleadEncryptionKey();
 	d->databasesService->reloadAliases();
@@ -190,13 +220,39 @@ QString UsersService::currentUserName() const {
 	return d->currentUserName;
 }
 
+QString UsersService::currentDisplayName() const {
+	return d->currentDisplayName;
+}
+
+std::shared_ptr<UserView> UsersService::currentUser() const {
+	return d->currentUser;
+}
+
+QString UsersService::currentUserPeerId() const {
+	if (!hasIdentity()) {
+		return {};
+	}
+	return Identity::peerId(d->identity.signPublicKey);
+}
+
+QStringList UsersService::registeredUsernames() const {
+	if (!d->usersRegistryDataProvider) {
+		return {};
+	}
+	return d->usersRegistryDataProvider->listUsernames();
+}
+
+QString UsersService::lastError() const {
+	return d->lastError;
+}
+
 std::optional<IdentityCard> UsersService::identityCard() const {
 	if (!hasIdentity()) {
 		return std::nullopt;
 	}
 
 	return Identity::createCard(d->identity,
-		d->currentUserName.isEmpty() ? d->currentUserHash : d->currentUserName);
+		d->currentDisplayName.isEmpty() ? d->currentUserHash : d->currentDisplayName);
 }
 
 QString UsersService::publicIdentityJson() const {

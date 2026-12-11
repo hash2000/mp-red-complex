@@ -72,6 +72,11 @@ function Get-RedComplexTestSuites {
 			Tests       = @('TestCollab')
 		},
 		[pscustomobject]@{
+			Name        = 'users'
+			Description = 'Пользователи: формы входа/регистрации и карточка профиля'
+			Tests       = @('TestUsers')
+		},
+		[pscustomobject]@{
 			Name        = 'diag'
 			Description = 'Диагностика: журнал, отчёты о падениях, метрики'
 			Tests       = @('TestDiag', 'TestDiagnostics')

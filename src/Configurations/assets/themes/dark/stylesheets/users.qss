@@ -39,7 +39,9 @@ QLabel#AuthError {
   font-size: 13px;
 }
 
-QPushButton#AuthPrimaryButton {
+QPushButton#AuthPrimaryButton,
+QPushButton#AuthRegisterSubmit,
+QPushButton#AuthSeedContinue {
   background-color: #10b981;
   color: #0f172a;
   border: none;
@@ -47,8 +49,12 @@ QPushButton#AuthPrimaryButton {
   font-weight: 600;
   font-size: 14px;
 }
-QPushButton#AuthPrimaryButton:hover { background-color: #0da271; }
-QPushButton#AuthPrimaryButton:pressed { background-color: #0a8c62; }
+QPushButton#AuthPrimaryButton:hover,
+QPushButton#AuthRegisterSubmit:hover,
+QPushButton#AuthSeedContinue:hover { background-color: #0da271; }
+QPushButton#AuthPrimaryButton:pressed,
+QPushButton#AuthRegisterSubmit:pressed,
+QPushButton#AuthSeedContinue:pressed { background-color: #0a8c62; }
 
 QPushButton#AuthSecondaryButton {
   background-color: #3b82f6;
@@ -61,7 +67,9 @@ QPushButton#AuthSecondaryButton {
 QPushButton#AuthSecondaryButton:hover { background-color: #2563eb; }
 QPushButton#AuthSecondaryButton:pressed { background-color: #1d4ed8; }
 
-QPushButton#AuthNeutralButton {
+QPushButton#AuthNeutralButton,
+QPushButton#AuthRegisterCancel,
+QPushButton#AuthSeedBack {
   background-color: #4a5568;
   color: #0f172a;
   border: none;
@@ -69,8 +77,12 @@ QPushButton#AuthNeutralButton {
   font-weight: 600;
   font-size: 14px;
 }
-QPushButton#AuthNeutralButton:hover { background-color: #5a6678; }
-QPushButton#AuthNeutralButton:pressed { background-color: #6a7688; }
+QPushButton#AuthNeutralButton:hover,
+QPushButton#AuthRegisterCancel:hover,
+QPushButton#AuthSeedBack:hover { background-color: #5a6678; }
+QPushButton#AuthNeutralButton:pressed,
+QPushButton#AuthRegisterCancel:pressed,
+QPushButton#AuthSeedBack:pressed { background-color: #6a7688; }
 
 /* ---------- Карточка пользователя ---------- */
 #UserWidget {
@@ -132,4 +144,70 @@ QScrollArea#UserScroll QScrollBar::handle:vertical:hover {
 QScrollArea#UserScroll QScrollBar::add-line:vertical,
 QScrollArea#UserScroll QScrollBar::sub-line:vertical {
   height: 0px;
+}
+
+/* ---------- Seed-фраза ---------- */
+QLabel#AuthWarning {
+  color: #fbbf24;
+  font-size: 13px;
+}
+
+QPlainTextEdit#AuthSeed {
+  background-color: #1a202c;
+  border: 1px solid #4a5568;
+  border-radius: 6px;
+  color: #e2e8f0;
+  font-family: monospace;
+  font-size: 14px;
+  padding: 8px;
+}
+
+/* ---------- Профиль: детали идентичности ---------- */
+QFrame#UserSection {
+  background-color: #2d3748;
+  border: 1px solid #4a5568;
+  border-radius: 4px;
+}
+
+QLabel#UserAvatar {
+  background-color: #3b82f6;
+  color: #0f172a;
+  border-radius: 8px;
+  font-size: 24px;
+  font-weight: 700;
+}
+
+QLabel#UserStatus {
+  color: #a0aec0;
+  font-size: 12px;
+}
+
+QLabel#UserKey {
+  color: #cbd5e1;
+  font-family: monospace;
+  font-size: 10px;
+}
+
+QLabel#UserSectionTitle {
+  color: #e2e8f0;
+  font-weight: 600;
+  font-size: 12px;
+  padding-top: 4px;
+}
+
+QPlainTextEdit#UserIdentityJson {
+  background-color: #1a202c;
+  border: 1px solid #4a5568;
+  border-radius: 4px;
+  color: #cbd5e1;
+  font-family: monospace;
+  font-size: 10px;
+  padding: 6px;
+}
+
+QListWidget#UserAccounts {
+  background-color: #1a202c;
+  border: 1px solid #4a5568;
+  border-radius: 4px;
+  color: #e2e8f0;
 }

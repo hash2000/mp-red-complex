@@ -24,6 +24,7 @@ public:
 
 	IUsersRegistryDataProvider* usersRegistryDataProvider;
 	Resources* resources;
+	QString lastError;
 
 	static bool saveEncryptedSeed(const QDir& profilePath, const QString& userHash, const QByteArray& salt, const QByteArray& encryptedSeed);
 	static bool saveIdentityCard(const QDir& profilePath, const IdentityCard& card);
@@ -40,9 +41,15 @@ UsersRegistryService::UsersRegistryService(
 
 UsersRegistryService::~UsersRegistryService() = default;
 
-bool UsersRegistryService::registerUser(const QString& username, const QString& password, QStringList& outSeedPhrase) {
+QString UsersRegistryService::lastError() const {
+	return d->lastError;
+}
+
+bool UsersRegistryService::registerUser(const QString& username, const QString& password,
+	QStringList& outSeedPhrase, const QString& displayName) {
 	using namespace Extensions::Users::Crypto;
 
+	d->lastError.clear();
 	try {
 		const QString existingHash = d->usersRegistryDataProvider->getUserHashByUsername(username);
 		if (!existingHash.isEmpty()) {
@@ -112,6 +119,7 @@ bool UsersRegistryService::registerUser(const QString& username, const QString& 
 		sodium_memzero(encKey.data(), encKey.size());
 	}
 	catch (const std::exception& e) {
+		d->lastError = QString::fromUtf8(e.what());
 		qCritical() << "Registration failed:" << e.what();
 		return false;
 	}
@@ -123,6 +131,7 @@ bool UsersRegistryService::restoreFromSeed(const QStringList& seedPhrase,
 	const QString& newPassword, const QString& username) {
 	using namespace Extensions::Users::Crypto;
 
+	d->lastError.clear();
 	try {
 		if (newPassword.isEmpty()) {
 			throw std::runtime_error("Password is empty.");
@@ -201,6 +210,7 @@ bool UsersRegistryService::restoreFromSeed(const QStringList& seedPhrase,
 		qDebug() << "User restored successfully from seed. Hash:" << userHash;
 	}
 	catch (const std::exception& e) {
+		d->lastError = QString::fromUtf8(e.what());
 		qCritical() << "Restore failed:" << e.what();
 		return false;
 	}

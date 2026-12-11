@@ -179,6 +179,7 @@ cmake --build build\x64-Clang-Debug --target Launcher
 | `identity` | `TestIdentity` |
 | `net` | `TestNet` |
 | `collab` | `TestCollab` |
+| `users` | `TestUsers` |
 | `diag` | `TestDiag`, `TestDiagnostics` |
 | `all` | Объединение всех наборов (по умолчанию) |
 

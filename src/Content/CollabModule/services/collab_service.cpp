@@ -187,7 +187,7 @@ void CollabService::clearBoard() {
 void CollabService::updatePresence(int cursor) {
 	CollabPresence value;
 	value.peerId = QString::fromLatin1(localPeerId());
-	value.name = users ? users->currentUserName() : QString();
+	value.name = users ? users->currentDisplayName() : QString();
 	value.cursor = cursor;
 	value.color = QStringLiteral("#61afef");
 
@@ -291,7 +291,7 @@ TransportConfig CollabService::buildConfig(quint16 port,
 	const QString& roomPassword) const {
 	TransportConfig config;
 	config.appId = QByteArray(kAppId);
-	config.displayName = users ? users->currentUserName() : QString();
+	config.displayName = users ? users->currentDisplayName() : QString();
 	config.listenPort = port;
 	config.lanDiscovery = true;
 	config.features = { QStringLiteral("doc.text"), QStringLiteral("doc.whiteboard") };

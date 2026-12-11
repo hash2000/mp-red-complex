@@ -1,35 +1,45 @@
 #pragma once
+#include <QStringList>
 #include <QWidget>
+
 #include <memory>
 
 class UsersRegistryService;
-class QLineEdit;
-class QPushButton;
-class QLabel;
 
-/// Виджет регистрации нового пользователя
-class RegisterWidget : public QWidget {
+/// Регистрация: форма → показ seed-фразы → подтверждение сохранения.
+///
+/// Регистрация создаёт аккаунт сразу, но сигнал registerSuccess приходит только
+/// после того, как пользователь подтвердит, что сохранил seed-фразу: иначе
+/// документ переключился бы на вход, а фраза осталась бы невидимой.
+class RegisterWidget final : public QWidget {
 	Q_OBJECT
 public:
-	explicit RegisterWidget(UsersRegistryService* usersRegistryService, QWidget* parent = nullptr);
+	explicit RegisterWidget(UsersRegistryService* usersRegistryService,
+		QWidget* parent = nullptr);
 	~RegisterWidget() override;
 
-	/// Получить введённый логин
 	QString login() const;
-
-	/// Получить введённый пароль
 	QString password() const;
+	QStringList seedPhrase() const;
+
+	/// Вернуть форму в исходное состояние (после отмены/закрытия документа).
+	void resetForm();
 
 signals:
-	/// Сигнал об успешной регистрации
 	void registerSuccess();
+	void cancelRequested();
 
 private slots:
 	void onRegisterClicked();
+	void onContinueClicked();
 	void onCancelClicked();
+	void onCopySeedClicked();
 
 private:
 	void setupLayout();
+	void showError(const QString& message);
+	void showSeedPage();
+	void setBusy(bool busy);
 
 	class Private;
 	std::unique_ptr<Private> d;
