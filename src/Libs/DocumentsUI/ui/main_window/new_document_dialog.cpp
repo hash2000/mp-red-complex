@@ -4,6 +4,8 @@
 #include "Libs/BaseWidgets/properties/tab_color_editor.h"
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/Engine/scripting/documents/i_document_tags.h"
+#include "Libs/Engine/services/services_registry.h"
 #include "Libs/DocumentsUI/scripting/widgets/i_document_metadata.h"
 #include "Libs/DocumentsUI/scripting/widgets/widget_registry.h"
 #include "Libs/DocumentsUI/themes/document_tab_theme.h"
@@ -119,12 +121,15 @@ public:
 
 	QLineEdit* searchEdit = nullptr;
 	QToolButton* filterButton = nullptr;
+	QComboBox* tagCombo = nullptr;
+	IDocumentTags* tagsService = nullptr;
 	QAction* classFilterAction = nullptr;
 	QAction* variableFilterAction = nullptr;
 	QAction* containsMatchAction = nullptr;
 	QAction* exactMatchAction = nullptr;
 	SearchField searchField = SearchField::ClassOrXtype;
 	SearchMatch searchMatch = SearchMatch::Contains;
+	QStringList requiredTags;
 	QListWidget* typeList = nullptr;
 
 	QLabel* classNameValue = nullptr;
@@ -248,6 +253,24 @@ void NewDocumentDialog::Private::setupUi(NewDocumentDialog* q) {
 	searchRow->addWidget(searchEdit, 1);
 	searchRow->addWidget(filterButton, 0);
 
+	// Фильтр по тегам: список берётся из базы documents. Теги сопоставлены
+	// классу документа, поэтому фильтр не зависит от xtype.
+	tagCombo = new QComboBox(left);
+	tagCombo->setObjectName(QStringLiteral("NewDocumentDialogTagFilter"));
+	tagCombo->addItem(NewDocumentDialog::tr("Все теги"), QString());
+	if (context) {
+		auto* controller = context->commandController();
+		auto* services = controller ? controller->services() : nullptr;
+		tagsService = services ? services->get<IDocumentTags>() : nullptr;
+	}
+	if (tagsService) {
+		for (const auto& tag : tagsService->availableTags()) {
+			tagCombo->addItem(tag, tag);
+		}
+	}
+	tagCombo->setToolTip(NewDocumentDialog::tr(
+		"Показывать только документы с выбранным тегом (база documents)"));
+
 	typeList = new QListWidget(left);
 	typeList->setObjectName(QStringLiteral("NewDocumentDialogTypes"));
 	typeList->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -255,6 +278,7 @@ void NewDocumentDialog::Private::setupUi(NewDocumentDialog* q) {
 	typeList->setUniformItemSizes(true);
 
 	leftLayout->addLayout(searchRow);
+	leftLayout->addWidget(tagCombo);
 	leftLayout->addWidget(typeList, 1);
 
 	// -------------------------------------------------------- правая часть
@@ -370,6 +394,9 @@ void NewDocumentDialog::Private::setupUi(NewDocumentDialog* q) {
 
 	QObject::connect(searchEdit, &QLineEdit::textChanged, q, [this](const QString& text) {
 		applyFilter(text);
+	});
+	QObject::connect(tagCombo, &QComboBox::currentIndexChanged, q, [this](int) {
+		applyFilter(searchEdit->text());
 	});
 	QObject::connect(classFilterAction, &QAction::triggered, q, [this] {
 		searchField = SearchField::ClassOrXtype;
@@ -697,6 +724,14 @@ void NewDocumentDialog::Private::applyFilter(const QString& text) {
 	const auto query = text.trimmed();
 	const bool exact = searchMatch == SearchMatch::Exact;
 	const bool byVariable = searchField == SearchField::DocumentVariable;
+	QStringList activeTags = requiredTags;
+	if (tagCombo) {
+		const auto selectedTag = tagCombo->currentData().toString();
+		if (!selectedTag.isEmpty() && !activeTags.contains(selectedTag)) {
+			activeTags.append(selectedTag);
+		}
+	}
+
 	auto* current = typeList->currentItem();
 	bool currentVisible = false;
 	QListWidgetItem* firstVisible = nullptr;
@@ -734,6 +769,18 @@ void NewDocumentDialog::Private::applyFilter(const QString& text) {
 			else {
 				match = xtype.contains(query, Qt::CaseInsensitive)
 					|| className.contains(query, Qt::CaseInsensitive);
+			}
+		}
+
+		// Фильтр по тегам: класс должен иметь все выбранные теги. Если база
+		// недоступна, тег не скрывает документы — фильтр просто не работает.
+		if (match && tagsService && !activeTags.isEmpty()) {
+			const auto classTags = tagsService->tagsForClass(className);
+			for (const auto& tag : activeTags) {
+				if (!classTags.contains(tag, Qt::CaseInsensitive)) {
+					match = false;
+					break;
+				}
 			}
 		}
 
@@ -937,6 +984,34 @@ NewDocumentDialog::SearchMatch NewDocumentDialog::searchMatch() const {
 
 QString NewDocumentDialog::searchText() const {
 	return d->searchEdit->text();
+}
+
+void NewDocumentDialog::setTagFilter(const QStringList& tags) {
+	d->requiredTags = tags;
+	if (!d->tagCombo) {
+		return;
+	}
+
+	const auto first = tags.isEmpty() ? QString() : tags.first();
+	const int index = first.isEmpty() ? 0 : d->tagCombo->findData(first);
+	if (!first.isEmpty() && index < 0) {
+		// База не знает тег (например, миграция ещё не применялась): не
+		// скрываем все документы из-за отсутствующего фильтра.
+		d->requiredTags.clear();
+	}
+	{
+		const QSignalBlocker blocker(d->tagCombo);
+		d->tagCombo->setCurrentIndex(index >= 0 ? index : 0);
+	}
+	// Программный фильтр (например, buffer-editor для fetch-api) — часть
+	// условия выбора: пользователь не должен случайно его снять.
+	d->tagCombo->setEnabled(tags.isEmpty());
+
+	d->applyFilter(d->searchEdit->text());
+}
+
+QStringList NewDocumentDialog::tagFilter() const {
+	return d->requiredTags;
 }
 
 QString NewDocumentDialog::documentType() const {

@@ -230,6 +230,9 @@ private slots:
 	void requestKeepsExplicitContentType();
 	void requestKeepsEmptyParameter();
 	void requestAppliesTimeouts();
+	void bodyModesBuildRequest();
+	void widgetBodyModesKeepValues();
+	void widgetBodyActionButtons();
 
 	void resultInContext();
 	void resultErrorInContext();
@@ -256,7 +259,8 @@ private slots:
 	void documentRestoresTitleAndBody();
 	void documentWritesTitleAndBody();
 	void documentEditorPropertyGroups();
-	void documentRibbonCollapsedByDefault();
+	void documentEditorSettingsInContext();
+	void documentRibbonExpandedByDefault();
 	void metadataContainsHeaders();
 	void metadataRestoreVariables();
 	void documentRibbonSendsRequest();
@@ -435,6 +439,100 @@ void TestFetchApi::requestAppliesTimeouts() {
 	options.setConnectionTimeoutMs(0);
 	options.setConnectionTimeoutMs(700);
 	QCOMPARE(options.connectionTimeoutMs(), 700);
+}
+
+void TestFetchApi::bodyModesBuildRequest() {
+	FetchApiOpt options(QStringLiteral("https://example.com/items"));
+
+	// JSON — историческое поведение: тело из `body`.
+	options.setBodyMode(FetchApiBodyMode::Json);
+	options.setBodyText(QStringLiteral(R"({"a":1})"));
+	QCOMPARE(QString::fromUtf8(options.requestBody()), QStringLiteral(R"({"a":1})"));
+	QCOMPARE(QString::fromUtf8(options.request().rawHeader("Content-Type")),
+		QStringLiteral("application/json"));
+
+	// x-www-form-urlencoded: пары из своей переменной, свой Content-Type.
+	options.setBodyMode(FetchApiBodyMode::UrlEncoded);
+	options.setFormParameters({ { QStringLiteral("a"), QStringLiteral("1") },
+		{ QStringLiteral("b"), QStringLiteral("2") } });
+	QCOMPARE(QString::fromUtf8(options.requestBody()), QStringLiteral("a=1&b=2"));
+	QVERIFY(QString::fromUtf8(options.request().rawHeader("Content-Type"))
+		.startsWith(QStringLiteral("application/x-www-form-urlencoded")));
+
+	// multipart: граница в заголовке и теле одна и та же.
+	options.setBodyMode(FetchApiBodyMode::Multipart);
+	options.setMultipartParameters({ { QStringLiteral("m"), QStringLiteral("v") } });
+	const auto multipartBody = QString::fromUtf8(options.requestBody());
+	QVERIFY2(multipartBody.contains(QStringLiteral("name=\"m\"")),
+		qPrintable(multipartBody));
+	const auto multipartType = QString::fromUtf8(
+		options.request().rawHeader("Content-Type"));
+	QVERIFY(multipartType.startsWith(QStringLiteral("multipart/form-data; boundary=")));
+	QVERIFY(multipartBody.startsWith(QStringLiteral("--")
+		+ multipartType.mid(multipartType.indexOf(QStringLiteral("boundary="))
+			+ QStringLiteral("boundary=").size())));
+
+	// none: тело не отправляется, Content-Type не навязывается.
+	options.setBodyMode(FetchApiBodyMode::None);
+	QVERIFY(options.requestBody().isEmpty());
+	QVERIFY(options.request().rawHeader("Content-Type").isEmpty());
+
+	// Данные JSON и формы не стираются переключением режима.
+	QCOMPARE(QString::fromUtf8(options.body()), QStringLiteral(R"({"a":1})"));
+	QCOMPARE(options.formParameters().size(), size_t(2));
+	QCOMPARE(options.multipartParameters().size(), size_t(1));
+}
+
+void TestFetchApi::widgetBodyModesKeepValues() {
+	FetchApiWidget widget(nullptr);
+
+	auto* mode = widget.findChild<QComboBox*>(QStringLiteral("FetchBodyModeCombo"));
+	QVERIFY(mode);
+	QCOMPARE(mode->count(), 4);
+
+	widget.setBodyText(QStringLiteral(R"({"json":true})"));
+	widget.setFormBodyFormatted(QStringLiteral("a: 1\nb: 2"));
+	widget.setMultipartBodyFormatted(QStringLiteral("c: 3"));
+
+	widget.setBodyMode(FetchApiBodyMode::UrlEncoded);
+	QCOMPARE(widget.bodyMode(), FetchApiBodyMode::UrlEncoded);
+	QCOMPARE(widget.currentBodyText(), QStringLiteral("a: 1\nb: 2"));
+
+	widget.setBodyMode(FetchApiBodyMode::Multipart);
+	QCOMPARE(widget.currentBodyText(), QStringLiteral("c: 3"));
+
+	widget.setBodyMode(FetchApiBodyMode::None);
+	QVERIFY(widget.currentBodyText().isEmpty());
+
+	// Переключение режима не стирает содержимое других редакторов.
+	widget.setBodyMode(FetchApiBodyMode::Json);
+	QCOMPARE(widget.bodyText(), QStringLiteral(R"({"json":true})"));
+	QCOMPARE(widget.formBodyFormatted(), QStringLiteral("a: 1\nb: 2"));
+	QCOMPARE(widget.multipartBodyFormatted(), QStringLiteral("c: 3"));
+}
+
+void TestFetchApi::widgetBodyActionButtons() {
+	FetchApiWidget widget(nullptr);
+
+	auto* edit = widget.findChild<QToolButton*>(
+		QStringLiteral("FetchEditRequestBody"));
+	auto* copyDocument = widget.findChild<QToolButton*>(
+		QStringLiteral("FetchCopyRequestBodyToDocument"));
+	auto* copyClipboard = widget.findChild<QToolButton*>(
+		QStringLiteral("FetchCopyRequestBodyToClipboard"));
+	auto* copyResponse = widget.findChild<QToolButton*>(
+		QStringLiteral("FetchCopyResponseToDocument"));
+	QVERIFY(edit);
+	QVERIFY(copyDocument);
+	QVERIFY(copyClipboard);
+	QVERIFY(copyResponse);
+	QVERIFY(edit->toolTip().contains(QStringLiteral("редактор")));
+
+	// Внешний редактор имеет смысл только для JSON-тела.
+	widget.setBodyMode(FetchApiBodyMode::Json);
+	QVERIFY(edit->isEnabled());
+	widget.setBodyMode(FetchApiBodyMode::UrlEncoded);
+	QVERIFY(!edit->isEnabled());
 }
 
 void TestFetchApi::resultDecodesCharset() {
@@ -865,7 +963,10 @@ void TestFetchApi::metadataRestoreVariables() {
 		QStringLiteral("title"),
 		QStringLiteral("method"),
 		QStringLiteral("headers"),
+		QStringLiteral("body-mode"),
 		QStringLiteral("body"),
+		QStringLiteral("body-form"),
+		QStringLiteral("body-multipart"),
 		QStringLiteral("timeout-ms"),
 		QStringLiteral("connection-timeout-ms"),
 		QStringLiteral("ssl-policy"),
@@ -921,8 +1022,19 @@ void TestFetchApi::keyValuesTextFormat() {
 	QVERIFY(textEditor->setText(textEditor->text()
 		+ QStringLiteral("\nadded: 3")));
 
+	// Правка текстового режима видна сразу, без перехода в таблицу: запрос
+	// должен отправляться с актуальными парами.
+	QCOMPARE(static_cast<int>(editor.parameters().size()), 4);
+	QCOMPARE(editor.parameters().at(3).name, QStringLiteral("added"));
+
+	// Пустые строки в текстовом режиме не превращаются в пустые параметры.
+	QVERIFY(textEditor->setText(textEditor->text() + QStringLiteral("\n\n   \n")));
+
 	// Обратный перевод сохраняет пары и выключенность.
 	convert->click();
+	auto* table = editor.findChild<QTableWidget*>();
+	QVERIFY(table);
+	QCOMPARE(table->rowCount(), 4);
 	const auto restored = editor.parameters();
 	QCOMPARE(static_cast<int>(restored.size()), 4);
 	QCOMPARE(restored.at(1).name, QStringLiteral("webarray[0].webvalue"));
@@ -1170,7 +1282,7 @@ void TestFetchApi::documentEditorPropertyGroups() {
 	document.setContext(context);
 	QVERIFY(document.widget());
 
-	auto* body = document.widget()->findChild<QPlainTextEdit*>(
+	auto* body = document.widget()->findChild<PagedTextEditor*>(
 		QStringLiteral("FetchBodyEdit"));
 	auto* response = document.widget()->findChild<PagedTextEditor*>(
 		QStringLiteral("FetchResponseBody"));
@@ -1184,10 +1296,11 @@ void TestFetchApi::documentEditorPropertyGroups() {
 	QVERIFY(params);
 
 	// Параметры `documents.text.*` применены к редакторам запроса и ответа.
-	QCOMPARE(static_cast<int>(body->wordWrapMode()),
-		static_cast<int>(QTextOption::WrapAtWordBoundaryOrAnywhere));
-	QCOMPARE(body->font().pointSize(), 14);
-	QVERIFY(body->tabStopDistance() > 0);
+	// Оба редактора — PagedTextEditor с одинаковым набором параметров.
+	QCOMPARE(body->wordWrap(), true);
+	QCOMPARE(body->fontSize(), 14);
+	QCOMPARE(body->tabWidth(), 4);
+	QCOMPARE(body->lineNumbersVisible(), false);
 
 	QCOMPARE(response->wordWrap(), true);
 	QCOMPARE(response->fontSize(), 14);
@@ -1225,21 +1338,29 @@ void TestFetchApi::documentEditorPropertyGroups() {
 		responseEditor->editor);
 	QVERIFY(requestProperties);
 	QVERIFY(responseProperties);
-	QCOMPARE(requestProperties->propertyCount(), 3);
-	QCOMPARE(responseProperties->propertyCount(), 4);
+	QCOMPARE(requestProperties->propertyCount(), 5);
+	QCOMPARE(responseProperties->propertyCount(), 5);
 
+	// У обоих редакторов одинаковый набор: размер шрифта, перенос строк,
+	// номера строк, язык подсветки и сворачивание блоков. Ширины табуляции
+	// в свойствах нет — это глобальная настройка documents.text.tab.spaces.
 	auto* requestWrap = findPropertyCheckBox(requestProperties,
 		QStringLiteral("request-wordwrap"));
 	QVERIFY(requestWrap);
 	QCOMPARE(requestWrap->isChecked(), true);
 	auto* requestFont = qobject_cast<QSpinBox*>(findPropertyEditor(requestProperties,
 		QStringLiteral("request-font-size")));
-	auto* requestTab = qobject_cast<QSpinBox*>(findPropertyEditor(requestProperties,
-		QStringLiteral("request-tab-width")));
 	QVERIFY(requestFont);
-	QVERIFY(requestTab);
 	QCOMPARE(requestFont->value(), 14);
-	QCOMPARE(requestTab->value(), 4);
+	QVERIFY(!findPropertyEditor(requestProperties,
+		QStringLiteral("request-tab-width")));
+	QVERIFY(findPropertyCheckBox(requestProperties,
+		QStringLiteral("request-line-numbers")));
+	QVERIFY(findPropertyEditor(requestProperties,
+		QStringLiteral("request-language")));
+	auto* requestFolding = findPropertyCheckBox(requestProperties,
+		QStringLiteral("request-folding"));
+	QVERIFY(requestFolding);
 
 	auto* responseLineNumbers = findPropertyCheckBox(responseProperties,
 		QStringLiteral("response-line-numbers"));
@@ -1248,14 +1369,16 @@ void TestFetchApi::documentEditorPropertyGroups() {
 
 	// Изменения в свойствах сразу применяются к своему редактору.
 	requestWrap->setChecked(false);
-	QCOMPARE(static_cast<int>(body->wordWrapMode()),
-		static_cast<int>(QTextOption::NoWrap));
+	QCOMPARE(body->wordWrap(), false);
 	for (auto* editor : { headers, params }) {
 		auto* text = editor->findChild<PagedTextEditor*>(
 			QStringLiteral("KeyValueTextEditor"));
 		QVERIFY(text);
 		QCOMPARE(text->wordWrap(), false);
 	}
+
+	requestFolding->setChecked(true);
+	QCOMPARE(body->isFoldingEnabled(), true);
 
 	responseLineNumbers->setChecked(true);
 	QCOMPARE(response->lineNumbersVisible(), true);
@@ -1267,18 +1390,60 @@ void TestFetchApi::documentEditorPropertyGroups() {
 	QCOMPARE(response->fontSize(), 18);
 }
 
-void TestFetchApi::documentRibbonCollapsedByDefault() {
+void TestFetchApi::documentEditorSettingsInContext() {
+	auto global = makeGlobalContext();
+	auto context = std::make_shared<CommandContext>(nullptr, global, QStringLiteral("doc"));
+
+	FetchApiDocument document(nullptr);
+	document.setContext(context);
+	QVERIFY(document.widget());
+
+	// Параметры обоих редакторов хранятся в переменных контекста: их можно
+	// скопировать в порождаемый документ и получить готовые значения.
+	const QStringList names = {
+		QStringLiteral("request-editor.font-size"),
+		QStringLiteral("request-editor.word-wrap"),
+		QStringLiteral("request-editor.line-numbers"),
+		QStringLiteral("request-editor.folding"),
+		QStringLiteral("request-editor.language"),
+		QStringLiteral("response-editor.font-size"),
+		QStringLiteral("response-editor.word-wrap"),
+		QStringLiteral("response-editor.line-numbers"),
+		QStringLiteral("response-editor.folding"),
+		QStringLiteral("response-editor.language"),
+	};
+	for (const auto& name : names) {
+		QVERIFY2(context->hasVariable(name), qPrintable(name));
+	}
+
+	auto* body = document.widget()->findChild<PagedTextEditor*>(
+		QStringLiteral("FetchBodyEdit"));
+	QVERIFY(body);
+	QCOMPARE(context->variable(QStringLiteral("request-editor.font-size")).toInt(),
+		body->fontSize());
+
+	// Изменение переменной извне применяется к редактору.
+	context->setVariable(QStringLiteral("request-editor.font-size"), 20);
+	QCOMPARE(body->fontSize(), 20);
+	context->setVariable(QStringLiteral("request-editor.word-wrap"), true);
+	QCOMPARE(body->wordWrap(), true);
+	context->setVariable(QStringLiteral("request-editor.line-numbers"), true);
+	QCOMPARE(body->lineNumbersVisible(), true);
+}
+
+void TestFetchApi::documentRibbonExpandedByDefault() {
 	FetchApiDocument document(nullptr);
 
 	auto* ribbon = document.findChild<DocumentRibbon*>();
 	QVERIFY(ribbon);
-	QVERIFY(ribbon->isCollapsed());
-
-	// Лента разворачивается переключателем и снова сворачивается.
-	ribbon->setCollapsed(false);
+	// Лента по умолчанию развёрнута: кнопка «Отправить» видна сразу.
 	QVERIFY(!ribbon->isCollapsed());
+
+	// Переключатель сворачивает и снова разворачивает ленту.
 	ribbon->setCollapsed(true);
 	QVERIFY(ribbon->isCollapsed());
+	ribbon->setCollapsed(false);
+	QVERIFY(!ribbon->isCollapsed());
 }
 
 void TestFetchApi::documentRibbonSendsRequest() {

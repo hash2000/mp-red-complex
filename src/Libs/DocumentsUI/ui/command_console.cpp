@@ -441,7 +441,12 @@ void CommandConsole::onOutputClear() {
 }
 
 void CommandConsole::onSelectContext() {
-	const auto names = d->controller->globalContext()->nameSpaces(true);
+	auto names = d->controller->globalContext()->nameSpaces(true);
+	// Корневой контекст `.` не регистрируется в дереве как именованный узел,
+	// но выбрать его нужно: это область глобальных переменных приложения.
+	if (!names.contains(QStringLiteral("."))) {
+		names.prepend(QStringLiteral("."));
+	}
 	NameSelectDialog dialog(names, this);
 
 	// Основное окно: диалог должен появиться на его поверхности, поэтому

@@ -22,6 +22,8 @@ const QString kModifiedVariable = QStringLiteral("modified");
 const QString kColorVariable = QStringLiteral("color");
 const QString kXtypeVariable = QStringLiteral("xtype");
 const QString kClassNameVariable = QStringLiteral("class.name");
+/// Признак участия документа в восстановлении после завершения приложения.
+const QString kRestoreVariable = QStringLiteral("session.restore");
 /// Адрес или путь, в котором работает документ: подсказка вкладки.
 const QString kLocationVariable = QStringLiteral("location");
 
@@ -152,6 +154,23 @@ void DocumentWidget::setColor(const QColor& color) {
 	}
 
 	emit colorChanged(color);
+}
+
+bool DocumentWidget::isRestorable() const {
+	if (!d->context || !d->context->hasVariable(kRestoreVariable)) {
+		// Отсутствие признака — обычный документ, который восстанавливается.
+		return true;
+	}
+
+	return d->context->variable(kRestoreVariable).toBool();
+}
+
+void DocumentWidget::setRestorable(bool restorable) {
+	if (!d->context) {
+		return;
+	}
+
+	d->context->setVariable(kRestoreVariable, restorable);
 }
 
 QString DocumentWidget::xtype() const {

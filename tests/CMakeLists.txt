@@ -29,6 +29,7 @@ add_test(NAME TestDatabaseBackup COMMAND TestDatabaseBackup)
 add_test(NAME TestSystemRouter COMMAND TestSystemRouter)
 add_test(NAME TestSystemRouterDb COMMAND TestSystemRouterDb)
 add_test(NAME TestFetchApi COMMAND TestFetchApi)
+add_test(NAME TestDocumentsModule COMMAND TestDocumentsModule)
 add_test(NAME TestDirectoryExplorer COMMAND TestDirectoryExplorer)
 add_test(NAME TestBufferCommands COMMAND TestBufferCommands)
 add_test(NAME TestContextCommands COMMAND TestContextCommands)
@@ -40,6 +41,6 @@ add_test(NAME TestCollab COMMAND TestCollab)
 # Цель для запуска всех тестов
 add_custom_target(run_tests
     COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure
-    DEPENDS TestItemsService TestInventoriesService TestEngine TestDatabasesService TestDatabaseBackup TestUiZones TestDocumentTabs TestReadingLayout TestPropertiesPanel TestClassManager TestHighlighters TestPagedTextEditor TestLazyTreeView TestLazyTreeWidget TestLazyNodesDataProviderDb TestSystemRouter TestSystemRouterDb TestFetchApi TestDirectoryExplorer TestBufferCommands TestContextCommands TestDiag TestDiagnostics TestIdentity TestNet TestCollab
+    DEPENDS TestItemsService TestInventoriesService TestEngine TestDatabasesService TestDatabaseBackup TestUiZones TestDocumentTabs TestReadingLayout TestPropertiesPanel TestClassManager TestHighlighters TestPagedTextEditor TestLazyTreeView TestLazyTreeWidget TestLazyNodesDataProviderDb TestSystemRouter TestSystemRouterDb TestFetchApi TestDocumentsModule TestDirectoryExplorer TestBufferCommands TestContextCommands TestDiag TestDiagnostics TestIdentity TestNet TestCollab
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
 )

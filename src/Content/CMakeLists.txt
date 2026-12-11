@@ -1,4 +1,5 @@
 add_subdirectory(DatabaseModule)
+add_subdirectory(DocumentsModule)
 add_subdirectory(TextEditorModule)
 add_subdirectory(ConsoleModule)
 add_subdirectory(DirectoryExplorerModule)

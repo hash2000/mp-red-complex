@@ -7,6 +7,7 @@
 #include "Libs/BaseWidgets/editor/languages/language_service.h"
 #include "Content/DatabaseModule/documents/database_backup_document.h"
 #include "Content/DatabaseModule/documents/database_backup_document_metadata.h"
+#include "Content/DocumentsModule/documents/document_tags_document.h"
 #include "Content/DatabaseModule/services/database_backup_service.h"
 #include "Content/CollabModule/documents/collab_text_document.h"
 #include "Content/CollabModule/documents/collab_whiteboard_document.h"
@@ -391,6 +392,14 @@ void WidgetsBuilder::Private::registerAll() {
 		DocumentRule::SystemOptions },
 		[](const QString&, const WidgetBuildHandler& handler) -> QWidget* {
 			return new SystemOptionsDocument(handler.parent);
+		});
+
+	// Редактор тегов классов документов: теги хранятся в базе documents.
+	registry->registerFactory({ DocumentTagsDocument::className(),
+		DocumentTagsDocument::xtype(), /*singletone*/ false,
+		QStringLiteral("Теги документов") },
+		[](const QString&, const WidgetBuildHandler& handler) -> QWidget* {
+			return new DocumentTagsDocument(handler.parent);
 		});
 
 	// Универсальная панель-заглушка (вывод, ошибки, поиск, git и т.п.).

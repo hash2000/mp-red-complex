@@ -248,6 +248,7 @@ private slots:
 	void previewsKeepScriptText();
 	void previewsForNodeUsesPropertyValues();
 	void scriptExecuteSubstitutesNodeParameters();
+	void scriptExecuteUsesGlobalContext();
 	void scriptExecuteResolvesContextVariableSource();
 	void scriptExecuteFailsWithoutContextVariable();
 	void scriptDialogShowsPreview();
@@ -1733,6 +1734,36 @@ void TestSystemRouter::scriptExecuteSubstitutesNodeParameters() {
 	// Контекстная переменная узла доступна команде.
 	QCOMPARE(controller.spy()->received->variable(QStringLiteral("token")).toString(),
 		QStringLiteral("secret"));
+}
+
+void TestSystemRouter::scriptExecuteUsesGlobalContext() {
+	auto item = _service->createItem(QVariant(), QStringLiteral("Узел"));
+	QVERIFY(item);
+	item->setProperty(QStringLiteral("script"),
+		QStringLiteral("probe action=create"));
+	item->setPropertyMimeTypes(QStringLiteral("script"),
+		{ QString::fromLatin1(SystemRouterMime::kCommand) });
+
+	ProbeCommandController controller;
+	// Узел открыт из документа: команда не должна наследовать его контекст,
+	// иначе созданный ею документ попадёт в `.documents.{просмотр}.documents.*`.
+	auto documents = controller.globalContext()->createScopedContext(
+		QStringLiteral("documents"));
+	auto documentContext = documents->createScopedContext(QStringLiteral("view"));
+	QVERIFY(documentContext->isDocumentContext());
+
+	const auto previews = SystemRouterScript::forNode(item);
+	QCOMPARE(previews.size(), 1);
+	QVERIFY2(SystemRouterScript::execute(item, previews.first(),
+		documentContext, &controller), "скрипт не выполнен");
+
+	QVERIFY(controller.spy()->executed);
+	// Контекст команды — потомок глобального: у него нет документа-владельца,
+	// поэтому `documents action=create` создаст документ от глобального
+	// контекста (`.documents.{id}`).
+	QVERIFY(!controller.spy()->received->owningDocumentContext());
+	QCOMPARE(controller.spy()->received->parentContext()->parentContext(),
+		controller.globalContext());
 }
 
 void TestSystemRouter::scriptExecuteResolvesContextVariableSource() {

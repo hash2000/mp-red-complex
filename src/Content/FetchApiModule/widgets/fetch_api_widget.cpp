@@ -10,22 +10,26 @@
 #include "Libs/BaseWidgets/extensions/text_edit_extensions.h"
 #include "Libs/BaseWidgets/key_value/key_value_editor_widget.h"
 
+#include <QClipboard>
 #include <QComboBox>
 #include <QDialog>
 #include <QFont>
 #include <QFormLayout>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QJsonDocument>
 #include <QJsonParseError>
 #include <QLabel>
 #include <QLineEdit>
-#include <QPlainTextEdit>
 #include <QPointer>
 #include <QProgressBar>
+#include <QSignalBlocker>
 #include <QSplitter>
+#include <QStackedWidget>
 #include <QStyle>
 #include <QTabWidget>
 #include <QTextOption>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 namespace {
@@ -95,7 +99,15 @@ public:
 	const LanguageService* languages = nullptr;
 	FetchApiHeadersService* headersService = nullptr;
 
-	QPlainTextEdit* bodyEdit = nullptr;
+	/// Режим тела и его редакторы. Данные режимов не стираются при
+	/// переключении: у каждого своя переменная контекста.
+	QComboBox* bodyModeCombo = nullptr;
+	QStackedWidget* bodyStack = nullptr;
+	PagedTextEditor* bodyEdit = nullptr;
+	KeyValueEditorWidget* formBodyEditor = nullptr;
+	KeyValueEditorWidget* multipartBodyEditor = nullptr;
+	QLabel* bodyNoneLabel = nullptr;
+	QWidget* requestBodyPage = nullptr;
 	KeyValueEditorWidget* headersEditor = nullptr;
 	KeyValueEditorWidget* paramsEditor = nullptr;
 	QComboBox* authTypeCombo = nullptr;
@@ -107,6 +119,8 @@ public:
 
 	/// Ответ — text-editor: кодировка и язык берутся из ответа.
 	QTabWidget* responseTabs = nullptr;
+	QWidget* responseBodyPage = nullptr;
+	QHBoxLayout* responseBodyLayout = nullptr;
 	PagedTextEditor* responseBody = nullptr;
 	KeyValueEditorWidget* responseHeaders = nullptr;
 	KeyValueEditorWidget* responseCookies = nullptr;
@@ -114,11 +128,15 @@ public:
 	QLabel* timeLabel = nullptr;
 	QLabel* sizeLabel = nullptr;
 	QProgressBar* progressBar = nullptr;
+	/// Mime-тип последнего ответа: по нему «Авто»-язык восстанавливается,
+	/// если пользователь снял ручной выбор языка.
+	QString lastResponseMime;
 
 	bool busy = false;
 
 	void setupUi();
 	void updateAuthControls();
+	void updateBodyModeUi();
 	void setBusy(bool value);
 	/// (Пере)создаёт text-editor ответа: нужен при появлении сервиса подсветки.
 	void createResponseBody();
@@ -205,11 +223,101 @@ void FetchApiWidget::Private::setupUi() {
 	auto* requestTabs = new QTabWidget();
 	requestTabs->setObjectName(QStringLiteral("FetchRequestTabs"));
 
-	bodyEdit = new QPlainTextEdit();
+	// Режим тела: none / JSON / x-www-form-urlencoded / multipart/form-data.
+	// У каждого режима свой редактор и своя переменная контекста, поэтому
+	// переключение не стирает уже введённые данные.
+	bodyModeCombo = new QComboBox();
+	bodyModeCombo->setObjectName(QStringLiteral("FetchBodyModeCombo"));
+	bodyModeCombo->addItem(QStringLiteral("Без тела"),
+		static_cast<int>(FetchApiBodyMode::None));
+	bodyModeCombo->addItem(QStringLiteral("JSON"),
+		static_cast<int>(FetchApiBodyMode::Json));
+	bodyModeCombo->addItem(QStringLiteral("x-www-form-urlencoded"),
+		static_cast<int>(FetchApiBodyMode::UrlEncoded));
+	bodyModeCombo->addItem(QStringLiteral("multipart/form-data"),
+		static_cast<int>(FetchApiBodyMode::Multipart));
+
+	bodyStack = new QStackedWidget();
+	bodyStack->setObjectName(QStringLiteral("FetchBodyStack"));
+
+	bodyEdit = new PagedTextEditor();
 	bodyEdit->setObjectName(QStringLiteral("FetchBodyEdit"));
 	bodyEdit->setPlaceholderText(QStringLiteral("{\n  \"key\": \"value\"\n}"));
-	bodyEdit->setFont(monoFont());
-	Extensions::TextEdit::setTabDistance(bodyEdit, 2);
+	bodyEdit->setLineNumbersVisible(false);
+	bodyEdit->setWordWrap(false);
+
+	formBodyEditor = new KeyValueEditorWidget();
+	formBodyEditor->setObjectName(QStringLiteral("FetchBodyForm"));
+
+	multipartBodyEditor = new KeyValueEditorWidget();
+	multipartBodyEditor->setObjectName(QStringLiteral("FetchBodyMultipart"));
+
+	bodyNoneLabel = new QLabel(tr("Тело запроса не отправляется."));
+	bodyNoneLabel->setObjectName(QStringLiteral("FetchBodyNone"));
+	bodyNoneLabel->setAlignment(Qt::AlignCenter);
+	bodyNoneLabel->setWordWrap(true);
+
+	bodyStack->addWidget(bodyNoneLabel);
+	bodyStack->addWidget(bodyEdit);
+	bodyStack->addWidget(formBodyEditor);
+	bodyStack->addWidget(multipartBodyEditor);
+
+	// Кнопки справа от тела запроса: глифы и подсказки, без подписей.
+	auto* requestButtons = new QVBoxLayout();
+	requestButtons->setContentsMargins(0, 0, 0, 0);
+	requestButtons->setSpacing(4);
+	auto addBodyButton = [requestButtons](QWidget* parent, const QString& glyph,
+		const QString& tooltip, const QString& objectName) {
+		auto* button = new QToolButton(parent);
+		button->setObjectName(objectName);
+		button->setText(glyph);
+		button->setToolTip(tooltip);
+		button->setToolButtonStyle(Qt::ToolButtonTextOnly);
+		button->setAutoRaise(true);
+		requestButtons->addWidget(button);
+		return button;
+	};
+
+	requestBodyPage = new QWidget(requestPanel);
+	auto* requestBodyLayout = new QHBoxLayout(requestBodyPage);
+	requestBodyLayout->setContentsMargins(0, 0, 0, 0);
+	requestBodyLayout->setSpacing(4);
+
+	auto* requestBodyColumn = new QVBoxLayout();
+	requestBodyColumn->setContentsMargins(0, 0, 0, 0);
+	requestBodyColumn->setSpacing(4);
+	requestBodyColumn->addWidget(bodyModeCombo);
+	requestBodyColumn->addWidget(bodyStack, 1);
+	requestBodyLayout->addLayout(requestBodyColumn, 1);
+
+	auto* copyRequestBodyButton = addBodyButton(requestBodyPage,
+		QStringLiteral("📄"), tr("Копировать тело запроса в документ"),
+		QStringLiteral("FetchCopyRequestBodyToDocument"));
+	auto* copyRequestClipboardButton = addBodyButton(requestBodyPage,
+		QStringLiteral("⧉"), tr("Копировать тело запроса в буфер обмена"),
+		QStringLiteral("FetchCopyRequestBodyToClipboard"));
+
+	// Остальные кнопки — сверху, редактирование запроса — внизу полоски.
+	requestButtons->addStretch(1);
+	auto* editRequestButton = addBodyButton(requestBodyPage, QStringLiteral("✎"),
+		tr("Редактировать запрос во внешнем редакторе"),
+		QStringLiteral("FetchEditRequestBody"));
+
+	QObject::connect(editRequestButton, &QToolButton::clicked, q, [this]() {
+		emit q->editRequestBodyRequested();
+	});
+	QObject::connect(copyRequestBodyButton, &QToolButton::clicked, q, [this]() {
+		emit q->copyBodyToDocumentRequested(false);
+	});
+	QObject::connect(copyRequestClipboardButton, &QToolButton::clicked, q, [this]() {
+		if (auto* clipboard = QGuiApplication::clipboard()) {
+			clipboard->setText(q->currentBodyText());
+		}
+	});
+
+	auto* requestButtonsContainer = new QWidget(requestBodyPage);
+	requestButtonsContainer->setLayout(requestButtons);
+	requestBodyLayout->addWidget(requestButtonsContainer, 0);
 
 	headersEditor = new KeyValueEditorWidget();
 	headersEditor->setObjectName(QStringLiteral("FetchRequestHeaders"));
@@ -249,7 +357,7 @@ void FetchApiWidget::Private::setupUi() {
 	authForm->addRow(authValueLabel, authValueEdit);
 	authForm->addRow(QStringLiteral("Передавать как:"), authAddToCombo);
 
-	requestTabs->addTab(bodyEdit, QStringLiteral("Body"));
+	requestTabs->addTab(requestBodyPage, QStringLiteral("Body"));
 	requestTabs->addTab(headersEditor, QStringLiteral("Headers"));
 	requestTabs->addTab(paramsEditor, QStringLiteral("Params"));
 	requestTabs->addTab(authPanel, QStringLiteral("Auth"));
@@ -291,7 +399,42 @@ void FetchApiWidget::Private::setupUi() {
 
 	// Ответ — text-editor: язык подсветки берётся из Content-Type ответа,
 	// а текст декодируется по charset (это делает FetchApiResult::text()).
+	responseBodyPage = new QWidget();
+	responseBodyLayout = new QHBoxLayout(responseBodyPage);
+	responseBodyLayout->setContentsMargins(0, 0, 0, 0);
+	responseBodyLayout->setSpacing(4);
 	createResponseBody();
+
+	auto* responseButtons = new QVBoxLayout();
+	responseButtons->setContentsMargins(0, 0, 0, 0);
+	responseButtons->setSpacing(4);
+	auto* copyResponseButton = new QToolButton(responseBodyPage);
+	copyResponseButton->setObjectName(QStringLiteral("FetchCopyResponseToDocument"));
+	copyResponseButton->setText(QStringLiteral("📄"));
+	copyResponseButton->setToolTip(tr("Копировать ответ в документ"));
+	copyResponseButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+	copyResponseButton->setAutoRaise(true);
+	auto* copyResponseClipboardButton = new QToolButton(responseBodyPage);
+	copyResponseClipboardButton->setObjectName(QStringLiteral("FetchCopyResponseToClipboard"));
+	copyResponseClipboardButton->setText(QStringLiteral("⧉"));
+	copyResponseClipboardButton->setToolTip(tr("Копировать ответ в буфер обмена"));
+	copyResponseClipboardButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+	copyResponseClipboardButton->setAutoRaise(true);
+	responseButtons->addWidget(copyResponseButton);
+	responseButtons->addWidget(copyResponseClipboardButton);
+	responseButtons->addStretch(1);
+	responseBodyLayout->addLayout(responseButtons);
+
+	QObject::connect(copyResponseButton, &QToolButton::clicked, q, [this]() {
+		emit q->copyBodyToDocumentRequested(true);
+	});
+	QObject::connect(copyResponseClipboardButton, &QToolButton::clicked, q, [this]() {
+		if (auto* clipboard = QGuiApplication::clipboard()) {
+			clipboard->setText(q->responseBodyText());
+		}
+	});
+
+	responseTabs->insertTab(0, responseBodyPage, QStringLiteral("Body"));
 
 	responseHeaders = new KeyValueEditorWidget();
 	responseHeaders->setObjectName(QStringLiteral("FetchResponseHeaders"));
@@ -330,8 +473,17 @@ void FetchApiWidget::Private::setupUi() {
 		[notifyEdited](const QString&) { notifyEdited(); });
 	QObject::connect(methodCombo, &QComboBox::currentIndexChanged, q,
 		[notifyEdited](int) { notifyEdited(); });
-	QObject::connect(bodyEdit, &QPlainTextEdit::textChanged, q,
+	QObject::connect(bodyEdit, &PagedTextEditor::contentChanged, q,
 		[notifyEdited]() { notifyEdited(); });
+	QObject::connect(formBodyEditor, &KeyValueEditorWidget::changed, q,
+		[notifyEdited]() { notifyEdited(); });
+	QObject::connect(multipartBodyEditor, &KeyValueEditorWidget::changed, q,
+		[notifyEdited]() { notifyEdited(); });
+	QObject::connect(bodyModeCombo, &QComboBox::currentIndexChanged, q,
+		[this, notifyEdited](int) {
+			updateBodyModeUi();
+			notifyEdited();
+		});
 	QObject::connect(paramsEditor, &KeyValueEditorWidget::changed, q,
 		[notifyEdited]() { notifyEdited(); });
 	QObject::connect(headersEditor, &KeyValueEditorWidget::changed, q,
@@ -347,16 +499,49 @@ void FetchApiWidget::Private::setupUi() {
 
 	updateAuthControls();
 
-	// Начальные параметры редакторов — те, с которыми они созданы. Документ
-	// при привязке контекста заменит их значениями `documents.text.*`.
-	requestEditorSettings.wordWrap = bodyEdit->wordWrapMode() != QTextOption::NoWrap;
-	requestEditorSettings.fontSize = bodyEdit->font().pointSize() > 0
-		? bodyEdit->font().pointSize() : 11;
-	requestEditorSettings.tabWidth = 2;
+	// Начальные параметры обоих редакторов одинаковы по набору. Документ
+	// при привязке контекста заменит значениями `documents.text.*`.
+	requestEditorSettings.wordWrap = bodyEdit->wordWrap();
+	requestEditorSettings.fontSize = bodyEdit->fontSize();
+	requestEditorSettings.tabWidth = bodyEdit->tabWidth();
+	requestEditorSettings.lineNumbers = bodyEdit->lineNumbersVisible();
 	responseEditorSettings.wordWrap = responseBody->wordWrap();
 	responseEditorSettings.fontSize = responseBody->fontSize();
 	responseEditorSettings.tabWidth = responseBody->tabWidth();
 	responseEditorSettings.lineNumbers = responseBody->lineNumbersVisible();
+
+	q->setBodyMode(FetchApiBodyMode::Json);
+}
+
+void FetchApiWidget::Private::updateBodyModeUi() {
+	if (!bodyStack) {
+		return;
+	}
+
+	switch (q->bodyMode()) {
+	case FetchApiBodyMode::None:
+		bodyStack->setCurrentWidget(bodyNoneLabel);
+		break;
+	case FetchApiBodyMode::Json:
+		bodyStack->setCurrentWidget(bodyEdit);
+		break;
+	case FetchApiBodyMode::UrlEncoded:
+		bodyStack->setCurrentWidget(formBodyEditor);
+		break;
+	case FetchApiBodyMode::Multipart:
+		bodyStack->setCurrentWidget(multipartBodyEditor);
+		break;
+	}
+
+	// «Редактировать запрос» имеет смысл только для JSON-тела: внешний
+	// text-editor возвращает текст в `body`.
+	if (auto* editButton = q->findChild<QToolButton*>(
+		QStringLiteral("FetchEditRequestBody"))) {
+		editButton->setEnabled(q->bodyMode() == FetchApiBodyMode::Json);
+	}
+
+	// «Авто»-язык запроса зависит от режима тела (JSON или обычный текст).
+	applyRequestEditorSettings();
 }
 
 void FetchApiWidget::Private::createResponseBody() {
@@ -365,7 +550,7 @@ void FetchApiWidget::Private::createResponseBody() {
 		text = responseBody->text();
 	}
 
-	auto* editor = new PagedTextEditor();
+	auto* editor = new PagedTextEditor(responseBodyPage);
 	editor->setObjectName(QStringLiteral("FetchResponseBody"));
 	editor->setLanguageService(languages);
 	editor->setReadOnly(true);
@@ -375,16 +560,13 @@ void FetchApiWidget::Private::createResponseBody() {
 	editor->setText(text);
 
 	if (responseBody) {
-		const int index = responseTabs->indexOf(responseBody);
-		responseTabs->removeTab(index);
+		// Контейнер с кнопками остаётся на месте: меняется только сам
+		// редактор (он пересоздаётся при появлении сервиса подсветки).
+		responseBodyLayout->removeWidget(responseBody);
 		responseBody->deleteLater();
-		responseTabs->insertTab(index, editor, QStringLiteral("Body"));
-		responseTabs->setCurrentIndex(index);
-	}
-	else {
-		responseTabs->insertTab(0, editor, QStringLiteral("Body"));
 	}
 
+	responseBodyLayout->insertWidget(0, editor, 1);
 	responseBody = editor;
 }
 
@@ -408,27 +590,40 @@ void FetchApiWidget::Private::applyKeyValueEditorSettings(KeyValueEditorWidget* 
 		textEditor->setFontSize(settings.fontSize);
 	}
 	textEditor->setTabWidth(settings.tabWidth);
+	textEditor->setLineNumbersVisible(settings.lineNumbers);
 }
 
 void FetchApiWidget::Private::applyRequestEditorSettings() {
-	// Тело запроса — QPlainTextEdit: перенос, шрифт и ширина табуляции
-	// задаются его собственными средствами.
+	// Тело запроса — тот же PagedTextEditor, что и ответ: одинаковые
+	// параметры (перенос, шрифт, номера строк, Ctrl+Scroll).
 	if (bodyEdit) {
-		bodyEdit->setWordWrapMode(requestEditorSettings.wordWrap
-			? QTextOption::WrapAtWordBoundaryOrAnywhere
-			: QTextOption::NoWrap);
+		bodyEdit->setWordWrap(requestEditorSettings.wordWrap);
 		if (requestEditorSettings.fontSize > 0) {
-			QFont font = bodyEdit->font();
-			font.setPointSize(requestEditorSettings.fontSize);
-			bodyEdit->setFont(font);
+			bodyEdit->setFontSize(requestEditorSettings.fontSize);
 		}
-		Extensions::TextEdit::setTabDistance(bodyEdit,
-			requestEditorSettings.tabWidth);
+		bodyEdit->setTabWidth(requestEditorSettings.tabWidth);
+		bodyEdit->setLineNumbersVisible(requestEditorSettings.lineNumbers);
+		bodyEdit->setFoldingEnabled(requestEditorSettings.folding);
+		if (languages) {
+			if (!requestEditorSettings.language.isEmpty()) {
+				bodyEdit->setHighlightingLanguage(
+					languages->language(requestEditorSettings.language));
+			}
+			else {
+				// «Авто»: JSON-режим подсвечивается как JSON, формы — как
+				// обычный текст.
+				bodyEdit->setContentType(q->bodyMode() == FetchApiBodyMode::Json
+					? QStringLiteral("application/json")
+					: QStringLiteral("text/plain"));
+			}
+		}
 	}
 
-	// Текстовый вид заголовков и параметров — тот же text-editor.
+	// Текстовый вид заголовков, параметров и форм — тот же text-editor.
 	applyKeyValueEditorSettings(headersEditor, requestEditorSettings);
 	applyKeyValueEditorSettings(paramsEditor, requestEditorSettings);
+	applyKeyValueEditorSettings(formBodyEditor, requestEditorSettings);
+	applyKeyValueEditorSettings(multipartBodyEditor, requestEditorSettings);
 }
 
 void FetchApiWidget::Private::applyResponseEditorSettings() {
@@ -442,6 +637,17 @@ void FetchApiWidget::Private::applyResponseEditorSettings() {
 	}
 	responseBody->setTabWidth(responseEditorSettings.tabWidth);
 	responseBody->setLineNumbersVisible(responseEditorSettings.lineNumbers);
+	responseBody->setFoldingEnabled(responseEditorSettings.folding);
+	if (languages && !responseEditorSettings.language.isEmpty()) {
+		responseBody->setHighlightingLanguage(
+			languages->language(responseEditorSettings.language));
+	}
+	else if (languages && !lastResponseMime.isEmpty()) {
+		// «Авто» после ручного выбора: возвращаем язык по Content-Type.
+		if (!responseBody->setContentType(lastResponseMime)) {
+			responseBody->setHighlightingEnabled(false);
+		}
+	}
 }
 
 bool FetchApiWidget::Private::pickHeaders() {
@@ -577,8 +783,15 @@ void FetchApiWidget::Private::setResponseText(const QString& text, const QString
 	// подсветки не подключён) — обычный текст.
 	const auto mime = mimeType.trimmed().isEmpty()
 		? QStringLiteral("text/plain") : mimeType.trimmed();
+	lastResponseMime = mime;
 	if (!responseBody->setContentType(mime)) {
 		responseBody->setHighlightingEnabled(false);
+	}
+
+	// Ручной выбор языка в свойствах важнее языка из Content-Type.
+	if (languages && !responseEditorSettings.language.isEmpty()) {
+		responseBody->setHighlightingLanguage(
+			languages->language(responseEditorSettings.language));
 	}
 }
 
@@ -679,7 +892,10 @@ FetchApiOpt FetchApiWidget::Private::baseOptions() const {
 		editorKeyValues(paramsEditor),
 		editorKeyValues(headersEditor));
 	options.setMethod(currentMethod());
+	options.setBodyMode(q->bodyMode());
 	options.setBodyText(q->bodyText());
+	options.setFormParameters(editorKeyValues(formBodyEditor));
+	options.setMultipartParameters(editorKeyValues(multipartBodyEditor));
 	options.setSslPolicy(sslPolicyValue);
 	options.setHandler(handlerType);
 	options.setTimeoutMs(timeoutMsValue);
@@ -732,16 +948,93 @@ void FetchApiWidget::setMethod(FetchApiMethod method) {
 	}
 }
 
-QString FetchApiWidget::bodyText() const {
-	return d->bodyEdit->toPlainText();
+FetchApiBodyMode FetchApiWidget::bodyMode() const {
+	if (!d->bodyModeCombo) {
+		return FetchApiBodyMode::Json;
+	}
+
+	return static_cast<FetchApiBodyMode>(d->bodyModeCombo->currentData().toInt());
 }
 
-void FetchApiWidget::setBodyText(const QString& text) {
-	if (d->bodyEdit->toPlainText() == text) {
+void FetchApiWidget::setBodyMode(FetchApiBodyMode mode) {
+	if (!d->bodyModeCombo) {
 		return;
 	}
 
-	d->bodyEdit->setPlainText(text);
+	const auto index = d->bodyModeCombo->findData(static_cast<int>(mode));
+	if (index < 0) {
+		return;
+	}
+
+	if (d->bodyModeCombo->currentIndex() == index) {
+		d->updateBodyModeUi();
+		return;
+	}
+
+	{
+		const QSignalBlocker blocker(d->bodyModeCombo);
+		d->bodyModeCombo->setCurrentIndex(index);
+	}
+	d->updateBodyModeUi();
+	// Программная смена режима — тоже изменение запроса: документ обновит
+	// переменную `body-mode`. Во время применения контекста запись
+	// блокируется флагом документа.
+	emit requestEdited();
+}
+
+QString FetchApiWidget::bodyText() const {
+	return d->bodyEdit ? d->bodyEdit->text() : QString();
+}
+
+void FetchApiWidget::setBodyText(const QString& text) {
+	if (!d->bodyEdit || d->bodyEdit->text() == text) {
+		return;
+	}
+
+	d->bodyEdit->setText(text);
+	// setText() у PagedTextEditor не отправляет contentChanged: документ
+	// должен узнать об изменении извне так же, как при ручной правке.
+	emit requestEdited();
+}
+
+QString FetchApiWidget::formBodyFormatted() const {
+	return FetchApiFormat::formatKeyValues(Private::editorKeyValues(d->formBodyEditor));
+}
+
+void FetchApiWidget::setFormBodyFormatted(const QString& text) {
+	d->formBodyEditor->setParameters(Private::toParameters(
+		FetchApiFormat::parseKeyValues(text)));
+	emit requestEdited();
+}
+
+QString FetchApiWidget::multipartBodyFormatted() const {
+	return FetchApiFormat::formatKeyValues(
+		Private::editorKeyValues(d->multipartBodyEditor));
+}
+
+void FetchApiWidget::setMultipartBodyFormatted(const QString& text) {
+	d->multipartBodyEditor->setParameters(Private::toParameters(
+		FetchApiFormat::parseKeyValues(text)));
+	emit requestEdited();
+}
+
+QString FetchApiWidget::currentBodyText() const {
+	switch (bodyMode()) {
+	case FetchApiBodyMode::Json:
+		return bodyText();
+	case FetchApiBodyMode::UrlEncoded:
+		return formBodyFormatted();
+	case FetchApiBodyMode::Multipart:
+		return multipartBodyFormatted();
+	case FetchApiBodyMode::None:
+		return {};
+	}
+
+	return {};
+}
+
+QString FetchApiWidget::responseBodyText() const {
+	return d->responseBody ? d->responseBody->text() : QString();
 }
 
 QString FetchApiWidget::parametersFormatted() const {
@@ -814,6 +1107,15 @@ FetchApiEditorSettings FetchApiWidget::requestEditorSettings() const {
 	return d->requestEditorSettings;
 }
 
+QString FetchApiWidget::requestHighlightLanguage() const {
+	if (!d->bodyEdit) {
+		return {};
+	}
+
+	const auto* language = d->bodyEdit->highlightingLanguage();
+	return language ? language->info.id : QString();
+}
+
 void FetchApiWidget::setRequestEditorSettings(const FetchApiEditorSettings& settings) {
 	d->requestEditorSettings = settings;
 	if (d->requestEditorSettings.fontSize <= 0 && d->bodyEdit) {
@@ -827,6 +1129,15 @@ void FetchApiWidget::setRequestEditorSettings(const FetchApiEditorSettings& sett
 
 FetchApiEditorSettings FetchApiWidget::responseEditorSettings() const {
 	return d->responseEditorSettings;
+}
+
+QString FetchApiWidget::responseHighlightLanguage() const {
+	if (!d->responseBody) {
+		return {};
+	}
+
+	const auto* language = d->responseBody->highlightingLanguage();
+	return language ? language->info.id : QString();
 }
 
 void FetchApiWidget::setResponseEditorSettings(const FetchApiEditorSettings& settings) {
@@ -847,11 +1158,20 @@ void FetchApiWidget::setLanguageService(const LanguageService* service) {
 	d->languages = service;
 	d->createResponseBody();
 	d->applyResponseEditorSettings();
+	if (d->bodyEdit) {
+		d->bodyEdit->setLanguageService(service);
+	}
 	if (d->headersEditor) {
 		d->headersEditor->setLanguageService(service);
 	}
 	if (d->paramsEditor) {
 		d->paramsEditor->setLanguageService(service);
+	}
+	if (d->formBodyEditor) {
+		d->formBodyEditor->setLanguageService(service);
+	}
+	if (d->multipartBodyEditor) {
+		d->multipartBodyEditor->setLanguageService(service);
 	}
 	// KeyValueEditorWidget пересоздаёт встроенный text-editor при смене
 	// сервиса: параметры редакторов запроса применяются заново.

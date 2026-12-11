@@ -51,11 +51,25 @@ void PagedTextRenderer::paint(QPainter& painter, const PagedTextPaintModel& mode
 	if (!model.placeholder.isEmpty() && model.lineCount <= 1) {
 		const QString only = model.rawLine ? model.rawLine(0) : QString();
 		if (only.isEmpty()) {
+			painter.save();
+			// Подсказка рисуется тем же шрифтом, что и текст редактора:
+			// иначе её строки не совпадают по высоте с сеткой строк.
+			painter.setFont(model.font);
 			painter.setPen(model.palette.placeholderText().color());
-			const QRect area(gutter + 4, 0,
-				qMax(0, viewportWidth - gutter - 8), lineHeight);
-			painter.drawText(area, Qt::AlignLeft | Qt::AlignVCenter,
-				model.placeholder);
+
+			const int width = qMax(0, viewportWidth - gutter - 8);
+			const auto placeholderLines = model.placeholder.split(QLatin1Char('\n'));
+			int y = 0;
+			for (const auto& line : placeholderLines) {
+				if (y >= viewportHeight) {
+					break;
+				}
+
+				const QRect area(gutter + 4, y, width, lineHeight);
+				painter.drawText(area, Qt::AlignLeft | Qt::AlignVCenter, line);
+				y += lineHeight;
+			}
+			painter.restore();
 		}
 	}
 

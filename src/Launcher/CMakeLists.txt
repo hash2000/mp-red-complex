@@ -81,6 +81,7 @@ target_link_libraries(Launcher
 		RedComplexDocumentsUI
 
 		RedComplexTextEditorModule
+		RedComplexDocumentsModule
 
 		RedComplexConsoleModule
 		RedComplexDatabaseModule

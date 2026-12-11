@@ -39,6 +39,10 @@ tabs:
     Content.Database.DatabaseBackup: "#4ec9b0"
     database-backup: "#4ec9b0"
 
+    # DocumentsModule
+    Content.Documents.DocumentTags: "#d19a66"
+    document-tags: "#d19a66"
+
     # DiagnosticsModule
     Content.Diagnostics.Diagnostics: "#c678dd"
     diagnostics: "#c678dd"
@@ -106,6 +110,10 @@ tabs:
     # DatabaseModule
     Content.Database.DatabaseBackup: "💾"
     database-backup: "💾"
+
+    # DocumentsModule
+    Content.Documents.DocumentTags: "🏷"
+    document-tags: "🏷"
 
     # DiagnosticsModule
     Content.Diagnostics.Diagnostics: "🩺"

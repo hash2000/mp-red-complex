@@ -18,6 +18,12 @@
 #include "Content/DatabaseModule/services/database_backup_service.h"
 #include "Content/DatabaseModule/services/databases_service.h"
 
+// DocumentsModule
+#include "Content/DocumentsModule/services/document_sessions_service.h"
+#include "Content/DocumentsModule/services/document_tags_service.h"
+#include "Libs/Engine/scripting/documents/i_document_sessions.h"
+#include "Libs/Engine/scripting/documents/i_document_tags.h"
+
 // DiagnosticsModule
 #include "Content/DiagnosticsModule/services/diagnostics_service.h"
 
@@ -121,6 +127,15 @@ public:
 
 		registerFactory<SystemRouterService>([this]() {
 			return std::make_unique<SystemRouterService>(databasesService.get());
+		});
+
+		// Общие сведения о документах живут в базе documents: теги классов
+		// и набор открытых документов для восстановления после перезапуска.
+		registerFactory<IDocumentTags>([this]() {
+			return std::make_unique<DocumentTagsService>(databasesService.get());
+		});
+		registerFactory<IDocumentSessions>([this]() {
+			return std::make_unique<DocumentSessionsService>(databasesService.get());
 		});
 
 		// Диагностика: журнал и аварийные отчёты создаются приложением до

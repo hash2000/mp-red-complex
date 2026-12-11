@@ -154,6 +154,7 @@ private slots:
 	void dragIsDisabledWhenGrouped();
 	void documentStoresTabColorAndType();
 	void documentColorIsStoredInContext();
+	void spawnedDocumentsAreNotRestorable();
 	void systemOptionsDocumentUsesPrivilegedContext();
 	void systemOptionsDocumentEditsGlobalSettings();
 };
@@ -884,6 +885,36 @@ void TestDocumentTabs::documentColorIsStoredInContext() {
 	// Сброс цвета удаляет переменную из контекста.
 	document.setColor(QColor());
 	QVERIFY(!context->ownVariables().contains("color"));
+}
+
+void TestDocumentTabs::spawnedDocumentsAreNotRestorable() {
+	TestCommandController controller;
+	controller.initSystemContexts();
+	MainWindow window(controller.globalContext(), nullptr, false);
+
+	auto* globalWidget = window.createWidget(QStringLiteral("global-document"),
+		MainWindow::WidgetKind::Document, QStringLiteral("Global"), QString(),
+		[] { return new DocumentWidget(); }, QString(), QStringLiteral("test-document"),
+		controller.globalContext());
+	QVERIFY(globalWidget);
+	auto* globalDocument = window.document(QStringLiteral("global-document"));
+	QVERIFY(globalDocument);
+	QVERIFY(globalDocument->isRestorable());
+
+	// Документ, порождённый другим документом, в набор восстановления не
+	// попадает: его открывает родитель, а не общий механизм сессий.
+	auto* childWidget = window.createWidget(QStringLiteral("child-document"),
+		MainWindow::WidgetKind::Document, QStringLiteral("Child"), QString(),
+		[] { return new DocumentWidget(); }, QString(), QStringLiteral("test-document"),
+		globalDocument->context());
+	QVERIFY(childWidget);
+	auto* childDocument = window.document(QStringLiteral("child-document"));
+	QVERIFY(childDocument);
+	QVERIFY(!childDocument->isRestorable());
+
+	// Признак можно изменить: обычный документ снова участвует в сессиях.
+	childDocument->setRestorable(true);
+	QVERIFY(childDocument->isRestorable());
 }
 
 void TestDocumentTabs::systemOptionsDocumentUsesPrivilegedContext() {

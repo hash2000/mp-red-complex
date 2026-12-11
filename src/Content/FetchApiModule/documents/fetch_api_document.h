@@ -9,16 +9,17 @@ class FetchApiWidget;
 
 /// Документ модуля FetchApi: редактор и выполнение REST-запросов.
 ///
-/// Сверху — лента с кнопкой «Отправить»; по умолчанию она свёрнута, чтобы не
-/// занимать место, и разворачивается кнопкой в правом углу. Параметры
-/// отправки редактируются в панели «Свойства».
+/// Сверху — лента с кнопкой «Отправить»; по умолчанию она развёрнута, а
+/// переключатель в правом углу позволяет свернуть её. Параметры отправки
+/// редактируются в панели «Свойства».
 ///
 /// Документ владеет виджетом-редактором и связывает его с переменными
 /// собственного контекста:
 /// - при привязке контекста читает параметры запроса (`title` — введённый
-///   адрес, `method`, `body`, `params`, `headers`, `ssl-policy`,
-///   `ssl-ca-file`, `handler`, тайм-ауты, `verbose`); `location` —
-///   вычисляемый собранный адрес, его документ пишет сам;
+///   адрес, `method`, `body-mode`, `body`, `body-form`, `body-multipart`,
+///   `params`, `headers`, `ssl-policy`, `ssl-ca-file`, `handler`,
+///   тайм-ауты, `verbose`); `location` — вычисляемый собранный адрес,
+///   его документ пишет сам;
 /// - при правке полей и перед отправкой записывает их обратно в контекст;
 /// - результат (`data`, `content-type`, `response-headers`, `status-code`,
 ///   ...) сохраняет в контекст, поэтому им могут пользоваться другие
@@ -43,6 +44,7 @@ signals:
 
 protected:
 	void onContextAttached() override;
+	void onContextVariableChanged(const QString& name, const QVariant& value) override;
 	void applyDocumentVariable(const QString& name, const QVariant& value) override;
 
 private:

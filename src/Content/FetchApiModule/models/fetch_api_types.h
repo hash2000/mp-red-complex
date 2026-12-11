@@ -48,6 +48,58 @@ template <> struct From<FetchApiMethod> {
 	}
 };
 
+/// Режим отправки тела запроса.
+///
+/// None — тело не отправляется; Json — тело в переменной `body`;
+/// UrlEncoded — пары `body-form` кодируются как
+/// application/x-www-form-urlencoded; Multipart — пары `body-multipart`
+/// отправляются как multipart/form-data. У каждого режима своя переменная,
+/// поэтому переключение режима не стирает данные остальных.
+enum class FetchApiBodyMode {
+	None,
+	Json,
+	UrlEncoded,
+	Multipart,
+};
+
+template <> struct Format<FetchApiBodyMode> {
+	static QString format(const FetchApiBodyMode& value) {
+		switch (value) {
+		case FetchApiBodyMode::None: return QStringLiteral("none");
+		case FetchApiBodyMode::Json: return QStringLiteral("json");
+		case FetchApiBodyMode::UrlEncoded: return QStringLiteral("urlencoded");
+		case FetchApiBodyMode::Multipart: return QStringLiteral("multipart");
+		}
+		return QStringLiteral("json");
+	}
+};
+
+template <> struct From<FetchApiBodyMode> {
+	static std::optional<FetchApiBodyMode> from(const QString& value) {
+		const auto normalized = value.trimmed().toLower();
+		if (normalized.isEmpty() || normalized == "json"
+			|| normalized == "application/json") {
+			return FetchApiBodyMode::Json;
+		}
+		if (normalized == "none" || normalized == "off" || normalized == "no-body") {
+			return FetchApiBodyMode::None;
+		}
+		if (normalized == "urlencoded" || normalized == "form"
+			|| normalized == "application/x-www-form-urlencoded") {
+			return FetchApiBodyMode::UrlEncoded;
+		}
+		if (normalized == "multipart" || normalized == "form-data"
+			|| normalized == "multipart/form-data") {
+			return FetchApiBodyMode::Multipart;
+		}
+		return std::nullopt;
+	}
+};
+
+/// Mime-тип, который режим тела задаёт по умолчанию. Пустая строка — заголовок
+/// Content-Type не добавляется.
+QString bodyModeContentType(FetchApiBodyMode mode);
+
 /// Тип обработчика запроса. Сейчас реализован только REST; остальные виды
 /// (gRPC и т. п.) добавляются новым значением и ветками в сервисе.
 enum class FetchApiHandlerType {
@@ -128,7 +180,14 @@ namespace FetchApiVariables {
 	/// Это стандартная переменная `location` — подсказка вкладки.
 	inline constexpr const char* kLocation = "location";
 	inline constexpr const char* kMethod = "method";
+	/// Режим отправки тела: none, json, urlencoded, multipart.
+	inline constexpr const char* kBodyMode = "body-mode";
+	/// Тело JSON (историческое имя `body`).
 	inline constexpr const char* kBody = "body";
+	/// Пары application/x-www-form-urlencoded.
+	inline constexpr const char* kBodyForm = "body-form";
+	/// Пары multipart/form-data.
+	inline constexpr const char* kBodyMultipart = "body-multipart";
 	inline constexpr const char* kParams = "params";
 	inline constexpr const char* kParamsAlias = "query";
 	inline constexpr const char* kHeaders = "headers";

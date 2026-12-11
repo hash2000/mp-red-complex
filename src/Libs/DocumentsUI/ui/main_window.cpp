@@ -14,7 +14,9 @@
 #include "Libs/DocumentsUI/ui/command_console.h"
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/Engine/scripting/documents/i_document_sessions.h"
 #include "Libs/Engine/scripting/documents_active_context.h"
+#include "Libs/Engine/services/services_registry.h"
 #include "Libs/DocumentsUI/scripting/widgets/widget_registry.h"
 #include "Libs/DocumentsUI/scripting/widgets/i_document_metadata.h"
 
@@ -136,6 +138,9 @@ struct MainWindow::Private {
 	void toggleBottom();
 	void resizeBottomPanel(int desiredHeight);
 	void updateWindowTitle(DocumentWidget* doc);
+	/// Сохранить набор открытых документов в базу `documents` для
+	/// восстановления при следующем запуске.
+	void saveDocumentSessions();
 };
 
 void MainWindow::Private::buildUi() {
@@ -764,6 +769,13 @@ QWidget* MainWindow::createWidget(const QString& id, WidgetKind kind, const QStr
 	}
 
 	const auto creator = creatorContext ? creatorContext : d->context;
+	// Документ, порождённый другим документом, не сохраняется отдельно:
+	// после перезапуска родительская связь (QPointer, общий буфер) уже не
+	// существует, и такой документ открылся бы «сам по себе».
+	const bool spawnedByDocument = creatorContext
+		&& (creatorContext->isDocumentContext()
+			|| creatorContext->owningDocumentContext() != nullptr);
+
 	std::shared_ptr<CommandContext> documentContext = document->context();
 	if (!documentContext && creator) {
 		documentContext = creator->createDocumentContext(documentId, rule);
@@ -776,6 +788,9 @@ QWidget* MainWindow::createWidget(const QString& id, WidgetKind kind, const QStr
 		}
 		for (auto it = variableMimeTypes.cbegin(); it != variableMimeTypes.cend(); it++) {
 			documentContext->setVariableMimeTypes(it.key(), it.value());
+		}
+		if (spawnedByDocument) {
+			documentContext->setVariable(QStringLiteral("session.restore"), false);
 		}
 		if (document->context() != documentContext) {
 			document->setContext(documentContext);
@@ -1292,6 +1307,121 @@ void MainWindow::showEvent(QShowEvent* e) {
 	});
 }
 
+void MainWindow::Private::saveDocumentSessions() {
+	auto* services = controller ? controller->services() : nullptr;
+	auto* sessions = services ? services->get<IDocumentSessions>() : nullptr;
+	if (!sessions) {
+		return;
+	}
+
+	auto* registry = controller ? controller->widgets() : nullptr;
+
+	// Порядок вкладок — часть состояния: документы откроются в том же
+	// порядке, а не в порядке хеша.
+	QHash<DocumentWidget*, int> orders;
+	int order = 0;
+	for (DocumentWidget* doc : tabs->documents()) {
+		if (doc) {
+			orders.insert(doc, order++);
+		}
+	}
+
+	// Переменные, которые задают оформление вкладки и служебные признаки:
+	// они восстанавливаются отдельными полями сессии.
+	const QStringList reserved = {
+		QStringLiteral("title"), QStringLiteral("glyph"),
+		QStringLiteral("modified"), QStringLiteral("color"),
+		QStringLiteral("xtype"), QStringLiteral("class.name"),
+		QStringLiteral("text.session.order"),
+		// Признак восстановления — служебный, в переменные сессии не входит.
+		QStringLiteral("session.restore"),
+	};
+
+	QList<DocumentSession> result;
+	for (auto it = entries.cbegin(); it != entries.cend(); it++) {
+		if (it->kind != WidgetKind::Document || !it->document || !it->widget) {
+			continue;
+		}
+
+		auto* doc = it->document.data();
+		// Порождаемые документы (внешний редактор тела, дочерние виджеты)
+		// открываются заново родителем, а не отдельной сессией.
+		if (!doc->isRestorable()) {
+			continue;
+		}
+
+		const auto context = doc->context();
+		if (!context) {
+			continue;
+		}
+
+		const auto type = it->type.isEmpty() ? doc->xtype() : it->type;
+		if (type.isEmpty()) {
+			continue;
+		}
+
+		// Системные настройки — не содержимое рабочей области: их открытие
+		// и так выполняет оболочка.
+		const auto info = registry ? registry->typeInfo(type) : std::nullopt;
+		if (info && info->rule == DocumentRule::SystemOptions) {
+			continue;
+		}
+
+		// Документ мог отложить запись полей в контекст.
+		doc->flushDocumentVariables();
+
+		DocumentSession session;
+		session.documentId = it.key();
+		session.kind = QStringLiteral("document");
+		session.className = doc->className().isEmpty() && info
+			? info->className : doc->className();
+		session.xtype = doc->xtype().isEmpty() ? type : doc->xtype();
+		session.title = doc->title();
+		session.glyph = doc->glyph();
+		session.order = orders.value(doc, -1);
+
+		QStringList names;
+		if (const auto* metadata = registry
+			? registry->documentMetadata(session.xtype) : nullptr) {
+			names = metadata->restoreVariables();
+		}
+		else {
+			// Тип без метаданных: сохраняем собственные переменные контекста,
+			// иначе документ нечего будет восстанавливать.
+			names = context->ownVariables().keys();
+		}
+
+		for (const auto& name : names) {
+			if (name.isEmpty() || reserved.contains(name)
+				|| !context->hasVariable(name)) {
+				continue;
+			}
+
+			const auto value = context->variable(name);
+			// Нулевые и несериализуемые значения не нужны: документ сам
+			// создаст их по умолчанию.
+			if (!value.isValid() || value.isNull()) {
+				continue;
+			}
+
+			session.variables.insert(name, value);
+			const auto mimeTypes = context->variableMimeTypes(name);
+			if (!mimeTypes.isEmpty()) {
+				session.variableMimeTypes.insert(name, mimeTypes);
+			}
+		}
+
+		result.append(session);
+	}
+
+	QString error;
+	if (!sessions->saveSessions(result, &error) && !error.isEmpty()) {
+		qWarning() << "MainWindow: cannot save document sessions:" << error;
+		q->log(MainWindow::tr("Не удалось сохранить сессии документов: %1")
+			.arg(error));
+	}
+}
+
 void MainWindow::closeEvent(QCloseEvent* e) {
 	// Порядок вкладок сохраняется в сессиях: при следующем запуске
 	// документы откроются в том же порядке, а не по времени последней правки.
@@ -1311,6 +1441,10 @@ void MainWindow::closeEvent(QCloseEvent* e) {
 	if (auto* application = QCoreApplication::instance()) {
 		application->setProperty("redcomplex.applicationClosing", true);
 	}
+
+	// Набор открытых документов — в базу documents до уничтожения виджетов:
+	// при следующем запуске оболочка откроет их с сохранёнными переменными.
+	d->saveDocumentSessions();
 
 	if (d->area->closeAll()) {
 		e->accept();

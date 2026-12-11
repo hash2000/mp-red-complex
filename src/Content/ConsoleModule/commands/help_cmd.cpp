@@ -40,8 +40,10 @@ bool HelpCommand::execute(std::shared_ptr<CommandContext> context) {
 
 	const auto command = processor->findCommand(subject);
 	if (command) {
-		ConsoleTable commandsTab({ "Name", "Descroption" });
-		commandsTab.addRow({ command->name(), command->description() });
+		// Результат по конкретной команде совпадает с общей таблицей:
+		// пользователь видит и описание, и справку по параметрам.
+		ConsoleTable commandsTab({ "Name", "Descroption", "Help" });
+		commandsTab.addRow({ command->name(), command->description(), command->help() });
 		controller->print(commandsTab);
 		return true;
 	}

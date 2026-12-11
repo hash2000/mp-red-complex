@@ -11,19 +11,23 @@ class FetchApiService;
 class FetchApiHeadersService;
 class LanguageService;
 
-/// Параметры встроенных текстовых редакторов FetchApi: тело запроса и
-/// текстовый вид заголовков/параметров, а также тело ответа. Это те же
-/// параметры, что у документов text-editor (`documents.text.*`): перенос
-/// строк, размер шрифта и ширина табуляции.
+/// Параметры встроенных текстовых редакторов FetchApi: тело запроса, тело
+/// ответа и текстовый вид заголовков/параметров. Набор одинаков у обоих
+/// редакторов; ширина табуляции — общий системный параметр
+/// `documents.text.tab.spaces`, поэтому отдельной настройки нет.
 struct FetchApiEditorSettings {
 	/// Перенос длинных строк.
 	bool wordWrap = false;
 	/// Размер шрифта в пунктах; 0 — оставить текущий.
 	int fontSize = 0;
-	/// Ширина табуляции в символах.
+	/// Ширина табуляции в символах (из системного параметра, не настройка).
 	int tabWidth = 2;
-	/// Показывать номера строк (использует только редактор ответа).
+	/// Показывать номера строк.
 	bool lineNumbers = false;
+	/// Сворачивать блоки языка.
+	bool folding = false;
+	/// Идентификатор языка подсветки; пусто — язык по типу содержимого.
+	QString language;
 };
 
 /// Виджет «аналог Postman»: редактор REST-запроса и просмотр ответа.
@@ -60,8 +64,27 @@ public:
 	FetchApiMethod method() const;
 	void setMethod(FetchApiMethod method);
 
+	/// Режим отправки тела: none/json/urlencoded/multipart.
+	FetchApiBodyMode bodyMode() const;
+	void setBodyMode(FetchApiBodyMode mode);
+
+	/// JSON-тело (историческое `body`).
 	QString bodyText() const;
 	void setBodyText(const QString& text);
+
+	/// Пары application/x-www-form-urlencoded (`body-form`).
+	QString formBodyFormatted() const;
+	void setFormBodyFormatted(const QString& text);
+
+	/// Пары multipart/form-data (`body-multipart`).
+	QString multipartBodyFormatted() const;
+	void setMultipartBodyFormatted(const QString& text);
+
+	/// Текущее тело в текстовом виде — то, что копируется в документ или
+	/// буфер обмена. Для формы это пары `имя: значение`.
+	QString currentBodyText() const;
+	/// Текст ответа (для копирования в документ).
+	QString responseBodyText() const;
 
 	QString parametersFormatted() const;
 	void setParametersFormatted(const QString& parameters);
@@ -96,9 +119,16 @@ public:
 	FetchApiEditorSettings requestEditorSettings() const;
 	void setRequestEditorSettings(const FetchApiEditorSettings& settings);
 
+	/// Фактический язык подсветки редактора запроса (с учётом «Авто»).
+	/// Пустая строка — подсветка не выбрана.
+	QString requestHighlightLanguage() const;
+
 	/// Параметры редактора ответа (`PagedTextEditor`).
 	FetchApiEditorSettings responseEditorSettings() const;
 	void setResponseEditorSettings(const FetchApiEditorSettings& settings);
+
+	/// Фактический язык подсветки редактора ответа (с учётом «Авто»).
+	QString responseHighlightLanguage() const;
 
 	// ---------------------------------------------------------- состояние ответа
 	void showResult(const FetchApiResult& result);
@@ -128,6 +158,11 @@ signals:
 	void requestStarted();
 	void requestFinished(const FetchApiResult& result);
 	void requestFailed(const QString& message);
+
+	/// Открыть тело запроса во внешнем документе-редакторе.
+	void editRequestBodyRequested();
+	/// Скопировать тело (запроса или ответа) в новый документ.
+	void copyBodyToDocumentRequested(bool response);
 
 private:
 	class Private;

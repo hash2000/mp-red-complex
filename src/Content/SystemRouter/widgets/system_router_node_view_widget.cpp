@@ -40,6 +40,56 @@
 
 namespace {
 
+/// Заголовок узла в одну строку: длинное имя сокращается многоточием, а не
+/// переносится на несколько строк и не растягивает шапку по высоте. Полное
+/// имя остаётся в подсказке и доступно для выделения/копирования.
+class ElidedLabel final : public QLabel {
+public:
+	explicit ElidedLabel(QWidget* parent = nullptr)
+		: QLabel(parent) {
+		setWordWrap(false);
+		setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+		setMinimumWidth(0);
+	}
+
+	void setFullText(const QString& text) {
+		_fullText = text;
+		setToolTip(text);
+		updateElidedText();
+	}
+
+	QString fullText() const {
+		return _fullText;
+	}
+
+protected:
+	void resizeEvent(QResizeEvent* event) override {
+		QLabel::resizeEvent(event);
+		updateElidedText();
+	}
+
+	void changeEvent(QEvent* event) override {
+		QLabel::changeEvent(event);
+		if (event->type() == QEvent::FontChange) {
+			updateElidedText();
+		}
+	}
+
+private:
+	void updateElidedText() {
+		const int available = contentsRect().width();
+		if (available <= 0) {
+			QLabel::setText(_fullText);
+			return;
+		}
+
+		QLabel::setText(fontMetrics().elidedText(_fullText, Qt::ElideRight,
+			available));
+	}
+
+	QString _fullText;
+};
+
 constexpr const char* kCopyNameGlyph = "⧉";
 constexpr const char* kCopyValueGlyph = "📋";
 constexpr const char* kCollapseGlyph = "▾";
@@ -360,7 +410,7 @@ public:
 	int tabSpaces = SystemOptions::kDocumentsTextTabSpacesDefault;
 
 	QLabel* glyphLabel = nullptr;
-	QLabel* nodeNameLabel = nullptr;
+	ElidedLabel* nodeNameLabel = nullptr;
 	QLabel* nodeIdLabel = nullptr;
 	QToolButton* runCommandsButton = nullptr;
 	QToolButton* editButton = nullptr;
@@ -456,18 +506,18 @@ void SystemRouterNodeViewWidget::Private::setupUi() {
 	glyphLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
 	titleRow->addWidget(glyphLabel, 0, Qt::AlignVCenter);
 
-	nodeNameLabel = new QLabel(header);
+	nodeNameLabel = new ElidedLabel(header);
 	nodeNameLabel->setObjectName(QStringLiteral("SystemRouterNodeViewNodeName"));
 	nodeNameLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
-	nodeNameLabel->setWordWrap(true);
-	titleRow->addWidget(nodeNameLabel, 0, Qt::AlignVCenter);
+	// Имя забирает свободное место строки: кнопки и идентификатор остаются
+	// справа и не переносятся на новую строку.
+	titleRow->addWidget(nodeNameLabel, 1, Qt::AlignVCenter);
 
 	nodeIdLabel = new QLabel(header);
 	nodeIdLabel->setObjectName(QStringLiteral("SystemRouterNodeViewNodeId"));
 	nodeIdLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
 	nodeIdLabel->setWordWrap(false);
 	titleRow->addWidget(nodeIdLabel, 0, Qt::AlignVCenter);
-	titleRow->addStretch(1);
 
 	// Запуск команд узла: открывает тот же диалог, что раньше показывался
 	// по двойному щелчку в дереве. Кнопка видна только у узлов с командами.
@@ -631,7 +681,7 @@ void SystemRouterNodeViewWidget::Private::updateHeader() {
 	if (node) {
 		glyphLabel->setText(TreeNodeGlyph::resolved(node));
 		glyphLabel->setVisible(true);
-		nodeNameLabel->setText(node->name());
+		nodeNameLabel->setFullText(node->name());
 		nodeIdLabel->setText(SystemRouterNodeViewWidget::tr("id: %1")
 			.arg(node->id().toString()));
 		nodeIdLabel->setVisible(true);
@@ -650,7 +700,7 @@ void SystemRouterNodeViewWidget::Private::updateHeader() {
 	glyphLabel->setVisible(false);
 	runCommandsButton->setVisible(false);
 	editButton->setEnabled(false);
-	nodeNameLabel->setText(nodeId.isValid() && !nodeId.isNull()
+	nodeNameLabel->setFullText(nodeId.isValid() && !nodeId.isNull()
 		? SystemRouterNodeViewWidget::tr("Узел не найден")
 		: SystemRouterNodeViewWidget::tr("Узел не выбран"));
 	nodeIdLabel->setText(nodeId.isValid() && !nodeId.isNull()

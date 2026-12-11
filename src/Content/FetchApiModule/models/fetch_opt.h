@@ -46,9 +46,30 @@ public:
 	/// Имя метода для HTTP: `GET`, `POST`, ...
 	QByteArray httpMethodName() const;
 
+	/// Режим отправки тела. Каждый режим хранит свои данные отдельно:
+	/// переключение режима не стирает ни `body`, ни `body-form`, ни
+	/// `body-multipart`.
+	FetchApiBodyMode bodyMode() const;
+	void setBodyMode(FetchApiBodyMode value);
+	bool setBodyMode(const QString& value);
+
+	/// JSON-тело (историческое `body`).
 	const QByteArray& body() const;
 	void setBody(const QByteArray& value);
 	void setBodyText(const QString& value);
+
+	/// Пары application/x-www-form-urlencoded.
+	const FetchApiKeyValues& formParameters() const;
+	void setFormParameters(const FetchApiKeyValues& value);
+	void setFormParametersFormatted(const QString& value);
+
+	/// Пары multipart/form-data.
+	const FetchApiKeyValues& multipartParameters() const;
+	void setMultipartParameters(const FetchApiKeyValues& value);
+	void setMultipartParametersFormatted(const QString& value);
+
+	/// Тело, которое действительно уйдёт в запрос для выбранного режима.
+	QByteArray requestBody() const;
 
 	const FetchApiKeyValues& parameters() const;
 	void setParameters(const FetchApiKeyValues& value);
