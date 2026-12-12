@@ -12,7 +12,6 @@
 #include <QAction>
 #include <QContextMenuEvent>
 #include <QElapsedTimer>
-#include <QInputDialog>
 #include <QKeyEvent>
 #include <QKeySequence>
 #include <QLineEdit>
@@ -75,6 +74,12 @@ struct BoardView::Private {
 	void updateEditorGeometry();
 	void onEditorTextChanged();
 
+	void beginHeaderEditing(BoardHeaderCard* header);
+	void commitHeaderEditing();
+	void cancelHeaderEditing();
+	void disposeHeaderEditor();
+	void updateHeaderEditorGeometry();
+
 	BoardView* view = nullptr;
 	Board board;
 	BoardTheme theme;
@@ -96,6 +101,10 @@ struct BoardView::Private {
 	QString editingCardId;
 	BoardTextCard* editingText = nullptr;
 	bool syncingEditor = false;
+
+	QLineEdit* titleEditor = nullptr;
+	BoardHeaderCard* editingHeader = nullptr;
+	QString editingHeaderId;
 };
 
 BoardView::Private::Private(BoardView* ownerView)
@@ -371,16 +380,7 @@ void BoardView::Private::showContextMenu(const QPoint& position) {
 		QAction* renameAction = menu.addAction(
 			QStringLiteral("Переименовать"));
 		QObject::connect(renameAction, &QAction::triggered, view,
-			[this, header] {
-				bool accepted = false;
-				const QString title = QInputDialog::getText(view,
-					QStringLiteral("Заголовок карточки"),
-					QStringLiteral("Заголовок:"), QLineEdit::Normal,
-					header->title(), &accepted);
-				if (accepted) {
-					header->setTitle(title);
-				}
-			});
+			[this, header] { beginHeaderEditing(header); });
 		menu.addSeparator();
 	}
 
@@ -565,6 +565,111 @@ void BoardView::Private::disposeEditor() {
 	dying->deleteLater();
 }
 
+void BoardView::Private::beginHeaderEditing(BoardHeaderCard* header) {
+	if (!header || header->locked()
+		|| board.cardById(header->id()) != header) {
+		return;
+	}
+	if (editingHeader == header && titleEditor) {
+		titleEditor->setFocus(Qt::MouseFocusReason);
+		return;
+	}
+	commitEditing();
+	commitHeaderEditing();
+
+	editingHeader = header;
+	editingHeaderId = header->id();
+	header->setTitleEditing(true);
+	view->update();
+	board.beginBatch();
+
+	auto* edit = new QLineEdit(view);
+	titleEditor = edit;
+	edit->setObjectName(QStringLiteral("BoardHeaderTitleEditor"));
+	edit->setFrame(false);
+	edit->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+	edit->setText(header->title());
+	edit->selectAll();
+	edit->installEventFilter(view);
+
+	QPalette palette = edit->palette();
+	palette.setColor(QPalette::Base, Qt::transparent);
+	palette.setColor(QPalette::Window, Qt::transparent);
+	palette.setColor(QPalette::Text,
+		boardContrastText(header->background(), theme.text, theme.background));
+	edit->setPalette(palette);
+	edit->setAutoFillBackground(false);
+	edit->setStyleSheet(QStringLiteral(
+		"QLineEdit { background: transparent; border: none;"
+		" padding: 0px; margin: 0px; }"));
+
+	QFont font;
+	font.setBold(true);
+	font.setPointSizeF(qMax(8.0, 13.0 * scale));
+	edit->setFont(font);
+
+	updateHeaderEditorGeometry();
+	edit->show();
+	edit->setFocus(Qt::MouseFocusReason);
+}
+
+void BoardView::Private::updateHeaderEditorGeometry() {
+	if (!titleEditor || !editingHeader
+		|| board.cardById(editingHeaderId) != editingHeader) {
+		return;
+	}
+	QRectF rect = mapRect(editingHeader->titleRect());
+	rect.adjust(0.0, 3.0, 0.0, -3.0);
+	titleEditor->setGeometry(rect.toAlignedRect());
+}
+
+void BoardView::Private::disposeHeaderEditor() {
+	if (!titleEditor) {
+		if (editingHeader) {
+			editingHeader->setTitleEditing(false);
+		}
+		editingHeader = nullptr;
+		editingHeaderId.clear();
+		return;
+	}
+	QLineEdit* dying = titleEditor;
+	titleEditor = nullptr;
+	if (editingHeader) {
+		editingHeader->setTitleEditing(false);
+	}
+	editingHeader = nullptr;
+	editingHeaderId.clear();
+	dying->removeEventFilter(view);
+	dying->hide();
+	dying->deleteLater();
+}
+
+void BoardView::Private::commitHeaderEditing() {
+	if (!titleEditor) {
+		return;
+	}
+	const bool headerAlive = editingHeader
+		&& board.cardById(editingHeaderId) == editingHeader;
+	const QString title = titleEditor->text();
+	if (headerAlive) {
+		editingHeader->setTitle(title);
+	}
+	disposeHeaderEditor();
+	board.endBatch();
+	view->setFocus(Qt::OtherFocusReason);
+	view->update();
+}
+
+void BoardView::Private::cancelHeaderEditing() {
+	if (!titleEditor) {
+		return;
+	}
+	disposeHeaderEditor();
+	board.abortBatch();
+	view->setFocus(Qt::OtherFocusReason);
+	view->update();
+}
+
 void BoardView::Private::beginEditing(BoardCard* card) {
 	if (!card || card->locked() || board.cardById(card->id()) != card) {
 		return;
@@ -683,6 +788,11 @@ BoardView::~BoardView() {
 		delete d->editor;
 		d->editor = nullptr;
 	}
+	if (d && d->titleEditor) {
+		d->titleEditor->removeEventFilter(this);
+		delete d->titleEditor;
+		d->titleEditor = nullptr;
+	}
 }
 
 Interaction::PickRequest BoardView::pickRequest(const QPointF& position) const {
@@ -793,6 +903,10 @@ void BoardView::setUndoEnabled(bool enabled) {
 	d->board.setUndoEnabled(enabled);
 }
 
+bool BoardView::rubberBandActive() const {
+	return d->interaction && d->interaction->rubberBandActive();
+}
+
 void BoardView::beginEditing(BoardCard* card) {
 	d->beginEditing(card);
 }
@@ -852,6 +966,9 @@ void BoardView::resizeEvent(QResizeEvent* event) {
 	}
 	if (d->editor) {
 		d->updateEditorGeometry();
+	}
+	if (d->titleEditor) {
+		d->updateHeaderEditorGeometry();
 	}
 	QWidget::resizeEvent(event);
 }
@@ -971,6 +1088,20 @@ void BoardView::mouseReleaseEvent(QMouseEvent* event) {
 void BoardView::mouseDoubleClickEvent(QMouseEvent* event) {
 	if (event->button() != Qt::LeftButton) {
 		QWidget::mouseDoubleClickEvent(event);
+		return;
+	}
+
+	const QPointF boardPoint = d->toBoard(event->position());
+	auto* header = dynamic_cast<BoardHeaderCard*>(
+		d->board.itemAt(boardPoint, 4.0 / d->scale));
+	if (header && !header->locked()
+		&& !(event->modifiers() & Qt::ControlModifier)
+		&& !header->contentButtonAt(boardPoint)) {
+		d->commitEditing();
+		d->stopGlide();
+		d->board.selectOnly(QList<BoardItem*>{ header });
+		d->beginHeaderEditing(header);
+		event->accept();
 		return;
 	}
 
@@ -1106,6 +1237,24 @@ void BoardView::contextMenuEvent(QContextMenuEvent* event) {
 }
 
 bool BoardView::eventFilter(QObject* watched, QEvent* event) {
+	if (d->titleEditor && watched == d->titleEditor) {
+		if (event->type() == QEvent::FocusOut) {
+			d->commitHeaderEditing();
+			return false;
+		}
+		if (event->type() == QEvent::KeyPress) {
+			auto* keyEvent = static_cast<QKeyEvent*>(event);
+			if (keyEvent->key() == Qt::Key_Escape) {
+				d->cancelHeaderEditing();
+				return true;
+			}
+			if (keyEvent->key() == Qt::Key_Return
+				|| keyEvent->key() == Qt::Key_Enter) {
+				d->commitHeaderEditing();
+				return true;
+			}
+		}
+	}
 	if (d->editor && watched == d->editor) {
 		if (event->type() == QEvent::FocusOut) {
 			d->commitEditing();

@@ -662,6 +662,20 @@ void BoardInteractionController::mouseUp(
 
 bool BoardInteractionController::mouseDoubleClick(
 	const Interaction::InputState& inputState) {
+	// Ctrl+клик — это добавление/снятие объекта в групповом выделении.
+	// Второй клик Qt приходит как DoubleClick: обрабатываем его как обычное
+	// переключение, не сбрасывая остальную группу на одном объекте.
+	if (inputState.modifierKeysPressed(Qt::ControlModifier)) {
+		const Interaction::Hit* scene = inputState.pickResult().first(
+			Interaction::HitType::Scene);
+		if (scene && scene->userData) {
+			auto* item = static_cast<BoardItem*>(scene->userData);
+			if (!item->locked()) {
+				_view.board()->toggleSelected(item);
+			}
+		}
+		return true;
+	}
 	_view.commitEditing();
 	const Interaction::Hit* scene = inputState.pickResult().first(
 		Interaction::HitType::Scene);

@@ -49,6 +49,17 @@ void BoardHeaderCard::setTitle(const QString& title) {
 	endChange();
 }
 
+bool BoardHeaderCard::titleEditing() const {
+	return _titleEditing;
+}
+
+void BoardHeaderCard::setTitleEditing(bool editing) {
+	if (_titleEditing == editing) {
+		return;
+	}
+	_titleEditing = editing;
+}
+
 QString BoardHeaderCard::content() const {
 	return _content;
 }
@@ -132,6 +143,13 @@ QRectF BoardHeaderCard::contentButtonRect() const {
 		kContentButtonSize);
 }
 
+QRectF BoardHeaderCard::titleRect() const {
+	const QRectF bounds = rect();
+	const QRectF button = contentButtonRect();
+	return QRectF(bounds.left() + 12.0, bounds.top(),
+		qMax(0.0, button.left() - bounds.left() - 20.0), bounds.height());
+}
+
 bool BoardHeaderCard::contentButtonAt(const QPointF& point,
 	qreal tolerance) const {
 	return contentButtonRect().adjusted(-tolerance, -tolerance, tolerance,
@@ -144,7 +162,6 @@ std::unique_ptr<BoardItem> BoardHeaderCard::clone() const {
 
 void BoardHeaderCard::paintContent(QPainter& painter,
 	const BoardTheme& theme) const {
-	const QRectF cardRect = rect();
 	const QRectF button = contentButtonRect();
 
 	painter.save();
@@ -156,13 +173,14 @@ void BoardHeaderCard::paintContent(QPainter& painter,
 	painter.setFont(titleFont);
 	painter.setPen(boardContrastText(background(), theme.text, theme.background));
 
-	const QRectF titleRect(cardRect.left() + 12.0, cardRect.top(),
-		qMax(0.0, button.left() - cardRect.left() - 20.0), cardRect.height());
+	const QRectF titleArea = titleRect();
 	const QString title = _title.isEmpty()
 		? QStringLiteral("Заголовок") : _title;
-	const QString elided = QFontMetricsF(titleFont).elidedText(title,
-		Qt::ElideRight, titleRect.width());
-	painter.drawText(titleRect, Qt::AlignLeft | Qt::AlignVCenter, elided);
+	if (!_titleEditing) {
+		const QString elided = QFontMetricsF(titleFont).elidedText(title,
+			Qt::ElideRight, titleArea.width());
+		painter.drawText(titleArea, Qt::AlignLeft | Qt::AlignVCenter, elided);
+	}
 
 	painter.setPen(QPen(theme.itemBorder, 1.0));
 	painter.setBrush(theme.background.lighter(125));

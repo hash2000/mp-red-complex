@@ -49,6 +49,9 @@ public:
 	bool undoEnabled() const;
 	void setUndoEnabled(bool enabled);
 
+	/// Активно ли сейчас выделение рамкой.
+	bool rubberBandActive() const;
+
 	/// Начать редактирование текста простой карточки.
 	void beginEditing(BoardCard* card);
 	void commitEditing();

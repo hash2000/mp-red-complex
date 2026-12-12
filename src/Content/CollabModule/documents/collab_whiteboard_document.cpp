@@ -49,6 +49,7 @@
 #include <QSignalBlocker>
 #include <QSizeF>
 #include <QStringList>
+#include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <QWidget>
@@ -114,6 +115,7 @@ struct CollabWhiteboardDocument::Private {
 	std::unique_ptr<IBoardStorage> storage;
 	QHash<QString, ContentEditor> contentEditors;
 	quint64 contentGeneration = 0;
+	QTimer propertiesRefreshTimer;
 	QString path;
 	QString bufferName;
 	QString lastDirectory = QDir::currentPath();
@@ -663,7 +665,7 @@ void CollabWhiteboardDocument::Private::openContentDocument(
 
 	QString documentId;
 	QWidget* created = window->createDocumentFromDialog(
-		{ QStringLiteral("text") }, &documentId, q->context(),
+		{ QStringLiteral("buffer-editor") }, &documentId, q->context(),
 		{ { QStringLiteral("data"), card->content() } });
 	if (!created || documentId.isEmpty()) {
 		return;
@@ -755,6 +757,18 @@ CollabWhiteboardDocument::CollabWhiteboardDocument(CollabService* service,
 	d->widget->setObjectName(QStringLiteral("CollabWhiteboardWidget"));
 	d->view = d->widget->boardView();
 	d->view->setObjectName(QStringLiteral("BoardView"));
+	d->propertiesRefreshTimer.setSingleShot(true);
+	d->propertiesRefreshTimer.setInterval(30);
+	QObject::connect(&d->propertiesRefreshTimer, &QTimer::timeout, this,
+		[this] {
+			// Не перестраиваем панель на каждом новом объекте под рамкой:
+			// ждём, пока выделение рамкой завершится.
+			if (d->view && d->view->rubberBandActive()) {
+				d->propertiesRefreshTimer.start();
+				return;
+			}
+			emit propertiesChanged();
+		});
 	QObject::connect(d->view->board(), &Board::changed, this, [this] {
 		if (d->restoring) {
 			return;
@@ -767,6 +781,10 @@ CollabWhiteboardDocument::CollabWhiteboardDocument(CollabService* service,
 	QObject::connect(d->view->board(), &Board::selectionChanged, this,
 		[this] {
 			d->updateEditButtons();
+			if (d->view && d->view->rubberBandActive()) {
+				d->propertiesRefreshTimer.start();
+				return;
+			}
 			emit propertiesChanged();
 		});
 	QObject::connect(d->view, &BoardView::contentRequested, this,

@@ -18,6 +18,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLineEdit>
 #include <QSet>
 #include <QTemporaryDir>
 #include <QTextEdit>
@@ -86,6 +87,7 @@ private slots:
 	// Вид и взаимодействие.
 	void viewClickSelectsAndDeselects();
 	void viewCtrlClickTogglesSelection();
+	void viewCtrlDoubleClickKeepsGroupSelection();
 	void viewClickOnLockedDoesNothing();
 	void viewDragMovesCard();
 	void viewDragUpdatesBeforeRelease();
@@ -99,6 +101,7 @@ private slots:
 	void viewCornerScalingStretch();
 	void viewHeaderResizeKeepsHeight();
 	void viewHeaderContentButtonSignal();
+	void viewHeaderDoubleClickEditsTitle();
 	void viewConnectionClickSelects();
 	void viewConnectionPaintsAfterPan();
 	void viewConnectionNeedsTarget();
@@ -894,6 +897,23 @@ void TestBoard::viewCtrlClickTogglesSelection() {
 	QCOMPARE(view.board()->selectedCount(), 1);
 }
 
+void TestBoard::viewCtrlDoubleClickKeepsGroupSelection() {
+	BoardView view;
+	view.resize(800, 600);
+	BoardTextCard* first = view.board()->addTextCard(
+		QRectF(100.0, 100.0, 120.0, 80.0));
+	BoardTextCard* second = view.board()->addTextCard(
+		QRectF(300.0, 100.0, 120.0, 80.0));
+	view.board()->selectOnly(QList<BoardItem*>{ first, second });
+
+	sendMouseEvent(&view, QEvent::MouseButtonDblClick,
+		view.toScreen(QPointF(150.0, 140.0)), Qt::LeftButton,
+		Qt::LeftButton, Qt::ControlModifier);
+	// Второй клик переключает только объект под курсором, остальная группа
+	// остаётся выделенной.
+	QVERIFY(second->selected());
+}
+
 void TestBoard::viewClickOnLockedDoesNothing() {
 	BoardView view;
 	view.resize(800, 600);
@@ -1109,6 +1129,24 @@ void TestBoard::viewHeaderContentButtonSignal() {
 	clickWidget(&view, button);
 	QCOMPARE(spy.count(), 1);
 	QCOMPARE(spy.takeFirst().at(0).value<BoardHeaderCard*>(), header);
+}
+
+void TestBoard::viewHeaderDoubleClickEditsTitle() {
+	BoardView view;
+	view.resize(800, 600);
+	BoardHeaderCard* header = view.board()->addHeaderCard(
+		QRectF(100.0, 100.0, 260.0, 56.0), QStringLiteral("Старый"));
+	sendMouseEvent(&view, QEvent::MouseButtonDblClick,
+		view.toScreen(header->titleRect().center()), Qt::LeftButton,
+		Qt::LeftButton);
+	auto* edit = view.findChild<QLineEdit*>(
+		QStringLiteral("BoardHeaderTitleEditor"));
+	QVERIFY(edit != nullptr);
+	QPointer<QLineEdit> guard(edit);
+	edit->setText(QStringLiteral("Новый"));
+	QTest::keyClick(edit, Qt::Key_Return);
+	QCOMPARE(header->title(), QStringLiteral("Новый"));
+	QVERIFY(!edit->isVisible());
 }
 
 void TestBoard::viewConnectionClickSelects() {

@@ -23,6 +23,10 @@ public:
 
 	QString title() const;
 	void setTitle(const QString& title);
+	/// Временный режим inplace-редактирования: заголовок не рисуется, чтобы
+	/// прозрачный редактор не дублировал текст.
+	bool titleEditing() const;
+	void setTitleEditing(bool editing);
 
 	QString content() const;
 	QStringList contentMimeTypes() const;
@@ -39,6 +43,8 @@ public:
 
 	/// Кнопка «контент» в координатах доски.
 	QRectF contentButtonRect() const;
+	/// Область заголовка в координатах доски (без кнопки «контент»).
+	QRectF titleRect() const;
 	bool contentButtonAt(const QPointF& point, qreal tolerance = 0.0) const;
 
 	std::unique_ptr<BoardItem> clone() const override;
@@ -55,4 +61,5 @@ private:
 	QStringList _contentMimeTypes{ QStringLiteral("text/plane") };
 	QString _contentType{ QStringLiteral("text/plane") };
 	QString _contentDocumentId;
+	bool _titleEditing = false;
 };
