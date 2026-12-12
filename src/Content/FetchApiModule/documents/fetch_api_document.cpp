@@ -150,8 +150,9 @@ struct FetchApiDocument::Private {
 	FetchApiWidget* widget = nullptr;
 	DocumentRibbon* ribbon = nullptr;
 	RibbonButton* sendButton = nullptr;
-	ElidedPathField* requestField = nullptr;
-
+	/// Поле в панели свойств; панель пересоздаёт редактор, поэтому указатель
+	/// должен обнуляться вместе с ним.
+	QPointer<ElidedPathField> requestField;
 	/// true — документ сам обновляет виджет или контекст: обратная реакция
 	/// на изменение переменных в это время не нужна.
 	bool applying = false;

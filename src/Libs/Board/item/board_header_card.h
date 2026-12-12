@@ -8,7 +8,8 @@
 /// Связи к ней тянутся так же, как к обычной карточке. Высота фиксирована,
 /// поэтому размер меняется только по горизонтали. Кнопка «контент» открывает
 /// стандартный диалог нового документа с тегом `text`, а идентификатор
-/// созданного документа хранится в карточке.
+/// созданного документа и контент-тип (`text/plane` по умолчанию) хранятся в
+/// карточке.
 class BoardHeaderCard final : public BoardCard {
 public:
 	BoardHeaderCard();
@@ -25,7 +26,11 @@ public:
 
 	QString content() const;
 	QStringList contentMimeTypes() const;
-	void setContent(const QString& content, const QStringList& mimeTypes);
+	/// Контент-тип содержимого; по умолчанию `text/plane`.
+	QString contentType() const;
+	void setContent(const QString& content, const QStringList& mimeTypes,
+		const QString& contentType = QString());
+	void setContentType(const QString& contentType);
 
 	/// Идентификатор текстового документа, открытого кнопкой «контент».
 	/// Пустой — контент ещё не связан с документом.
@@ -47,6 +52,7 @@ protected:
 private:
 	QString _title;
 	QString _content;
-	QStringList _contentMimeTypes{ QStringLiteral("text/plain") };
+	QStringList _contentMimeTypes{ QStringLiteral("text/plane") };
+	QString _contentType{ QStringLiteral("text/plane") };
 	QString _contentDocumentId;
 };

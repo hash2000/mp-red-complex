@@ -88,7 +88,9 @@ private slots:
 	void viewCtrlClickTogglesSelection();
 	void viewClickOnLockedDoesNothing();
 	void viewDragMovesCard();
+	void viewDragUpdatesBeforeRelease();
 	void viewDragMovesLine();
+	void viewDragMovesLinePoint();
 	void viewRubberBandSelectsFullyEnclosed();
 	void viewWheelZooms();
 	void viewRightDragPans();
@@ -140,7 +142,8 @@ void TestBoard::headerCardDefaults() {
 	QVERIFY(!card->verticalResizeAllowed());
 	QVERIFY(card->connectionsAllowed());
 	QVERIFY(card->content().isEmpty());
-	QCOMPARE(card->contentMimeTypes(), QStringList{ QStringLiteral("text/plain") });
+	QCOMPARE(card->contentMimeTypes(), QStringList{ QStringLiteral("text/plane") });
+	QCOMPARE(card->contentType(), QStringLiteral("text/plane"));
 }
 
 void TestBoard::headerCardContent() {
@@ -153,6 +156,7 @@ void TestBoard::headerCardContent() {
 	QCOMPARE(header->contentMimeTypes(),
 		QStringList({ QStringLiteral("application/json"),
 			QStringLiteral("text/plain") }));
+	QCOMPARE(header->contentType(), QStringLiteral("application/json"));
 	header->setContentDocumentId(QStringLiteral("text-document"));
 
 	const QPointF buttonCenter = header->contentButtonRect().center();
@@ -167,6 +171,7 @@ void TestBoard::headerCardContent() {
 	QCOMPARE(clone.title(), header->title());
 	QCOMPARE(clone.content(), header->content());
 	QCOMPARE(clone.contentMimeTypes(), header->contentMimeTypes());
+	QCOMPARE(clone.contentType(), header->contentType());
 	QCOMPARE(clone.contentDocumentId(), header->contentDocumentId());
 }
 
@@ -702,8 +707,22 @@ void TestBoard::lineProperties() {
 
 	line->setWidth(4.0);
 	line->setColor(QColor(255, 0, 0));
+	line->setLineStyle(BoardLineStyle::Dashed);
+	line->setStartPointStyle(BoardLinePointStyle::Dot);
+	line->setEndPointStyle(BoardLinePointStyle::Diamond);
 	QVERIFY(fuzzyEqual(line->width(), 4.0));
 	QCOMPARE(line->color(), QColor(255, 0, 0));
+	QCOMPARE(line->lineStyle(), BoardLineStyle::Dashed);
+	QCOMPARE(line->startPointStyle(), BoardLinePointStyle::Dot);
+	QCOMPARE(line->endPointStyle(), BoardLinePointStyle::Diamond);
+
+	auto json = line->toJson();
+	BoardLine restored;
+	QString error;
+	QVERIFY2(restored.fromJson(json, &error), qPrintable(error));
+	QCOMPARE(restored.lineStyle(), BoardLineStyle::Dashed);
+	QCOMPARE(restored.startPointStyle(), BoardLinePointStyle::Dot);
+	QCOMPARE(restored.endPointStyle(), BoardLinePointStyle::Diamond);
 
 	auto clone = line->clone();
 	QVERIFY(clone != nullptr);
@@ -770,6 +789,7 @@ void TestBoard::serializationRoundTrip() {
 	QCOMPARE(restoredHeader->title(), header->title());
 	QCOMPARE(restoredHeader->content(), header->content());
 	QCOMPARE(restoredHeader->contentMimeTypes(), header->contentMimeTypes());
+	QCOMPARE(restoredHeader->contentType(), header->contentType());
 
 	auto* restoredLine = dynamic_cast<BoardLine*>(restored.itemById(line->id()));
 	QVERIFY(restoredLine != nullptr);
@@ -904,6 +924,28 @@ void TestBoard::viewDragMovesCard() {
 	QVERIFY(view.board()->canUndo());
 }
 
+void TestBoard::viewDragUpdatesBeforeRelease() {
+	BoardView view;
+	view.resize(800, 600);
+	BoardTextCard* card = view.board()->addTextCard(
+		QRectF(100.0, 100.0, 120.0, 80.0));
+
+	const QPointF from = view.toScreen(QPointF(150.0, 140.0));
+	const QPointF to = view.toScreen(QPointF(250.0, 190.0));
+	sendMouseEvent(&view, QEvent::MouseButtonPress, from,
+		Qt::LeftButton, Qt::LeftButton);
+	sendMouseEvent(&view, QEvent::MouseMove, to,
+		Qt::NoButton, Qt::LeftButton);
+	QCoreApplication::processEvents();
+
+	// Позиция должна обновиться уже во время протяжки, не только после
+	// отпускания кнопки.
+	QVERIFY(fuzzyEqual(card->rect().left(), 200.0, 0.5));
+	QVERIFY(fuzzyEqual(card->rect().top(), 150.0, 0.5));
+	sendMouseEvent(&view, QEvent::MouseButtonRelease, to,
+		Qt::LeftButton, Qt::NoButton);
+}
+
 void TestBoard::viewDragMovesLine() {
 	BoardView view;
 	view.resize(800, 600);
@@ -915,6 +957,20 @@ void TestBoard::viewDragMovesLine() {
 	QVERIFY(line->selected());
 	QCOMPARE(line->start(), QPointF(150.0, 250.0));
 	QCOMPARE(line->end(), QPointF(350.0, 250.0));
+}
+
+void TestBoard::viewDragMovesLinePoint() {
+	BoardView view;
+	view.resize(800, 600);
+	BoardLine* line = view.board()->addLine(QPointF(100.0, 200.0),
+		QPointF(300.0, 200.0));
+	clickWidget(&view, view.toScreen(QPointF(200.0, 200.0)));
+	QVERIFY(line->selected());
+
+	dragWidget(&view, view.toScreen(QPointF(100.0, 200.0)),
+		view.toScreen(QPointF(80.0, 180.0)));
+	QCOMPARE(line->start(), QPointF(80.0, 180.0));
+	QCOMPARE(line->end(), QPointF(300.0, 200.0));
 }
 
 void TestBoard::viewRubberBandSelectsFullyEnclosed() {

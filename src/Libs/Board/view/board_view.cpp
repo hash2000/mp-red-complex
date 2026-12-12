@@ -223,7 +223,19 @@ void BoardView::Private::paintOverlay(QPainter& painter) const {
 			pen.setCapStyle(Qt::RoundCap);
 			painter.setPen(pen);
 			painter.setBrush(Qt::NoBrush);
-			painter.drawLine(toScreen(line->start()), toScreen(line->end()));
+			const QPointF start = toScreen(line->start());
+			const QPointF end = toScreen(line->end());
+			painter.drawLine(start, end);
+
+			// Места действий линии: концы двигают точки A/B, центр — всю линию.
+			painter.setPen(QPen(theme.selection, 1.5));
+			painter.setBrush(theme.handleFill);
+			painter.drawEllipse(start, kHandleRadius, kHandleRadius);
+			painter.drawEllipse(end, kHandleRadius, kHandleRadius);
+			painter.setPen(QPen(theme.handleBorder, 1.5));
+			painter.setBrush(theme.selection);
+			painter.drawEllipse((start + end) / 2.0,
+				kHandleRadius, kHandleRadius);
 		}
 		else {
 			// Новый тип элемента без собственной обводки получает рамку по

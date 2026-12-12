@@ -22,8 +22,6 @@ INSERT OR IGNORE INTO "document_tags" ("class_name", "tag") VALUES
 	('System.Panels.ConsolePanel', 'console'),
 	('System.Panels.Properties', 'panel'),
 	('System.Panels.Properties', 'properties'),
-	('System.Panels.Explorer', 'panel'),
-	('System.Panels.Explorer', 'explorer'),
 	('System.Panels.Panel', 'panel'),
 	('Content.Users.Login', 'users'),
 	('Content.Users.Login', 'auth'),

@@ -1,6 +1,7 @@
 #include "Libs/Board/view/board_view/board_interaction_controller.h"
 #include "Libs/Board/item/board_card.h"
 #include "Libs/Board/item/board_item.h"
+#include "Libs/Board/item/board_line.h"
 #include "Libs/Board/model/board.h"
 #include "Libs/Board/model/board_connection_path.h"
 #include "Libs/Board/view/board_view.h"
@@ -18,6 +19,7 @@ constexpr qreal kDragThreshold = 3.0;
 constexpr qreal kMinCardWidth = 32.0;
 constexpr qreal kMinCardHeight = 20.0;
 constexpr Interaction::TypeMask kConnectionHitType = 1u << 4;
+constexpr Interaction::TypeMask kLineHandleHitType = 1u << 5;
 
 constexpr BoardCardHandle kCornerHandles[] = {
 	BoardCardHandle::TopLeftCorner,
@@ -31,6 +33,12 @@ constexpr BoardCardHandle kConnectionHandles[] = {
 	BoardCardHandle::RightConnection,
 	BoardCardHandle::BottomConnection,
 	BoardCardHandle::LeftConnection,
+};
+
+constexpr BoardLineHandle kLineHandles[] = {
+	BoardLineHandle::Start,
+	BoardLineHandle::End,
+	BoardLineHandle::Center,
 };
 
 qreal distance(const QPointF& left, const QPointF& right) {
@@ -131,6 +139,18 @@ QPointF handleBoardPoint(BoardCard* card, BoardCardHandle handle) {
 		: boardCardConnectionPoint(card->rect(), handle);
 }
 
+QPointF lineHandleBoardPoint(const BoardLine* line, BoardLineHandle handle) {
+	switch (handle) {
+	case BoardLineHandle::Start:
+		return line->start();
+	case BoardLineHandle::End:
+		return line->end();
+	case BoardLineHandle::Center:
+		return (line->start() + line->end()) / 2.0;
+	}
+	return {};
+}
+
 } // namespace
 
 BoardInteractionTool::BoardInteractionTool()
@@ -192,6 +212,24 @@ void BoardInteractionController::pick(const Interaction::InputState& inputState,
 				float(handleBoardPoint(card, handle).y()), 0.0f);
 			hit.id = static_cast<int>(handle);
 			hit.userData = card;
+			pickResult.addHit(hit);
+		}
+	}
+	for (BoardItem* item : selected) {
+		auto* line = dynamic_cast<BoardLine*>(item);
+		if (!line || line->locked()) {
+			continue;
+		}
+		for (const BoardLineHandle handle : kLineHandles) {
+			const QPointF boardPoint = lineHandleBoardPoint(line, handle);
+			const QPointF point = _view.toScreen(boardPoint);
+			Interaction::Hit hit;
+			hit.typeMask = kLineHandleHitType;
+			hit.error = distance(point, inputState.mousePosition());
+			hit.hitPoint = QVector3D(float(boardPoint.x()),
+				float(boardPoint.y()), 0.0f);
+			hit.id = static_cast<int>(handle);
+			hit.userData = line;
 			pickResult.addHit(hit);
 		}
 	}
@@ -263,6 +301,28 @@ BoardInteractionController::handleAtScreen(const QPointF& screenPoint) const {
 	return best;
 }
 
+BoardInteractionController::LineHandleHit
+BoardInteractionController::lineHandleAtScreen(const QPointF& screenPoint) const {
+	LineHandleHit best;
+	best.distance = std::numeric_limits<qreal>::max();
+	for (BoardItem* item : _view.board()->selectedItems()) {
+		auto* line = dynamic_cast<BoardLine*>(item);
+		if (!line || line->locked()) {
+			continue;
+		}
+		for (const BoardLineHandle handle : kLineHandles) {
+			const QPointF point = _view.toScreen(lineHandleBoardPoint(line, handle));
+			const qreal value = distance(point, screenPoint);
+			if (value <= kHandleHitRadius && value < best.distance) {
+				best.line = line;
+				best.handle = handle;
+				best.distance = value;
+			}
+		}
+	}
+	return best;
+}
+
 BoardInteractionController::HandleHit
 BoardInteractionController::connectionPointAtScreen(const QPointF& screenPoint,
 	const BoardCard* exclude) const {
@@ -305,11 +365,24 @@ void BoardInteractionController::updateCursor(
 		_view.setCursor(Qt::SizeAllCursor);
 		return;
 	}
+	if (_mode == Mode::LinePoint) {
+		_view.setCursor(Qt::CrossCursor);
+		return;
+	}
 	if (_mode == Mode::RubberBand) {
 		_view.setCursor(Qt::CrossCursor);
 		return;
 	}
 
+	const Interaction::Hit* lineHandle = inputState.pickResult().first(
+		kLineHandleHitType);
+	if (lineHandle && lineHandle->error <= kHandleHitRadius
+		&& lineHandle->userData) {
+		_view.setCursor(static_cast<BoardLineHandle>(lineHandle->id)
+			== BoardLineHandle::Center
+			? Qt::SizeAllCursor : Qt::CrossCursor);
+		return;
+	}
 	const Interaction::Hit* handle = inputState.pickResult().first(
 		Interaction::HitType::Handle);
 	if (handle && handle->error <= kHandleHitRadius && handle->userData) {
@@ -349,8 +422,18 @@ void BoardInteractionController::refreshCursor(const QPointF& screenPoint) {
 		_view.setCursor(Qt::SizeAllCursor);
 		return;
 	}
+	if (_mode == Mode::LinePoint) {
+		_view.setCursor(Qt::CrossCursor);
+		return;
+	}
 	if (_mode == Mode::RubberBand) {
 		_view.setCursor(Qt::CrossCursor);
+		return;
+	}
+	const LineHandleHit lineHandle = lineHandleAtScreen(screenPoint);
+	if (lineHandle.line) {
+		_view.setCursor(lineHandle.handle == BoardLineHandle::Center
+			? Qt::SizeAllCursor : Qt::CrossCursor);
 		return;
 	}
 	const HandleHit handle = handleAtScreen(screenPoint);
@@ -388,6 +471,30 @@ void BoardInteractionController::mouseDown(
 
 	const Interaction::Hit* handleHit = inputState.pickResult().first(
 		Interaction::HitType::Handle);
+	const Interaction::Hit* lineHandleHit = inputState.pickResult().first(
+		kLineHandleHitType);
+	if (lineHandleHit && lineHandleHit->error <= kHandleHitRadius
+		&& lineHandleHit->userData) {
+		auto* line = static_cast<BoardLine*>(lineHandleHit->userData);
+		const auto handle = static_cast<BoardLineHandle>(lineHandleHit->id);
+		if (line->locked()) {
+			updateCursor(inputState);
+			return;
+		}
+		_pressItem = line;
+		_pressWasSelected = true;
+		if (handle == BoardLineHandle::Center) {
+			_mode = Mode::Move;
+		}
+		else {
+			_mode = Mode::LinePoint;
+			_line = line;
+			_lineHandle = handle;
+		}
+		_view.board()->beginBatch();
+		updateCursor(inputState);
+		return;
+	}
 	if (handleHit && handleHit->error <= kHandleHitRadius
 		&& handleHit->userData) {
 		auto* card = static_cast<BoardCard*>(handleHit->userData);
@@ -481,12 +588,28 @@ void BoardInteractionController::mouseMove(
 		_lastBoard = boardPoint;
 		if (!delta.isNull()) {
 			_view.board()->moveSelection(delta);
+			requestRepaint();
 		}
 		return;
 	}
 	case Mode::Scale:
 		updateScale(_view.toBoard(_pointerScreen));
 		return;
+	case Mode::LinePoint: {
+		if (!_line) {
+			return;
+		}
+		const QPointF boardPoint = _view.toBoard(_pointerScreen);
+		if (_lineHandle == BoardLineHandle::Start) {
+			_line->setStart(boardPoint);
+		}
+		else {
+			_line->setEnd(boardPoint);
+		}
+		_dragged = true;
+		requestRepaint();
+		return;
+	}
 	case Mode::Connection:
 		updateConnectionTarget(_pointerScreen);
 		return;
@@ -518,6 +641,10 @@ void BoardInteractionController::mouseUp(
 		break;
 	case Mode::Scale:
 		finishScale();
+		break;
+	case Mode::LinePoint:
+		_view.board()->endBatch();
+		resetInteraction();
 		break;
 	case Mode::Connection:
 		finishConnection(_pointerScreen);
@@ -577,6 +704,8 @@ void BoardInteractionController::resetInteraction() {
 	_pressItem = nullptr;
 	_pressWasSelected = false;
 	_scaleCard = nullptr;
+	_line = nullptr;
+	_lineHandle = BoardLineHandle::Center;
 	_connectionSource = nullptr;
 	_connectionTarget = nullptr;
 	_connectionTargetHandle = 0;

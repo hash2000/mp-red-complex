@@ -6,6 +6,7 @@
 #include "Content/CollabModule/storage/board_database_storage.h"
 #include "Content/DatabaseModule/services/databases_service.h"
 #include "Libs/Board/item/board_header_card.h"
+#include "Libs/Board/item/board_line.h"
 #include "Libs/Board/item/board_text_card.h"
 #include "Libs/Board/model/board.h"
 #include "Libs/Board/view/board_view.h"
@@ -270,13 +271,21 @@ void TestCollabWhiteboard::propertiesEditorReflectsSelection() {
 	QVERIFY(cardEditor != nullptr);
 	QVERIFY(cardEditor->findChild<QCheckBox*>(
 		QStringLiteral("BoardPropertiesGrid")) != nullptr);
+	QVERIFY(cardEditor->findChild<QCheckBox*>(
+		QStringLiteral("BoardPropertiesGrid"))->text().isEmpty());
 	QVERIFY(cardEditor->findChild<QPushButton*>(
 		QStringLiteral("BoardPropertiesOpen")) == nullptr);
 	QVERIFY(cardEditor->findChild<QPushButton*>(
 		QStringLiteral("BoardPropertiesSaveAs")) == nullptr);
-	QVERIFY(cardEditor->findChild<QPushButton*>(
+
+	const auto cardGroups = document.createPropertyGroups(nullptr);
+	QCOMPARE(cardGroups.size(), 1);
+	QCOMPARE(cardGroups.first().id, QStringLiteral("active-object"));
+	QVERIFY(cardGroups.first().editor != nullptr);
+	std::unique_ptr<QWidget> cardObjectEditor(cardGroups.first().editor);
+	QVERIFY(cardObjectEditor->findChild<QPushButton*>(
 		QStringLiteral("BoardPropertiesContent")) != nullptr);
-	QVERIFY(cardEditor->findChildren<QDoubleSpinBox*>().size() >= 4);
+	QVERIFY(cardObjectEditor->findChildren<QDoubleSpinBox*>().size() >= 4);
 
 	document.board()->connectCards(header, BoardCardHandle::RightConnection,
 		text, BoardCardHandle::LeftConnection,
@@ -285,15 +294,35 @@ void TestCollabWhiteboard::propertiesEditorReflectsSelection() {
 	document.board()->selectConnection(
 		document.board()->connections().first().id);
 
-	std::unique_ptr<QWidget> connectionEditor(
-		document.createPropertiesEditor(nullptr));
-	QVERIFY(connectionEditor != nullptr);
-	auto* routing = connectionEditor->findChild<QComboBox*>(
+	const auto connectionGroups = document.createPropertyGroups(nullptr);
+	QCOMPARE(connectionGroups.size(), 1);
+	std::unique_ptr<QWidget> connectionObjectEditor(
+		connectionGroups.first().editor);
+	auto* routing = connectionObjectEditor->findChild<QComboBox*>(
 		QStringLiteral("BoardPropertiesConnectionRouting"));
 	QVERIFY(routing != nullptr);
 	QCOMPARE(routing->count(), 3);
 	QCOMPARE(routing->currentData().toInt(),
 		static_cast<int>(BoardConnectionRouting::Curved));
+
+	BoardLine* line = document.board()->addLine(QPointF(0.0, 200.0),
+		QPointF(100.0, 200.0));
+	document.board()->selectOnly(QList<BoardItem*>{ line });
+	const auto lineGroups = document.createPropertyGroups(nullptr);
+	QCOMPARE(lineGroups.size(), 1);
+	std::unique_ptr<QWidget> lineObjectEditor(lineGroups.first().editor);
+	auto* lineStyle = lineObjectEditor->findChild<QComboBox*>(
+		QStringLiteral("BoardPropertiesLineStyle"));
+	auto* startStyle = lineObjectEditor->findChild<QComboBox*>(
+		QStringLiteral("BoardPropertiesLineStartPointStyle"));
+	auto* endStyle = lineObjectEditor->findChild<QComboBox*>(
+		QStringLiteral("BoardPropertiesLineEndPointStyle"));
+	QVERIFY(lineStyle != nullptr);
+	QVERIFY(startStyle != nullptr);
+	QVERIFY(endStyle != nullptr);
+	QCOMPARE(lineStyle->count(), 2);
+	QCOMPARE(startStyle->count(), 4);
+	QCOMPARE(endStyle->count(), 4);
 }
 
 QTEST_MAIN(TestCollabWhiteboard)

@@ -1,4 +1,5 @@
 #pragma once
+#include "Libs/Board/board_types.h"
 #include "Libs/Board/item/board_item.h"
 
 #include <QColor>
@@ -24,6 +25,13 @@ public:
 	qreal width() const;
 	void setWidth(qreal width);
 
+	BoardLineStyle lineStyle() const;
+	void setLineStyle(BoardLineStyle style);
+	BoardLinePointStyle startPointStyle() const;
+	void setStartPointStyle(BoardLinePointStyle style);
+	BoardLinePointStyle endPointStyle() const;
+	void setEndPointStyle(BoardLinePointStyle style);
+
 	QRectF rect() const override;
 	QRectF visualBounds() const override;
 	void moveBy(const QPointF& delta) override;
@@ -39,4 +47,7 @@ private:
 	QPointF _end;
 	QColor _color{200, 204, 212};
 	qreal _width = 2.0;
+	BoardLineStyle _lineStyle = BoardLineStyle::Solid;
+	BoardLinePointStyle _startPointStyle = BoardLinePointStyle::None;
+	BoardLinePointStyle _endPointStyle = BoardLinePointStyle::None;
 };

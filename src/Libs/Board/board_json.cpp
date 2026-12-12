@@ -173,6 +173,51 @@ std::optional<BoardConnectionRouting> connectionRoutingFromName(
 	return std::nullopt;
 }
 
+QString lineStyleName(BoardLineStyle style) {
+	return style == BoardLineStyle::Dashed
+		? QStringLiteral("dashed") : QStringLiteral("solid");
+}
+
+std::optional<BoardLineStyle> lineStyleFromName(const QString& value) {
+	if (value == QLatin1String("solid")) {
+		return BoardLineStyle::Solid;
+	}
+	if (value == QLatin1String("dashed")) {
+		return BoardLineStyle::Dashed;
+	}
+	return std::nullopt;
+}
+
+QString linePointStyleName(BoardLinePointStyle style) {
+	switch (style) {
+	case BoardLinePointStyle::None:
+		return QStringLiteral("none");
+	case BoardLinePointStyle::Dot:
+		return QStringLiteral("dot");
+	case BoardLinePointStyle::Diamond:
+		return QStringLiteral("diamond");
+	case BoardLinePointStyle::Arrow:
+		return QStringLiteral("arrow");
+	}
+	return QStringLiteral("none");
+}
+
+std::optional<BoardLinePointStyle> linePointStyleFromName(const QString& value) {
+	if (value == QLatin1String("none")) {
+		return BoardLinePointStyle::None;
+	}
+	if (value == QLatin1String("dot")) {
+		return BoardLinePointStyle::Dot;
+	}
+	if (value == QLatin1String("diamond")) {
+		return BoardLinePointStyle::Diamond;
+	}
+	if (value == QLatin1String("arrow")) {
+		return BoardLinePointStyle::Arrow;
+	}
+	return std::nullopt;
+}
+
 bool readDouble(const QJsonObject& object, const QString& key, double& value,
 	double fallback) {
 	const QJsonValue raw = object.value(key);

@@ -40,12 +40,14 @@ public:
 	void refresh() override;
 
 	QWidget* createPropertiesEditor(QWidget* parent) override;
+	QList<DocumentPropertyGroup> createPropertyGroups(QWidget* parent) override;
 
 protected:
 	void onContextAttached() override;
 	void onContextVariableChanged(const QString& name, const QVariant& value) override;
 
 private:
+	QWidget* createActiveObjectEditor(QWidget* parent);
 	struct Private;
 	std::unique_ptr<Private> d;
 };

@@ -131,7 +131,8 @@ struct MainWindow::Private {
 	QWidget* createDocumentOfType(const QString& type, const QString& requestedId,
 		const QString& title, const QString& glyph,
 		const QVariantMap& variables = QVariantMap(),
-		const QMap<QString, QStringList>& variableMimeTypes = QMap<QString, QStringList>());
+		const QMap<QString, QStringList>& variableMimeTypes = QMap<QString, QStringList>(),
+		const std::shared_ptr<CommandContext>& creatorContext = nullptr);
 	/// Открывает документ системных настроек (роль DocumentRule::SystemOptions).
 	void openSystemOptions();
 	void openFile(const QString& path);
@@ -430,7 +431,8 @@ void MainWindow::Private::newDocument() {
 
 QWidget* MainWindow::Private::createDocumentOfType(const QString& type, const QString& requestedId,
 	const QString& title, const QString& glyph, const QVariantMap& variables,
-	const QMap<QString, QStringList>& variableMimeTypes) {
+	const QMap<QString, QStringList>& variableMimeTypes,
+	const std::shared_ptr<CommandContext>& creatorContext) {
 	auto* registry = controller ? controller->widgets() : nullptr;
 	if (!registry) {
 		q->log(MainWindow::tr("Реестр виджетов недоступен"));
@@ -442,6 +444,7 @@ QWidget* MainWindow::Private::createDocumentOfType(const QString& type, const QS
 		q->log(MainWindow::tr("Тип документа не зарегистрирован: %1").arg(type));
 		return nullptr;
 	}
+	const auto effectiveCreator = creatorContext ? creatorContext : context;
 
 	// Роль документа определяет контекст и правила (см. DocumentRule).
 	// Оформление по умолчанию (глиф, цвет вкладки) задаёт тема, поэтому
@@ -454,12 +457,12 @@ QWidget* MainWindow::Private::createDocumentOfType(const QString& type, const QS
 	handler.singletone = info->singletone;
 	handler.rule = info->rule;
 	handler.parent = q;
-	handler.context = context;
+	handler.context = effectiveCreator;
 
 	const auto id = registry->documentId(info->xtype, handler.name);
 	auto* document = q->createWidget(id, WidgetKind::Document, handler.title, glyph,
 		[registry, type = info->xtype, handler]() { return registry->build(type, handler); },
-		QString(), info->xtype, context, variables, variableMimeTypes);
+		QString(), info->xtype, effectiveCreator, variables, variableMimeTypes);
 	if (!document) {
 		q->log(MainWindow::tr("Не удалось создать документ: %1").arg(info->xtype));
 	}
@@ -1126,7 +1129,9 @@ void MainWindow::openFile(const QString& path) {
 }
 
 QWidget* MainWindow::createDocumentFromDialog(const QStringList& tags,
-	QString* documentId) {
+	QString* documentId, const std::shared_ptr<CommandContext>& creatorContext,
+	const QVariantMap& variables,
+	const QMap<QString, QStringList>& variableMimeTypes) {
 	if (documentId) {
 		documentId->clear();
 	}
@@ -1140,8 +1145,20 @@ QWidget* MainWindow::createDocumentFromDialog(const QStringList& tags,
 	if (!tags.isEmpty()) {
 		dialog.setTagFilter(tags);
 	}
+	if (!variables.isEmpty()) {
+		dialog.setVariableValues(variables);
+	}
 	if (dialog.exec() != QDialog::Accepted) {
 		return nullptr;
+	}
+
+	QVariantMap mergedVariables = dialog.variables();
+	for (auto it = variables.cbegin(); it != variables.cend(); ++it) {
+		mergedVariables.insert(it.key(), it.value());
+	}
+	auto mergedMimeTypes = dialog.variableMimeTypes();
+	for (auto it = variableMimeTypes.cbegin(); it != variableMimeTypes.cend(); ++it) {
+		mergedMimeTypes.insert(it.key(), it.value());
 	}
 
 	const QString id = registry->documentId(dialog.documentType(),
@@ -1150,8 +1167,8 @@ QWidget* MainWindow::createDocumentFromDialog(const QStringList& tags,
 		*documentId = id;
 	}
 	return d->createDocumentOfType(dialog.documentType(), dialog.documentName(),
-		dialog.documentTitle(), dialog.documentGlyph(), dialog.variables(),
-		dialog.variableMimeTypes());
+		dialog.documentTitle(), dialog.documentGlyph(), mergedVariables,
+		mergedMimeTypes, creatorContext);
 }
 
 void MainWindow::registerSidePanel(const QString& id, const QString& glyph,

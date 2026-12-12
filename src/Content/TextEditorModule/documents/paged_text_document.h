@@ -25,6 +25,9 @@ public:
 
 	PagedTextEditor* editor() const;
 
+	QString contentType() const override;
+	bool setContentType(const QString& contentType) override;
+
 	QWidget* createPropertiesEditor(QWidget* parent) override;
 	QList<DocumentPropertyGroup> createPropertyGroups(QWidget* parent) override;
 	void refresh() override;

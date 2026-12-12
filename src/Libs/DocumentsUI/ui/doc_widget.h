@@ -126,6 +126,16 @@ public:
 	/// (пустая строка — только показать панель). false — оболочка недоступна.
 	bool showProperties(const QString& groupId = QString());
 
+	/// Контент-тип документа, если редактор умеет его отдавать. Пустая строка —
+	/// тип неизвестен (вызывающая сторона подставляет значение по умолчанию).
+	virtual QString contentType() const {
+		return {};
+	}
+	/// Применить контент-тип к редактору. false — редактор не поддерживает.
+	virtual bool setContentType(const QString&) {
+		return false;
+	}
+
 	/// «Обновить» (кнопка ⟳ в панели свойств)
 	virtual void refresh() {}
 

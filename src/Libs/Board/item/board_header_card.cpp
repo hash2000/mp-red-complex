@@ -57,8 +57,12 @@ QStringList BoardHeaderCard::contentMimeTypes() const {
 	return _contentMimeTypes;
 }
 
+QString BoardHeaderCard::contentType() const {
+	return _contentType;
+}
+
 void BoardHeaderCard::setContent(const QString& content,
-	const QStringList& mimeTypes) {
+	const QStringList& mimeTypes, const QString& contentType) {
 	QStringList normalized;
 	for (const QString& mimeType : mimeTypes) {
 		const QString trimmed = mimeType.trimmed();
@@ -66,14 +70,44 @@ void BoardHeaderCard::setContent(const QString& content,
 			normalized.append(trimmed);
 		}
 	}
-	if (normalized.isEmpty()) {
-		normalized.append(QStringLiteral("text/plain"));
+	QString type = contentType.trimmed();
+	if (type.isEmpty() && !mimeTypes.isEmpty()) {
+		type = mimeTypes.first().trimmed();
 	}
-	if (_content == content && _contentMimeTypes == normalized) {
+	if (type.isEmpty()) {
+		type = QStringLiteral("text/plane");
+	}
+	if (normalized.isEmpty()) {
+		normalized.append(type);
+	}
+	if (!normalized.contains(type)) {
+		normalized.prepend(type);
+	}
+	if (_content == content && _contentMimeTypes == normalized
+		&& _contentType == type) {
 		return;
 	}
 	beginChange();
 	_content = content;
+	_contentMimeTypes = normalized;
+	_contentType = type;
+	endChange();
+}
+
+void BoardHeaderCard::setContentType(const QString& contentType) {
+	QString type = contentType.trimmed();
+	if (type.isEmpty()) {
+		type = QStringLiteral("text/plane");
+	}
+	QStringList normalized = _contentMimeTypes;
+	if (!normalized.contains(type)) {
+		normalized.prepend(type);
+	}
+	if (_contentType == type && _contentMimeTypes == normalized) {
+		return;
+	}
+	beginChange();
+	_contentType = type;
 	_contentMimeTypes = normalized;
 	endChange();
 }
@@ -147,6 +181,7 @@ QJsonObject BoardHeaderCard::toJson() const {
 	QJsonObject object = BoardCard::toJson();
 	object.insert(QStringLiteral("title"), _title);
 	object.insert(QStringLiteral("content"), _content);
+	object.insert(QStringLiteral("contentType"), _contentType);
 	QJsonArray mimeTypes;
 	for (const QString& mimeType : _contentMimeTypes) {
 		mimeTypes.append(mimeType);
@@ -179,7 +214,12 @@ bool BoardHeaderCard::fromJson(const QJsonObject& object, QString* error) {
 			mimeTypes.append(QStringLiteral("text/html"));
 		}
 	}
-	setContent(content, mimeTypes);
+	QString contentType = object.value(QStringLiteral("contentType")).toString();
+	if (contentType.isEmpty()) {
+		contentType = mimeTypes.isEmpty()
+			? QStringLiteral("text/plane") : mimeTypes.first();
+	}
+	setContent(content, mimeTypes, contentType);
 	setContentDocumentId(object.value(
 		QStringLiteral("contentDocumentId")).toString());
 	return true;

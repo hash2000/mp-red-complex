@@ -78,8 +78,6 @@ tabs:
     console: "#7f9f7f"
     System.Panels.Properties: "#abb2bf"
     properties: "#abb2bf"
-    System.Panels.Explorer: "#e5c07b"
-    explorer: "#e5c07b"
     System.Panels.Panel: "#5c6370"
     panel: "#5c6370"
 
@@ -150,7 +148,5 @@ tabs:
     console: "🖥"
     System.Panels.Properties: "🛠"
     properties: "🛠"
-    System.Panels.Explorer: "📁"
-    explorer: "📁"
     System.Panels.Panel: "🗔"
     panel: "🗔"

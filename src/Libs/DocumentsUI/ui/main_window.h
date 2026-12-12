@@ -118,10 +118,15 @@ public:
 	void openFile(const QString& path);
 
 	/// Показать стандартный диалог нового документа, ограничив список тегами
-	/// (например, `text`). Возвращает созданный виджет и его id. Используется
-	/// документами, которым нужен вложенный текстовый документ.
+	/// (например, `text`). Возвращает созданный виджет и его id. `creatorContext`
+	/// задаёт контекст-создатель (для документа, работающего с общим буфером),
+	/// `variables` — начальные переменные документа.
 	QWidget* createDocumentFromDialog(const QStringList& tags,
-		QString* documentId = nullptr);
+		QString* documentId = nullptr,
+		const std::shared_ptr<CommandContext>& creatorContext = nullptr,
+		const QVariantMap& variables = QVariantMap(),
+		const QMap<QString, QStringList>& variableMimeTypes
+			= QMap<QString, QStringList>());
 
 	/// Создана ли зона (выключенные описанием приложения зоны виджетов не принимают).
 	/// Для WidgetKind::Document всегда true.

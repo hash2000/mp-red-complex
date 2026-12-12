@@ -35,6 +35,27 @@ enum class BoardConnectionRouting {
 	Orthogonal,
 };
 
+/// Начертание независимой линии.
+enum class BoardLineStyle {
+	Solid,
+	Dashed,
+};
+
+/// Указатель в точке линии.
+enum class BoardLinePointStyle {
+	None,
+	Dot,
+	Diamond,
+	Arrow,
+};
+
+/// Место действия на выделенной линии.
+enum class BoardLineHandle {
+	Start,
+	End,
+	Center,
+};
+
 /// Положение подписи относительно карточки.
 enum class BoardCaptionPlacement {
 	/// Внутри карточки, в её верхней части.

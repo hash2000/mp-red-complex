@@ -44,10 +44,7 @@
 #include "Libs/DocumentsUI/scripting/widgets/widget_registry.h"
 
 #include <QDebug>
-#include <QDir>
-#include <QFileSystemModel>
 #include <QLabel>
-#include <QTreeView>
 
 namespace {
 
@@ -173,36 +170,6 @@ void WidgetsBuilder::Private::registerAll() {
 					});
 			}
 			return properties;
-		});
-
-	// Проводник по файловой системе; двойной клик открывает документ в окне.
-	// Документ-синглтон: второй проводник не создаётся, а активируется первый.
-	registry->registerFactory({ "System.Panels.Explorer", "explorer", /*singletone*/ true,
-		QStringLiteral("Проводник") },
-		[](const QString&, const WidgetBuildHandler& handler) -> QWidget* {
-			auto* tree = new QTreeView(handler.parent);
-			auto* model = new QFileSystemModel(tree);
-			model->setRootPath(QDir::currentPath());
-
-			tree->setModel(model);
-			tree->setRootIndex(model->index(QDir::currentPath()));
-			tree->setHeaderHidden(true);
-
-			for (int column = 1; column < model->columnCount(); column++) {
-				tree->hideColumn(column);
-			}
-
-			QObject::connect(tree, &QTreeView::doubleClicked, tree,
-				[tree, model](const QModelIndex& index) {
-					if (!index.isValid() || model->isDir(index)) {
-						return;
-					}
-					if (auto* window = findMainWindow(tree)) {
-						window->openFile(model->filePath(index));
-					}
-				});
-
-			return tree;
 		});
 
 	registry->registerFactory({ "Content.Users.Login", "user-login", /*singletone*/ true,

@@ -21,3 +21,7 @@ migrations:
     description: Initialize documents database
     up: database_types/migrations/documents/20261213120000-up-Initialize-database.sql
     down: database_types/migrations/documents/20261213120000-down.sql
+  - version: 20261214130000
+    description: Remove legacy explorer
+    up: database_types/migrations/documents/20261214130000-up-Remove-legacy-explorer.sql
+    down: database_types/migrations/documents/20261214130000-down.sql

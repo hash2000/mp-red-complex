@@ -8,7 +8,9 @@
 #include "Libs/BaseWidgets/ribbon/document_ribbon.h"
 #include "Libs/BaseWidgets/ribbon/ribbon_button.h"
 #include "Libs/DocumentsUI/ui/doc_area.h"
+#include "Libs/DocumentsUI/ui/doc_widget.h"
 #include "Libs/DocumentsUI/ui/main_window.h"
+#include "Libs/Engine/scripting/command_context/context_buffer.h"
 #include "Libs/Board/board_theme.h"
 #include "Libs/Board/item/board_item.h"
 #include "Libs/Board/item/board_header_card.h"
@@ -30,6 +32,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
+#include <QHash>
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QJsonDocument>
@@ -40,6 +43,7 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QPointF>
+#include <QPointer>
 #include <QPushButton>
 #include <QRectF>
 #include <QSignalBlocker>
@@ -84,6 +88,12 @@ struct CollabWhiteboardDocument::Private {
 		bool hasView = false;
 	};
 
+	struct ContentEditor {
+		std::shared_ptr<CommandContext> context;
+		std::shared_ptr<ContextBuffer> buffer;
+		QPointer<DocumentWidget> document;
+	};
+
 	CollabWhiteboardDocument* q = nullptr;
 	DatabasesService* databases = nullptr;
 	BoardRecentFilesService* recentFiles = nullptr;
@@ -98,13 +108,12 @@ struct CollabWhiteboardDocument::Private {
 	RibbonButton* deleteButton = nullptr;
 	RibbonButton* copyButton = nullptr;
 	RibbonButton* pasteButton = nullptr;
-	RibbonButton* straightConnectionButton = nullptr;
-	RibbonButton* curvedConnectionButton = nullptr;
-	RibbonButton* orthogonalConnectionButton = nullptr;
 	QMenu* openMenu = nullptr;
 	QMenu* saveMenu = nullptr;
 
 	std::unique_ptr<IBoardStorage> storage;
+	QHash<QString, ContentEditor> contentEditors;
+	quint64 contentGeneration = 0;
 	QString path;
 	QString bufferName;
 	QString lastDirectory = QDir::currentPath();
@@ -123,12 +132,14 @@ struct CollabWhiteboardDocument::Private {
 	void recordRecent();
 	void markSaved();
 	void updateEditButtons();
-	void updateConnectionButtons();
-	void chooseConnectionRouting(BoardConnectionRouting routing);
 	void chooseOpenFile();
 	void chooseSaveToBuffer();
 	void showCreateCardDialog();
 	void openContentDocument(BoardHeaderCard* card);
+	void bindContentEditor(BoardHeaderCard* card, const QString& documentId,
+		const std::shared_ptr<CommandContext>& editorContext,
+		const std::shared_ptr<ContextBuffer>& buffer,
+		DocumentWidget* document);
 	void refreshOpenMenu();
 	QByteArray serialize() const;
 	QString locationDescription() const;
@@ -148,6 +159,8 @@ bool CollabWhiteboardDocument::Private::applyBytes(const QByteArray& bytes,
 		}
 		return false;
 	}
+	contentEditors.clear();
+	contentGeneration++;
 	if (state) {
 		*state = LoadState();
 	}
@@ -274,44 +287,6 @@ void CollabWhiteboardDocument::Private::markSaved() {
 	updateEditButtons();
 }
 
-void CollabWhiteboardDocument::Private::updateConnectionButtons() {
-	if (!board()) {
-		return;
-	}
-	BoardConnectionRouting routing = board()->defaultConnectionRouting();
-	if (const BoardConnection* selected = board()->selectedConnection()) {
-		routing = selected->routing;
-	}
-	const auto setChecked = [](RibbonButton* button, bool checked) {
-		if (!button) {
-			return;
-		}
-		const QSignalBlocker blocker(button);
-		button->setChecked(checked);
-	};
-	setChecked(straightConnectionButton,
-		routing == BoardConnectionRouting::Straight);
-	setChecked(curvedConnectionButton,
-		routing == BoardConnectionRouting::Curved);
-	setChecked(orthogonalConnectionButton,
-		routing == BoardConnectionRouting::Orthogonal);
-}
-
-void CollabWhiteboardDocument::Private::chooseConnectionRouting(
-	BoardConnectionRouting routing) {
-	Board* target = board();
-	if (!target) {
-		return;
-	}
-	if (const BoardConnection* selected = target->selectedConnection()) {
-		target->setConnectionRouting(selected->id, routing);
-	}
-	else {
-		target->setDefaultConnectionRouting(routing);
-	}
-	updateConnectionButtons();
-}
-
 void CollabWhiteboardDocument::Private::updateEditButtons() {
 	Board* target = board();
 	const bool selected = target && target->selectedCount() > 0;
@@ -327,7 +302,6 @@ void CollabWhiteboardDocument::Private::updateEditButtons() {
 	setEnabled(deleteButton, selected || connectionSelected);
 	setEnabled(copyButton, selected);
 	setEnabled(pasteButton, target && target->canPaste());
-	updateConnectionButtons();
 }
 
 void CollabWhiteboardDocument::Private::setPathVariable(const QString& value) {
@@ -463,44 +437,6 @@ void CollabWhiteboardDocument::Private::createRibbon() {
 	QObject::connect(createButton, &RibbonButton::clicked, q, [this] {
 		showCreateCardDialog();
 	});
-
-	auto* connectionsGroup = ribbon->addGroup(
-		CollabWhiteboardDocument::tr("Связи"));
-	straightConnectionButton = ribbon->addButton(connectionsGroup,
-		QStringLiteral("─"), CollabWhiteboardDocument::tr("Прямая связь"));
-	straightConnectionButton->setObjectName(
-		QStringLiteral("BoardStraightConnectionButton"));
-	straightConnectionButton->setCheckable(true);
-	QObject::connect(straightConnectionButton, &RibbonButton::toggled, q,
-		[this](bool checked) {
-			if (checked) {
-				chooseConnectionRouting(BoardConnectionRouting::Straight);
-			}
-		});
-
-	curvedConnectionButton = ribbon->addButton(connectionsGroup,
-		QStringLiteral("⌒"), CollabWhiteboardDocument::tr("Плавная связь"));
-	curvedConnectionButton->setObjectName(
-		QStringLiteral("BoardCurvedConnectionButton"));
-	curvedConnectionButton->setCheckable(true);
-	QObject::connect(curvedConnectionButton, &RibbonButton::toggled, q,
-		[this](bool checked) {
-			if (checked) {
-				chooseConnectionRouting(BoardConnectionRouting::Curved);
-			}
-		});
-
-	orthogonalConnectionButton = ribbon->addButton(connectionsGroup,
-		QStringLiteral("∟"), CollabWhiteboardDocument::tr("Связь под прямым углом"));
-	orthogonalConnectionButton->setObjectName(
-		QStringLiteral("BoardOrthogonalConnectionButton"));
-	orthogonalConnectionButton->setCheckable(true);
-	QObject::connect(orthogonalConnectionButton, &RibbonButton::toggled, q,
-		[this](bool checked) {
-			if (checked) {
-				chooseConnectionRouting(BoardConnectionRouting::Orthogonal);
-			}
-		});
 
 	auto* editGroup = ribbon->addGroup(CollabWhiteboardDocument::tr("Правка"));
 	undoButton = ribbon->addButton(editGroup, QStringLiteral("↶"),
@@ -640,6 +576,51 @@ void CollabWhiteboardDocument::Private::chooseSaveToBuffer() {
 	}
 }
 
+void CollabWhiteboardDocument::Private::bindContentEditor(
+	BoardHeaderCard* card, const QString& documentId,
+	const std::shared_ptr<CommandContext>& editorContext,
+	const std::shared_ptr<ContextBuffer>& buffer, DocumentWidget* document) {
+	if (!card || !editorContext || !buffer) {
+		return;
+	}
+	const QString cardId = card->id();
+	ContentEditor entry;
+	entry.context = editorContext;
+	entry.buffer = buffer;
+	entry.document = document;
+	contentEditors.insert(cardId, entry);
+	card->setContentDocumentId(documentId);
+	if (document) {
+		document->setContentType(card->contentType());
+	}
+
+	std::weak_ptr<ContextBuffer> weakBuffer = buffer;
+	const QPointer<DocumentWidget> editorDocument = document;
+	const quint64 generation = contentGeneration;
+	QObject::connect(editorContext.get(), &CommandContext::eventFired, q,
+		[this, cardId, weakBuffer, editorDocument, generation](
+			const QString& event) {
+			if (event != CommandContext::documentSaveCompleteEvent()
+				|| generation != contentGeneration) {
+				return;
+			}
+			const auto lockedBuffer = weakBuffer.lock();
+			BoardHeaderCard* target = board()
+				? dynamic_cast<BoardHeaderCard*>(board()->cardById(cardId))
+				: nullptr;
+			if (!target || !lockedBuffer) {
+				return;
+			}
+			QString contentType = editorDocument
+				? editorDocument->contentType() : QString();
+			if (contentType.isEmpty()) {
+				contentType = QStringLiteral("text/plane");
+			}
+			target->setContent(lockedBuffer->text(),
+				lockedBuffer->mimeTypes(), contentType);
+		});
+}
+
 void CollabWhiteboardDocument::Private::openContentDocument(
 	BoardHeaderCard* card) {
 	if (!card || card->locked() || !board()
@@ -652,21 +633,57 @@ void CollabWhiteboardDocument::Private::openContentDocument(
 		return;
 	}
 
-	const QString existingId = card->contentDocumentId();
-	if (!existingId.isEmpty()) {
-		if (auto* document = window->document(existingId)) {
-			if (auto* area = window->documentArea()) {
-				area->setCurrentDocument(document);
-			}
+	const QString cardId = card->id();
+	auto existing = contentEditors.find(cardId);
+	if (existing != contentEditors.end()) {
+		if (existing->document) {
+			window->showWidget(card->contentDocumentId());
 			return;
+		}
+		contentEditors.erase(existing);
+	}
+
+	// Редактор уже открыт (например, восстановлен из сессии): подключаем к
+	// его контексту общий буфер, не создавая второй документ.
+	const QString restoredId = card->contentDocumentId();
+	if (!restoredId.isEmpty()) {
+		if (auto* document = window->document(restoredId)) {
+			if (const auto editorContext = window->documentContext(restoredId)) {
+				auto buffer = std::make_shared<ContextBuffer>(card->content());
+				buffer->setMimeTypes(card->contentMimeTypes());
+				if (editorContext->setBuffer(QStringLiteral("data"), buffer)) {
+					bindContentEditor(card, restoredId, editorContext, buffer,
+						document);
+					window->showWidget(restoredId);
+					return;
+				}
+			}
 		}
 	}
 
 	QString documentId;
-	QWidget* document = window->createDocumentFromDialog(
-		{ QStringLiteral("text") }, &documentId);
-	if (document && !documentId.isEmpty()) {
-		card->setContentDocumentId(documentId);
+	QWidget* created = window->createDocumentFromDialog(
+		{ QStringLiteral("text") }, &documentId, q->context(),
+		{ { QStringLiteral("data"), card->content() } });
+	if (!created || documentId.isEmpty()) {
+		return;
+	}
+	const auto editorContext = window->documentContext(documentId);
+	if (!editorContext) {
+		return;
+	}
+	auto buffer = std::make_shared<ContextBuffer>(card->content());
+	buffer->setMimeTypes(card->contentMimeTypes());
+	if (!editorContext->setBuffer(QStringLiteral("data"), buffer)) {
+		return;
+	}
+
+	bindContentEditor(card, documentId, editorContext, buffer,
+		qobject_cast<DocumentWidget*>(created));
+	if (auto* area = window->documentArea()) {
+		if (auto* document = qobject_cast<DocumentWidget*>(created)) {
+			area->setCurrentDocument(document);
+		}
 	}
 }
 
@@ -1029,7 +1046,7 @@ QWidget* CollabWhiteboardDocument::createPropertiesEditor(QWidget* parent) {
 	form->addRow(tr("Связей:"),
 		new QLabel(QString::number(target ? target->connections().size() : 0), widget));
 
-	auto* grid = new QCheckBox(tr("▦  Показать сетку"), widget);
+	auto* grid = new QCheckBox(widget);
 	grid->setObjectName(QStringLiteral("BoardPropertiesGrid"));
 	if (target) {
 		grid->setChecked(target->gridVisible());
@@ -1047,11 +1064,19 @@ QWidget* CollabWhiteboardDocument::createPropertiesEditor(QWidget* parent) {
 			grid->setChecked(board()->gridVisible());
 		});
 	}
-	form->addRow(QString(), grid);
+	form->addRow(tr("▦  Показать сетку:"), grid);
 	layout->addLayout(form);
 
-	auto* activeTitle = new QLabel(tr("<b>Активный объект</b>"), widget);
-	layout->addWidget(activeTitle);
+
+	layout->addStretch(1);
+	return widget;
+}
+
+QWidget* CollabWhiteboardDocument::createActiveObjectEditor(QWidget* parent) {
+	auto* widget = new QWidget(parent);
+	auto* layout = new QVBoxLayout(widget);
+	layout->setContentsMargins(0, 0, 0, 0);
+	Board* target = board();
 
 	auto* objectForm = new QFormLayout;
 	objectForm->setContentsMargins(0, 0, 0, 0);
@@ -1166,6 +1191,32 @@ QWidget* CollabWhiteboardDocument::createPropertiesEditor(QWidget* parent) {
 			endX->setValue(line->end().x());
 			endY->setValue(line->end().y());
 			lineWidth->setValue(line->width());
+
+			auto makePointStyle = [this, widget](BoardLinePointStyle current) {
+				auto* combo = new QComboBox(widget);
+				combo->addItem(tr("Без указателя"), static_cast<int>(BoardLinePointStyle::None));
+				combo->addItem(tr("Точка"), static_cast<int>(BoardLinePointStyle::Dot));
+				combo->addItem(tr("Ромб"), static_cast<int>(BoardLinePointStyle::Diamond));
+				combo->addItem(tr("Указатель"), static_cast<int>(BoardLinePointStyle::Arrow));
+				const int index = combo->findData(static_cast<int>(current));
+				if (index >= 0) {
+					combo->setCurrentIndex(index);
+				}
+				return combo;
+			};
+			auto* startStyle = makePointStyle(line->startPointStyle());
+			startStyle->setObjectName(QStringLiteral("BoardPropertiesLineStartPointStyle"));
+			auto* endStyle = makePointStyle(line->endPointStyle());
+			endStyle->setObjectName(QStringLiteral("BoardPropertiesLineEndPointStyle"));
+			auto* lineStyle = new QComboBox(widget);
+			lineStyle->setObjectName(QStringLiteral("BoardPropertiesLineStyle"));
+			lineStyle->addItem(tr("Сплошная"), static_cast<int>(BoardLineStyle::Solid));
+			lineStyle->addItem(tr("Пунктирная"), static_cast<int>(BoardLineStyle::Dashed));
+			const int styleIndex = lineStyle->findData(static_cast<int>(line->lineStyle()));
+			if (styleIndex >= 0) {
+				lineStyle->setCurrentIndex(styleIndex);
+			}
+
 			const auto applyLine = [line, startX, startY, endX, endY, lineWidth] {
 				line->setStart(QPointF(startX->value(), startY->value()));
 				line->setEnd(QPointF(endX->value(), endY->value()));
@@ -1175,10 +1226,29 @@ QWidget* CollabWhiteboardDocument::createPropertiesEditor(QWidget* parent) {
 				QObject::connect(box, &QDoubleSpinBox::valueChanged, widget,
 					[applyLine](double) { applyLine(); });
 			}
-			objectForm->addRow(tr("Начало X:"), startX);
-			objectForm->addRow(tr("Начало Y:"), startY);
-			objectForm->addRow(tr("Конец X:"), endX);
-			objectForm->addRow(tr("Конец Y:"), endY);
+			QObject::connect(startStyle, &QComboBox::currentIndexChanged, widget,
+				[line, startStyle](int) {
+					line->setStartPointStyle(static_cast<BoardLinePointStyle>(
+						startStyle->currentData().toInt()));
+				});
+			QObject::connect(endStyle, &QComboBox::currentIndexChanged, widget,
+				[line, endStyle](int) {
+					line->setEndPointStyle(static_cast<BoardLinePointStyle>(
+						endStyle->currentData().toInt()));
+				});
+			QObject::connect(lineStyle, &QComboBox::currentIndexChanged, widget,
+				[line, lineStyle](int) {
+					line->setLineStyle(static_cast<BoardLineStyle>(
+						lineStyle->currentData().toInt()));
+				});
+
+			objectForm->addRow(tr("A X:"), startX);
+			objectForm->addRow(tr("A Y:"), startY);
+			objectForm->addRow(tr("A указатель:"), startStyle);
+			objectForm->addRow(tr("B X:"), endX);
+			objectForm->addRow(tr("B Y:"), endY);
+			objectForm->addRow(tr("B указатель:"), endStyle);
+			objectForm->addRow(tr("Тип линии:"), lineStyle);
 			objectForm->addRow(tr("Толщина:"), lineWidth);
 		}
 	}
@@ -1192,6 +1262,15 @@ QWidget* CollabWhiteboardDocument::createPropertiesEditor(QWidget* parent) {
 	layout->addLayout(objectForm);
 	layout->addStretch(1);
 	return widget;
+}
+
+QList<DocumentPropertyGroup> CollabWhiteboardDocument::createPropertyGroups(QWidget* parent) {
+	DocumentPropertyGroup group;
+	group.id = QStringLiteral("active-object");
+	group.title = tr("Активный объект");
+	group.editor = createActiveObjectEditor(parent);
+	group.expanded = true;
+	return { group };
 }
 
 void CollabWhiteboardDocument::onContextAttached() {

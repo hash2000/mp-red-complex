@@ -259,6 +259,7 @@ private slots:
 	void documentRestoresTitleAndBody();
 	void documentWritesTitleAndBody();
 	void documentEditorPropertyGroups();
+	void documentPropertiesFieldSurvivesEditorRebuild();
 	void documentEditorSettingsInContext();
 	void documentRibbonExpandedByDefault();
 	void metadataContainsHeaders();
@@ -1388,6 +1389,26 @@ void TestFetchApi::documentEditorPropertyGroups() {
 	QVERIFY(responseFont);
 	responseFont->setValue(18);
 	QCOMPARE(response->fontSize(), 18);
+}
+
+void TestFetchApi::documentPropertiesFieldSurvivesEditorRebuild() {
+	auto global = makeGlobalContext();
+	auto context = std::make_shared<CommandContext>(nullptr, global,
+		QStringLiteral("doc"));
+	FetchApiDocument document(nullptr);
+	document.setContext(context);
+
+	QWidget host;
+	QWidget* first = document.createPropertiesEditor(&host);
+	QVERIFY(first);
+	QVERIFY(first->findChild<QWidget*>(
+		QStringLiteral("FetchRequestLocation")) != nullptr);
+
+	// Панель свойств пересоздаёт редактор, удаляя поле запроса. Обработчик
+	// requestEdited не должен обращаться к удалённому указателю.
+	delete first;
+	document.widget()->setBodyText(QStringLiteral("{\"after\":true}"));
+	QCOMPARE(document.widget()->bodyText(), QStringLiteral("{\"after\":true}"));
 }
 
 void TestFetchApi::documentEditorSettingsInContext() {

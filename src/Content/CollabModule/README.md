@@ -15,7 +15,9 @@
   undo/redo и контент карточек реализованы в `Libs/Board` и этом модуле.
 - `widgets/collab_whiteboard_widget.*` — виджет доски: `BoardView` плюс
   подписка на `CollabService::boardChanged`. Кнопка «контент» карточки-заголовка
-  открывает стандартный `NewDocumentDialog` с тегом `text`.
+  открывает стандартный `NewDocumentDialog` с тегом `text`; редактор работает
+  через общий `ContextBuffer` `data`, и при сохранении текст возвращается в
+  карточку.
 - `widgets/board_card_dialog.*` — создание простой карточки, карточки-заголовка
   и линии.
 - `storage/board_*` — `IBoardStorage`, база на доску и буфер контекста.

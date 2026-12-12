@@ -1953,6 +1953,14 @@ PagedTextEditor* PagedTextDocument::editor() const {
 	return d->editor;
 }
 
+QString PagedTextDocument::contentType() const {
+	return d->editor ? d->editor->contentType() : QString();
+}
+
+bool PagedTextDocument::setContentType(const QString& contentType) {
+	return d->editor && d->editor->setContentType(contentType);
+}
+
 QWidget* PagedTextDocument::createPropertiesEditor(QWidget* parent) {
 	auto* widget = new QWidget(parent);
 	auto* form = new QFormLayout(widget);

@@ -33,6 +33,11 @@ QString connectionRoutingName(BoardConnectionRouting routing);
 std::optional<BoardConnectionRouting> connectionRoutingFromName(
 	const QString& value);
 
+QString lineStyleName(BoardLineStyle style);
+std::optional<BoardLineStyle> lineStyleFromName(const QString& value);
+QString linePointStyleName(BoardLinePointStyle style);
+std::optional<BoardLinePointStyle> linePointStyleFromName(const QString& value);
+
 bool readDouble(const QJsonObject& object, const QString& key, double& value,
 	double fallback);
 bool readBool(const QJsonObject& object, const QString& key, bool& value,

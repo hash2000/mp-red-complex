@@ -1,4 +1,5 @@
 #pragma once
+#include "Libs/Board/board_types.h"
 #include "Libs/Interaction/tools/tool_controller.h"
 
 #include <QList>
@@ -7,6 +8,7 @@
 
 class BoardCard;
 class BoardItem;
+class BoardLine;
 class BoardView;
 
 /// Инструмент доски. Активен всегда: выделение, перемещение, масштабирование,
@@ -56,6 +58,7 @@ private:
 		None,
 		Move,
 		Scale,
+		LinePoint,
 		Connection,
 		RubberBand,
 	};
@@ -63,6 +66,12 @@ private:
 	struct HandleHit {
 		BoardCard* card = nullptr;
 		int handle = 0;
+		qreal distance = 0.0;
+	};
+
+	struct LineHandleHit {
+		BoardLine* line = nullptr;
+		BoardLineHandle handle = BoardLineHandle::Center;
 		qreal distance = 0.0;
 	};
 
@@ -82,6 +91,9 @@ private:
 	BoardCard* _scaleCard = nullptr;
 	int _scaleHandle = 0;
 	QRectF _scaleOriginalRect;
+
+	BoardLine* _line = nullptr;
+	BoardLineHandle _lineHandle = BoardLineHandle::Center;
 
 	BoardCard* _connectionSource = nullptr;
 	int _connectionSourceHandle = 0;
@@ -106,6 +118,7 @@ private:
 	void resetInteraction();
 	void updateCursor(const Interaction::InputState& inputState);
 	HandleHit handleAtScreen(const QPointF& screenPoint) const;
+	LineHandleHit lineHandleAtScreen(const QPointF& screenPoint) const;
 	HandleHit connectionPointAtScreen(const QPointF& screenPoint,
 		const BoardCard* exclude) const;
 	void requestRepaint();

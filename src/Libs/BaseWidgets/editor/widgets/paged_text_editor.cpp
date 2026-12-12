@@ -4044,6 +4044,17 @@ bool PagedTextEditor::setContentType(const QString& contentType) {
 	return false;
 }
 
+QString PagedTextEditor::contentType() const {
+	const HighlightLanguage* language = highlightingLanguage();
+	if (!language) {
+		return {};
+	}
+	if (!language->info.mimeType.isEmpty()) {
+		return language->info.mimeType;
+	}
+	return language->info.mimeTypes.value(0);
+}
+
 int PagedTextEditor::cursorLine() const {
 	return d->cursorLine;
 }
