@@ -50,26 +50,51 @@ cmake --build build --target Launcher
 # ./build/x64-Clang-Debug/Launcher
 ```
 
-Для запуска в отладочном режиме требуется указать переменную среды `QT_PLUGIN_PATH`, если для x64 windows, и проект собран через Clang, то
-`QT_PLUGIN_PATH`='build\x64-Clang-Debug\vcpkg_installed\x64-windows\debug\Qt6\plugins'
+### QT_PLUGIN_PATH (обязательно для Qt-тестов и приложения)
+
+На Windows Qt не находит platform plugin, если не задан `QT_PLUGIN_PATH`:
+`Could not find the Qt platform plugin "windows"`. Не запускайте `ctest` или
+тестовые `.exe` напрямую без этой переменной.
+
+Штатный способ — скрипты `scripts\run-tests.ps1` и `scripts\run-test.ps1`: они
+сами вызывают `Initialize-RedComplexTestEnvironment`, проверяют существование
+platform plugins и выставляют `QT_PLUGIN_PATH` для текущего каталога сборки
+(неверный унаследованный путь заменяется). Для `build\x64-Clang-Debug` путь
+такой:
+
+```text
+build\x64-Clang-Debug\vcpkg_installed\x64-windows\debug\Qt6\plugins
+```
+
+Если запускаете `ctest` вручную, сначала выполните в той же сессии PowerShell:
+
+```powershell
+$env:QT_PLUGIN_PATH = (Resolve-Path 'build\x64-Clang-Debug\vcpkg_installed\x64-windows\debug\Qt6\plugins').Path
+ctest --test-dir build\x64-Clang-Debug --output-on-failure
+```
+
+Для Release-сборки используется
+`build\x64-Clang-Release\vcpkg_installed\x64-windows\Qt6\plugins`.
 
 ### Запуск тестов
 
-```bash
-# Сборка тестов
-cmake --build build --target RunTests
+```powershell
+# Все тесты: сборка + запуск, QT_PLUGIN_PATH выставляется автоматически.
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\run-tests.ps1
 
-# Запуск всех тестов
-cmake --build build --target run_tests
+# Один набор (например, interaction).
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\run-tests.ps1 -Suite interaction
 
-# Или напрямую через ctest
-cd build
-ctest --output-on-failure
+# Уже собранный набор, без пересборки.
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\run-tests.ps1 -Suite interaction -NoBuild
 
-# Запуск конкретной тестовой функции
-./build/tests/RunTests -testfunction testLoadEntities
-./build/tests/RunTests -testfunction testMoveFullStack_PreservesItemId
+# Один тестовый исполняемый файл.
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\run-test.ps1 TestInteraction
 ```
+
+`-ExecutionPolicy Bypass` нужен, если PowerShell блокирует локальные `.ps1`.
+Наборы тестов описаны в `scripts\_common.ps1` (`Get-RedComplexTestSuites`),
+актуальный список — `scripts\list-tests.ps1`.
 
 ---
 

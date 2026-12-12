@@ -23,6 +23,11 @@
 
 ## Быстрый старт
 
+Скрипты `run-tests.ps1` и `run-test.ps1` сами выставляют `QT_PLUGIN_PATH` через
+`Initialize-RedComplexTestEnvironment`, поэтому Qt-тесты не падают с
+`Could not find the Qt platform plugin "windows"`. При ручном запуске `ctest`
+переменную нужно задать самостоятельно.
+
 Из корня репозитория:
 
 ```powershell
@@ -37,6 +42,9 @@
 
 # Только UI-тесты
 .\scripts\run-tests.ps1 -Suite ui
+
+# Только тесты Interaction
+.\scripts\run-tests.ps1 -Suite interaction
 
 # Параллельный запуск и JUnit-отчёт
 .\scripts\run-tests.ps1 -Parallel 8 -JUnit build\test-results.xml

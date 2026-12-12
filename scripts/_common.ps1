@@ -77,6 +77,11 @@ function Get-RedComplexTestSuites {
 			Tests       = @('TestUsers')
 		},
 		[pscustomobject]@{
+			Name        = 'interaction'
+			Description = 'Interaction: инструменты, цепочки, drag/жесты, DnD, пикинг'
+			Tests       = @('TestInteraction')
+		},
+		[pscustomobject]@{
 			Name        = 'diag'
 			Description = 'Диагностика: журнал, отчёты о падениях, метрики'
 			Tests       = @('TestDiag', 'TestDiagnostics')
@@ -482,7 +487,17 @@ function Initialize-RedComplexTestEnvironment {
 	}
 
 	if ($env:QT_PLUGIN_PATH -and -not $Force) {
-		return
+		# Уже заданный путь принимаем, только если в нём есть platform plugins.
+		# Иначе (например, после смены конфигурации) ищем каталог заново.
+		foreach ($existingPath in ($env:QT_PLUGIN_PATH -split ';')) {
+			if (-not $existingPath -or -not (Test-Path -LiteralPath $existingPath)) {
+				continue
+			}
+			$platformsPath = [IO.Path]::Combine($existingPath, 'platforms')
+			if (Test-Path -LiteralPath $platformsPath) {
+				return
+			}
+		}
 	}
 
 	$triplet = Get-RedComplexCMakeCacheValue -BuildDirectory $BuildDirectory -Name 'VCPKG_TARGET_TRIPLET'
