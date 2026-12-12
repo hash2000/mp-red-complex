@@ -1,11 +1,15 @@
 #pragma once
-#include <QPointF>
-#include <QVector>
 #include <QWidget>
 
+class Board;
+class BoardView;
 class CollabService;
 
-/// Доска: свободные штрихи, синхронизируемые через WhiteboardReplica.
+/// Доска документа collab-whiteboard: оффлайн-холст библиотеки Board.
+///
+/// Сетевые штрихи WhiteboardReplica больше не рисуются: виджет переведён на
+/// карточки, линии и их связи. Синхронизация элементов доски появится отдельным
+/// шагом; сервис сохранён для статуса сессии.
 class CollabWhiteboardWidget final : public QWidget {
 	Q_OBJECT
 
@@ -13,19 +17,13 @@ public:
 	explicit CollabWhiteboardWidget(CollabService* service, QWidget* parent = nullptr);
 
 	CollabService* service() const;
+	BoardView* boardView() const;
+	Board* board() const;
 
 public slots:
 	void refresh();
 
-protected:
-	void paintEvent(QPaintEvent* event) override;
-	void mousePressEvent(QMouseEvent* event) override;
-	void mouseMoveEvent(QMouseEvent* event) override;
-	void mouseReleaseEvent(QMouseEvent* event) override;
-
 private:
-	CollabService* collabService = nullptr;
-	QVector<QPointF> stroke;
-	QString strokeColor = QStringLiteral("#61afef");
-	double strokeWidth = 2.0;
+	CollabService* _service = nullptr;
+	BoardView* _boardView = nullptr;
 };

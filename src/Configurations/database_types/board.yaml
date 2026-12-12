@@ -1,0 +1,19 @@
+# Описание типа базы board.
+#
+# Каждая доска хранится в отдельном файле-базе этого типа: путь выбирается
+# пользователем (открыть/сохранить как), регистрация в databases.yaml не нужна.
+# Схема одинакова для всех файлов; в базе по умолчанию `board` дополнительно
+# лежит общий список недавних досок.
+name: board
+description: Состояние досок, по базе на файл доски
+encrypted: false
+
+wal:
+  checkInterval: 60000
+  maxSizeMb: 20
+
+migrations:
+  - version: 20261214120000
+    description: Initialize board database
+    up: database_types/migrations/board/20261214120000-up-Initialize-database.sql
+    down: database_types/migrations/board/20261214120000-down.sql

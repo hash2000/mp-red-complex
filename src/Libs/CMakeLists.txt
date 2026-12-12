@@ -1,5 +1,6 @@
 add_subdirectory(Base)
 add_subdirectory(Interaction)
+add_subdirectory(Board)
 add_subdirectory(Identity)
 add_subdirectory(Net)
 add_subdirectory(Collab)

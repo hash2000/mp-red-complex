@@ -1,0 +1,25 @@
+# Оформление доски: холст, сетка, выделение и карточки.
+#
+# Файл лежит в теме профиля рядом с palette.yaml и загружается документом
+# доски через Resources::Directories["path.theme"] — по тем же правилам, что
+# reading.yaml и fold.yaml у текстового редактора.
+#
+# Любой ключ необязателен: отсутствующее значение берётся из тёмной темы по
+# умолчанию (BoardTheme). Цвета — имена QColor (#RRGGBB или #AARRGGBB).
+board:
+  background: "#1b1f24"
+  grid: "#242a33"
+  gridStrong: "#2c343f"
+  itemBorder: "#3a424d"
+  text: "#d7dae0"
+  mutedText: "#8b949e"
+  selection: "#61afef"
+  handleFill: "#ffffff"
+  handleBorder: "#1b1f24"
+  shadow: "#000000"
+  shadowAlpha: 90
+  connection: "#969eaa"
+  connectionPreview: "#61afef"
+  rubberBandFill: "#61afef"
+  rubberBandAlpha: 40
+  cardBackground: "#2f3640"

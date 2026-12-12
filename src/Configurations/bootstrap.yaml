@@ -18,6 +18,7 @@ appearance:
 # тип, уберите его имя из items — файл описания останется на месте.
 database-types:
   items:
+    - board
     - documents
     - fetch_api
     - text_chunks

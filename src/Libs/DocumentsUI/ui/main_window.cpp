@@ -1125,6 +1125,35 @@ void MainWindow::openFile(const QString& path) {
 	d->openFile(path);
 }
 
+QWidget* MainWindow::createDocumentFromDialog(const QStringList& tags,
+	QString* documentId) {
+	if (documentId) {
+		documentId->clear();
+	}
+	auto* registry = d->controller ? d->controller->widgets() : nullptr;
+	if (!registry || registry->types().isEmpty()) {
+		log(tr("Реестр виджетов недоступен: нельзя создать документ"));
+		return nullptr;
+	}
+
+	NewDocumentDialog dialog(registry, d->context, this);
+	if (!tags.isEmpty()) {
+		dialog.setTagFilter(tags);
+	}
+	if (dialog.exec() != QDialog::Accepted) {
+		return nullptr;
+	}
+
+	const QString id = registry->documentId(dialog.documentType(),
+		dialog.documentName());
+	if (documentId) {
+		*documentId = id;
+	}
+	return d->createDocumentOfType(dialog.documentType(), dialog.documentName(),
+		dialog.documentTitle(), dialog.documentGlyph(), dialog.variables(),
+		dialog.variableMimeTypes());
+}
+
 void MainWindow::registerSidePanel(const QString& id, const QString& glyph,
 	const QString& title, QWidget* panel, const QString& tooltip, const QString& type) {
 	if (id.isEmpty() || !panel)

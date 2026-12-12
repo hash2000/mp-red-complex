@@ -1,28 +1,58 @@
 #pragma once
+#include "Libs/DocumentsUI/scripting/widgets/i_document_metadata.h"
 #include "Libs/DocumentsUI/ui/doc_widget.h"
+
+#include <QString>
 
 #include <memory>
 
+class Board;
+class BoardHeaderCard;
+class BoardRecentFilesService;
+class BoardView;
 class CollabService;
 class CollabWhiteboardWidget;
+class DatabasesService;
 
-/// Сетевая доска (xtype collab-whiteboard).
+/// Документ доски (xtype collab-whiteboard): холст, лента и сохранение в
+/// отдельную базу типа `board` или буфер контекста.
+///
+/// Онлайн- и оффлайн-доска — один и тот же документ. Сейчас содержимое
+/// хранится локально; позже к нему сможет подключиться общий доступ.
 class CollabWhiteboardDocument final : public DocumentWidget {
 	Q_OBJECT
-
 public:
-	explicit CollabWhiteboardDocument(CollabService* service,
-		QWidget* parent = nullptr);
+	CollabWhiteboardDocument(CollabService* service, DatabasesService* databases,
+		BoardRecentFilesService* recentFiles, QWidget* parent = nullptr);
 	~CollabWhiteboardDocument() override;
 
 	CollabWhiteboardWidget* widget() const;
+	Board* board() const;
+	BoardView* boardView() const;
 
+	void newBoard();
+	bool openFile(const QString& path);
+	bool openBuffer(const QString& name);
+	bool saveToBuffer(const QString& name, QString* error = nullptr);
+
+	bool save() override;
+	bool saveAs();
 	void refresh() override;
+
+	QWidget* createPropertiesEditor(QWidget* parent) override;
 
 protected:
 	void onContextAttached() override;
+	void onContextVariableChanged(const QString& name, const QVariant& value) override;
 
 private:
 	struct Private;
 	std::unique_ptr<Private> d;
+};
+
+/// Метаданные типа: путь к файлу базы доски; он же — подсказка вкладки.
+class CollabWhiteboardDocumentMetadata final : public IDocumentMetadata {
+public:
+	QList<DocumentVariable> variables() const override;
+	QStringList restoreVariables() const override;
 };

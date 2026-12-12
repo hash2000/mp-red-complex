@@ -706,7 +706,7 @@ void TestEngine::testContext_ReferenceBootstrap() {
 	QCOMPARE(config.appearance.themeName, QStringLiteral("dark"));
 	QCOMPARE(config.appearance.application.name, QStringLiteral("base"));
 	QCOMPARE(config.appearance.application.viewport, QStringLiteral("BaseViewport"));
-	QCOMPARE(config.databaseTypes.size(), size_t(8));
+	QCOMPARE(config.databaseTypes.size(), size_t(9));
 	QVERIFY(config.databases.empty());
 
 	const auto findStore = [&config](const QString& name) -> const BootstrapConfig::DatabaseType* {
@@ -717,6 +717,16 @@ void TestEngine::testContext_ReferenceBootstrap() {
 		}
 		return nullptr;
 	};
+
+	// Тип доски: одна таблица состояния на файл и общий список недавних досок.
+	const auto* board = findStore(QStringLiteral("board"));
+	QVERIFY(board);
+	QVERIFY(!board->encrypted);
+	QCOMPARE(board->migrations.size(), size_t(1));
+	QVERIFY(board->migrations.front().up.contains(
+		QStringLiteral("CREATE TABLE IF NOT EXISTS \"board_state\"")));
+	QVERIFY(board->migrations.front().up.contains(
+		QStringLiteral("CREATE TABLE IF NOT EXISTS \"board_recent\"")));
 
 	// Тип базы правил частей текста: языки и простые правила start/end,
 	// миграции с seed-данными.

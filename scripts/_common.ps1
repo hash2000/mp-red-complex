@@ -68,8 +68,8 @@ function Get-RedComplexTestSuites {
 		},
 		[pscustomobject]@{
 			Name        = 'collab'
-			Description = 'Совместная работа: текстовая CRDT, доска, сессия поверх рукопожатия'
-			Tests       = @('TestCollab')
+			Description = 'Совместная работа: текстовая CRDT, доска и её документ'
+			Tests       = @('TestCollab', 'TestCollabWhiteboard')
 		},
 		[pscustomobject]@{
 			Name        = 'users'
@@ -80,6 +80,11 @@ function Get-RedComplexTestSuites {
 			Name        = 'interaction'
 			Description = 'Interaction: инструменты, цепочки, drag/жесты, DnD, пикинг'
 			Tests       = @('TestInteraction')
+		},
+		[pscustomobject]@{
+			Name        = 'board'
+			Description = 'Board: карточки, подписи, связи, undo/redo и взаимодействие'
+			Tests       = @('TestBoard')
 		},
 		[pscustomobject]@{
 			Name        = 'diag'

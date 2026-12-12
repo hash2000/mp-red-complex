@@ -1,5 +1,7 @@
 #include "Launcher/widgets_builder.h"
 #include "Libs/DocumentsUI/documents_ui_controller.h"
+#include "Content/CollabModule/services/board_recent_files_service.h"
+#include "Content/DatabaseModule/services/databases_service.h"
 #include "Content/TextEditorModule/documents/highlighting_rules_document.h"
 #include "Content/TextEditorModule/documents/paged_text_document.h"
 #include "Content/TextEditorModule/documents/recent_files_document.h"
@@ -331,10 +333,19 @@ void WidgetsBuilder::Private::registerAll() {
 	registry->registerFactory({ "Content.Collab.CollabWhiteboardDocument",
 		"collab-whiteboard", /*singletone*/ false, QStringLiteral("Доска") },
 		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
-			auto* service = requiredService<CollabService>(servicesFor(type, handler),
-				type, "CollabService");
-			return service ? new CollabWhiteboardDocument(service, handler.parent) : nullptr;
+			auto* services = servicesFor(type, handler);
+			auto* service = requiredService<CollabService>(services, type,
+				"CollabService");
+			auto* databases = requiredService<DatabasesService>(services, type,
+				"DatabasesService");
+			auto* recent = services ? services->get<BoardRecentFilesService>() : nullptr;
+			return service && databases
+				? new CollabWhiteboardDocument(service, databases, recent,
+					handler.parent) : nullptr;
 		});
+	registry->registerDocumentMetadata(
+		QStringLiteral("Content.Collab.CollabWhiteboardDocument"),
+		std::make_unique<CollabWhiteboardDocumentMetadata>());
 
 	// Диагностика: журнал, отчёты о падениях, сборка архива и отправка.
 	// Документ-синглтон: состояние одно на приложение.

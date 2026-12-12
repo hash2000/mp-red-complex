@@ -1,36 +1,29 @@
 # CollabModule
 
-Совместные документы поверх `Libs/Net` и `Libs/Collab`.
+Совместная работа поверх `CollabService`: текст и доска. Сетевой слой общий,
+локальное состояние документов хранится отдельно.
 
-## Команды
-
-```text
-collab action=host, port=48630, password=secret
-collab action=join, address=192.168.1.10:48630, password=secret
-collab action=leave
-collab action=status
-
-documents action=create, target=collab-text, id=notes
-documents action=create, target=collab-whiteboard, id=board
-```
-
-`host` требует авторизованный профиль: из `UsersService` берутся карточка,
-имя и подпись транскрипта. `join` подключается к хосту по адресу; `peerId`
-пира узнаётся из рукопожатия.
-
-## Устройство
+## Состав
 
 - `services/collab_service.*` — транспорт `GnsPeerTransport`, общие
   `TextReplica`/`WhiteboardReplica`, сессии пиров и presence.
 - `documents/collab_text_document.*` — документ `collab-text`; внутри
   `CollabTextWidget` превращает непрерывный diff в CRDT-операции.
-- `documents/collab_whiteboard_document.*` — документ `collab-whiteboard`;
-  `CollabWhiteboardWidget` рисует штрихи мышью и удалённые фигуры.
+- `documents/collab_whiteboard_document.*` — документ `collab-whiteboard`.
+  Содержит ленту, сохранение в отдельную базу типа `board` или буфер,
+  `CollabWhiteboardWidget` с `BoardView`. Карточки, заголовки, связи,
+  undo/redo и контент карточек реализованы в `Libs/Board` и этом модуле.
+- `widgets/collab_whiteboard_widget.*` — виджет доски: `BoardView` плюс
+  подписка на `CollabService::boardChanged`. Кнопка «контент» карточки-заголовка
+  открывает стандартный `NewDocumentDialog` с тегом `text`.
+- `widgets/board_card_dialog.*` — создание простой карточки, карточки-заголовка
+  и линии.
+- `storage/board_*` — `IBoardStorage`, база на доску и буфер контекста.
+- `services/board_recent_files_service.*` — недавние доски.
 - `commands/collab_command.*` — команда `collab`.
 
 ## Ограничения
 
-- Текст и свободные штрихи; картинки, видео, чат и звонки — следующие шаги.
-- Состояние живёт в памяти сессии, без файлового сохранения.
-- `collab join` использует прямой адрес/GNS; интернет-режим включается в
-  `TransportConfig` (`enableP2P`/релей) на уровне сервиса позже.
+- Синхронизация элементов доски с пирами пока не реализована: сетевые штрихи
+  `WhiteboardReplica` сохранены в сервисе, но `Board` их не передаёт.
+- Доска хранится локально; общий доступ к документам — следующий этап.

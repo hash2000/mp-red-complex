@@ -117,6 +117,12 @@ public:
 	/// файла в область документов.
 	void openFile(const QString& path);
 
+	/// Показать стандартный диалог нового документа, ограничив список тегами
+	/// (например, `text`). Возвращает созданный виджет и его id. Используется
+	/// документами, которым нужен вложенный текстовый документ.
+	QWidget* createDocumentFromDialog(const QStringList& tags,
+		QString* documentId = nullptr);
+
 	/// Создана ли зона (выключенные описанием приложения зоны виджетов не принимают).
 	/// Для WidgetKind::Document всегда true.
 	bool isZoneEnabled(WidgetKind kind) const;

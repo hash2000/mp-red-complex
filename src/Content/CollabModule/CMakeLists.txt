@@ -25,6 +25,9 @@ target_link_libraries(RedComplexCollabModule
 		RedComplexDocumentsUI
 		RedComplexNet
 		RedComplexCollab
+		RedComplexBoard
+		RedComplexDatabaseModule
+		RedComplexBaseWidgets
 		RedComplexUsersModule
 		RedComplexBase
 		RedComplexResources

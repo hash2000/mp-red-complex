@@ -13,6 +13,7 @@
 |---|---|
 | [Контексты](contexts/README.md) | дерево `CommandContext`, режимы переменных, буферы, mime-типы, события, время жизни |
 | [Interaction](interaction/README.md) | инструменты и виды: цепочка контроллеров, `ToolBox`, приоритеты, drag/жесты, DnD, пикинг |
+| [Board](board/README.md) | оффлайн-доска: карточки, подписи, связи, выделение, панорама/зум, undo/redo, документ и сохранение в базу/буфер |
 | [Документы](documents/README.md) | создание документов и панелей, контексты документов, `DocumentWidget`, зоны, метаданные |
 | [Виртуальный редактор](editor/README.md) | большие файлы: кеш страниц в базе, undo/redo и автовосстановление, режим чтения, поиск/замена, сворачиваемые блоки, буферы контекста |
 | [Подсветка и text chunks](highlighting/README.md) | цвета в теме, простые правила языков и блоки `start/end`, встроенные обработчики Markdown/HTML, `LanguageService` и пользовательские варианты |
@@ -71,6 +72,8 @@ system-router-routes
 - `src/Libs/Engine/scripting/` — контексты, команды, парсер.
 - `src/Libs/DocumentsUI/ui/` — `Application`, `MainWindow`, `DocumentWidget`, панели; библиотека `RedComplexDocumentsUI` зависит от `RedComplexEngine`, а не наоборот.
 - `src/Libs/BaseWidgets/tree_view/` — общие классы узлов дерева, ленивое дерево (`lazy_load/`) и пошаговое дерево уровня (`drill_down/`).
+- `src/Libs/Board/` — оффлайн-доска: модель карточек/заголовков/линий/связей, вид с панорамой, зумом и редактированием, JSON-сериализация; управление объектами идёт через `Libs/Interaction`.
+- `src/Content/CollabModule/` — документ `collab-whiteboard`: лента, диалог создания карточек, контент карточки-заголовка, сохранение в отдельную базу типа `board` или буфер контекста, список недавних досок.
 - `src/Content/DatabaseModule/` — доступ к SQLite/SQLCipher и резервное копирование.
 - `src/Content/DirectoryExplorerModule/` — двухпанельный проводник: адреса `file`/`lan`/`zip`/`http`, источники, `DrillDownTree`, `BreadCrumbsTree`, документ и команда.
 - `src/Content/FetchApiModule/` — REST-запросы: модель, сервис, документ и команда.

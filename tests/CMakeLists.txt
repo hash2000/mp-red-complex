@@ -12,6 +12,8 @@ set(Test-Mocks
 
 # Поддиректории с тестами
 add_subdirectory(interaction)
+add_subdirectory(board)
+add_subdirectory(collab_whiteboard)
 add_subdirectory(items_service)
 add_subdirectory(inventories_service)
 add_subdirectory(engine)
@@ -44,6 +46,6 @@ add_test(NAME TestUsers COMMAND TestUsers)
 # Цель для запуска всех тестов
 add_custom_target(run_tests
     COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure
-    DEPENDS TestInteraction TestItemsService TestInventoriesService TestEngine TestDatabasesService TestDatabaseBackup TestUiZones TestDocumentTabs TestReadingLayout TestPropertiesPanel TestClassManager TestHighlighters TestPagedTextEditor TestLazyTreeView TestLazyTreeWidget TestLazyNodesDataProviderDb TestSystemRouter TestSystemRouterDb TestFetchApi TestDocumentsModule TestDirectoryExplorer TestBufferCommands TestContextCommands TestDiag TestDiagnostics TestIdentity TestNet TestCollab TestUsers
+    DEPENDS TestInteraction TestBoard TestCollabWhiteboard TestItemsService TestInventoriesService TestEngine TestDatabasesService TestDatabaseBackup TestUiZones TestDocumentTabs TestReadingLayout TestPropertiesPanel TestClassManager TestHighlighters TestPagedTextEditor TestLazyTreeView TestLazyTreeWidget TestLazyNodesDataProviderDb TestSystemRouter TestSystemRouterDb TestFetchApi TestDocumentsModule TestDirectoryExplorer TestBufferCommands TestContextCommands TestDiag TestDiagnostics TestIdentity TestNet TestCollab TestUsers
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
 )

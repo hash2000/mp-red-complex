@@ -1,49 +1,770 @@
 #include "Content/CollabModule/documents/collab_whiteboard_document.h"
-#include "Content/CollabModule/services/collab_service.h"
+#include "Content/CollabModule/services/board_recent_files_service.h"
+#include "Content/CollabModule/storage/board_buffer_storage.h"
+#include "Content/CollabModule/storage/board_database_storage.h"
+#include "Content/CollabModule/widgets/board_card_dialog.h"
 #include "Content/CollabModule/widgets/collab_whiteboard_widget.h"
+#include "Content/DatabaseModule/services/databases_service.h"
+#include "Libs/BaseWidgets/ribbon/document_ribbon.h"
+#include "Libs/BaseWidgets/ribbon/ribbon_button.h"
+#include "Libs/DocumentsUI/ui/doc_area.h"
+#include "Libs/DocumentsUI/ui/main_window.h"
+#include "Libs/Board/board_theme.h"
+#include "Libs/Board/item/board_item.h"
+#include "Libs/Board/item/board_header_card.h"
+#include "Libs/Board/item/board_line.h"
+#include "Libs/Board/item/board_text_card.h"
+#include "Libs/Board/model/board.h"
+#include "Libs/Board/view/board_view.h"
+#include "Libs/Engine/scripting/command_context.h"
+#include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/Resources/resources.h"
 
+#include <QAction>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDebug>
+#include <QDialog>
+#include <QDir>
+#include <QDoubleSpinBox>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QFormLayout>
 #include <QHBoxLayout>
+#include <QInputDialog>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonParseError>
 #include <QLabel>
+#include <QList>
+#include <QMenu>
+#include <QMessageBox>
+#include <QPointF>
 #include <QPushButton>
+#include <QRectF>
+#include <QSignalBlocker>
+#include <QSizeF>
+#include <QStringList>
+#include <QToolButton>
 #include <QVBoxLayout>
+#include <QWidget>
+
+namespace {
+
+constexpr const char* kPathVariable = "path";
+constexpr const char* kBoardExtension = ".db";
+
+QString displayTitleForBuffer(const QString& name) {
+	return CollabWhiteboardDocument::tr("Буфер: %1").arg(name);
+}
+
+} // namespace
+
+class IDocumentMetadata;
+class QWidget;
+
+namespace {
+
+MainWindow* findMainWindow(QWidget* widget) {
+	for (auto* current = widget; current; current = current->parentWidget()) {
+		if (auto* window = qobject_cast<MainWindow*>(current)) {
+			return window;
+		}
+	}
+	return nullptr;
+}
+
+} // namespace
 
 struct CollabWhiteboardDocument::Private {
+	struct LoadState {
+		QString title;
+		qreal zoom = 1.0;
+		QPointF origin;
+		bool hasView = false;
+	};
+
+	CollabWhiteboardDocument* q = nullptr;
+	DatabasesService* databases = nullptr;
+	BoardRecentFilesService* recentFiles = nullptr;
+
 	CollabWhiteboardWidget* widget = nullptr;
-	QLabel* status = nullptr;
+	BoardView* view = nullptr;
+	DocumentRibbon* ribbon = nullptr;
+	RibbonButton* openButton = nullptr;
+	RibbonButton* saveButton = nullptr;
+	RibbonButton* undoButton = nullptr;
+	RibbonButton* redoButton = nullptr;
+	RibbonButton* deleteButton = nullptr;
+	RibbonButton* copyButton = nullptr;
+	RibbonButton* pasteButton = nullptr;
+	RibbonButton* straightConnectionButton = nullptr;
+	RibbonButton* curvedConnectionButton = nullptr;
+	RibbonButton* orthogonalConnectionButton = nullptr;
+	QMenu* openMenu = nullptr;
+	QMenu* saveMenu = nullptr;
+
+	std::unique_ptr<IBoardStorage> storage;
+	QString path;
+	QString bufferName;
+	QString lastDirectory = QDir::currentPath();
+	bool updatingPath = false;
+	bool restoring = false;
+	bool initialized = false;
+	quint64 savedRevision = 0;
+
+	Board* board() const;
+	void createRibbon();
+	void loadTheme();
+	void setPathVariable(const QString& value);
+	bool applyBytes(const QByteArray& bytes, LoadState* state, QString* error);
+	bool reloadCurrent();
+	bool saveCurrent();
+	void recordRecent();
+	void markSaved();
+	void updateEditButtons();
+	void updateConnectionButtons();
+	void chooseConnectionRouting(BoardConnectionRouting routing);
+	void chooseOpenFile();
+	void chooseSaveToBuffer();
+	void showCreateCardDialog();
+	void openContentDocument(BoardHeaderCard* card);
+	void refreshOpenMenu();
+	QByteArray serialize() const;
+	QString locationDescription() const;
+	bool confirmDiscard();
 };
 
-CollabWhiteboardDocument::CollabWhiteboardDocument(CollabService* service,
-	QWidget* parent)
-	: DocumentWidget(parent)
-	, d(std::make_unique<Private>()) {
-	d->widget = new CollabWhiteboardWidget(service, this);
-	d->status = new QLabel(QStringLiteral("Ожидание пиров"), this);
-	d->status->setContentsMargins(8, 4, 8, 4);
+Board* CollabWhiteboardDocument::Private::board() const {
+	return view ? view->board() : nullptr;
+}
 
-	auto* clear = new QPushButton(QStringLiteral("Очистить"), this);
-	QObject::connect(clear, &QPushButton::clicked, this, [service] {
-		if (service) {
-			service->clearBoard();
+bool CollabWhiteboardDocument::Private::applyBytes(const QByteArray& bytes,
+	LoadState* state, QString* error) {
+	Board* target = board();
+	if (!target) {
+		if (error) {
+			*error = CollabWhiteboardDocument::tr("Доска недоступна");
+		}
+		return false;
+	}
+	if (state) {
+		*state = LoadState();
+	}
+
+	if (bytes.trimmed().isEmpty()) {
+		restoring = true;
+		target->clear();
+		target->clearUndoStack();
+		restoring = false;
+		return true;
+	}
+
+	QJsonParseError parseError;
+	const QJsonDocument document = QJsonDocument::fromJson(bytes, &parseError);
+	if (document.isNull() || !document.isObject()) {
+		if (error) {
+			*error = CollabWhiteboardDocument::tr("Некорректный JSON доски: %1")
+				.arg(parseError.errorString());
+		}
+		return false;
+	}
+
+	const QJsonObject root = document.object();
+	const QJsonObject boardJson = root.value(QStringLiteral("board")).isObject()
+		? root.value(QStringLiteral("board")).toObject() : root;
+
+	restoring = true;
+	const bool restored = target->fromJson(boardJson, error);
+	restoring = false;
+	if (!restored) {
+		return false;
+	}
+
+	if (state) {
+		state->title = root.value(QStringLiteral("title")).toString();
+		const QJsonObject viewState = root.value(QStringLiteral("view")).toObject();
+		if (!viewState.isEmpty()) {
+			state->hasView = true;
+			state->zoom = viewState.value(QStringLiteral("zoom")).toDouble(1.0);
+			state->origin = QPointF(
+				viewState.value(QStringLiteral("originX")).toDouble(),
+				viewState.value(QStringLiteral("originY")).toDouble());
+		}
+	}
+	return true;
+}
+
+bool CollabWhiteboardDocument::Private::reloadCurrent() {
+	if (!storage) {
+		return false;
+	}
+	QString error;
+	const auto bytes = storage->load(&error);
+	if (!bytes.has_value()) {
+		QMessageBox::warning(q, CollabWhiteboardDocument::tr("Открыть доску"), error);
+		return false;
+	}
+	LoadState state;
+	if (!applyBytes(*bytes, &state, &error)) {
+		QMessageBox::warning(q, CollabWhiteboardDocument::tr("Открыть доску"), error);
+		return false;
+	}
+	if (!state.title.isEmpty()) {
+		q->setTitle(state.title);
+	}
+	if (state.hasView && view) {
+		view->setViewState(state.zoom, state.origin);
+	}
+	markSaved();
+	emit q->propertiesChanged();
+	return true;
+}
+
+QByteArray CollabWhiteboardDocument::Private::serialize() const {
+	const Board* target = board();
+	if (!target || !view) {
+		return {};
+	}
+	QJsonObject root = target->toJson();
+	root.insert(QStringLiteral("title"), q->title());
+	QJsonObject viewState;
+	viewState.insert(QStringLiteral("zoom"), view->zoom());
+	viewState.insert(QStringLiteral("originX"), view->viewOrigin().x());
+	viewState.insert(QStringLiteral("originY"), view->viewOrigin().y());
+	root.insert(QStringLiteral("view"), viewState);
+	return QJsonDocument(root).toJson(QJsonDocument::Compact);
+}
+
+bool CollabWhiteboardDocument::Private::saveCurrent() {
+	if (!storage) {
+		return false;
+	}
+	QString error;
+	if (!storage->save(serialize(), &error)) {
+		QMessageBox::warning(q, CollabWhiteboardDocument::tr("Сохранить доску"), error);
+		return false;
+	}
+	if (storage->kind() == QLatin1String("database")) {
+		recordRecent();
+	}
+	markSaved();
+	emit q->propertiesChanged();
+	if (auto context = q->context()) {
+		context->fireEvent(CommandContext::documentSaveCompleteEvent());
+	}
+	return true;
+}
+
+void CollabWhiteboardDocument::Private::recordRecent() {
+	if (!recentFiles || !storage
+		|| storage->kind() != QLatin1String("database")) {
+		return;
+	}
+	QString error;
+	if (!recentFiles->record(path, q->title(), &error)) {
+		qWarning() << "CollabWhiteboardDocument: cannot record recent board" << path << error;
+	}
+}
+
+void CollabWhiteboardDocument::Private::markSaved() {
+	Board* target = board();
+	savedRevision = target ? target->revision() : 0;
+	q->setModified(false);
+	updateEditButtons();
+}
+
+void CollabWhiteboardDocument::Private::updateConnectionButtons() {
+	if (!board()) {
+		return;
+	}
+	BoardConnectionRouting routing = board()->defaultConnectionRouting();
+	if (const BoardConnection* selected = board()->selectedConnection()) {
+		routing = selected->routing;
+	}
+	const auto setChecked = [](RibbonButton* button, bool checked) {
+		if (!button) {
+			return;
+		}
+		const QSignalBlocker blocker(button);
+		button->setChecked(checked);
+	};
+	setChecked(straightConnectionButton,
+		routing == BoardConnectionRouting::Straight);
+	setChecked(curvedConnectionButton,
+		routing == BoardConnectionRouting::Curved);
+	setChecked(orthogonalConnectionButton,
+		routing == BoardConnectionRouting::Orthogonal);
+}
+
+void CollabWhiteboardDocument::Private::chooseConnectionRouting(
+	BoardConnectionRouting routing) {
+	Board* target = board();
+	if (!target) {
+		return;
+	}
+	if (const BoardConnection* selected = target->selectedConnection()) {
+		target->setConnectionRouting(selected->id, routing);
+	}
+	else {
+		target->setDefaultConnectionRouting(routing);
+	}
+	updateConnectionButtons();
+}
+
+void CollabWhiteboardDocument::Private::updateEditButtons() {
+	Board* target = board();
+	const bool selected = target && target->selectedCount() > 0;
+	const bool connectionSelected = target
+		&& !target->selectedConnectionId().isEmpty();
+	const auto setEnabled = [](RibbonButton* button, bool enabled) {
+		if (button && button->mainButton()) {
+			button->mainButton()->setEnabled(enabled);
+		}
+	};
+	setEnabled(undoButton, target && target->canUndo());
+	setEnabled(redoButton, target && target->canRedo());
+	setEnabled(deleteButton, selected || connectionSelected);
+	setEnabled(copyButton, selected);
+	setEnabled(pasteButton, target && target->canPaste());
+	updateConnectionButtons();
+}
+
+void CollabWhiteboardDocument::Private::setPathVariable(const QString& value) {
+	updatingPath = true;
+	q->setVariable(QString::fromLatin1(kPathVariable), value);
+	q->setVariable(QStringLiteral("location"), value);
+	updatingPath = false;
+}
+
+QString CollabWhiteboardDocument::Private::locationDescription() const {
+	if (!bufferName.isEmpty()) {
+		return displayTitleForBuffer(bufferName);
+	}
+	if (!path.isEmpty()) {
+		return QDir::toNativeSeparators(path);
+	}
+	return CollabWhiteboardDocument::tr("Без имени");
+}
+
+void CollabWhiteboardDocument::Private::loadTheme() {
+	BoardTheme theme;
+	if (auto* controller = q->context() ? q->context()->commandController() : nullptr) {
+		if (auto* resources = controller->resources()) {
+			const auto themeDir = resources->Directories.get(QStringLiteral("path.theme"));
+			if (themeDir) {
+				theme = BoardTheme::loadFromThemeDirectory(themeDir->absolutePath());
+				// Профиль мог быть создан до появления board.yaml: берём
+				// одноимённую тему из эталонной конфигурации, не подменяя
+				// пользовательскую настройку.
+				const QString themeFile = themeDir->filePath(QStringLiteral("board.yaml"));
+				if (!QFileInfo::exists(themeFile)) {
+					if (const auto configs = resources->Directories.get(
+						QStringLiteral("path.configurations"))) {
+						const QString fallback = configs->filePath(
+							QStringLiteral("assets/themes/%1")
+								.arg(QFileInfo(themeDir->absolutePath()).fileName()));
+						if (QFileInfo::exists(
+							QDir(fallback).filePath(QStringLiteral("board.yaml")))) {
+							theme = BoardTheme::loadFromThemeDirectory(fallback);
+						}
+					}
+				}
+			}
+		}
+	}
+	if (view) {
+		view->setTheme(theme);
+	}
+}
+
+bool CollabWhiteboardDocument::Private::confirmDiscard() {
+	if (!q->isModified()) {
+		return true;
+	}
+	const auto answer = QMessageBox::question(q,
+		CollabWhiteboardDocument::tr("Несохранённые изменения"),
+		CollabWhiteboardDocument::tr("Сохранить изменения в «%1»?").arg(q->title()),
+		QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel,
+		QMessageBox::Save);
+	if (answer == QMessageBox::Cancel) {
+		return false;
+	}
+	if (answer == QMessageBox::Save) {
+		return q->save();
+	}
+	return true;
+}
+
+void CollabWhiteboardDocument::Private::createRibbon() {
+	ribbon = new DocumentRibbon(q);
+	ribbon->setObjectName(QStringLiteral("BoardRibbon"));
+
+	auto* fileGroup = ribbon->addGroup(CollabWhiteboardDocument::tr("Файл"));
+	auto* newButton = ribbon->addButton(fileGroup, QStringLiteral("🗋"),
+		CollabWhiteboardDocument::tr("Новая доска"));
+	newButton->setObjectName(QStringLiteral("BoardNewButton"));
+	QObject::connect(newButton, &RibbonButton::clicked, q, [this] {
+		if (confirmDiscard()) {
+			q->newBoard();
 		}
 	});
 
-	auto* toolbar = new QHBoxLayout;
-	toolbar->setContentsMargins(8, 4, 8, 4);
-	toolbar->addWidget(d->status);
-	toolbar->addStretch();
-	toolbar->addWidget(clear);
+	openButton = ribbon->addButton(fileGroup, QStringLiteral("📂"),
+		CollabWhiteboardDocument::tr("Открыть файл базы доски или буфер"));
+	openButton->setObjectName(QStringLiteral("BoardOpenButton"));
+	QObject::connect(openButton, &RibbonButton::clicked, q, [this] {
+		chooseOpenFile();
+	});
+	openMenu = new QMenu(openButton);
+	openMenu->setObjectName(QStringLiteral("BoardOpenMenu"));
+	QObject::connect(openMenu, &QMenu::aboutToShow, q, [this] {
+		refreshOpenMenu();
+	});
+	openButton->mainButton()->setMenu(openMenu);
+	openButton->mainButton()->setPopupMode(QToolButton::MenuButtonPopup);
+
+	auto* reloadButton = ribbon->addButton(fileGroup, QStringLiteral("⟳"),
+		CollabWhiteboardDocument::tr("Открыть заново: перечитать текущую базу или буфер"));
+	reloadButton->setObjectName(QStringLiteral("BoardReloadButton"));
+	QObject::connect(reloadButton, &RibbonButton::clicked, q, [this] {
+		if (confirmDiscard()) {
+			reloadCurrent();
+		}
+	});
+
+	saveButton = ribbon->addButton(fileGroup, QStringLiteral("💾"),
+		CollabWhiteboardDocument::tr("Сохранить доску"));
+	saveButton->setObjectName(QStringLiteral("BoardSaveButton"));
+	QObject::connect(saveButton, &RibbonButton::clicked, q, [this] {
+		q->save();
+	});
+	saveMenu = new QMenu(saveButton);
+	saveMenu->setObjectName(QStringLiteral("BoardSaveMenu"));
+	auto* saveAsAction = saveMenu->addAction(
+		CollabWhiteboardDocument::tr("Сохранить в файл…"));
+	saveAsAction->setObjectName(QStringLiteral("BoardSaveAsAction"));
+	QObject::connect(saveAsAction, &QAction::triggered, q, [this] {
+		q->saveAs();
+	});
+	auto* saveBufferAction = saveMenu->addAction(
+		CollabWhiteboardDocument::tr("Сохранить в буфер…"));
+	saveBufferAction->setObjectName(QStringLiteral("BoardSaveBufferAction"));
+	QObject::connect(saveBufferAction, &QAction::triggered, q, [this] {
+		chooseSaveToBuffer();
+	});
+	saveButton->mainButton()->setMenu(saveMenu);
+	saveButton->mainButton()->setPopupMode(QToolButton::MenuButtonPopup);
+
+	auto* cardsGroup = ribbon->addGroup(CollabWhiteboardDocument::tr("Карточки"));
+	auto* createButton = ribbon->addButton(cardsGroup, QStringLiteral("➕"),
+		CollabWhiteboardDocument::tr("Создать карточку или линию"));
+	createButton->setObjectName(QStringLiteral("BoardCreateCardButton"));
+	QObject::connect(createButton, &RibbonButton::clicked, q, [this] {
+		showCreateCardDialog();
+	});
+
+	auto* connectionsGroup = ribbon->addGroup(
+		CollabWhiteboardDocument::tr("Связи"));
+	straightConnectionButton = ribbon->addButton(connectionsGroup,
+		QStringLiteral("─"), CollabWhiteboardDocument::tr("Прямая связь"));
+	straightConnectionButton->setObjectName(
+		QStringLiteral("BoardStraightConnectionButton"));
+	straightConnectionButton->setCheckable(true);
+	QObject::connect(straightConnectionButton, &RibbonButton::toggled, q,
+		[this](bool checked) {
+			if (checked) {
+				chooseConnectionRouting(BoardConnectionRouting::Straight);
+			}
+		});
+
+	curvedConnectionButton = ribbon->addButton(connectionsGroup,
+		QStringLiteral("⌒"), CollabWhiteboardDocument::tr("Плавная связь"));
+	curvedConnectionButton->setObjectName(
+		QStringLiteral("BoardCurvedConnectionButton"));
+	curvedConnectionButton->setCheckable(true);
+	QObject::connect(curvedConnectionButton, &RibbonButton::toggled, q,
+		[this](bool checked) {
+			if (checked) {
+				chooseConnectionRouting(BoardConnectionRouting::Curved);
+			}
+		});
+
+	orthogonalConnectionButton = ribbon->addButton(connectionsGroup,
+		QStringLiteral("∟"), CollabWhiteboardDocument::tr("Связь под прямым углом"));
+	orthogonalConnectionButton->setObjectName(
+		QStringLiteral("BoardOrthogonalConnectionButton"));
+	orthogonalConnectionButton->setCheckable(true);
+	QObject::connect(orthogonalConnectionButton, &RibbonButton::toggled, q,
+		[this](bool checked) {
+			if (checked) {
+				chooseConnectionRouting(BoardConnectionRouting::Orthogonal);
+			}
+		});
+
+	auto* editGroup = ribbon->addGroup(CollabWhiteboardDocument::tr("Правка"));
+	undoButton = ribbon->addButton(editGroup, QStringLiteral("↶"),
+		CollabWhiteboardDocument::tr("Отменить изменение доски"));
+	undoButton->setObjectName(QStringLiteral("BoardUndoButton"));
+	QObject::connect(undoButton, &RibbonButton::clicked, q, [this] {
+		if (board()) {
+			board()->undo();
+		}
+	});
+	redoButton = ribbon->addButton(editGroup, QStringLiteral("↷"),
+		CollabWhiteboardDocument::tr("Повторить отменённое изменение"));
+	redoButton->setObjectName(QStringLiteral("BoardRedoButton"));
+	QObject::connect(redoButton, &RibbonButton::clicked, q, [this] {
+		if (board()) {
+			board()->redo();
+		}
+	});
+	copyButton = ribbon->addButton(editGroup, QStringLiteral("⧉"),
+		CollabWhiteboardDocument::tr("Копировать выделенные объекты"));
+	copyButton->setObjectName(QStringLiteral("BoardCopyButton"));
+	QObject::connect(copyButton, &RibbonButton::clicked, q, [this] {
+		if (board()) {
+			board()->copySelection();
+			updateEditButtons();
+		}
+	});
+	pasteButton = ribbon->addButton(editGroup, QStringLiteral("📋"),
+		CollabWhiteboardDocument::tr("Вставить объекты на доску"));
+	pasteButton->setObjectName(QStringLiteral("BoardPasteButton"));
+	QObject::connect(pasteButton, &RibbonButton::clicked, q, [this] {
+		if (board()) {
+			board()->paste();
+		}
+	});
+	deleteButton = ribbon->addButton(editGroup, QStringLiteral("🗑"),
+		CollabWhiteboardDocument::tr("Удалить выделенные объекты"));
+	deleteButton->setObjectName(QStringLiteral("BoardDeleteButton"));
+	QObject::connect(deleteButton, &RibbonButton::clicked, q, [this] {
+		if (board()) {
+			board()->removeSelected();
+		}
+	});
+
+	auto* viewGroup = ribbon->addGroup(CollabWhiteboardDocument::tr("Вид"));
+	auto* resetViewButton = ribbon->addButton(viewGroup, QStringLiteral("⌂"),
+		CollabWhiteboardDocument::tr("Сбросить зум и панораму"));
+	resetViewButton->setObjectName(QStringLiteral("BoardResetViewButton"));
+	QObject::connect(resetViewButton, &RibbonButton::clicked, q, [this] {
+		if (view) {
+			view->resetView();
+		}
+	});
+}
+
+void CollabWhiteboardDocument::Private::refreshOpenMenu() {
+	if (!openMenu) {
+		return;
+	}
+	openMenu->clear();
+
+	auto* fileAction = openMenu->addAction(
+		CollabWhiteboardDocument::tr("Открыть файл…"));
+	fileAction->setObjectName(QStringLiteral("BoardOpenFileAction"));
+	QObject::connect(fileAction, &QAction::triggered, q, [this] {
+		chooseOpenFile();
+	});
+
+	auto* recentMenu = openMenu->addMenu(CollabWhiteboardDocument::tr("Открыть заново"));
+	recentMenu->setObjectName(QStringLiteral("BoardRecentMenu"));
+	const auto recent = recentFiles ? recentFiles->recent(15) : QList<BoardRecentFile>();
+	if (recent.isEmpty()) {
+		auto* empty = recentMenu->addAction(CollabWhiteboardDocument::tr("Нет недавних досок"));
+		empty->setEnabled(false);
+	}
+	else {
+		for (const auto& file : recent) {
+			const QString label = file.title.isEmpty()
+				? QFileInfo(file.path).fileName() : file.title;
+			auto* action = recentMenu->addAction(label);
+			action->setObjectName(QStringLiteral("BoardRecentAction"));
+			action->setToolTip(file.path);
+			QObject::connect(action, &QAction::triggered, q,
+				[this, path = file.path] { q->openFile(path); });
+		}
+	}
+
+	auto* bufferMenu = openMenu->addMenu(CollabWhiteboardDocument::tr("Открыть буфер"));
+	bufferMenu->setObjectName(QStringLiteral("BoardOpenBufferMenu"));
+	const QStringList names = q->context()
+		? q->context()->bufferNames() : QStringList();
+	if (names.isEmpty()) {
+		auto* empty = bufferMenu->addAction(CollabWhiteboardDocument::tr("Буферов нет"));
+		empty->setEnabled(false);
+	}
+	else {
+		for (const QString& name : names) {
+			auto* action = bufferMenu->addAction(name);
+			action->setObjectName(QStringLiteral("BoardOpenBufferAction"));
+			QObject::connect(action, &QAction::triggered, q,
+				[this, name] { q->openBuffer(name); });
+		}
+	}
+}
+
+void CollabWhiteboardDocument::Private::chooseOpenFile() {
+	const QString selected = QFileDialog::getOpenFileName(q,
+		CollabWhiteboardDocument::tr("Открыть доску"), lastDirectory,
+		CollabWhiteboardDocument::tr("База доски (*.db *.board);;Все файлы (*.*)"));
+	if (!selected.isEmpty()) {
+		q->openFile(selected);
+	}
+}
+
+void CollabWhiteboardDocument::Private::chooseSaveToBuffer() {
+	if (!q->context()) {
+		QMessageBox::warning(q, CollabWhiteboardDocument::tr("Сохранить в буфер"),
+			CollabWhiteboardDocument::tr("У документа нет контекста"));
+		return;
+	}
+	const QStringList names = q->context()->bufferNames();
+	int current = names.indexOf(bufferName);
+	if (current < 0) {
+		current = 0;
+	}
+	bool accepted = false;
+	const QString name = QInputDialog::getItem(q,
+		CollabWhiteboardDocument::tr("Сохранить в буфер"),
+		CollabWhiteboardDocument::tr("Имя буфера:"), names, current,
+		/*editable*/ true, &accepted).trimmed();
+	if (!accepted || name.isEmpty()) {
+		return;
+	}
+	QString error;
+	if (!q->saveToBuffer(name, &error)) {
+		QMessageBox::warning(q, CollabWhiteboardDocument::tr("Сохранить в буфер"), error);
+	}
+}
+
+void CollabWhiteboardDocument::Private::openContentDocument(
+	BoardHeaderCard* card) {
+	if (!card || card->locked() || !board()
+		|| board()->cardById(card->id()) != card) {
+		return;
+	}
+	MainWindow* window = findMainWindow(q);
+	if (!window) {
+		qWarning() << "CollabWhiteboardDocument: MainWindow is unavailable";
+		return;
+	}
+
+	const QString existingId = card->contentDocumentId();
+	if (!existingId.isEmpty()) {
+		if (auto* document = window->document(existingId)) {
+			if (auto* area = window->documentArea()) {
+				area->setCurrentDocument(document);
+			}
+			return;
+		}
+	}
+
+	QString documentId;
+	QWidget* document = window->createDocumentFromDialog(
+		{ QStringLiteral("text") }, &documentId);
+	if (document && !documentId.isEmpty()) {
+		card->setContentDocumentId(documentId);
+	}
+}
+
+void CollabWhiteboardDocument::Private::showCreateCardDialog() {
+	BoardCardDialog dialog(q);
+	if (dialog.exec() != QDialog::Accepted) {
+		return;
+	}
+	const BoardCardDialog::Result spec = dialog.result();
+	Board* target = board();
+	if (!target) {
+		return;
+	}
+
+	const QPointF center = view->viewCenterInBoard();
+	BoardItem* created = nullptr;
+	target->beginBatch();
+	switch (spec.type) {
+	case BoardCardDialog::CardType::TextCard: {
+		auto* card = target->addTextCard(
+			QRectF(center - QPointF(120.0, 60.0), QSizeF(240.0, 120.0)),
+			spec.text);
+		if (!spec.caption.isEmpty()) {
+			card->setCaption(spec.caption);
+			card->setCaptionPlacement(spec.captionPlacement);
+		}
+		if (spec.background.isValid()) {
+			card->setBackground(spec.background);
+		}
+		created = card;
+		break;
+	}
+	case BoardCardDialog::CardType::HeaderCard: {
+		auto* card = target->addHeaderCard(
+			QRectF(center - QPointF(130.0, 28.0), QSizeF(260.0, 56.0)),
+			spec.title);
+		if (spec.background.isValid()) {
+			card->setBackground(spec.background);
+		}
+		created = card;
+		break;
+	}
+	case BoardCardDialog::CardType::Line: {
+		const qreal half = spec.lineLength / 2.0;
+		created = target->addLine(center - QPointF(half, 0.0),
+			center + QPointF(half, 0.0));
+		break;
+	}
+	}
+	target->endBatch();
+
+	if (created) {
+		target->selectOnly(QList<BoardItem*>{ created });
+		view->setFocus(Qt::OtherFocusReason);
+		view->update();
+	}
+}
+
+CollabWhiteboardDocument::CollabWhiteboardDocument(CollabService* service,
+	DatabasesService* databases, BoardRecentFilesService* recentFiles,
+	QWidget* parent)
+	: DocumentWidget(parent)
+	, d(std::make_unique<Private>()) {
+	d->q = this;
+	d->databases = databases;
+	d->recentFiles = recentFiles;
+
+	d->widget = new CollabWhiteboardWidget(service, this);
+	d->widget->setObjectName(QStringLiteral("CollabWhiteboardWidget"));
+	d->view = d->widget->boardView();
+	d->view->setObjectName(QStringLiteral("BoardView"));
+	QObject::connect(d->view->board(), &Board::changed, this, [this] {
+		if (d->restoring) {
+			return;
+		}
+		if (d->view->board()->revision() != d->savedRevision) {
+			setModified(true);
+		}
+		d->updateEditButtons();
+	});
+	QObject::connect(d->view->board(), &Board::selectionChanged, this,
+		[this] {
+			d->updateEditButtons();
+			emit propertiesChanged();
+		});
+	QObject::connect(d->view, &BoardView::contentRequested, this,
+		[this](BoardHeaderCard* card) { d->openContentDocument(card); });
+	QObject::connect(d->view->board(), &Board::optionsChanged, this, [this] {
+		d->updateEditButtons();
+	});
 
 	auto* layout = new QVBoxLayout(this);
 	layout->setContentsMargins(0, 0, 0, 0);
-	layout->addLayout(toolbar);
-	layout->addWidget(d->widget);
-
-	QObject::connect(service, &CollabService::statusChanged, this, [this, service] {
-		const int peers = service ? service->peers().size() : 0;
-		d->status->setText(peers > 0
-			? QStringLiteral("Пиров: %1").arg(peers)
-			: QStringLiteral("Ожидание пиров"));
-	});
+	layout->setSpacing(0);
+	d->createRibbon();
+	layout->addWidget(d->ribbon, 0);
+	layout->addWidget(d->widget, 1);
+	d->updateEditButtons();
 }
 
 CollabWhiteboardDocument::~CollabWhiteboardDocument() = default;
@@ -52,12 +773,484 @@ CollabWhiteboardWidget* CollabWhiteboardDocument::widget() const {
 	return d->widget;
 }
 
-void CollabWhiteboardDocument::refresh() {
-	if (d->widget) {
-		d->widget->refresh();
+Board* CollabWhiteboardDocument::board() const {
+	return d->board();
+}
+
+BoardView* CollabWhiteboardDocument::boardView() const {
+	return d->view;
+}
+
+void CollabWhiteboardDocument::newBoard() {
+	d->storage.reset();
+	d->path.clear();
+	d->bufferName.clear();
+
+	d->restoring = true;
+	board()->clear();
+	board()->clearUndoStack();
+	d->restoring = false;
+
+	d->setPathVariable(QString());
+	setTitle(tr("Без имени"));
+	if (d->view) {
+		d->view->resetView();
+	}
+	d->markSaved();
+	emit propertiesChanged();
+	if (d->view) {
+		d->view->setFocus(Qt::OtherFocusReason);
+		d->view->update();
 	}
 }
 
+bool CollabWhiteboardDocument::openFile(const QString& path) {
+	if (path.trimmed().isEmpty()) {
+		return false;
+	}
+	if (!d->confirmDiscard()) {
+		return false;
+	}
+
+	const QString absolute = QFileInfo(path).absoluteFilePath();
+	const QFileInfo info(absolute);
+	if (!info.exists() || !info.isFile() || info.size() == 0) {
+		QMessageBox::warning(this, tr("Открыть доску"),
+			tr("Файл базы доски не найден или пуст:\n%1").arg(absolute));
+		return false;
+	}
+
+	QString error;
+	if (!BoardDatabaseStorage::isBoardFile(absolute, &error)) {
+		QMessageBox::warning(this, tr("Открыть доску"), error);
+		return false;
+	}
+
+	auto storage = std::make_unique<BoardDatabaseStorage>(d->databases, absolute);
+	const auto bytes = storage->load(&error);
+	if (!bytes.has_value()) {
+		QMessageBox::warning(this, tr("Открыть доску"), error);
+		return false;
+	}
+	Private::LoadState state;
+	if (!d->applyBytes(*bytes, &state, &error)) {
+		QMessageBox::warning(this, tr("Открыть доску"), error);
+		return false;
+	}
+
+	d->storage = std::move(storage);
+	d->path = absolute;
+	d->bufferName.clear();
+	d->lastDirectory = info.absolutePath();
+	d->setPathVariable(absolute);
+	setTitle(state.title.isEmpty() ? info.fileName() : state.title);
+	if (state.hasView && d->view) {
+		d->view->setViewState(state.zoom, state.origin);
+	}
+	d->markSaved();
+	d->recordRecent();
+	emit propertiesChanged();
+	if (d->view) {
+		d->view->setFocus(Qt::OtherFocusReason);
+	}
+	return true;
+}
+
+bool CollabWhiteboardDocument::openBuffer(const QString& name) {
+	const QString bufferName = name.trimmed();
+	if (bufferName.isEmpty() || !context()) {
+		return false;
+	}
+	if (!d->confirmDiscard()) {
+		return false;
+	}
+
+	auto storage = std::make_unique<BoardBufferStorage>(context(), bufferName);
+	QString error;
+	const auto bytes = storage->load(&error);
+	if (!bytes.has_value()) {
+		QMessageBox::warning(this, tr("Открыть доску"), error);
+		return false;
+	}
+	Private::LoadState state;
+	if (!d->applyBytes(*bytes, &state, &error)) {
+		QMessageBox::warning(this, tr("Открыть доску"), error);
+		return false;
+	}
+
+	d->storage = std::move(storage);
+	d->path.clear();
+	d->bufferName = bufferName;
+	d->setPathVariable(QString());
+	setTitle(state.title.isEmpty()
+		? displayTitleForBuffer(bufferName) : state.title);
+	if (state.hasView && d->view) {
+		d->view->setViewState(state.zoom, state.origin);
+	}
+	d->markSaved();
+	emit propertiesChanged();
+	if (d->view) {
+		d->view->setFocus(Qt::OtherFocusReason);
+	}
+	return true;
+}
+
+bool CollabWhiteboardDocument::saveToBuffer(const QString& name, QString* error) {
+	if (error) {
+		error->clear();
+	}
+	const QString bufferName = name.trimmed();
+	if (bufferName.isEmpty() || !context()) {
+		if (error) {
+			*error = tr("Не задано имя буфера");
+		}
+		return false;
+	}
+
+	if (d->view) {
+		d->view->commitEditing();
+	}
+
+	auto storage = std::make_unique<BoardBufferStorage>(context(), bufferName);
+	if (!storage->save(d->serialize(), error)) {
+		return false;
+	}
+
+	d->storage = std::move(storage);
+	d->path.clear();
+	d->bufferName = bufferName;
+	d->setPathVariable(QString());
+	setTitle(displayTitleForBuffer(bufferName));
+	d->markSaved();
+	emit propertiesChanged();
+	if (auto context = this->context()) {
+		context->fireEvent(CommandContext::documentSaveCompleteEvent());
+	}
+	return true;
+}
+
+bool CollabWhiteboardDocument::save() {
+	if (d->view) {
+		d->view->commitEditing();
+	}
+	if (!d->storage) {
+		return saveAs();
+	}
+	return d->saveCurrent();
+}
+
+bool CollabWhiteboardDocument::saveAs() {
+	if (d->view) {
+		d->view->commitEditing();
+	}
+
+	QString suggested = d->path;
+	if (suggested.isEmpty()) {
+		QString base = title();
+		if (base.isEmpty() || base == tr("Без имени")
+			|| base.startsWith(tr("Буфер:"))) {
+			base = QStringLiteral("board");
+		}
+		suggested = QDir(d->lastDirectory).filePath(base + QString::fromLatin1(kBoardExtension));
+	}
+
+	QString selected = QFileDialog::getSaveFileName(this,
+		tr("Сохранить доску"), suggested,
+		tr("База доски (*.db);;Все файлы (*.*)"));
+	if (selected.isEmpty()) {
+		return false;
+	}
+	if (QFileInfo(selected).suffix().isEmpty()) {
+		selected += QString::fromLatin1(kBoardExtension);
+	}
+
+	const QString absolute = QFileInfo(selected).absoluteFilePath();
+	const QFileInfo info(absolute);
+	if (info.exists() && info.size() > 0) {
+		QString error;
+		if (!BoardDatabaseStorage::isBoardFile(absolute, &error)) {
+			QMessageBox::warning(this, tr("Сохранить доску"), error);
+			return false;
+		}
+	}
+
+	auto storage = std::make_unique<BoardDatabaseStorage>(d->databases, absolute);
+	QString error;
+	if (!storage->save(d->serialize(), &error)) {
+		QMessageBox::warning(this, tr("Сохранить доску"), error);
+		return false;
+	}
+
+	d->storage = std::move(storage);
+	d->path = absolute;
+	d->bufferName.clear();
+	d->lastDirectory = info.absolutePath();
+	d->setPathVariable(absolute);
+	setTitle(QFileInfo(absolute).fileName());
+	d->markSaved();
+	d->recordRecent();
+	emit propertiesChanged();
+	if (auto context = this->context()) {
+		context->fireEvent(CommandContext::documentSaveCompleteEvent());
+	}
+	return true;
+}
+
+void CollabWhiteboardDocument::refresh() {
+	if (!d->confirmDiscard()) {
+		return;
+	}
+	d->reloadCurrent();
+}
+
+QWidget* CollabWhiteboardDocument::createPropertiesEditor(QWidget* parent) {
+	auto* widget = new QWidget(parent);
+	auto* layout = new QVBoxLayout(widget);
+	layout->setContentsMargins(0, 0, 0, 0);
+	layout->setSpacing(8);
+
+	auto* form = new QFormLayout;
+	form->setContentsMargins(0, 0, 0, 0);
+
+	auto* location = new QLabel(d->locationDescription(), widget);
+	location->setTextInteractionFlags(Qt::TextSelectableByMouse);
+	location->setWordWrap(true);
+	form->addRow(tr("Расположение:"), location);
+
+	auto* storageKind = new QLabel(d->storage
+		? (d->storage->kind() == QLatin1String("database")
+			? tr("База данных") : tr("Буфер контекста"))
+		: tr("Не сохранено"), widget);
+	form->addRow(tr("Хранилище:"), storageKind);
+
+	Board* target = board();
+	form->addRow(tr("Элементов:"),
+		new QLabel(QString::number(target ? target->itemCount() : 0), widget));
+	form->addRow(tr("Связей:"),
+		new QLabel(QString::number(target ? target->connections().size() : 0), widget));
+
+	auto* grid = new QCheckBox(tr("▦  Показать сетку"), widget);
+	grid->setObjectName(QStringLiteral("BoardPropertiesGrid"));
+	if (target) {
+		grid->setChecked(target->gridVisible());
+		QObject::connect(grid, &QCheckBox::toggled, target,
+			[this](bool checked) {
+				if (board()) {
+					board()->setGridVisible(checked);
+				}
+			});
+		QObject::connect(target, &Board::optionsChanged, grid, [this, grid] {
+			if (!board()) {
+				return;
+			}
+			const QSignalBlocker blocker(grid);
+			grid->setChecked(board()->gridVisible());
+		});
+	}
+	form->addRow(QString(), grid);
+	layout->addLayout(form);
+
+	auto* activeTitle = new QLabel(tr("<b>Активный объект</b>"), widget);
+	layout->addWidget(activeTitle);
+
+	auto* objectForm = new QFormLayout;
+	objectForm->setContentsMargins(0, 0, 0, 0);
+
+	if (!target) {
+		objectForm->addRow(new QLabel(tr("Доска недоступна"), widget));
+	}
+	else if (const BoardConnection* connection = target->selectedConnection()) {
+		const QString connectionId = connection->id;
+		auto* routing = new QComboBox(widget);
+		routing->setObjectName(QStringLiteral("BoardPropertiesConnectionRouting"));
+		routing->addItem(tr("─  Прямая"),
+			static_cast<int>(BoardConnectionRouting::Straight));
+		routing->addItem(tr("⌒  Плавная"),
+			static_cast<int>(BoardConnectionRouting::Curved));
+		routing->addItem(tr("∟  Под прямым углом"),
+			static_cast<int>(BoardConnectionRouting::Orthogonal));
+		const int index = routing->findData(
+			static_cast<int>(connection->routing));
+		if (index >= 0) {
+			routing->setCurrentIndex(index);
+		}
+		QObject::connect(routing, &QComboBox::currentIndexChanged, target,
+			[this, routing, connectionId](int) {
+				if (board()) {
+					board()->setConnectionRouting(connectionId,
+						static_cast<BoardConnectionRouting>(
+							routing->currentData().toInt()));
+				}
+			});
+		objectForm->addRow(tr("Тип связи:"), routing);
+		objectForm->addRow(tr("Связь:"),
+			new QLabel(QStringLiteral("%1 → %2").arg(
+				connection->fromCardId, connection->toCardId), widget));
+	}
+	else if (target->selectedCount() == 1) {
+		BoardItem* item = target->selectedItems().front();
+		if (auto* card = dynamic_cast<BoardCard*>(item)) {
+			const bool headerCard = dynamic_cast<BoardHeaderCard*>(card) != nullptr;
+			objectForm->addRow(tr("Тип:"), new QLabel(headerCard
+				? tr("Карточка-заголовок") : tr("Карточка"), widget));
+			const QRectF rect = card->rect();
+			auto* x = new QDoubleSpinBox(widget);
+			auto* y = new QDoubleSpinBox(widget);
+			auto* width = new QDoubleSpinBox(widget);
+			auto* height = new QDoubleSpinBox(widget);
+			for (auto* box : { x, y, width, height }) {
+				box->setDecimals(1);
+				box->setRange(-1000000.0, 1000000.0);
+				box->setSingleStep(10.0);
+			}
+			width->setRange(1.0, 1000000.0);
+			height->setRange(1.0, 1000000.0);
+			x->setValue(rect.x());
+			y->setValue(rect.y());
+			width->setValue(rect.width());
+			height->setValue(rect.height());
+			height->setEnabled(card->verticalResizeAllowed());
+			if (!card->verticalResizeAllowed()) {
+				height->setToolTip(tr("Высота этого типа карточки фиксирована"));
+			}
+			const auto applyRect = [card, x, y, width, height] {
+				const QRectF value(x->value(), y->value(),
+					qMax(1.0, width->value()), qMax(1.0, height->value()));
+				if (value != card->rect()) {
+					card->setRect(value);
+				}
+			};
+			QObject::connect(x, &QDoubleSpinBox::valueChanged, widget,
+				[applyRect](double) { applyRect(); });
+			QObject::connect(y, &QDoubleSpinBox::valueChanged, widget,
+				[applyRect](double) { applyRect(); });
+			QObject::connect(width, &QDoubleSpinBox::valueChanged, widget,
+				[applyRect](double) { applyRect(); });
+			QObject::connect(height, &QDoubleSpinBox::valueChanged, widget,
+				[applyRect](double) { applyRect(); });
+			objectForm->addRow(tr("X:"), x);
+			objectForm->addRow(tr("Y:"), y);
+			objectForm->addRow(tr("Ширина:"), width);
+			objectForm->addRow(tr("Высота:"), height);
+			if (auto* header = dynamic_cast<BoardHeaderCard*>(card)) {
+				auto* contentRow = new QWidget(widget);
+				auto* contentLayout = new QHBoxLayout(contentRow);
+				contentLayout->setContentsMargins(0, 0, 0, 0);
+				auto* contentButton = new QPushButton(
+					tr("📄  Открыть контент…"), contentRow);
+				contentButton->setObjectName(
+					QStringLiteral("BoardPropertiesContent"));
+				QObject::connect(contentButton, &QPushButton::clicked, this,
+					[this, header] { d->openContentDocument(header); });
+				contentLayout->addWidget(contentButton);
+				contentLayout->addStretch(1);
+				objectForm->addRow(tr("Контент:"), contentRow);
+			}
+		}
+		else if (auto* line = dynamic_cast<BoardLine*>(item)) {
+			objectForm->addRow(tr("Тип:"), new QLabel(tr("Линия"), widget));
+			auto* startX = new QDoubleSpinBox(widget);
+			auto* startY = new QDoubleSpinBox(widget);
+			auto* endX = new QDoubleSpinBox(widget);
+			auto* endY = new QDoubleSpinBox(widget);
+			auto* lineWidth = new QDoubleSpinBox(widget);
+			for (auto* box : { startX, startY, endX, endY }) {
+				box->setDecimals(1);
+				box->setRange(-1000000.0, 1000000.0);
+				box->setSingleStep(10.0);
+			}
+			lineWidth->setRange(0.5, 100.0);
+			lineWidth->setDecimals(1);
+			startX->setValue(line->start().x());
+			startY->setValue(line->start().y());
+			endX->setValue(line->end().x());
+			endY->setValue(line->end().y());
+			lineWidth->setValue(line->width());
+			const auto applyLine = [line, startX, startY, endX, endY, lineWidth] {
+				line->setStart(QPointF(startX->value(), startY->value()));
+				line->setEnd(QPointF(endX->value(), endY->value()));
+				line->setWidth(lineWidth->value());
+			};
+			for (auto* box : { startX, startY, endX, endY, lineWidth }) {
+				QObject::connect(box, &QDoubleSpinBox::valueChanged, widget,
+					[applyLine](double) { applyLine(); });
+			}
+			objectForm->addRow(tr("Начало X:"), startX);
+			objectForm->addRow(tr("Начало Y:"), startY);
+			objectForm->addRow(tr("Конец X:"), endX);
+			objectForm->addRow(tr("Конец Y:"), endY);
+			objectForm->addRow(tr("Толщина:"), lineWidth);
+		}
+	}
+	else if (target->selectedCount() == 0) {
+		objectForm->addRow(new QLabel(tr("Объект не выбран"), widget));
+	}
+	else {
+		objectForm->addRow(new QLabel(
+			tr("Выбрано объектов: %1").arg(target->selectedCount()), widget));
+	}
+	layout->addLayout(objectForm);
+	layout->addStretch(1);
+	return widget;
+}
+
 void CollabWhiteboardDocument::onContextAttached() {
-	setVariable(QStringLiteral("location"), QStringLiteral("collab:whiteboard"));
+	d->initialized = false;
+	if (auto context = this->context()) {
+		context->setVariableAlias(QStringLiteral("location"),
+			QString::fromLatin1(kPathVariable));
+	}
+
+	d->loadTheme();
+
+	const QString path = hasVariable(QString::fromLatin1(kPathVariable))
+		? variable(QString::fromLatin1(kPathVariable)).toString()
+		: QString();
+	if (!path.trimmed().isEmpty()) {
+		if (!openFile(path)) {
+			d->setPathVariable(QString());
+			newBoard();
+		}
+	}
+	else {
+		newBoard();
+	}
+	d->initialized = true;
+}
+
+void CollabWhiteboardDocument::onContextVariableChanged(const QString& name,
+	const QVariant& value) {
+	if (name != QLatin1String(kPathVariable) || d->updatingPath
+		|| !d->initialized) {
+		return;
+	}
+
+	const QString path = value.toString().trimmed();
+	if (path.isEmpty()) {
+		if (!d->path.isEmpty() || !d->bufferName.isEmpty()) {
+			newBoard();
+		}
+		return;
+	}
+
+	const QString absolute = QFileInfo(path).absoluteFilePath();
+	if (absolute == d->path) {
+		return;
+	}
+	if (!openFile(absolute)) {
+		d->setPathVariable(d->path);
+	}
+}
+
+QList<DocumentVariable> CollabWhiteboardDocumentMetadata::variables() const {
+	return {
+		{ QStringLiteral("path"),
+			{ QString::fromLatin1(DocumentVariableMime::kFilePath) } },
+		{ QStringLiteral("location"),
+			{ QString::fromLatin1(DocumentVariableMime::kFilePath) } },
+	};
+}
+
+QStringList CollabWhiteboardDocumentMetadata::restoreVariables() const {
+	return { QStringLiteral("path") };
 }
