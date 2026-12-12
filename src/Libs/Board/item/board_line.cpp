@@ -10,7 +10,7 @@
 
 namespace {
 
-constexpr qreal kPointMarkerSize = 4.0;
+constexpr qreal kPointMarkerSize = 5.0;
 
 qreal distanceToSegment(const QPointF& point, const QPointF& start,
 	const QPointF& end) {
@@ -61,10 +61,13 @@ void paintPointMarker(QPainter& painter, const QPointF& point,
 		break;
 	}
 	case BoardLinePointStyle::Arrow: {
+		// Указатель сдвинут немного дальше вдоль линии, чтобы не сливаться
+		// с концом тонкой линии.
+		const QPointF tip = point + direction * size * 0.45;
 		QPolygonF arrow;
-		arrow << point
-			<< point - direction * size + normal * size * 0.55
-			<< point - direction * size - normal * size * 0.55;
+		arrow << tip
+			<< tip - direction * size + normal * size * 0.55
+			<< tip - direction * size - normal * size * 0.55;
 		painter.drawPolygon(arrow);
 		break;
 	}

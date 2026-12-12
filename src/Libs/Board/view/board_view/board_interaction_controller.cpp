@@ -14,6 +14,7 @@
 namespace {
 
 constexpr qreal kHandleHitRadius = 9.0;
+constexpr qreal kLineHandleHitRadius = 12.0;
 constexpr qreal kConnectionHitRadius = 12.0;
 constexpr qreal kDragThreshold = 3.0;
 constexpr qreal kMinCardWidth = 32.0;
@@ -313,7 +314,7 @@ BoardInteractionController::lineHandleAtScreen(const QPointF& screenPoint) const
 		for (const BoardLineHandle handle : kLineHandles) {
 			const QPointF point = _view.toScreen(lineHandleBoardPoint(line, handle));
 			const qreal value = distance(point, screenPoint);
-			if (value <= kHandleHitRadius && value < best.distance) {
+			if (value <= kLineHandleHitRadius && value < best.distance) {
 				best.line = line;
 				best.handle = handle;
 				best.distance = value;
@@ -376,7 +377,7 @@ void BoardInteractionController::updateCursor(
 
 	const Interaction::Hit* lineHandle = inputState.pickResult().first(
 		kLineHandleHitType);
-	if (lineHandle && lineHandle->error <= kHandleHitRadius
+	if (lineHandle && lineHandle->error <= kLineHandleHitRadius
 		&& lineHandle->userData) {
 		_view.setCursor(static_cast<BoardLineHandle>(lineHandle->id)
 			== BoardLineHandle::Center
@@ -473,7 +474,7 @@ void BoardInteractionController::mouseDown(
 		Interaction::HitType::Handle);
 	const Interaction::Hit* lineHandleHit = inputState.pickResult().first(
 		kLineHandleHitType);
-	if (lineHandleHit && lineHandleHit->error <= kHandleHitRadius
+	if (lineHandleHit && lineHandleHit->error <= kLineHandleHitRadius
 		&& lineHandleHit->userData) {
 		auto* line = static_cast<BoardLine*>(lineHandleHit->userData);
 		const auto handle = static_cast<BoardLineHandle>(lineHandleHit->id);

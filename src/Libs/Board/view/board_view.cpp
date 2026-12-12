@@ -36,6 +36,8 @@ constexpr qreal kMinZoom = 0.1;
 constexpr qreal kMaxZoom = 8.0;
 constexpr qreal kZoomStep = 1.15;
 constexpr qreal kHandleRadius = 5.0;
+constexpr qreal kLineEndHandleRadius = 8.0;
+constexpr qreal kLineCenterHandleRadius = 6.0;
 constexpr qreal kGlideStopSpeed = 30.0;
 constexpr qreal kGlideStartSpeed = 150.0;
 constexpr qreal kGlideMaxSpeed = 4000.0;
@@ -218,24 +220,22 @@ void BoardView::Private::paintOverlay(QPainter& painter) const {
 			}
 		}
 		else if (auto* line = dynamic_cast<BoardLine*>(item)) {
-			QPen pen(theme.selection);
-			pen.setWidthF(3.0);
-			pen.setCapStyle(Qt::RoundCap);
-			painter.setPen(pen);
-			painter.setBrush(Qt::NoBrush);
 			const QPointF start = toScreen(line->start());
 			const QPointF end = toScreen(line->end());
-			painter.drawLine(start, end);
 
 			// Места действий линии: концы двигают точки A/B, центр — всю линию.
+			// Саму линию не перекрываем выделением, иначе тонкая линия и её
+			// настройки теряются под цветом выделения.
 			painter.setPen(QPen(theme.selection, 1.5));
 			painter.setBrush(theme.handleFill);
-			painter.drawEllipse(start, kHandleRadius, kHandleRadius);
-			painter.drawEllipse(end, kHandleRadius, kHandleRadius);
+			painter.drawEllipse(start, kLineEndHandleRadius,
+				kLineEndHandleRadius);
+			painter.drawEllipse(end, kLineEndHandleRadius,
+				kLineEndHandleRadius);
 			painter.setPen(QPen(theme.handleBorder, 1.5));
 			painter.setBrush(theme.selection);
 			painter.drawEllipse((start + end) / 2.0,
-				kHandleRadius, kHandleRadius);
+				kLineCenterHandleRadius, kLineCenterHandleRadius);
 		}
 		else {
 			// Новый тип элемента без собственной обводки получает рамку по
