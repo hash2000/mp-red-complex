@@ -13,6 +13,8 @@ public:
 	virtual bool start(const TransportConfig& config) = 0;
 	virtual void stop() = 0;
 	virtual bool isRunning() const = 0;
+	/// Фактический порт прослушивания узла; 0 — не слушает или неизвестен.
+	virtual quint16 localPort() const = 0;
 
 	/// Отпечаток ключа подписи локального пользователя.
 	virtual PeerId localPeerId() const = 0;

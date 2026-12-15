@@ -40,6 +40,10 @@
 
 // CollabModule
 #include "Content/CollabModule/services/collab_service.h"
+#include "Content/CollabModule/services/collab_network_service.h"
+#include "Content/CollabModule/services/collab_host_service.h"
+#include "Content/CollabModule/services/collab_names_service.h"
+#include "Content/CollabModule/storage/collab_storage.h"
 
 // LanguageService
 #include "Content/TextEditorModule/data_providers/language_db_provider.h"
@@ -108,8 +112,26 @@ public:
 				usersRegistryDataProvider.get());
 		});
 
+		registerFactory<CollabNetworkService>([this] {
+			return std::make_unique<CollabNetworkService>(
+				get<UsersService>(), globalContext);
+		});
+
 		registerFactory<CollabService>([this] {
-			return std::make_unique<CollabService>(get<UsersService>());
+			return std::make_unique<CollabService>(
+				get<UsersService>(), get<CollabNetworkService>());
+		});
+
+		registerFactory<CollabHostService>([this] {
+			return std::make_unique<CollabHostService>(
+				get<CollabNetworkService>(), get<UsersService>(),
+				std::make_unique<CollabStorage>(databases()),
+				get<CollabNamesService>());
+		});
+
+		registerFactory<CollabNamesService>([this] {
+			return std::make_unique<CollabNamesService>(
+				std::make_unique<CollabStorage>(databases()));
 		});
 
 		registerFactory<UsersRegistryService>([this] {

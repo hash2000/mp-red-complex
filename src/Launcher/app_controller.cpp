@@ -24,6 +24,12 @@
 #include "Content/ConsoleModule/commands/echo_cmd.h"
 #include "Content/DiagnosticsModule/commands/diag_command.h"
 #include "Content/CollabModule/commands/collab_command.h"
+#include "Content/CollabModule/commands/collab_access_command.h"
+#include "Content/CollabModule/commands/collab_authority_command.h"
+#include "Content/CollabModule/commands/collab_diagnostics_command.h"
+#include "Content/CollabModule/commands/collab_network_command.h"
+#include "Content/CollabModule/commands/collab_service_command.h"
+#include "Content/CollabModule/services/collab_options.h"
 #include "Content/SystemRouter/commands/system_router_routes_command.h"
 #include "Content/SystemRouter/commands/system_router_save_node_command.h"
 #include "Content/TextEditorModule/commands/buffer_command.h"
@@ -52,6 +58,9 @@ public:
 ApplicationController::ApplicationController(Resources* resources, QObject* parent)
 	: DocumentsUiController(resources, parent)
 	, d(std::make_unique<Private>(this)) {
+	if (auto* registry = systemOptions()) {
+		registerCollabSystemOptions(*registry);
+	}
 }
 
 ApplicationController::~ApplicationController() {
@@ -89,6 +98,11 @@ void ApplicationController::initContext() {
 	commands->registerCommand(std::make_unique<BufferReadCommand>(this));
 	commands->registerCommand(std::make_unique<DiagCommand>(this));
 	commands->registerCommand(std::make_unique<CollabCommand>(this));
+	commands->registerCommand(std::make_unique<CollabNetworkCommand>(this));
+	commands->registerCommand(std::make_unique<CollabServiceCommand>(this));
+	commands->registerCommand(std::make_unique<CollabAccessCommand>(this));
+	commands->registerCommand(std::make_unique<CollabAuthorityCommand>(this));
+	commands->registerCommand(std::make_unique<CollabDiagnosticsCommand>(this));
 
 	// Восстановление открытых документов — после того, как оболочка
 	// построена: команда создания документа найдёт главное окно.

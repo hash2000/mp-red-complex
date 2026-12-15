@@ -1,6 +1,8 @@
 #pragma once
 #include <QWidget>
 
+#include <memory>
+
 class Board;
 class BoardView;
 class CollabService;
@@ -15,6 +17,7 @@ class CollabWhiteboardWidget final : public QWidget {
 
 public:
 	explicit CollabWhiteboardWidget(CollabService* service, QWidget* parent = nullptr);
+	~CollabWhiteboardWidget() override;
 
 	CollabService* service() const;
 	BoardView* boardView() const;
@@ -24,6 +27,6 @@ public slots:
 	void refresh();
 
 private:
-	CollabService* _service = nullptr;
-	BoardView* _boardView = nullptr;
+	struct Private;
+	std::unique_ptr<Private> d;
 };

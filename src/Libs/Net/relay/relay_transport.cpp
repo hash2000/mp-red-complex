@@ -56,6 +56,10 @@ bool RelayTransport::isRunning() const {
 	return started;
 }
 
+quint16 RelayTransport::localPort() const {
+	return 0;
+}
+
 PeerId RelayTransport::localPeerId() const {
 	return localId;
 }

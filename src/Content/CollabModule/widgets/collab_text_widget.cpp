@@ -4,55 +4,63 @@
 
 #include <QTextCursor>
 
+struct CollabTextWidget::Private {
+	CollabService* service = nullptr;
+	bool applying = false;
+};
+
 CollabTextWidget::CollabTextWidget(CollabService* service, QWidget* parent)
 	: QPlainTextEdit(parent)
-	, collabService(service) {
+	, d(std::make_unique<Private>()) {
+	d->service = service;
 	setPlaceholderText(QStringLiteral("Совместный текст: изменения уходят пирам…"));
 
-	if (collabService && collabService->text()) {
-		setPlainText(collabService->text()->text());
+	if (d->service && d->service->text()) {
+		setPlainText(d->service->text()->text());
 	}
 
 	connect(this, &QPlainTextEdit::textChanged, this, &CollabTextWidget::onTextEdited);
 	connect(this, &QPlainTextEdit::cursorPositionChanged, this,
 		&CollabTextWidget::onCursorMoved);
 
-	if (collabService) {
-		connect(collabService, &CollabService::textChanged, this,
+	if (d->service) {
+		connect(d->service, &CollabService::textChanged, this,
 			&CollabTextWidget::refreshFromModel);
 	}
 }
 
 CollabService* CollabTextWidget::service() const {
-	return collabService;
+	return d->service;
 }
 
+CollabTextWidget::~CollabTextWidget() = default;
+
 void CollabTextWidget::refreshFromModel() {
-	if (!collabService || !collabService->text() || applying) {
+	if (!d->service || !d->service->text() || d->applying) {
 		return;
 	}
 
-	const auto modelText = collabService->text()->text();
+	const auto modelText = d->service->text()->text();
 	if (toPlainText() == modelText) {
 		return;
 	}
 
 	const int cursor = textCursor().position();
-	applying = true;
+	d->applying = true;
 	setPlainText(modelText);
 
 	auto newCursor = textCursor();
 	newCursor.setPosition(qBound(0, cursor, modelText.size()));
 	setTextCursor(newCursor);
-	applying = false;
+	d->applying = false;
 }
 
 void CollabTextWidget::onTextEdited() {
-	if (applying || !collabService || !collabService->text()) {
+	if (d->applying || !d->service || !d->service->text()) {
 		return;
 	}
 
-	const auto oldText = collabService->text()->text();
+	const auto oldText = d->service->text()->text();
 	const auto newText = toPlainText();
 	if (oldText == newText) {
 		return;
@@ -62,10 +70,10 @@ void CollabTextWidget::onTextEdited() {
 }
 
 void CollabTextWidget::onCursorMoved() {
-	if (applying || !collabService) {
+	if (d->applying || !d->service) {
 		return;
 	}
-	collabService->updatePresence(textCursor().position());
+	d->service->updatePresence(textCursor().position());
 }
 
 void CollabTextWidget::applyDiff(const QString& oldText, const QString& newText) {
@@ -85,12 +93,12 @@ void CollabTextWidget::applyDiff(const QString& oldText, const QString& newText)
 	const int removed = oldText.size() - prefix - suffix;
 	const auto inserted = newText.mid(prefix, newText.size() - prefix - suffix);
 
-	applying = true;
+	d->applying = true;
 	if (removed > 0) {
-		collabService->removeText(prefix, removed);
+		d->service->removeText(prefix, removed);
 	}
 	if (!inserted.isEmpty()) {
-		collabService->insertText(prefix, inserted);
+		d->service->insertText(prefix, inserted);
 	}
-	applying = false;
+	d->applying = false;
 }

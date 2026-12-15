@@ -1,0 +1,1345 @@
+#include <QtTest/QtTest>
+
+#include "Content/CollabModule/services/collab_network_service.h"
+#include "Content/CollabModule/services/collab_host_service.h"
+#include "Content/CollabModule/services/collab_names_service.h"
+#include "Content/CollabModule/services/collab_service.h"
+#include "Content/CollabModule/storage/i_collab_storage.h"
+#include "Content/CollabModule/storage/collab_storage.h"
+#include "Content/DatabaseModule/services/databases_service.h"
+#include "Libs/Collab/access/document_rights.h"
+#include "Libs/Collab/authority/authority_election.h"
+#include "Libs/Collab/authority/authority_messages.h"
+#include "Libs/Collab/authority/authority_state.h"
+#include "Libs/Collab/board/board_replica.h"
+#include "Libs/Collab/collab_messages.h"
+#include "Libs/Collab/collab_presence.h"
+#include "Libs/Collab/locks/lock_messages.h"
+#include "Libs/Collab/locks/lock_registry.h"
+#include "Libs/Engine/scripting/command_context.h"
+#include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/Identity/identity.h"
+#include "Libs/Collab/text_replica.h"
+#include "Libs/Collab/whiteboard_replica.h"
+#include "Libs/Net/loopback/loopback_network.h"
+#include "Libs/Net/loopback/loopback_transport.h"
+#include "Libs/Net/i_peer_channel.h"
+#include "Libs/Resources/resources.h"
+
+#include <QDir>
+#include <QFile>
+#include <QHostAddress>
+#include <QSignalSpy>
+#include <QTemporaryDir>
+
+#include <memory>
+
+namespace {
+
+class TestController : public CommandController {
+public:
+	TestController() : CommandController(nullptr, nullptr) {
+	}
+	~TestController() override = default;
+
+	CommandProcessor* commandProcessor() const override {
+		return nullptr;
+	}
+	ServicesRegistry* services() const override {
+		return nullptr;
+	}
+
+private:
+	void initContext() override {
+	}
+};
+
+QByteArray makeSeed(quint8 start) {
+	QByteArray seed(64, '\0');
+	for (int index = 0; index < seed.size(); index++) {
+		seed[index] = static_cast<char>((start + index) & 0xff);
+	}
+	return seed;
+}
+
+class MemoryStorage : public ICollabStorage {
+public:
+	QHash<QString, ServiceDescriptor> services;
+	QHash<QString, AccessPolicy> policies;
+
+	bool loadServices(QVector<ServiceDescriptor>* out, QString*) const override {
+		if (out) {
+			out->clear();
+			for (const auto& descriptor : services) {
+				out->append(descriptor);
+			}
+		}
+		return true;
+	}
+	bool saveService(const ServiceDescriptor& descriptor, QString*) override {
+		services.insert(descriptor.id, descriptor);
+		return true;
+	}
+	bool removeService(const QString& id, QString*) override {
+		services.remove(id);
+		return true;
+	}
+	bool loadAccessPolicy(const QString& serviceId, AccessPolicy* policy,
+		QString*) const override {
+		if (policy) {
+			*policy = policies.value(serviceId);
+		}
+		return true;
+	}
+	bool saveAccessPolicy(const QString& serviceId, const AccessPolicy& policy,
+		QString*) override {
+		policies.insert(serviceId, policy);
+		return true;
+	}
+	QHash<QString, QString> aliases;
+	bool loadAliases(QHash<QString, QString>* out, QString*) const override {
+		if (out) {
+			*out = aliases;
+		}
+		return true;
+	}
+	bool saveAlias(const QString& subject, const QString& alias, QString*) override {
+		aliases.insert(subject, alias);
+		return true;
+	}
+	bool removeAlias(const QString& subject, QString*) override {
+		aliases.remove(subject);
+		return true;
+	}
+};
+
+ServiceDescriptor makeServiceDescriptor(const QString& id, const QString& owner,
+	bool enabled = true) {
+	ServiceDescriptor descriptor;
+	descriptor.id = id;
+	descriptor.name = QStringLiteral("Доска проекта");
+	descriptor.kind = QStringLiteral("document-room");
+	descriptor.enabled = enabled;
+	descriptor.owner = owner;
+	descriptor.portMode = ServicePortMode::Inherit;
+	descriptor.visibility = ServiceVisibility::Listed;
+
+	ServiceDocument document;
+	document.id = QStringLiteral("board-1");
+	document.documentClass = QStringLiteral("collab-whiteboard");
+	document.title = QStringLiteral("Доска");
+	document.storageKind = QStringLiteral("file");
+	document.storageRef = QStringLiteral("boards/project.db");
+	descriptor.documents.append(document);
+	descriptor.authority.owner = owner;
+	return descriptor;
+}
+
+AccessRule makeBoolRule(const QString& subject, const QString& scope,
+	const QString& key, bool allow) {
+	AccessRule rule;
+	rule.subject = subject;
+	rule.scope = scope;
+	rule.key = key;
+	rule.value = allow ? QStringLiteral("allow") : QStringLiteral("deny");
+	return rule;
+}
+
+std::optional<CollabPresence> findPresence(const QVector<CollabPresence>& list,
+	const QByteArray& peerId) {
+	const QString id = QString::fromLatin1(peerId.toHex());
+	for (const auto& presence : list) {
+		if (presence.peerId == id) {
+			return presence;
+		}
+	}
+	return std::nullopt;
+}
+
+std::unique_ptr<CollabNetworkService> makeService(TestController& controller,
+	LoopbackNetwork& network, quint8 seedStart, const QString& name) {
+	// В loopback-тестах порт узла берём случайным, чтобы два узла не
+	// занимали один и тот же номер.
+	controller.globalContext()->setVariable(QStringLiteral("collab.listenPort"), 0);
+
+	const auto keys = Identity::fromMasterSeed(makeSeed(seedStart));
+	if (!keys) {
+		return nullptr;
+	}
+
+	auto configFactory = [keys = *keys, name](TransportConfig& config, QString* error) {
+		Q_UNUSED(error);
+		config = TransportConfig{};
+		config.appId = QByteArrayLiteral("redcomplex.tools");
+		config.displayName = name;
+		config.appVersion = QStringLiteral("test");
+		config.features = { QStringLiteral("doc.text"), QStringLiteral("doc.whiteboard") };
+		config.identity = Identity::createCard(keys, name);
+		config.signTranscript = [keys](const QByteArray& transcript) {
+			return Identity::sign(keys, transcript);
+		};
+		config.channels = {
+			{ 0, QStringLiteral("control"), Reliability::ReliableOrdered, 64 * 1024 },
+			{ 1, QStringLiteral("document"), Reliability::ReliableOrdered, 256 * 1024 },
+			{ 7, QStringLiteral("presence"), Reliability::Unreliable, 16 * 1024 },
+		};
+		return true;
+	};
+
+	return std::make_unique<CollabNetworkService>(
+		controller.globalContext(),
+		[&network]() -> std::unique_ptr<IPeerTransport> {
+			return std::make_unique<LoopbackTransport>(&network);
+		},
+		configFactory);
+}
+
+} // namespace
+
+class TestCollabNetwork : public QObject {
+	Q_OBJECT
+
+private slots:
+	void testNetwork_DisabledByDefault();
+	void testNetwork_SavedEnabledDoesNotStart();
+	void testNetwork_DiscoversAndConnects();
+	void testHost_PersistsAndManagesServices();
+	void testHost_CatalogExchange();
+	void testHost_ServiceDocumentReplication();
+	void testHost_AccessRules();
+	void testPresence_JsonRoundTrip();
+	void testPresence_LatestWinsAoiAndNames();
+	void testLocks_RegistryAndMessages();
+	void testLocks_HostGrantDenyStealRelease();
+	void testAuthority_HeartbeatFailureFencing();
+	void testAuthority_ElectionQuorumAndRetries();
+	void testAuthority_HostStatusAndSuccessors();
+	void testAuthority_MessagesRoundTrip();
+	void testAuthorityHost_HeartbeatAndChanged();
+	void testAuthorityHost_StandbyPromotion();
+	void testBoardReplica_Lww();
+	void testBoard_ServiceSync();
+	void testBoardRights_AdministratorsAndCards();
+	void testLifecycle_NetworkDestroyedBeforeService();
+	void testStorage_RoundTrip();
+};
+
+void TestCollabNetwork::testNetwork_DisabledByDefault() {
+	LoopbackNetwork network;
+	TestController controller;
+	auto service = makeService(controller, network, 51, QStringLiteral("Alice"));
+	QVERIFY(service);
+	QVERIFY(!service->isNetworkEnabled());
+	QVERIFY(!service->isRunning());
+	QCOMPARE(service->localPort(), quint16(0));
+	QVERIFY(service->discoveredPeers().isEmpty());
+
+	QString error;
+	QVERIFY2(service->setEnabled(true, &error), qPrintable(error));
+	QVERIFY(service->isNetworkEnabled());
+	QVERIFY(service->isRunning());
+	QVERIFY(service->localPort() != 0);
+	QVERIFY(!service->localPeerId().isEmpty());
+
+	QVERIFY2(service->setEnabled(false, &error), qPrintable(error));
+	QVERIFY(!service->isRunning());
+	QCOMPARE(service->localPort(), quint16(0));
+	QVERIFY(service->peers().isEmpty());
+
+	// Повторное включение создаёт транспорт заново и не оставляет старый.
+	QVERIFY2(service->setEnabled(true, &error), qPrintable(error));
+	QVERIFY(service->isRunning());
+	QVERIFY(service->localPort() != 0);
+}
+
+void TestCollabNetwork::testNetwork_SavedEnabledDoesNotStart() {
+	LoopbackNetwork network;
+	TestController controller;
+	controller.globalContext()->setVariable(QStringLiteral("collab.enabled"), true);
+
+	auto service = makeService(controller, network, 52, QStringLiteral("Bob"));
+	QVERIFY(service);
+	QVERIFY(!service->isRunning());
+	QVERIFY(!service->isNetworkEnabled());
+	QCOMPARE(controller.globalContext()->variable(QStringLiteral("collab.enabled")).toBool(),
+		false);
+}
+
+void TestCollabNetwork::testNetwork_DiscoversAndConnects() {
+	LoopbackNetwork network;
+	TestController aliceController;
+	TestController bobController;
+	auto alice = makeService(aliceController, network, 61, QStringLiteral("Alice"));
+	auto bob = makeService(bobController, network, 62, QStringLiteral("Bob"));
+	QVERIFY(alice && bob);
+
+	QString error;
+	QVERIFY2(alice->setEnabled(true, &error), qPrintable(error));
+	QVERIFY2(bob->setEnabled(true, &error), qPrintable(error));
+
+	QTRY_VERIFY_WITH_TIMEOUT(!bob->discoveredPeers().isEmpty(), 3000);
+	bool foundAlice = false;
+	for (const auto& peer : bob->discoveredPeers()) {
+		if (peer.port == alice->localPort() && peer.id == alice->localPeerId()) {
+			foundAlice = true;
+		}
+	}
+	QVERIFY(foundAlice);
+
+	QSignalSpy connectedSpy(bob.get(), &CollabNetworkService::peerConnected);
+	QVERIFY(bob->connectTo(QHostAddress::LocalHost, alice->localPort(),
+		QString(), &error));
+	QTRY_COMPARE_WITH_TIMEOUT(bob->peers().size(), 1, 3000);
+	QTRY_COMPARE_WITH_TIMEOUT(alice->peers().size(), 1, 3000);
+	QVERIFY(connectedSpy.count() >= 1);
+
+	// Выключение узла закрывает соединения с обеих сторон.
+	QVERIFY2(bob->setEnabled(false, &error), qPrintable(error));
+	QTRY_VERIFY_WITH_TIMEOUT(bob->peers().isEmpty(), 3000);
+	QTRY_VERIFY_WITH_TIMEOUT(alice->peers().isEmpty(), 3000);
+}
+
+void TestCollabNetwork::testHost_PersistsAndManagesServices() {
+	LoopbackNetwork network;
+	TestController controller;
+	auto networkService = makeService(controller, network, 71, QStringLiteral("Alice"));
+	QVERIFY(networkService);
+
+	auto storage = std::make_unique<MemoryStorage>();
+	MemoryStorage* storagePtr = storage.get();
+	auto host = std::make_unique<CollabHostService>(networkService.get(), nullptr,
+		std::move(storage));
+	QVERIFY(host);
+
+	QString error;
+	const ServiceDescriptor descriptor = makeServiceDescriptor(
+		QStringLiteral("svc-1"), QStringLiteral("alice"), true);
+	QVERIFY2(host->createService(descriptor, &error), qPrintable(error));
+	QVERIFY(storagePtr->services.contains(QStringLiteral("svc-1")));
+	QCOMPARE(host->services().size(), 1);
+	QVERIFY(host->advertisedCatalog().service(QStringLiteral("svc-1")).has_value());
+
+	QVERIFY2(host->setEnabled(QStringLiteral("svc-1"), false, &error), qPrintable(error));
+	QVERIFY(host->service(QStringLiteral("svc-1")));
+	QVERIFY(!host->service(QStringLiteral("svc-1"))->enabled);
+	QVERIFY(!host->advertisedCatalog().service(QStringLiteral("svc-1")).has_value());
+	QVERIFY(!storagePtr->services.value(QStringLiteral("svc-1")).enabled);
+
+	// Новая служба с тем же хранилищем поднимает сервис из сохранённого.
+	const MemoryStorage snapshot = *storagePtr;
+	auto restored = std::make_unique<CollabHostService>(networkService.get(), nullptr,
+		std::make_unique<MemoryStorage>(snapshot));
+	QVERIFY(restored->service(QStringLiteral("svc-1")));
+	QVERIFY(!restored->advertisedCatalog().service(QStringLiteral("svc-1")).has_value());
+
+	QVERIFY2(host->removeService(QStringLiteral("svc-1"), &error), qPrintable(error));
+	QVERIFY(host->services().isEmpty());
+	QVERIFY(!storagePtr->services.contains(QStringLiteral("svc-1")));
+}
+
+void TestCollabNetwork::testHost_CatalogExchange() {
+	LoopbackNetwork network;
+	TestController aliceController;
+	TestController bobController;
+	auto aliceNetwork = makeService(aliceController, network, 81, QStringLiteral("Alice"));
+	auto bobNetwork = makeService(bobController, network, 82, QStringLiteral("Bob"));
+	QVERIFY(aliceNetwork && bobNetwork);
+
+	auto aliceHost = std::make_unique<CollabHostService>(aliceNetwork.get(), nullptr,
+		std::make_unique<MemoryStorage>());
+	auto bobHost = std::make_unique<CollabHostService>(bobNetwork.get(), nullptr,
+		std::make_unique<MemoryStorage>());
+
+	QString error;
+	QVERIFY2(aliceHost->createService(makeServiceDescriptor(QStringLiteral("svc-1"),
+		QStringLiteral("alice")), &error), qPrintable(error));
+	QVERIFY2(aliceHost->setAccessRule(QStringLiteral("svc-1"),
+		makeBoolRule(QStringLiteral("all"), QStringLiteral("service"),
+			QStringLiteral("board.card.content.edit"), true), &error), qPrintable(error));
+
+	QVERIFY2(aliceNetwork->setEnabled(true, &error), qPrintable(error));
+	QVERIFY2(bobNetwork->setEnabled(true, &error), qPrintable(error));
+	QTRY_VERIFY_WITH_TIMEOUT(!bobNetwork->discoveredPeers().isEmpty(), 3000);
+	QVERIFY(bobNetwork->connectTo(QHostAddress::LocalHost, aliceNetwork->localPort(),
+		QString(), &error));
+	QTRY_COMPARE_WITH_TIMEOUT(aliceNetwork->peers().size(), 1, 3000);
+
+	const PeerId alicePeer = aliceNetwork->localPeerId();
+	QTRY_VERIFY_WITH_TIMEOUT(
+		bobHost->remoteCatalog(alicePeer).has_value()
+		&& bobHost->remoteCatalog(alicePeer)->service(QStringLiteral("svc-1")).has_value(),
+		3000);
+
+	QVERIFY2(aliceHost->createService(makeServiceDescriptor(QStringLiteral("svc-2"),
+		QStringLiteral("alice")), &error), qPrintable(error));
+	QTRY_VERIFY_WITH_TIMEOUT(
+		bobHost->remoteCatalog(alicePeer).has_value()
+		&& bobHost->remoteCatalog(alicePeer)->service(QStringLiteral("svc-2")).has_value(),
+		3000);
+
+	QVERIFY2(aliceHost->setEnabled(QStringLiteral("svc-1"), false, &error),
+		qPrintable(error));
+	QTRY_VERIFY_WITH_TIMEOUT(
+		bobHost->remoteCatalog(alicePeer).has_value()
+		&& !bobHost->remoteCatalog(alicePeer)->service(QStringLiteral("svc-1")).has_value(),
+		3000);
+
+	QVERIFY2(aliceHost->removeService(QStringLiteral("svc-2"), &error), qPrintable(error));
+	QTRY_VERIFY_WITH_TIMEOUT(
+		bobHost->remoteCatalog(alicePeer).has_value()
+		&& bobHost->remoteCatalog(alicePeer)->service(QStringLiteral("svc-2")).has_value() == false,
+		3000);
+}
+
+void TestCollabNetwork::testHost_ServiceDocumentReplication() {
+	LoopbackNetwork network;
+	TestController aliceController;
+	TestController bobController;
+	auto aliceNetwork = makeService(aliceController, network, 91, QStringLiteral("Alice"));
+	auto bobNetwork = makeService(bobController, network, 92, QStringLiteral("Bob"));
+	QVERIFY(aliceNetwork && bobNetwork);
+
+	auto aliceHost = std::make_unique<CollabHostService>(aliceNetwork.get(), nullptr,
+		std::make_unique<MemoryStorage>());
+	auto bobHost = std::make_unique<CollabHostService>(bobNetwork.get(), nullptr,
+		std::make_unique<MemoryStorage>());
+	// Старый общий сервис текста/доски не должен принимать сервисные сообщения.
+	CollabService aliceLegacy(nullptr, aliceNetwork.get());
+	CollabService bobLegacy(nullptr, bobNetwork.get());
+
+	QString error;
+	QVERIFY2(aliceHost->createService(makeServiceDescriptor(QStringLiteral("svc-1"),
+		QStringLiteral("alice")), &error), qPrintable(error));
+	QVERIFY2(aliceHost->setAccessRule(QStringLiteral("svc-1"),
+		makeBoolRule(QStringLiteral("all"), QStringLiteral("service"),
+			QStringLiteral("board.card.content.edit"), true), &error), qPrintable(error));
+	QVERIFY2(aliceHost->insertText(QStringLiteral("svc-1"), QStringLiteral("board-1"),
+		0, QStringLiteral("Алиса"), &error), qPrintable(error));
+
+	QVERIFY2(aliceNetwork->setEnabled(true, &error), qPrintable(error));
+	QVERIFY2(bobNetwork->setEnabled(true, &error), qPrintable(error));
+	QTRY_VERIFY_WITH_TIMEOUT(!bobNetwork->discoveredPeers().isEmpty(), 3000);
+	QVERIFY(bobNetwork->connectTo(QHostAddress::LocalHost, aliceNetwork->localPort(),
+		QString(), &error));
+	QTRY_COMPARE_WITH_TIMEOUT(aliceNetwork->peers().size(), 1, 3000);
+
+	const PeerId alicePeer = aliceNetwork->localPeerId();
+	QTRY_VERIFY_WITH_TIMEOUT(
+		bobHost->remoteCatalog(alicePeer).has_value()
+		&& bobHost->remoteCatalog(alicePeer)->service(QStringLiteral("svc-1")).has_value(),
+		3000);
+	QVERIFY2(bobHost->joinService(alicePeer, QStringLiteral("svc-1"),
+		QStringLiteral("board-1"), &error), qPrintable(error));
+	QTRY_VERIFY_WITH_TIMEOUT(bobHost->hasStandbyCopy(QStringLiteral("svc-1")), 3000);
+	QTRY_VERIFY_WITH_TIMEOUT(
+		bobHost->standbyPolicy(QStringLiteral("svc-1")).revision() > 0, 3000);
+	QVERIFY(bobHost->isServiceJoined(QStringLiteral("svc-1")));
+	auto* bobText = bobHost->textReplica(QStringLiteral("svc-1"),
+		QStringLiteral("board-1"));
+	QVERIFY(bobText);
+	QTRY_COMPARE_WITH_TIMEOUT(bobText->text(), QStringLiteral("Алиса"), 3000);
+	QTRY_VERIFY_WITH_TIMEOUT(
+		bobHost->can(QStringLiteral("svc-1"), QStringLiteral("board.card.content.edit")),
+		3000);
+
+	// Правка гостя доходит до хозяина и других гостей через хозяина.
+	QVERIFY2(bobHost->insertText(QStringLiteral("svc-1"), QStringLiteral("board-1"),
+		bobText->length(), QStringLiteral("!"), &error), qPrintable(error));
+	auto* aliceText = aliceHost->textReplica(QStringLiteral("svc-1"),
+		QStringLiteral("board-1"));
+	QVERIFY(aliceText);
+	QTRY_COMPARE_WITH_TIMEOUT(aliceText->text(), QStringLiteral("Алиса!"), 3000);
+
+	// Правка хозяина доходит до подключённого гостя.
+	QVERIFY2(aliceHost->insertText(QStringLiteral("svc-1"), QStringLiteral("board-1"),
+		aliceText->length(), QStringLiteral("?"), &error), qPrintable(error));
+	QTRY_COMPARE_WITH_TIMEOUT(bobText->text(), QStringLiteral("Алиса!?"), 3000);
+
+	// Фигура доски также проходит через реплики сервиса.
+	QVERIFY2(bobHost->addBoardShape(QStringLiteral("svc-1"), QStringLiteral("board-1"),
+		QStringLiteral("stroke"), { QPointF(0.0, 0.0), QPointF(10.0, 10.0) },
+		QStringLiteral("#ffffff")), qPrintable(error));
+	auto* aliceBoard = aliceHost->boardReplica(QStringLiteral("svc-1"),
+		QStringLiteral("board-1"));
+	QVERIFY(aliceBoard);
+	QTRY_COMPARE_WITH_TIMEOUT(aliceBoard->shapes().size(), 1, 3000);
+	QVERIFY(aliceLegacy.text()->text().isEmpty());
+	QVERIFY(bobLegacy.text()->text().isEmpty());
+
+	// Отзыв права приходит без перезапуска и сразу блокирует правку у гостя.
+	QVERIFY2(aliceHost->setAccessRule(QStringLiteral("svc-1"),
+		makeBoolRule(QStringLiteral("all"), QStringLiteral("doc:board-1"),
+			QStringLiteral("board.card.content.edit"), false), &error), qPrintable(error));
+	QTRY_VERIFY_WITH_TIMEOUT(
+		!bobHost->can(QStringLiteral("svc-1"), QStringLiteral("board.card.content.edit")),
+		3000);
+	const QString beforeDenied = aliceText->text();
+	QVERIFY(!bobHost->insertText(QStringLiteral("svc-1"), QStringLiteral("board-1"),
+		bobText->length(), QStringLiteral("x"), &error));
+	QVERIFY(!error.isEmpty());
+	QCOMPARE(aliceText->text(), beforeDenied);
+}
+
+void TestCollabNetwork::testHost_AccessRules() {
+	LoopbackNetwork network;
+	TestController controller;
+	auto networkService = makeService(controller, network, 95, QStringLiteral("Alice"));
+	QVERIFY(networkService);
+	auto host = std::make_unique<CollabHostService>(networkService.get(), nullptr,
+		std::make_unique<MemoryStorage>());
+
+	ServiceDescriptor descriptor = makeServiceDescriptor(QStringLiteral("svc-1"),
+		QStringLiteral("user:alice"));
+	QString error;
+	QVERIFY2(host->createService(descriptor, &error), qPrintable(error));
+	QCOMPARE(host->accessDeclarations(QStringLiteral("svc-1")).size(), 13);
+	QVERIFY(host->can(QStringLiteral("svc-1"), QStringLiteral("board.view")));
+	QVERIFY(host->can(QStringLiteral("svc-1"),
+		QStringLiteral("board.card.content.edit")));
+
+	const auto bobDenied = host->effectiveRightsForSubject(QStringLiteral("svc-1"),
+		QStringLiteral("user:bob"));
+	QVERIFY(bobDenied);
+	QVERIFY(bobDenied->allowed(QStringLiteral("board.view")));
+	QVERIFY(!bobDenied->allowed(QStringLiteral("board.card.content.edit")));
+
+	QVERIFY2(host->setAccessRule(QStringLiteral("svc-1"),
+		makeBoolRule(QStringLiteral("user:bob"), QStringLiteral("doc:board-1"),
+			QStringLiteral("board.card.content.edit"), true), &error), qPrintable(error));
+	auto bobAllowed = host->effectiveRightsForSubject(QStringLiteral("svc-1"),
+		QStringLiteral("user:bob"));
+	QVERIFY(bobAllowed);
+	QVERIFY(bobAllowed->allowed(QStringLiteral("board.card.content.edit")));
+
+	// Неизвестный ключ отвергается объявлением прав.
+	QVERIFY(!host->setAccessRule(QStringLiteral("svc-1"),
+		makeBoolRule(QStringLiteral("all"), QStringLiteral("service"),
+			QStringLiteral("board.unknown"), true), &error));
+	QVERIFY(!error.isEmpty());
+
+	// Владелец не может потерять права: запрет для него игнорируется.
+	QVERIFY2(host->setAccessRule(QStringLiteral("svc-1"),
+		makeBoolRule(QStringLiteral("user:alice"), QStringLiteral("service"),
+			QStringLiteral("board.card.content.edit"), false), &error), qPrintable(error));
+	const auto aliceRights = host->effectiveRightsForSubject(QStringLiteral("svc-1"),
+		QStringLiteral("user:alice"));
+	QVERIFY(aliceRights);
+	QVERIFY(aliceRights->allowed(QStringLiteral("board.card.content.edit")));
+
+	QVERIFY2(host->removeAccessRule(QStringLiteral("svc-1"),
+		QStringLiteral("user:bob"), QStringLiteral("doc:board-1"),
+		QStringLiteral("board.card.content.edit"), &error), qPrintable(error));
+	bobAllowed = host->effectiveRightsForSubject(QStringLiteral("svc-1"),
+		QStringLiteral("user:bob"));
+	QVERIFY(bobAllowed);
+	QVERIFY(!bobAllowed->allowed(QStringLiteral("board.card.content.edit")));
+	QVERIFY(host->accessPolicy(QStringLiteral("svc-1")).revision() > 0);
+}
+
+void TestCollabNetwork::testPresence_JsonRoundTrip() {
+	CollabPresence source;
+	source.peerId = QStringLiteral("abcd");
+	source.name = QStringLiteral("Алиса");
+	source.cursor = 12;
+	source.color = QStringLiteral("#ffffff");
+	source.doc = QStringLiteral("board-1");
+	source.seq = 7;
+	source.boardCursor = QPointF(12.5, 34.25);
+	source.selection = { QStringLiteral("card-1"), QStringLiteral("link-2") };
+	source.selectionFrame = QRectF(1.0, 2.0, 30.0, 40.0);
+	source.view = QRectF(0.0, 0.0, 800.0, 600.0);
+	source.tool = QStringLiteral("pen");
+	source.visible = false;
+
+	const CollabPresence decoded = CollabPresence::fromJson(source.toJson());
+	QCOMPARE(decoded.peerId, source.peerId);
+	QCOMPARE(decoded.name, source.name);
+	QCOMPARE(decoded.cursor, source.cursor);
+	QCOMPARE(decoded.color, source.color);
+	QCOMPARE(decoded.doc, source.doc);
+	QCOMPARE(decoded.seq, source.seq);
+	QVERIFY(decoded.boardCursor == source.boardCursor);
+	QVERIFY(decoded.selection == source.selection);
+	QVERIFY(decoded.selectionFrame == source.selectionFrame);
+	QVERIFY(decoded.view == source.view);
+	QCOMPARE(decoded.tool, source.tool);
+	QCOMPARE(decoded.visible, source.visible);
+}
+
+void TestCollabNetwork::testPresence_LatestWinsAoiAndNames() {
+	LoopbackNetwork network;
+	TestController aliceController;
+	TestController bobController;
+	auto aliceNetwork = makeService(aliceController, network, 111, QStringLiteral("Alice"));
+	auto bobNetwork = makeService(bobController, network, 112, QStringLiteral("Bob"));
+	QVERIFY(aliceNetwork && bobNetwork);
+
+	auto aliceNames = std::make_unique<CollabNamesService>(
+		std::make_unique<MemoryStorage>());
+	auto bobNames = std::make_unique<CollabNamesService>(
+		std::make_unique<MemoryStorage>());
+	auto aliceHost = std::make_unique<CollabHostService>(aliceNetwork.get(), nullptr,
+		std::make_unique<MemoryStorage>(), aliceNames.get());
+	auto bobHost = std::make_unique<CollabHostService>(bobNetwork.get(), nullptr,
+		std::make_unique<MemoryStorage>(), bobNames.get());
+
+	QString error;
+	QVERIFY2(aliceHost->createService(makeServiceDescriptor(QStringLiteral("svc-1"),
+		QStringLiteral("alice")), &error), qPrintable(error));
+	QVERIFY2(aliceNetwork->setEnabled(true, &error), qPrintable(error));
+	QVERIFY2(bobNetwork->setEnabled(true, &error), qPrintable(error));
+	QTRY_VERIFY_WITH_TIMEOUT(!bobNetwork->discoveredPeers().isEmpty(), 3000);
+	QVERIFY(bobNetwork->connectTo(QHostAddress::LocalHost, aliceNetwork->localPort(),
+		QString(), &error));
+	QTRY_COMPARE_WITH_TIMEOUT(aliceNetwork->peers().size(), 1, 3000);
+
+	const PeerId alicePeer = aliceNetwork->localPeerId();
+	const PeerId bobPeer = bobNetwork->localPeerId();
+	QTRY_VERIFY_WITH_TIMEOUT(
+		bobHost->remoteCatalog(alicePeer).has_value()
+		&& bobHost->remoteCatalog(alicePeer)->service(QStringLiteral("svc-1")).has_value(),
+		3000);
+	QVERIFY2(bobHost->joinService(alicePeer, QStringLiteral("svc-1"),
+		QStringLiteral("board-1"), &error), qPrintable(error));
+	QTRY_VERIFY_WITH_TIMEOUT(
+		bobHost->can(QStringLiteral("svc-1"), QStringLiteral("board.view")), 3000);
+
+	const QString aliceSubject = bobHost->subjectForPeer(alicePeer);
+	QVERIFY(!aliceSubject.isEmpty());
+	QVERIFY(!bobNames->displayName(aliceSubject).isEmpty());
+
+	// Боб сообщает свою область видимости; Алиса (хозяин) получает его кадр.
+	CollabPresence bobPresence;
+	bobPresence.boardCursor = QPointF(10.0, 10.0);
+	bobPresence.view = QRectF(0.0, 0.0, 100.0, 100.0);
+	bobPresence.tool = QStringLiteral("select");
+	QVERIFY2(bobHost->sendPresence(QStringLiteral("svc-1"), QStringLiteral("board-1"),
+		bobPresence, &error), qPrintable(error));
+	QTRY_VERIFY_WITH_TIMEOUT(findPresence(aliceHost->presence(
+		QStringLiteral("svc-1"), QStringLiteral("board-1")), bobPeer).has_value(), 3000);
+	const auto bobAtAlice = findPresence(aliceHost->presence(
+		QStringLiteral("svc-1"), QStringLiteral("board-1")), bobPeer);
+	QVERIFY(bobAtAlice);
+	QVERIFY(bobAtAlice->name.isEmpty());
+	QVERIFY(bobAtAlice->seq > 0);
+
+	// Курсор внутри области видимости Боба доходит до него.
+	CollabPresence inside;
+	inside.boardCursor = QPointF(50.0, 50.0);
+	inside.tool = QStringLiteral("pen");
+	QVERIFY2(aliceHost->sendPresence(QStringLiteral("svc-1"), QStringLiteral("board-1"),
+		inside, &error), qPrintable(error));
+	QTRY_VERIFY_WITH_TIMEOUT(findPresence(bobHost->presence(
+		QStringLiteral("svc-1"), QStringLiteral("board-1")), alicePeer).has_value(), 3000);
+	const auto firstAtBob = findPresence(bobHost->presence(
+		QStringLiteral("svc-1"), QStringLiteral("board-1")), alicePeer);
+	QVERIFY(firstAtBob);
+	QVERIFY(firstAtBob->name.isEmpty());
+	const quint64 firstSeq = firstAtBob->seq;
+
+	// Курсор вне области видимости Боба не пересылается (AOI включён).
+	CollabPresence outside;
+	outside.boardCursor = QPointF(500.0, 500.0);
+	QVERIFY2(aliceHost->sendPresence(QStringLiteral("svc-1"), QStringLiteral("board-1"),
+		outside, &error), qPrintable(error));
+	QTest::qWait(150);
+	const auto afterOutside = findPresence(bobHost->presence(
+		QStringLiteral("svc-1"), QStringLiteral("board-1")), alicePeer);
+	QVERIFY(afterOutside);
+	QCOMPARE(afterOutside->seq, firstSeq);
+
+	// Внутри области снова — новый кадр доходит.
+	CollabPresence second;
+	second.boardCursor = QPointF(60.0, 60.0);
+	QVERIFY2(aliceHost->sendPresence(QStringLiteral("svc-1"), QStringLiteral("board-1"),
+		second, &error), qPrintable(error));
+	QTRY_VERIFY_WITH_TIMEOUT(
+		findPresence(bobHost->presence(QStringLiteral("svc-1"),
+			QStringLiteral("board-1")), alicePeer)
+			&& findPresence(bobHost->presence(QStringLiteral("svc-1"),
+				QStringLiteral("board-1")), alicePeer)->seq > firstSeq, 3000);
+
+	// Кадр с устаревшим seq игнорируется (latest-wins).
+	CollabPresence stale;
+	stale.seq = 1;
+	stale.boardCursor = QPointF(99.0, 99.0);
+	auto* channel = bobNetwork->channel(alicePeer, kCollabPresenceChannel);
+	QVERIFY(channel);
+	QCOMPARE(channel->send(CollabMessages::encodePresence(stale,
+		QStringLiteral("svc-1"), QStringLiteral("board-1"))), SendStatus::Ok);
+	QTest::qWait(150);
+	const auto afterStale = findPresence(aliceHost->presence(
+		QStringLiteral("svc-1"), QStringLiteral("board-1")), bobPeer);
+	QVERIFY(afterStale);
+	QCOMPARE(afterStale->seq, bobAtAlice->seq);
+	QVERIFY(afterStale->boardCursor == QPointF(10.0, 10.0));
+
+	// Локальный псевдоним меняет подпись только у Боба и не уходит Алисе.
+	QVERIFY2(bobNames->setAlias(aliceSubject, QStringLiteral("Шеф"), &error),
+		qPrintable(error));
+	QCOMPARE(bobNames->displayNameForPeer(alicePeer), QStringLiteral("Шеф"));
+	QVERIFY(aliceNames->alias(aliceSubject).isEmpty());
+}
+
+void TestCollabNetwork::testLocks_RegistryAndMessages() {
+	LockRegistry registry(10000);
+	auto granted = registry.acquire(QStringLiteral("svc-1"),
+		QStringLiteral("board-1/card-1"), QStringLiteral("alice"), 1, 1000);
+	QVERIFY(granted.status == LockStatus::Granted);
+	QCOMPARE(granted.remainingMs, qint64(10000));
+
+	auto denied = registry.acquire(QStringLiteral("svc-1"),
+		QStringLiteral("board-1/card-1"), QStringLiteral("bob"), 1, 2000);
+	QVERIFY(denied.status == LockStatus::Denied);
+	QCOMPARE(denied.lease.holder, QStringLiteral("alice"));
+	QCOMPARE(denied.remainingMs, qint64(9000));
+
+	auto renewed = registry.renew(QStringLiteral("svc-1"),
+		QStringLiteral("board-1/card-1"), QStringLiteral("alice"), 2, 3000);
+	QVERIFY(renewed.status == LockStatus::Granted);
+	QCOMPARE(renewed.lease.seq, quint64(2));
+	auto stale = registry.renew(QStringLiteral("svc-1"),
+		QStringLiteral("board-1/card-1"), QStringLiteral("alice"), 1, 4000);
+	QVERIFY(stale.status == LockStatus::Stale);
+
+	auto stolen = registry.steal(QStringLiteral("svc-1"),
+		QStringLiteral("board-1/card-1"), QStringLiteral("bob"), 3, 5000);
+	QVERIFY(stolen.status == LockStatus::Granted);
+	QCOMPARE(stolen.previousHolder, QStringLiteral("alice"));
+	auto lease = registry.lease(QStringLiteral("svc-1"),
+		QStringLiteral("board-1/card-1"), 14999);
+	QVERIFY(lease);
+	QCOMPARE(lease->holder, QStringLiteral("bob"));
+	QVERIFY(!registry.lease(QStringLiteral("svc-1"),
+		QStringLiteral("board-1/card-1"), 15000).has_value());
+	const auto expired = registry.takeExpired(15000);
+	QCOMPARE(expired.size(), 1);
+	QCOMPARE(expired.first().holder, QStringLiteral("bob"));
+	QVERIFY(registry.leases(16000).isEmpty());
+
+	QString error;
+	const auto request = LockMessages::decode(LockMessages::encodeRequest(
+		QStringLiteral("svc-1"), QStringLiteral("board-1"),
+		QStringLiteral("card-1"), 7), &error);
+	QVERIFY2(request, qPrintable(error));
+	QCOMPARE(request->type, QStringLiteral("lock-request"));
+	QCOMPARE(request->seq, quint64(7));
+	const auto grantedMessage = LockMessages::decode(LockMessages::encodeGranted(
+		QStringLiteral("svc-1"), QStringLiteral("board-1"),
+		QStringLiteral("card-1"), QStringLiteral("peer-a"), 8, 9000), &error);
+	QVERIFY2(grantedMessage, qPrintable(error));
+	QCOMPARE(grantedMessage->holder, QStringLiteral("peer-a"));
+	QCOMPARE(grantedMessage->remainingMs, qint64(9000));
+}
+
+void TestCollabNetwork::testLocks_HostGrantDenyStealRelease() {
+	LoopbackNetwork network;
+	TestController aliceController;
+	TestController bobController;
+	auto aliceNetwork = makeService(aliceController, network, 121, QStringLiteral("Alice"));
+	auto bobNetwork = makeService(bobController, network, 122, QStringLiteral("Bob"));
+	QVERIFY(aliceNetwork && bobNetwork);
+	auto aliceHost = std::make_unique<CollabHostService>(aliceNetwork.get(), nullptr,
+		std::make_unique<MemoryStorage>());
+	auto bobHost = std::make_unique<CollabHostService>(bobNetwork.get(), nullptr,
+		std::make_unique<MemoryStorage>());
+
+	QString error;
+	QVERIFY2(aliceHost->createService(makeServiceDescriptor(QStringLiteral("svc-1"),
+		QStringLiteral("alice")), &error), qPrintable(error));
+	QVERIFY2(aliceHost->setAccessRule(QStringLiteral("svc-1"),
+		makeBoolRule(QStringLiteral("all"), QStringLiteral("service"),
+			QStringLiteral("board.card.content.edit"), true), &error), qPrintable(error));
+	QVERIFY2(aliceHost->setAccessRule(QStringLiteral("svc-1"),
+		makeBoolRule(QStringLiteral("all"), QStringLiteral("service"),
+			QStringLiteral("board.lock.steal"), true), &error), qPrintable(error));
+
+	QVERIFY2(aliceNetwork->setEnabled(true, &error), qPrintable(error));
+	QVERIFY2(bobNetwork->setEnabled(true, &error), qPrintable(error));
+	QTRY_VERIFY_WITH_TIMEOUT(!bobNetwork->discoveredPeers().isEmpty(), 3000);
+	QVERIFY(bobNetwork->connectTo(QHostAddress::LocalHost, aliceNetwork->localPort(),
+		QString(), &error));
+	QTRY_COMPARE_WITH_TIMEOUT(aliceNetwork->peers().size(), 1, 3000);
+	const PeerId alicePeer = aliceNetwork->localPeerId();
+	const PeerId bobPeer = bobNetwork->localPeerId();
+	QTRY_VERIFY_WITH_TIMEOUT(
+		bobHost->remoteCatalog(alicePeer).has_value()
+		&& bobHost->remoteCatalog(alicePeer)->service(QStringLiteral("svc-1")).has_value(),
+		3000);
+	QVERIFY2(bobHost->joinService(alicePeer, QStringLiteral("svc-1"),
+		QStringLiteral("board-1"), &error), qPrintable(error));
+	QTRY_VERIFY_WITH_TIMEOUT(
+		bobHost->can(QStringLiteral("svc-1"), QStringLiteral("board.card.content.edit"))
+		&& bobHost->can(QStringLiteral("svc-1"), QStringLiteral("board.lock.steal")),
+		3000);
+
+	const QString aliceHolder = QString::fromLatin1(alicePeer.toHex());
+	const QString bobHolder = QString::fromLatin1(bobPeer.toHex());
+	QVERIFY2(aliceHost->acquireLock(QStringLiteral("svc-1"),
+		QStringLiteral("board-1"), QStringLiteral("card-1"), &error), qPrintable(error));
+	QVERIFY(aliceHost->lock(QStringLiteral("svc-1"), QStringLiteral("board-1"),
+		QStringLiteral("card-1")));
+	QCOMPARE(aliceHost->lock(QStringLiteral("svc-1"), QStringLiteral("board-1"),
+		QStringLiteral("card-1"))->holder, aliceHolder);
+	QTRY_VERIFY_WITH_TIMEOUT(bobHost->lock(QStringLiteral("svc-1"),
+		QStringLiteral("board-1"), QStringLiteral("card-1")).has_value(), 3000);
+	QVERIFY(bobHost->isLockHeldByOther(QStringLiteral("svc-1"),
+		QStringLiteral("board-1"), QStringLiteral("card-1")));
+
+	// Второй участник получает отказ с держателем и остатком аренды.
+	QSignalSpy deniedSpy(bobHost.get(), &CollabHostService::lockDenied);
+	QVERIFY2(bobHost->acquireLock(QStringLiteral("svc-1"),
+		QStringLiteral("board-1"), QStringLiteral("card-1"), &error), qPrintable(error));
+	QTRY_VERIFY_WITH_TIMEOUT(deniedSpy.count() >= 1, 3000);
+	QVERIFY(bobHost->isLockHeldByOther(QStringLiteral("svc-1"),
+		QStringLiteral("board-1"), QStringLiteral("card-1")));
+	QCOMPARE(bobHost->lock(QStringLiteral("svc-1"), QStringLiteral("board-1"),
+		QStringLiteral("card-1"))->holder, aliceHolder);
+
+	// Отбор блокировки с правом board.lock.steal переводит аренду Бобу.
+	QVERIFY2(bobHost->stealLock(QStringLiteral("svc-1"),
+		QStringLiteral("board-1"), QStringLiteral("card-1"), &error), qPrintable(error));
+	QTRY_VERIFY_WITH_TIMEOUT(
+		bobHost->lock(QStringLiteral("svc-1"), QStringLiteral("board-1"),
+			QStringLiteral("card-1"))
+			&& bobHost->lock(QStringLiteral("svc-1"), QStringLiteral("board-1"),
+				QStringLiteral("card-1"))->holder == bobHolder, 3000);
+	QTRY_VERIFY_WITH_TIMEOUT(
+		aliceHost->lock(QStringLiteral("svc-1"), QStringLiteral("board-1"),
+			QStringLiteral("card-1"))
+			&& aliceHost->lock(QStringLiteral("svc-1"), QStringLiteral("board-1"),
+				QStringLiteral("card-1"))->holder == bobHolder, 3000);
+
+	QVERIFY2(bobHost->releaseLock(QStringLiteral("svc-1"),
+		QStringLiteral("board-1"), QStringLiteral("card-1"), &error), qPrintable(error));
+	QTRY_VERIFY_WITH_TIMEOUT(!aliceHost->lock(QStringLiteral("svc-1"),
+		QStringLiteral("board-1"), QStringLiteral("card-1")).has_value(), 3000);
+	QTRY_VERIFY_WITH_TIMEOUT(!bobHost->lock(QStringLiteral("svc-1"),
+		QStringLiteral("board-1"), QStringLiteral("card-1")).has_value(), 3000);
+}
+
+void TestCollabNetwork::testAuthority_HeartbeatFailureFencing() {
+	AuthorityTimings timings;
+	AuthorityState state(timings);
+	state.setService(QStringLiteral("svc-1"));
+	state.setOwner(QStringLiteral("user:alice"));
+	state.setSuccessors({ QStringLiteral("user:bob"), QStringLiteral("user:carol") });
+	state.setLeader(QStringLiteral("peer-a"), 3);
+	QCOMPARE(state.epoch(), quint64(3));
+	QVERIFY(state.acceptEpoch(3));
+	QVERIFY(!state.acceptEpoch(2));
+
+	const QStringList members = { QStringLiteral("peer-a"), QStringLiteral("peer-b"),
+		QStringLiteral("peer-c"), QStringLiteral("peer-d") };
+	QVERIFY(!state.applyHeartbeat(QStringLiteral("peer-a"), 2, 10, members, 1000));
+	QVERIFY(state.applyHeartbeat(QStringLiteral("peer-a"), 3, 12, members, 1000));
+	QCOMPARE(state.quorumSize(), 3);
+	QCOMPARE(state.revision(), quint64(12));
+	QVERIFY(!state.suspected(6999));
+	QVERIFY(state.suspected(7000));
+	QVERIFY(!state.failed(10999));
+	QVERIFY(state.failed(11000));
+
+	// При равной эпохе выигрывает меньший peerId; большая эпоха важнее.
+	QVERIFY(!state.applyHeartbeat(QStringLiteral("peer-b"), 3, 13, members, 12000));
+	QVERIFY(state.applyHeartbeat(QStringLiteral("peer-a"), 4, 14, members, 12000));
+	QCOMPARE(state.epoch(), quint64(4));
+
+	QVERIFY(state.prepareTransfer(QStringLiteral("user:bob")));
+	QCOMPARE(state.pendingTransfer(), QStringLiteral("user:bob"));
+	QVERIFY(state.commitTransfer(13000));
+	QCOMPARE(state.epoch(), quint64(5));
+	QCOMPARE(state.leader(), QStringLiteral("user:bob"));
+	QVERIFY(state.handback(14000));
+	QCOMPARE(state.epoch(), quint64(6));
+	QCOMPARE(state.leader(), QStringLiteral("user:alice"));
+
+	QVERIFY(!state.applyChanged(QStringLiteral("user:alice"),
+		QStringLiteral("user:bob"), 5, QStringLiteral("timeout"), 15000));
+	QVERIFY(state.applyChanged(QStringLiteral("user:alice"),
+		QStringLiteral("user:bob"), 6, QStringLiteral("transfer"), 15000));
+	QCOMPARE(state.leader(), QStringLiteral("user:bob"));
+	QCOMPARE(state.epoch(), quint64(6));
+	QVERIFY(!state.toJson().value(QStringLiteral("service")).toString().isEmpty());
+}
+
+void TestCollabNetwork::testAuthority_ElectionQuorumAndRetries() {
+	AuthorityTimings timings;
+	timings.electionTimeoutMs = 3000;
+	timings.maxAttempts = 3;
+	AuthoritySuccessor hot;
+	hot.id = QStringLiteral("user:bob");
+	hot.hot = true;
+	hot.connected = true;
+	AuthoritySuccessor cold;
+	cold.id = QStringLiteral("user:carol");
+	cold.hot = false;
+	cold.connected = true;
+	AuthoritySuccessor offline;
+	offline.id = QStringLiteral("user:dave");
+	offline.hot = true;
+	offline.connected = false;
+	const QVector<AuthoritySuccessor> candidates = { offline, hot, cold };
+	const QStringList members = { QStringLiteral("user:alice"),
+		QStringLiteral("user:bob"), QStringLiteral("user:carol"),
+		QStringLiteral("user:dave") };
+
+	AuthorityElection election(timings);
+	QVERIFY(election.start(QStringLiteral("svc-1"), candidates, members, 4, 0));
+	QCOMPARE(election.candidate(), QStringLiteral("user:bob"));
+	QCOMPARE(election.successors().size(), 2);
+	QCOMPARE(election.epoch(), quint64(5));
+	QCOMPARE(election.attempt(), 1);
+	QCOMPARE(election.quorumSize(), 3);
+	QVERIFY(!election.vote(QStringLiteral("user:carol"), 100));
+	QVERIFY(election.vote(QStringLiteral("user:dave"), 200));
+	QVERIFY(election.isElected());
+	QCOMPARE(election.leader(), QStringLiteral("user:bob"));
+
+	AuthorityElection retry(timings);
+	QVERIFY(retry.start(QStringLiteral("svc-2"), candidates, members, 10, 0));
+	QCOMPARE(retry.epoch(), quint64(11));
+	QCOMPARE(retry.attempt(), 1);
+	retry.tick(2999);
+	QCOMPARE(retry.attempt(), 1);
+	QCOMPARE(retry.epoch(), quint64(11));
+	retry.tick(3000);
+	QCOMPARE(retry.attempt(), 2);
+	QCOMPARE(retry.epoch(), quint64(12));
+	retry.tick(6000);
+	QCOMPARE(retry.attempt(), 3);
+	QCOMPARE(retry.epoch(), quint64(13));
+	retry.tick(9000);
+	QCOMPARE(retry.candidate(), QStringLiteral("user:carol"));
+	QCOMPARE(retry.attempt(), 1);
+	QCOMPARE(retry.epoch(), quint64(14));
+	retry.tick(12000);
+	QCOMPARE(retry.attempt(), 2);
+	QCOMPARE(retry.epoch(), quint64(15));
+	retry.tick(15000);
+	QCOMPARE(retry.attempt(), 3);
+	QCOMPARE(retry.epoch(), quint64(16));
+	retry.tick(18000);
+	QVERIFY(retry.isNoQuorum());
+	QVERIFY(!retry.isRunning());
+	QVERIFY(!retry.isElected());
+
+	AuthorityElection none(timings);
+	QVERIFY(!none.start(QStringLiteral("svc-3"), {}, members, 0, 0));
+	QVERIFY(none.isNoQuorum());
+
+	AuthorityClaim first;
+	first.epoch = 5;
+	first.candidate = QStringLiteral("peer-a");
+	AuthorityClaim second;
+	second.epoch = 5;
+	second.candidate = QStringLiteral("peer-b");
+	QVERIFY(AuthorityElection::claimBeats(first, second));
+	QVERIFY(!AuthorityElection::claimBeats(second, first));
+	AuthorityClaim higher;
+	higher.epoch = 6;
+	higher.candidate = QStringLiteral("peer-z");
+	QVERIFY(AuthorityElection::claimBeats(higher, first));
+}
+
+void TestCollabNetwork::testAuthority_HostStatusAndSuccessors() {
+	LoopbackNetwork network;
+	TestController controller;
+	auto networkService = makeService(controller, network, 131, QStringLiteral("Alice"));
+	auto host = std::make_unique<CollabHostService>(networkService.get(), nullptr,
+		std::make_unique<MemoryStorage>());
+	QString error;
+	QVERIFY2(host->createService(makeServiceDescriptor(QStringLiteral("svc-1"),
+		QStringLiteral("alice")), &error), qPrintable(error));
+	QVERIFY2(host->addSuccessor(QStringLiteral("svc-1"), QStringLiteral("user:bob"),
+		0, &error), qPrintable(error));
+	QVERIFY2(host->addSuccessor(QStringLiteral("svc-1"), QStringLiteral("user:carol"),
+		0, &error), qPrintable(error));
+	auto state = host->authority(QStringLiteral("svc-1"));
+	QVERIFY(state);
+	QCOMPARE(state->successors(), QStringList({ QStringLiteral("user:carol"),
+		QStringLiteral("user:bob") }));
+	QCOMPARE(state->status(), AuthorityStatus::Running);
+	QVERIFY2(host->addSuccessor(QStringLiteral("svc-1"), QStringLiteral("user:bob"),
+		5, &error), qPrintable(error));
+	state = host->authority(QStringLiteral("svc-1"));
+	QVERIFY(state);
+	QCOMPARE(state->successors(), QStringList({ QStringLiteral("user:carol"),
+		QStringLiteral("user:bob") }));
+	QVERIFY2(host->setEnabled(QStringLiteral("svc-1"), false, &error), qPrintable(error));
+	state = host->authority(QStringLiteral("svc-1"));
+	QVERIFY(state);
+	QCOMPARE(state->status(), AuthorityStatus::Standby);
+}
+
+void TestCollabNetwork::testAuthority_MessagesRoundTrip() {
+	QString error;
+	const auto heartbeat = AuthorityMessages::decode(
+		AuthorityMessages::encodeHeartbeat(QStringLiteral("svc-1"),
+			QStringLiteral("peer-a"), 4, 12,
+			{ QStringLiteral("peer-a"), QStringLiteral("peer-b") }), &error);
+	QVERIFY2(heartbeat, qPrintable(error));
+	QCOMPARE(heartbeat->type, QStringLiteral("authority-heartbeat"));
+	QCOMPARE(heartbeat->leader, QStringLiteral("peer-a"));
+	QCOMPARE(heartbeat->epoch, quint64(4));
+	QCOMPARE(heartbeat->revision, quint64(12));
+	QCOMPARE(heartbeat->members.size(), 2);
+
+	const auto claim = AuthorityMessages::decode(
+		AuthorityMessages::encodeClaim(QStringLiteral("svc-1"),
+			QStringLiteral("peer-b"), 5,
+			{ QStringLiteral("peer-a"), QStringLiteral("peer-b") }), &error);
+	QVERIFY2(claim, qPrintable(error));
+	QCOMPARE(claim->candidate, QStringLiteral("peer-b"));
+	QCOMPARE(claim->epoch, quint64(5));
+
+	const auto ack = AuthorityMessages::decode(
+		AuthorityMessages::encodeAck(QStringLiteral("svc-1"),
+			QStringLiteral("peer-c"), QStringLiteral("peer-b"), 5, true), &error);
+	QVERIFY2(ack, qPrintable(error));
+	QCOMPARE(ack->voter, QStringLiteral("peer-c"));
+	QVERIFY(ack->accepted);
+
+	const auto changed = AuthorityMessages::decode(
+		AuthorityMessages::encodeChanged(QStringLiteral("svc-1"),
+			QStringLiteral("user:alice"), QStringLiteral("peer-b"), 5, 13,
+			QStringLiteral("timeout")), &error);
+	QVERIFY2(changed, qPrintable(error));
+	QCOMPARE(changed->leader, QStringLiteral("peer-b"));
+	QCOMPARE(changed->reason, QStringLiteral("timeout"));
+}
+
+void TestCollabNetwork::testAuthorityHost_HeartbeatAndChanged() {
+	LoopbackNetwork network;
+	TestController aliceController;
+	TestController bobController;
+	auto aliceNetwork = makeService(aliceController, network, 141, QStringLiteral("Alice"));
+	auto bobNetwork = makeService(bobController, network, 142, QStringLiteral("Bob"));
+	QVERIFY(aliceNetwork && bobNetwork);
+	auto aliceHost = std::make_unique<CollabHostService>(aliceNetwork.get(), nullptr,
+		std::make_unique<MemoryStorage>());
+	auto bobHost = std::make_unique<CollabHostService>(bobNetwork.get(), nullptr,
+		std::make_unique<MemoryStorage>());
+
+	QString error;
+	QVERIFY2(aliceHost->createService(makeServiceDescriptor(QStringLiteral("svc-1"),
+		QStringLiteral("alice")), &error), qPrintable(error));
+	QVERIFY2(aliceNetwork->setEnabled(true, &error), qPrintable(error));
+	QVERIFY2(bobNetwork->setEnabled(true, &error), qPrintable(error));
+	QTRY_VERIFY_WITH_TIMEOUT(!bobNetwork->discoveredPeers().isEmpty(), 3000);
+	QVERIFY(bobNetwork->connectTo(QHostAddress::LocalHost, aliceNetwork->localPort(),
+		QString(), &error));
+	QTRY_COMPARE_WITH_TIMEOUT(aliceNetwork->peers().size(), 1, 3000);
+
+	const PeerId alicePeer = aliceNetwork->localPeerId();
+	const PeerId bobPeer = bobNetwork->localPeerId();
+	const QString aliceLeader = QString::fromLatin1(alicePeer.toHex());
+	QTRY_VERIFY_WITH_TIMEOUT(
+		bobHost->remoteCatalog(alicePeer).has_value()
+		&& bobHost->remoteCatalog(alicePeer)->service(QStringLiteral("svc-1")).has_value(),
+		3000);
+	QVERIFY2(bobHost->joinService(alicePeer, QStringLiteral("svc-1"),
+		QStringLiteral("board-1"), &error), qPrintable(error));
+	QTRY_VERIFY_WITH_TIMEOUT(bobHost->authority(QStringLiteral("svc-1")).has_value(), 3000);
+	auto state = bobHost->authority(QStringLiteral("svc-1"));
+	QVERIFY(state);
+	QCOMPARE(state->leader(), aliceLeader);
+
+	auto* channel = aliceNetwork->channel(bobPeer, 0);
+	QVERIFY(channel);
+
+	// При равной эпохе проигрывает больший peerId — лидер не меняется.
+	const QString fakeLeader = QStringLiteral(
+		"ffffffffffffffffffffffffffffffff");
+	const QStringList members = { aliceLeader, QString::fromLatin1(bobPeer.toHex()) };
+	QCOMPARE(channel->send(AuthorityMessages::encodeHeartbeat(
+		QStringLiteral("svc-1"), fakeLeader, 0, 12, members)), SendStatus::Ok);
+	QTest::qWait(100);
+	state = bobHost->authority(QStringLiteral("svc-1"));
+	QVERIFY(state);
+	QCOMPARE(state->leader(), aliceLeader);
+
+	// Новая эпоха принимается, устаревшая — нет.
+	QCOMPARE(channel->send(AuthorityMessages::encodeChanged(
+		QStringLiteral("svc-1"), QStringLiteral("user:alice"), fakeLeader, 2, 13,
+		QStringLiteral("timeout"))), SendStatus::Ok);
+	QTRY_VERIFY_WITH_TIMEOUT(
+		bobHost->authority(QStringLiteral("svc-1")).has_value()
+		&& bobHost->authority(QStringLiteral("svc-1"))->epoch() == 2, 3000);
+	QCOMPARE(bobHost->authority(QStringLiteral("svc-1"))->leader(), fakeLeader);
+	QCOMPARE(channel->send(AuthorityMessages::encodeChanged(
+		QStringLiteral("svc-1"), QStringLiteral("user:alice"), aliceLeader, 1, 14,
+		QStringLiteral("stale"))), SendStatus::Ok);
+	QTest::qWait(100);
+	state = bobHost->authority(QStringLiteral("svc-1"));
+	QVERIFY(state);
+	QCOMPARE(state->epoch(), quint64(2));
+	QCOMPARE(state->leader(), fakeLeader);
+}
+
+void TestCollabNetwork::testAuthorityHost_StandbyPromotion() {
+	LoopbackNetwork network;
+	TestController aliceController;
+	TestController bobController;
+	auto aliceNetwork = makeService(aliceController, network, 151, QStringLiteral("Alice"));
+	auto bobNetwork = makeService(bobController, network, 152, QStringLiteral("Bob"));
+	QVERIFY(aliceNetwork && bobNetwork);
+	auto aliceHost = std::make_unique<CollabHostService>(aliceNetwork.get(), nullptr,
+		std::make_unique<MemoryStorage>());
+	auto bobHost = std::make_unique<CollabHostService>(bobNetwork.get(), nullptr,
+		std::make_unique<MemoryStorage>());
+
+	QString error;
+	QVERIFY2(aliceHost->createService(makeServiceDescriptor(QStringLiteral("svc-1"),
+		QStringLiteral("alice")), &error), qPrintable(error));
+	QVERIFY2(aliceHost->setAccessRule(QStringLiteral("svc-1"),
+		makeBoolRule(QStringLiteral("all"), QStringLiteral("service"),
+			QStringLiteral("board.card.content.edit"), true), &error), qPrintable(error));
+	QVERIFY2(aliceNetwork->setEnabled(true, &error), qPrintable(error));
+	QVERIFY2(bobNetwork->setEnabled(true, &error), qPrintable(error));
+	QTRY_VERIFY_WITH_TIMEOUT(!bobNetwork->discoveredPeers().isEmpty(), 3000);
+	QVERIFY(bobNetwork->connectTo(QHostAddress::LocalHost, aliceNetwork->localPort(),
+		QString(), &error));
+	QTRY_COMPARE_WITH_TIMEOUT(aliceNetwork->peers().size(), 1, 3000);
+	const PeerId alicePeer = aliceNetwork->localPeerId();
+	const PeerId bobPeer = bobNetwork->localPeerId();
+	QTRY_VERIFY_WITH_TIMEOUT(
+		bobHost->remoteCatalog(alicePeer).has_value()
+		&& bobHost->remoteCatalog(alicePeer)->service(QStringLiteral("svc-1")).has_value(),
+		3000);
+	QVERIFY2(bobHost->joinService(alicePeer, QStringLiteral("svc-1"),
+		QStringLiteral("board-1"), &error), qPrintable(error));
+	QTRY_VERIFY_WITH_TIMEOUT(bobHost->hasStandbyCopy(QStringLiteral("svc-1")), 3000);
+	QTRY_VERIFY_WITH_TIMEOUT(
+		bobHost->standbyPolicy(QStringLiteral("svc-1")).revision() > 0, 3000);
+
+	// Боб — первый заместитель; Алиса передаёт это в каталоге.
+	const QString bobSubject = bobHost->subjectForPeer(bobPeer);
+	QVERIFY2(aliceHost->addSuccessor(QStringLiteral("svc-1"), bobSubject, 0, &error),
+		qPrintable(error));
+	QTRY_VERIFY_WITH_TIMEOUT(
+		bobHost->authority(QStringLiteral("svc-1")).has_value()
+		&& bobHost->authority(QStringLiteral("svc-1"))->successors().contains(bobSubject),
+		3000);
+
+	// Ведущий исчезает; резерв поднимает сервис с новой эпохой.
+	QVERIFY2(aliceNetwork->setEnabled(false, &error), qPrintable(error));
+	QTRY_VERIFY_WITH_TIMEOUT(
+		bobHost->authority(QStringLiteral("svc-1")).has_value()
+		&& bobHost->authority(QStringLiteral("svc-1"))->leader()
+			== QString::fromLatin1(bobPeer.toHex()), 3000);
+	QTRY_VERIFY_WITH_TIMEOUT(bobHost->service(QStringLiteral("svc-1")).has_value(), 3000);
+	const auto promoted = bobHost->authority(QStringLiteral("svc-1"));
+	QVERIFY(promoted);
+	QCOMPARE(promoted->status(), AuthorityStatus::Running);
+	QVERIFY(promoted->epoch() >= 1);
+	QVERIFY(bobHost->accessPolicy(QStringLiteral("svc-1")).revision() > 0);
+}
+
+void TestCollabNetwork::testBoardReplica_Lww() {
+	BoardReplica replica;
+	QJsonObject first;
+	first.insert(QStringLiteral("version"), 1);
+	first.insert(QStringLiteral("title"), QStringLiteral("one"));
+	QVERIFY(replica.applyLocal(first, 1, QStringLiteral("peer-a")));
+	QCOMPARE(replica.revision(), quint64(1));
+
+	QJsonObject other = first;
+	other.insert(QStringLiteral("title"), QStringLiteral("other"));
+	QVERIFY(!replica.applyRemote(other, 1, QStringLiteral("peer-b")));
+	QCOMPARE(replica.state().value(QStringLiteral("title")).toString(),
+		QStringLiteral("one"));
+
+	other.insert(QStringLiteral("title"), QStringLiteral("two"));
+	QVERIFY(replica.applyRemote(other, 2, QStringLiteral("peer-b")));
+	QCOMPARE(replica.revision(), quint64(2));
+	QCOMPARE(replica.author(), QStringLiteral("peer-b"));
+	QCOMPARE(replica.state().value(QStringLiteral("title")).toString(),
+		QStringLiteral("two"));
+}
+
+void TestCollabNetwork::testBoard_ServiceSync() {
+	LoopbackNetwork network;
+	TestController aliceController;
+	TestController bobController;
+	auto aliceNetwork = makeService(aliceController, network, 161, QStringLiteral("Alice"));
+	auto bobNetwork = makeService(bobController, network, 162, QStringLiteral("Bob"));
+	QVERIFY(aliceNetwork && bobNetwork);
+	auto aliceHost = std::make_unique<CollabHostService>(aliceNetwork.get(), nullptr,
+		std::make_unique<MemoryStorage>());
+	auto bobHost = std::make_unique<CollabHostService>(bobNetwork.get(), nullptr,
+		std::make_unique<MemoryStorage>());
+
+	QString error;
+	QVERIFY2(aliceHost->createService(makeServiceDescriptor(QStringLiteral("svc-1"),
+		QStringLiteral("alice")), &error), qPrintable(error));
+	QVERIFY2(aliceHost->setAccessRule(QStringLiteral("svc-1"),
+		makeBoolRule(QStringLiteral("all"), QStringLiteral("service"),
+			QStringLiteral("board.card.content.edit"), true), &error), qPrintable(error));
+	QJsonObject firstBoard;
+	firstBoard.insert(QStringLiteral("version"), 1);
+	firstBoard.insert(QStringLiteral("title"), QStringLiteral("Алиса"));
+	QVERIFY2(aliceHost->setBoardState(QStringLiteral("svc-1"),
+		QStringLiteral("board-1"), firstBoard, &error), qPrintable(error));
+
+	QVERIFY2(aliceNetwork->setEnabled(true, &error), qPrintable(error));
+	QVERIFY2(bobNetwork->setEnabled(true, &error), qPrintable(error));
+	QTRY_VERIFY_WITH_TIMEOUT(!bobNetwork->discoveredPeers().isEmpty(), 3000);
+	QVERIFY(bobNetwork->connectTo(QHostAddress::LocalHost, aliceNetwork->localPort(),
+		QString(), &error));
+	QTRY_COMPARE_WITH_TIMEOUT(aliceNetwork->peers().size(), 1, 3000);
+	const PeerId alicePeer = aliceNetwork->localPeerId();
+	QTRY_VERIFY_WITH_TIMEOUT(
+		bobHost->remoteCatalog(alicePeer).has_value()
+		&& bobHost->remoteCatalog(alicePeer)->service(QStringLiteral("svc-1")).has_value(),
+		3000);
+	QVERIFY2(bobHost->joinService(alicePeer, QStringLiteral("svc-1"),
+		QStringLiteral("board-1"), &error), qPrintable(error));
+	QTRY_VERIFY_WITH_TIMEOUT(
+		!bobHost->boardState(QStringLiteral("svc-1"),
+			QStringLiteral("board-1")).isEmpty(), 3000);
+	QCOMPARE(bobHost->boardState(QStringLiteral("svc-1"),
+		QStringLiteral("board-1")).value(QStringLiteral("title")).toString(),
+		QStringLiteral("Алиса"));
+	QTRY_VERIFY_WITH_TIMEOUT(
+		bobHost->can(QStringLiteral("svc-1"), QStringLiteral("board.card.content.edit")),
+		3000);
+
+	QJsonObject secondBoard = firstBoard;
+	secondBoard.insert(QStringLiteral("title"), QStringLiteral("Боб"));
+	QVERIFY2(bobHost->setBoardState(QStringLiteral("svc-1"),
+		QStringLiteral("board-1"), secondBoard, &error), qPrintable(error));
+	QTRY_COMPARE_WITH_TIMEOUT(
+		aliceHost->boardState(QStringLiteral("svc-1"),
+			QStringLiteral("board-1")).value(QStringLiteral("title")).toString(),
+		QStringLiteral("Боб"), 3000);
+	QVERIFY(aliceHost->boardRevision(QStringLiteral("svc-1"),
+		QStringLiteral("board-1")) >= 2);
+}
+
+void TestCollabNetwork::testBoardRights_AdministratorsAndCards() {
+	LoopbackNetwork network;
+	TestController aliceController;
+	auto aliceNetwork = makeService(aliceController, network, 171, QStringLiteral("Alice"));
+	QVERIFY(aliceNetwork);
+	auto host = std::make_unique<CollabHostService>(aliceNetwork.get(), nullptr,
+		std::make_unique<MemoryStorage>());
+	QString error;
+	QVERIFY2(host->createService(makeServiceDescriptor(QStringLiteral("svc-1"),
+		QStringLiteral("alice")), &error), qPrintable(error));
+
+	// Разрешение на контент одной карточки не открывает остальные.
+	QVERIFY2(host->setAccessRule(QStringLiteral("svc-1"),
+		makeBoolRule(QStringLiteral("user:bob"), QStringLiteral("item:card-1"),
+			QStringLiteral("board.card.content.edit"), true), &error), qPrintable(error));
+	QVERIFY(host->canBoardCard(QStringLiteral("svc-1"), QStringLiteral("board-1"),
+		QStringLiteral("card-1"), QStringLiteral("board.card.content.edit"),
+		QStringLiteral("user:bob")));
+	QVERIFY(!host->canBoardCard(QStringLiteral("svc-1"), QStringLiteral("board-1"),
+		QStringLiteral("card-2"), QStringLiteral("board.card.content.edit"),
+		QStringLiteral("user:bob")));
+	QVERIFY(host->canBoardCard(QStringLiteral("svc-1"), QStringLiteral("board-1"),
+		QStringLiteral("card-2"), QStringLiteral("board.card.title.read"),
+		QStringLiteral("user:bob")));
+
+	QVERIFY2(host->setBoardAdministrator(QStringLiteral("svc-1"),
+		QStringLiteral("user:bob"), true, &error), qPrintable(error));
+	QVERIFY(host->isBoardAdministrator(QStringLiteral("svc-1"),
+		QStringLiteral("user:bob")));
+	QVERIFY2(host->setBoardAdministrator(QStringLiteral("svc-1"),
+		QStringLiteral("user:bob"), false, &error), qPrintable(error));
+	QVERIFY(!host->isBoardAdministrator(QStringLiteral("svc-1"),
+		QStringLiteral("user:bob")));
+}
+
+void TestCollabNetwork::testLifecycle_NetworkDestroyedBeforeService() {
+	// В ServicesRegistry порядок разрушения не определён: сеть может уйти
+	// раньше CollabService. Деструктор не должен обращаться к network.
+	auto network = std::make_unique<CollabNetworkService>(nullptr, nullptr);
+	auto service = std::make_unique<CollabService>(nullptr, network.get());
+	network.reset();
+	service.reset();
+	QVERIFY(true);
+}
+
+void TestCollabNetwork::testStorage_RoundTrip() {
+	QTemporaryDir directory;
+	QVERIFY(directory.isValid());
+
+	Resources resources;
+	resources.Directories.set(QStringLiteral("path.databases"), QDir(directory.path()));
+	TestController controller;
+	const auto global = controller.globalContext();
+	auto database = global->createScopedContext(QStringLiteral("database"));
+	auto types = database->createScopedContext(QStringLiteral("types"));
+	auto collabType = types->createScopedContext(QStringLiteral("collab"));
+	collabType->setVariable(QStringLiteral("description"), QStringLiteral("test"));
+	collabType->setVariable(QStringLiteral("encrypted"), false);
+	collabType->setVariable(QStringLiteral("wal.checkInterval"), 60000);
+	collabType->setVariable(QStringLiteral("wal.maxSizeMb"), 20);
+
+	QFile migrationFile(QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR)
+		+ QStringLiteral("/database_types/migrations/collab/"
+			"20261215100000-up-Initialize-database.sql"));
+	QVERIFY2(migrationFile.open(QIODevice::ReadOnly | QIODevice::Text),
+		qPrintable(migrationFile.fileName()));
+	const QString upSql = QString::fromUtf8(migrationFile.readAll());
+	QVariantMap migration;
+	migration.insert(QStringLiteral("version"),
+		QVariant::fromValue<qint64>(20261215100000));
+	migration.insert(QStringLiteral("description"), QStringLiteral("test"));
+	migration.insert(QStringLiteral("up"), upSql);
+	migration.insert(QStringLiteral("down"),
+		QStringLiteral("DROP TABLE IF EXISTS collab_services;"));
+	collabType->setVariable(QStringLiteral("migrations"), QVariantList{ migration });
+
+	DatabasesService databases(&resources, global);
+	CollabStorage storage(&databases);
+	QString error;
+	QVector<ServiceDescriptor> loaded;
+	QVERIFY2(storage.loadServices(&loaded, &error), qPrintable(error));
+	QVERIFY(loaded.isEmpty());
+
+	ServiceDescriptor descriptor = makeServiceDescriptor(QStringLiteral("svc-1"),
+		QStringLiteral("alice"));
+	descriptor.authority.epoch = 3;
+	descriptor.authority.successors = {
+		QStringLiteral("bob"), QStringLiteral("carol") };
+	QVERIFY2(storage.saveService(descriptor, &error), qPrintable(error));
+	QVERIFY2(storage.loadServices(&loaded, &error), qPrintable(error));
+	QCOMPARE(loaded.size(), 1);
+	QCOMPARE(loaded.first().toJson(), descriptor.toJson());
+
+	AccessPolicy policy;
+	AccessRule rule;
+	rule.subject = QStringLiteral("all");
+	rule.scope = QStringLiteral("service");
+	rule.key = QStringLiteral("board.card.content.edit");
+	rule.value = QStringLiteral("allow");
+	QVERIFY2(policy.setRule(rule,
+		DocumentRights::declarationsFor(QStringLiteral("collab-whiteboard")), &error),
+		qPrintable(error));
+	policy.setRevision(5);
+	QVERIFY2(storage.saveAccessPolicy(QStringLiteral("svc-1"), policy, &error),
+		qPrintable(error));
+	AccessPolicy loadedPolicy;
+	QVERIFY2(storage.loadAccessPolicy(QStringLiteral("svc-1"), &loadedPolicy, &error),
+		qPrintable(error));
+	QCOMPARE(loadedPolicy.toJson(), policy.toJson());
+
+	QVERIFY2(storage.saveAlias(QStringLiteral("peer:abcd"), QStringLiteral("Шеф"), &error),
+		qPrintable(error));
+	QHash<QString, QString> aliases;
+	QVERIFY2(storage.loadAliases(&aliases, &error), qPrintable(error));
+	QCOMPARE(aliases.value(QStringLiteral("peer:abcd")), QStringLiteral("Шеф"));
+	QVERIFY2(storage.removeAlias(QStringLiteral("peer:abcd"), &error), qPrintable(error));
+	QVERIFY2(storage.loadAliases(&aliases, &error), qPrintable(error));
+	QVERIFY(aliases.isEmpty());
+
+	QVERIFY2(storage.removeService(QStringLiteral("svc-1"), &error), qPrintable(error));
+	QVERIFY2(storage.loadServices(&loaded, &error), qPrintable(error));
+	QVERIFY(loaded.isEmpty());
+}
+
+QTEST_MAIN(TestCollabNetwork)
+#include "test_collab_network.moc"

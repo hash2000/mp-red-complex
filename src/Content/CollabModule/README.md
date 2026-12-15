@@ -1,12 +1,46 @@
 # CollabModule
 
-Совместная работа поверх `CollabService`: текст и доска. Сетевой слой общий,
-локальное состояние документов хранится отдельно.
+Совместная работа поверх `CollabNetworkService` и `CollabService`: сетевой
+режим узла, текст и доска. Сетевой слой общий, локальное состояние документов
+хранится отдельно.
 
 ## Состав
 
-- `services/collab_service.*` — транспорт `GnsPeerTransport`, общие
-  `TextReplica`/`WhiteboardReplica`, сессии пиров и presence.
+- `services/collab_network_service.*` — единственный транспорт узла
+  (`GnsPeerTransport`), выключатель `collab.enabled`, порт, обнаружение и
+  доставка сигналов `peerConnected`/`messageReceived` сервисам. Сеть стартует
+  выключенной; сохранённое `collab.enabled = true` транспорт не поднимает.
+- `services/collab_service.*` — общие `TextReplica`/`WhiteboardReplica`, сессии
+  пиров и presence; транспорт берёт у `CollabNetworkService`, сам его не создаёт.
+- `services/collab_options.*` — регистрация системных параметров `collab.*`
+  (порт, `maxPeers`, presence, топология).
+- `documents/collab_network_document.*` — документ `collab-network` («Сеть»):
+  выключатель, peerId, порт и список соседей; `widgets/collab_network_widget.*`
+  — его виджет с вкладками «Сеть» и «Рядом».
+- `storage/collab_storage.*` — сервисы узла в базе типа `collab` (data/collab.db):
+  `collab_services`, `collab_service_documents`, `collab_deputies`, `collab_access`;
+  также локальные псевдонимы `collab_aliases`; интерфейс
+  `storage/i_collab_storage.h` позволяет подменить хранилище в тестах.
+- `services/collab_host_service.*` — CRUD сервисов, включение/выключение,
+  публикация каталога (только включённые сервисы), кэш каталогов соседей и
+  обмен `catalog-request`/`catalog-response`/`catalog-changed`. Держит реплики
+  документов (`TextReplica` и `WhiteboardReplica`) для своих сервисов и
+  гостевые реплики после `joinService`; сообщения получают поля `service` и
+  `doc`, локальные правки рассылаются подключённым пирам, чужие — гостям;
+  хозяин пересылает операции остальным участникам.
+  Политика доступа хранится по сервису (`AccessPolicy`), проверяется при
+  подключении и перед операциями; хозяин рассылает `access-effective` /
+  `access-updated`, а `access-denied` сообщает об отказе.
+  Presence идёт каналом 7: хозяин хранит кадры участников с монотонным `seq`,
+  отбрасывает устаревшие, рассылает их с учётом `board.view` и AOI
+  (`collab.presence.aoi`), удаляет по TTL/отключению и при выключении сети.
+- `Libs/Collab/access/document_rights.*` — объявления прав для
+  `collab-whiteboard` (ключи `board.*`), `collab-text` и общих документов;
+  `WhiteboardAccessRules` реализует `IAccessRules` для доски.
+- `documents/collab_services_document.*` — документ «Сервисы» (синглтон):
+  список, создание, включение, удаление и открытие сервиса.
+- `documents/collab_service_document.*` — документ «Сервис» (id = serviceId):
+  имя, включение, порт, видимость и список документов.
 - `documents/collab_text_document.*` — документ `collab-text`; внутри
   `CollabTextWidget` превращает непрерывный diff в CRDT-операции.
 - `documents/collab_whiteboard_document.*` — документ `collab-whiteboard`.
@@ -23,9 +57,100 @@
 - `storage/board_*` — `IBoardStorage`, база на доску и буфер контекста.
 - `services/board_recent_files_service.*` — недавние доски.
 - `commands/collab_command.*` — команда `collab`.
+- `commands/collab_network_command.*` — команда `collab-network`
+  (`enable`/`disable`/`status`/`refresh`, `connect`/`disconnect`).
+- `commands/collab_service_command.*` — команда `collab-service`
+  (`list`/`status`, `create`, `enable`/`disable`, `remove`, `rename`, `port`,
+  `remote`/`joined`, `join`/`leave`).
+- `commands/collab_access_command.*` — команда `collab-access`
+  (`list`, `set`, `remove`, `effective`).
+- `widgets/access_rules_editor.*` — редактор матрицы прав сервиса; открывается
+  кнопкой «Права доступа…» в документе «Сервис».
+- `services/collab_names_service.*` — `CollabNamesService`: предметы
+  `user:<hash>`/`peer:<id>`, локальные псевдонимы из `collab_aliases`,
+  разрешение имени (псевдоним → подтверждённое имя → fallback), детерминированный
+  цвет из субъекта. Псевдоним не уходит в сеть.
+- `widgets/collab_presence_overlay.*` — слой удалённых курсоров с подписями,
+  интерполяцией и локальным переименованием по щелчку; список участников
+  сервиса также выводится в документе «Сервис» (двойной щелчок — локальное имя).
+- `Libs/Collab/locks/lock_registry.*` — `LockRegistry`: аренды
+  `(service, item, holder, seq, expiry)`, TTL 10 с, latest-wins по `seq`,
+  принудительный `steal`, очистка по эпохе/сервису; время передаётся снаружи.
+- `Libs/Collab/locks/lock_messages.*` — `lock-request`, `lock-granted`,
+  `lock-denied`, `lock-released`, `lock-heartbeat`, `lock-steal` (конверт v1).
+- В `CollabHostService` добавлены `acquireLock`/`releaseLock`/`stealLock`,
+  `lock`/`locks`/`isLockHeldByOther`/`clearLocks`/`lockHolderName`: хозяин
+  ведёт аренды, рассылает granted/released/heartbeat, отказывает с держателем
+  и остатком, пересылает отбор; при отключении пира его аренды снимаются,
+  таймер продлевает свои аренды каждые 2 с и чистит истёкшие.
+- `Libs/Collab/authority/authority_state.*` — `AuthorityState`: владелец,
+  ведущий, эпоха, состав, heartbeat с порогами suspicion/failure, fencing по
+  эпохе и peerId, prepare/commit transfer и handback.
+- `Libs/Collab/authority/authority_election.*` — `AuthorityElection`: hot-
+  кандидат раньше cold, кворум большинства состава, повтор с большей эпохой
+  (3 попытки), затем следующий заместитель, tie-break по меньшему peerId.
+- `Libs/Collab/authority/authority_messages.*` — `authority-heartbeat`,
+  `authority-claim`, `authority-ack`, `authority-changed`,
+  `authority-transfer`, `authority-handback`, `standby-apply` (конверт v1).
+- `Libs/Collab/board/board_replica.*` — LWW-реплика полного JSON доски по
+  ревизии и автору; `Libs/Collab/board/board_messages.*` — сообщение
+  `board-state`. В `CollabHostService` добавлены `setBoardState`/`boardState`/
+  `boardRevision` и сигнал `boardStateChanged`: сервисный документ доски
+  передаёт снимок при подключении и рассылает изменения участникам.
+- `CollabWhiteboardDocument` при переменных `collab.service` и
+  `collab.document` подключается к `CollabHostService`: начальный снимок
+  применяется к `Board`, локальные изменения `Board::changed` уходят в
+  `setBoardState`, входящие `boardStateChanged` применяются с подавлением
+  обратной отправки. Открыть сервисную доску можно командой
+  `documents action=create, target=collab-whiteboard, collab.service=<id>,
+  collab.document=<doc>`.
+- `CollabHostService::canBoardCard(service, document, item, key, subject)` —
+  эффективное право конкретной карточки для пользователя (пустой subject —
+  текущий); `setBoardAdministrator`/`isBoardAdministrator` хранят
+  администратора доски правилом `board.admin` на уровне сервиса.
+- `CollabHostService` рассылает heartbeat локальных сервисов каждые 2 с и при
+  подключении гостя; гость обновляет `AuthorityState` по heartbeat/changed,
+  проверяет fencing по эпохе и peerId, при пропуске heartbeat переводит сервис
+  в `degraded`, отвечает на claim через ack; смена эпохи сбрасывает аренды.
+  Ведущий при подключении присылает `standby-apply` с дескриптором и политикой;
+  при потере ведущего первый hot-заместитель поднимает сервис из резервного
+  дескриптора с эпохой +1, восстанавливает политику доступа, сохраняет сервис
+  в базу, включает `hosting`, публикует каталог и снимает старые аренды.
+- `commands/collab_authority_command.*` — `collab-authority`:
+  `status` (ведущий, эпоха, состав, заместители), `standby` (добавить
+  заместителя; пока только hot) и `promote` (поднять сервис из резерва).
+- `commands/collab_diagnostics_command.*` — `collab-diagnostics`: состояние
+  сети, порт/peerId, число пиров и сервисов, каталог, аренды, presence и
+  снимок метрик `redcomplex.collab.*`.
+- `CollabHostService` публикует метрики `redcomplex.collab.services`, `.peers`,
+  `.denied`, `.failover.count`, `.locks.held`, `.policy.revision`,
+  `.presence.messages`, `.presence.dropped`, `.fanout.relays`,
+  `.fanout.copies` через `Libs/Diag`.
 
 ## Ограничения
 
 - Синхронизация элементов доски с пирами пока не реализована: сетевые штрихи
   `WhiteboardReplica` сохранены в сервисе, но `Board` их не передаёт.
 - Доска хранится локально; общий доступ к документам — следующий этап.
+- Реплики сервисных документов работают в памяти: `collab-text` и
+  `collab-whiteboard` пока не отображают их как сервисные документы, а
+  содержимое реплик не сохраняется в файл/буфер до синхронизации доски.
+- Старый общий `CollabService` (текст/доска без сервисов) остаётся для
+  прежнего режима; сервисные сообщения с полем `service` он игнорирует.
+- Права применяются на уровне сервисного документа: разрешение на просмотр
+  отсекает снимки, разрешение на редактирование проверяется до применения
+  операций. Разделение заголовков и контента карточек (например, «гость видит
+  только заголовки») появится вместе с синхронизацией доски.
+- Оверлей курсоров готов как отдельный виджет, но ещё не встроен в `BoardView`:
+  это произойдёт вместе с сервисной синхронизацией доски. В документе «Сервис»
+  уже видны участники и их локальные имена.
+- `BoardView` синхронизируется целым снимком (LWW), а не отдельными
+  элементами; API прав карточек и администраторов готов и проверен, но сам
+  `BoardView` пока не блокирует операции по `board.card.title.read`/
+  `content.read` и не показывает встроенный оверлей presence.
+- Автоматический подъём резерва использует первого hot-заместителя без сетевых
+  выборов с кворумом. Cold-резерв и полноценная оркестрация transfer/handback
+  ещё не подключены.
+- Суперпиры/`relay-tree`, `CollabRoom` и нагрузочный тест presence на 50+
+  пиров ещё не реализованы; `collab.fanout` зарегистрирован, но топология
+  пока звезда.

@@ -3,6 +3,8 @@
 #include <QString>
 #include <QStringList>
 
+#include <optional>
+
 /// Имена системных параметров. Системный параметр — переменная глобального
 /// контекста; описание параметра (подпись, тип, допустимые значения) хранит
 /// SystemOptionsRegistry.
@@ -52,6 +54,32 @@ constexpr const char* kDocumentsTextNavigationDefault = "words";
 constexpr const char* kExplorerDeleteMode = "explorer.delete.mode";
 constexpr const char* kExplorerDeleteModeTrash = "trash";
 constexpr const char* kExplorerDeleteModePermanent = "permanent";
+
+/// Параметры совместной работы (CollabModule).
+constexpr const char* kCollabEnabled = "collab.enabled";
+constexpr const char* kCollabListenPort = "collab.listenPort";
+constexpr int kCollabListenPortDefault = 48620;
+constexpr const char* kCollabDiscovery = "collab.discovery";
+constexpr const char* kCollabMaxPeers = "collab.maxPeers";
+constexpr int kCollabMaxPeersDefault = 16;
+constexpr int kCollabMaxPeersMinimum = 2;
+constexpr int kCollabMaxPeersMaximum = 64;
+constexpr const char* kCollabDefaultNamePattern = "collab.defaultNamePattern";
+constexpr const char* kCollabDefaultNamePatternDefault = "{user} · {document}";
+constexpr const char* kCollabAutoStandby = "collab.autoStandby";
+constexpr const char* kCollabAutoStandbyAsk = "ask";
+constexpr const char* kCollabAutoStandbyAlways = "always";
+constexpr const char* kCollabAutoStandbyNever = "never";
+constexpr const char* kCollabPresenceShow = "collab.presence.show";
+constexpr const char* kCollabPresenceShowObservers = "collab.presence.showObservers";
+constexpr const char* kCollabPresenceCursorHz = "collab.presence.cursorHz";
+constexpr int kCollabPresenceCursorHzDefault = 12;
+constexpr int kCollabPresenceCursorHzMinimum = 5;
+constexpr int kCollabPresenceCursorHzMaximum = 30;
+constexpr const char* kCollabPresenceAoi = "collab.presence.aoi";
+constexpr const char* kCollabFanout = "collab.fanout";
+constexpr const char* kCollabFanoutStar = "star";
+constexpr const char* kCollabFanoutRelayTree = "relay-tree";
 } // namespace SystemOptions
 
 /// Тип значения системного параметра: по нему выбирается редактор в UI.
@@ -72,4 +100,10 @@ struct SystemOption {
 	QVariant defaultValue;      ///< значение по умолчанию
 	QStringList values;         ///< идентификаторы значений для Enum
 	QStringList valueTitles;    ///< подписи значений для Enum (параллельно values)
+	/// Границы для Integer; пусто — без ограничения с этой стороны.
+	std::optional<int> minimum;
+	std::optional<int> maximum;
+
+	/// Значение с учётом границ; для не-Integer не используется.
+	int clampInt(int value) const;
 };

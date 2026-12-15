@@ -21,6 +21,7 @@ public:
 	bool start(const TransportConfig& config) override;
 	void stop() override;
 	bool isRunning() const override;
+	quint16 localPort() const override;
 	PeerId localPeerId() const override;
 
 	void setLanDiscoveryEnabled(bool enabled) override;

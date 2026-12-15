@@ -27,3 +27,4 @@ database-types:
     - system_router
     - accounts
     - game
+    - collab

@@ -1,5 +1,6 @@
 #include "Content/CollabModule/documents/collab_whiteboard_document.h"
 #include "Content/CollabModule/services/board_recent_files_service.h"
+#include "Content/CollabModule/services/collab_host_service.h"
 #include "Content/CollabModule/storage/board_buffer_storage.h"
 #include "Content/CollabModule/storage/board_database_storage.h"
 #include "Content/CollabModule/widgets/board_card_dialog.h"
@@ -19,6 +20,7 @@
 #include "Libs/Board/model/board.h"
 #include "Libs/Board/view/board_view.h"
 #include "Libs/Engine/scripting/command_context.h"
+#include <QPointer>
 #include "Libs/Engine/scripting/command_controller.h"
 #include "Libs/Resources/resources.h"
 
@@ -98,6 +100,9 @@ struct CollabWhiteboardDocument::Private {
 	CollabWhiteboardDocument* q = nullptr;
 	DatabasesService* databases = nullptr;
 	BoardRecentFilesService* recentFiles = nullptr;
+	QPointer<CollabHostService> collabHost;
+	QString collabServiceId;
+	QString collabDocumentId;
 
 	CollabWhiteboardWidget* widget = nullptr;
 	BoardView* view = nullptr;
@@ -746,12 +751,16 @@ void CollabWhiteboardDocument::Private::showCreateCardDialog() {
 
 CollabWhiteboardDocument::CollabWhiteboardDocument(CollabService* service,
 	DatabasesService* databases, BoardRecentFilesService* recentFiles,
-	QWidget* parent)
+	QWidget* parent, CollabHostService* host, const QString& collabServiceId,
+	const QString& collabDocumentId)
 	: DocumentWidget(parent)
 	, d(std::make_unique<Private>()) {
 	d->q = this;
 	d->databases = databases;
 	d->recentFiles = recentFiles;
+	d->collabHost = host;
+	d->collabServiceId = collabServiceId;
+	d->collabDocumentId = collabDocumentId;
 
 	d->widget = new CollabWhiteboardWidget(service, this);
 	d->widget->setObjectName(QStringLiteral("CollabWhiteboardWidget"));
@@ -773,6 +782,15 @@ CollabWhiteboardDocument::CollabWhiteboardDocument(CollabService* service,
 		if (d->restoring) {
 			return;
 		}
+		if (d->collabHost && !d->collabServiceId.isEmpty()
+			&& !d->collabDocumentId.isEmpty()) {
+			QString error;
+			if (!d->collabHost->setBoardState(d->collabServiceId,
+				d->collabDocumentId, d->view->board()->toJson(), &error)) {
+				qWarning() << "CollabWhiteboardDocument: не удалось отправить доску:"
+					<< error;
+			}
+		}
 		if (d->view->board()->revision() != d->savedRevision) {
 			setModified(true);
 		}
@@ -792,6 +810,41 @@ CollabWhiteboardDocument::CollabWhiteboardDocument(CollabService* service,
 	QObject::connect(d->view->board(), &Board::optionsChanged, this, [this] {
 		d->updateEditButtons();
 	});
+
+	if (d->collabHost && !d->collabServiceId.isEmpty()
+		&& !d->collabDocumentId.isEmpty()) {
+		const QJsonObject state = d->collabHost->boardState(d->collabServiceId,
+			d->collabDocumentId);
+		if (!state.isEmpty()) {
+			d->restoring = true;
+			QString error;
+			if (!d->view->board()->fromJson(state, &error)) {
+				qWarning() << "CollabWhiteboardDocument: не удалось применить доску:"
+					<< error;
+			}
+			d->restoring = false;
+		}
+		QObject::connect(d->collabHost, &CollabHostService::boardStateChanged,
+			this, [this](const QString& serviceId, const QString& documentId) {
+				if (serviceId != d->collabServiceId
+					|| documentId != d->collabDocumentId) {
+					return;
+				}
+				const QJsonObject remote = d->collabHost
+					? d->collabHost->boardState(serviceId, documentId) : QJsonObject();
+				if (remote.isEmpty() || remote == d->view->board()->toJson()) {
+					return;
+				}
+				d->restoring = true;
+				QString error;
+				if (!d->view->board()->fromJson(remote, &error)) {
+					qWarning() << "CollabWhiteboardDocument: не удалось применить доску:"
+						<< error;
+				}
+				d->restoring = false;
+				d->updateEditButtons();
+			});
+	}
 
 	auto* layout = new QVBoxLayout(this);
 	layout->setContentsMargins(0, 0, 0, 0);

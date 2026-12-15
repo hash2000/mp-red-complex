@@ -1,0 +1,15 @@
+#pragma once
+#include "Libs/Engine/scripting/i_command.h"
+
+/// Команда `collab-network`: сетевой режим узла, статус и подключения.
+class CollabNetworkCommand final : public ICommand {
+	Q_OBJECT
+
+public:
+	explicit CollabNetworkCommand(QObject* parent = nullptr);
+
+	QString name() const override;
+	QString description() const override;
+	QString help() const override;
+	bool execute(std::shared_ptr<CommandContext> context) override;
+};

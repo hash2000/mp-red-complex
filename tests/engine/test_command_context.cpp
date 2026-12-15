@@ -109,6 +109,63 @@ void TestEngine::testContext_SystemOptionsStoreRoundTrip() {
 	QCOMPARE(context->variable(option.name).toBool(), false);
 }
 
+void TestEngine::testContext_SystemOptionBounds() {
+	// Given: целочисленный параметр с границами
+	auto ctl = std::make_unique<TestCommandController>();
+	SystemOption option;
+	option.name = QStringLiteral("test.bounded");
+	option.title = QStringLiteral("Параметр с границами");
+	option.type = SystemOptionType::Integer;
+	option.defaultValue = 16;
+	option.minimum = 2;
+	option.maximum = 64;
+	ctl->systemOptions()->registerOption(option);
+
+	// When: значения по умолчанию применяются к глобальному контексту
+	ctl->initSystemContexts();
+
+	// Then: значение по умолчанию в диапазоне, а выход за границы зажимается
+	auto global = ctl->globalContext();
+	QCOMPARE(global->variable(option.name).toInt(), 16);
+	QCOMPARE(option.clampInt(100), 64);
+	QCOMPARE(option.clampInt(1), 2);
+
+	QVERIFY(global->setVariable(option.name, 100));
+	QCOMPARE(global->variable(option.name).toInt(), 64);
+	QVERIFY(global->setVariable(option.name, 0));
+	QCOMPARE(global->variable(option.name).toInt(), 2);
+	QVERIFY(global->setVariable(option.name, 24));
+	QCOMPARE(global->variable(option.name).toInt(), 24);
+}
+
+void TestEngine::testContext_SystemOptionsStoreClampsInteger() {
+	QTemporaryDir dir;
+	QVERIFY(dir.isValid());
+
+	Resources resources;
+	resources.Directories.set(QStringLiteral("path.profiles.current"),
+		QDir(dir.path()));
+
+	SystemOptionsRegistry registry;
+	SystemOption option;
+	option.name = QStringLiteral("test.bounded");
+	option.type = SystemOptionType::Integer;
+	option.defaultValue = 16;
+	option.minimum = 2;
+	option.maximum = 64;
+	registry.registerOption(option);
+
+	QFile file(SystemOptionsStore::filePath(resources));
+	QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Text));
+	QVERIFY(file.write("test.bounded: 100\n") > 0);
+	file.close();
+
+	TestCommandController controller(&resources);
+	const auto global = controller.globalContext();
+	QVERIFY(SystemOptionsStore::load(resources, registry, *global));
+	QCOMPARE(global->variable(option.name).toInt(), 64);
+}
+
 void TestEngine::testContext_BuildChildContext() {
 	// Given
 	auto ctl = std::make_unique<TestCommandController>();
@@ -706,7 +763,7 @@ void TestEngine::testContext_ReferenceBootstrap() {
 	QCOMPARE(config.appearance.themeName, QStringLiteral("dark"));
 	QCOMPARE(config.appearance.application.name, QStringLiteral("base"));
 	QCOMPARE(config.appearance.application.viewport, QStringLiteral("BaseViewport"));
-	QCOMPARE(config.databaseTypes.size(), size_t(9));
+	QCOMPARE(config.databaseTypes.size(), size_t(10));
 	QVERIFY(config.databases.empty());
 
 	const auto findStore = [&config](const QString& name) -> const BootstrapConfig::DatabaseType* {
@@ -727,6 +784,16 @@ void TestEngine::testContext_ReferenceBootstrap() {
 		QStringLiteral("CREATE TABLE IF NOT EXISTS \"board_state\"")));
 	QVERIFY(board->migrations.front().up.contains(
 		QStringLiteral("CREATE TABLE IF NOT EXISTS \"board_recent\"")));
+
+	// Тип collab: сервисы, документы сервисов, заместители, права и пиры.
+	const auto* collab = findStore(QStringLiteral("collab"));
+	QVERIFY(collab);
+	QVERIFY(!collab->encrypted);
+	QCOMPARE(collab->migrations.size(), size_t(1));
+	QVERIFY(collab->migrations.front().up.contains(
+		QStringLiteral("CREATE TABLE IF NOT EXISTS \"collab_services\"")));
+	QVERIFY(collab->migrations.front().up.contains(
+		QStringLiteral("CREATE TABLE IF NOT EXISTS \"collab_access\"")));
 
 	// Тип базы правил частей текста: языки и простые правила start/end,
 	// миграции с seed-данными.

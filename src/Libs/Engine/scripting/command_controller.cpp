@@ -5,6 +5,7 @@
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/documents_active_context.h"
 #include "Libs/Engine/scripting/system_options/system_options_registry.h"
+#include "Libs/Engine/scripting/system_options/system_option.h"
 #include "Libs/Engine/scripting/system_options/system_options_store.h"
 #include "Libs/Engine/console/console_table.h"
 #include "Libs/Engine/console/console_json.h"
@@ -29,6 +30,8 @@ public:
 	/// Корневой контекст системных настроек `.options`.
 	std::shared_ptr<CommandContext> optionsContext;
 	std::unique_ptr<SystemOptionsRegistry> systemOptions;
+	/// Идёт возврат системного параметра в границы: не сохраняем промежуточное.
+	bool clampingSystemOption = false;
 	/// Фоновые задачи приложения: один реестр на контроллер.
 	std::unique_ptr<BackgroundTaskRegistry> backgroundTasks;
 	Resources* resources;
@@ -169,9 +172,34 @@ void CommandController::initSystemContexts() {
 		// сохраняется в options.yaml профиля.
 		connect(d->globalContext.get(), &CommandContext::variableChanged, this,
 			[this](const QString&, const QString& name, const QVariant&,
-				const QVariant&) {
-				if (!d->resources || !d->systemOptions
-					|| !d->systemOptions->option(name)) {
+				const QVariant& newValue) {
+				if (!d->systemOptions) {
+					return;
+				}
+				const auto option = d->systemOptions->option(name);
+				if (!option) {
+					return;
+				}
+
+				// Значение вне границ возвращаем к ближайшему допустимому:
+				// у системного параметра Integer это единственный барьер
+				// для записи из консоли и скриптов.
+				if (option->type == SystemOptionType::Integer) {
+					const int requested = newValue.toInt();
+					const int clamped = option->clampInt(requested);
+					if (clamped != requested) {
+						qWarning() << "System option" << name << "value" << requested
+							<< "is out of range, clamped to" << clamped;
+						if (!d->clampingSystemOption) {
+							d->clampingSystemOption = true;
+							d->globalContext->setVariable(name, clamped);
+							d->clampingSystemOption = false;
+						}
+						return;
+					}
+				}
+
+				if (!d->resources) {
 					return;
 				}
 				SystemOptionsStore::save(*d->resources, *d->systemOptions,

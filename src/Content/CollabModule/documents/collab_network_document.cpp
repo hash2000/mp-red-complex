@@ -1,0 +1,82 @@
+#include "Content/CollabModule/documents/collab_network_document.h"
+#include "Content/CollabModule/services/collab_network_service.h"
+#include "Content/CollabModule/widgets/collab_network_widget.h"
+#include "Libs/Engine/scripting/command_context.h"
+#include "Libs/Engine/scripting/command_controller.h"
+
+#include <QVBoxLayout>
+
+struct CollabNetworkDocument::Private {
+	CollabNetworkService* service = nullptr;
+	CollabNetworkWidget* widget = nullptr;
+};
+
+CollabNetworkDocument::CollabNetworkDocument(CollabNetworkService* service,
+	QWidget* parent)
+	: DocumentWidget(parent)
+	, d(std::make_unique<Private>()) {
+	d->service = service;
+	d->widget = new CollabNetworkWidget(service, this);
+
+	auto* layout = new QVBoxLayout(this);
+	layout->setContentsMargins(0, 0, 0, 0);
+	layout->addWidget(d->widget);
+
+	connect(d->widget, &CollabNetworkWidget::statusMessage, this,
+		[this](const QString& message, bool error) {
+			const auto documentContext = context();
+			auto* controller = documentContext
+				? documentContext->commandController() : nullptr;
+			if (!controller) {
+				return;
+			}
+			if (error) {
+				controller->printError(message);
+			}
+			else {
+				controller->printSuccess(message);
+			}
+		});
+
+	if (service) {
+		connect(service, &CollabNetworkService::statusChanged, this,
+			[this] { publishVariables(); });
+		connect(service, &CollabNetworkService::peersChanged, this,
+			[this] { publishVariables(); });
+	}
+}
+
+CollabNetworkDocument::~CollabNetworkDocument() = default;
+
+CollabNetworkWidget* CollabNetworkDocument::widget() const {
+	return d->widget;
+}
+
+void CollabNetworkDocument::refresh() {
+	if (d->widget) {
+		d->widget->refresh();
+	}
+	publishVariables();
+}
+
+void CollabNetworkDocument::onContextAttached() {
+	setVariable(QStringLiteral("location"), QStringLiteral("Сеть"));
+	publishVariables();
+}
+
+void CollabNetworkDocument::publishVariables() {
+	const auto documentContext = context();
+	if (!documentContext || !d->service) {
+		return;
+	}
+	documentContext->setVariable(QStringLiteral("network.enabled"),
+		d->service->isNetworkEnabled());
+	documentContext->setVariable(QStringLiteral("network.port"),
+		static_cast<int>(d->service->localPort()));
+	documentContext->setVariable(QStringLiteral("network.peerId"),
+		QString::fromLatin1(d->service->localPeerId()));
+	documentContext->setVariable(QStringLiteral("network.peers"),
+		d->service->discoveredPeers().size());
+	documentContext->setVariable(QStringLiteral("network.connections"),
+		d->service->peers().size());
+}

@@ -11,6 +11,7 @@ class BoardHeaderCard;
 class BoardRecentFilesService;
 class BoardView;
 class CollabService;
+class CollabHostService;
 class CollabWhiteboardWidget;
 class DatabasesService;
 
@@ -23,7 +24,9 @@ class CollabWhiteboardDocument final : public DocumentWidget {
 	Q_OBJECT
 public:
 	CollabWhiteboardDocument(CollabService* service, DatabasesService* databases,
-		BoardRecentFilesService* recentFiles, QWidget* parent = nullptr);
+		BoardRecentFilesService* recentFiles, QWidget* parent = nullptr,
+		CollabHostService* host = nullptr, const QString& collabServiceId = {},
+		const QString& collabDocumentId = {});
 	~CollabWhiteboardDocument() override;
 
 	CollabWhiteboardWidget* widget() const;

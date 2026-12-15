@@ -78,12 +78,16 @@ QList<PropertyData> optionProperties(DocumentWidget& document) {
 			data.value = current.toBool();
 			break;
 		case SystemOptionType::Integer:
+		{
+			const int minimum = option.minimum.value_or(-1'000'000);
+			const int maximum = option.maximum.value_or(1'000'000);
 			data.type = PropertyType::Number;
-			data.value = current.toInt();
-			data.minVal = -1'000'000;
-			data.maxVal = 1'000'000;
+			data.value = qBound(minimum, current.toInt(), maximum);
+			data.minVal = minimum;
+			data.maxVal = maximum;
 			data.step = 1;
 			break;
+		}
 		case SystemOptionType::Color:
 			data.type = PropertyType::Color;
 			data.value = colorOf(current);
@@ -222,8 +226,16 @@ void SystemOptionsDocument::applyOption(const QString& name, const QVariant& val
 		converted = value.toBool();
 		break;
 	case SystemOptionType::Integer:
-		converted = value.toInt();
+	{
+		const int requested = value.toInt();
+		const int clamped = option->clampInt(requested);
+		if (clamped != requested) {
+			qWarning() << "SystemOptionsDocument: option" << name << "value"
+				<< requested << "is out of range, clamped to" << clamped;
+		}
+		converted = clamped;
 		break;
+	}
 	case SystemOptionType::Color:
 		converted = colorOf(value);
 		break;

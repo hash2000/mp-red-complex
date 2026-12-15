@@ -54,6 +54,8 @@ private slots:
 	void testContext_InterceptorPriorityOverVariablesMode();
 	void testContext_SystemOptionsDescription();
 	void testContext_SystemOptionsStoreRoundTrip();
+	void testContext_SystemOptionBounds();
+	void testContext_SystemOptionsStoreClampsInteger();
 
 	// test_context_buffer
 	void testContextBuffer_TextMetrics();

@@ -1,0 +1,306 @@
+#include "Libs/Collab/catalog/service_descriptor.h"
+
+#include <QJsonArray>
+#include <QSet>
+
+namespace {
+
+constexpr int kMaxDocumentsPerService = 64;
+constexpr int kMaxSuccessors = 128;
+
+bool fail(QString* error, const QString& message) {
+	if (error) {
+		*error = message;
+	}
+	return false;
+}
+
+QStringList stringsFromJson(const QJsonValue& value) {
+	QStringList result;
+	const auto array = value.toArray();
+	result.reserve(array.size());
+	for (const auto& entry : array) {
+		const QString text = entry.toString();
+		if (!text.isEmpty()) {
+			result.append(text);
+		}
+	}
+	return result;
+}
+
+} // namespace
+
+QJsonObject ServiceDocument::toJson() const {
+	QJsonObject object;
+	object.insert(QStringLiteral("id"), id);
+	object.insert(QStringLiteral("class"), documentClass);
+	object.insert(QStringLiteral("title"), title);
+	QJsonObject storage;
+	storage.insert(QStringLiteral("kind"), storageKind);
+	storage.insert(QStringLiteral("ref"), storageRef);
+	object.insert(QStringLiteral("storage"), storage);
+	return object;
+}
+
+std::optional<ServiceDocument> ServiceDocument::fromJson(const QJsonObject& object,
+	QString* error) {
+	ServiceDocument document;
+	document.id = object.value(QStringLiteral("id")).toString();
+	document.documentClass = object.value(QStringLiteral("class")).toString();
+	document.title = object.value(QStringLiteral("title")).toString();
+	const QJsonObject storage = object.value(QStringLiteral("storage")).toObject();
+	document.storageKind = storage.value(QStringLiteral("kind")).toString();
+	document.storageRef = storage.value(QStringLiteral("ref")).toString();
+
+	if (document.id.trimmed().isEmpty()) {
+		fail(error, QStringLiteral("У документа сервиса нет id."));
+		return std::nullopt;
+	}
+	if (document.documentClass.trimmed().isEmpty()) {
+		fail(error, QStringLiteral("У документа сервиса не задан класс."));
+		return std::nullopt;
+	}
+	if (document.storageKind != QStringLiteral("file")
+		&& document.storageKind != QStringLiteral("buffer")) {
+		fail(error, QStringLiteral("У документа сервиса неизвестное хранилище: %1.")
+			.arg(document.storageKind));
+		return std::nullopt;
+	}
+	if (document.storageRef.trimmed().isEmpty()) {
+		fail(error, QStringLiteral("У документа сервиса пустая ссылка на хранилище."));
+		return std::nullopt;
+	}
+	return document;
+}
+
+QJsonObject ServiceAuthority::toJson() const {
+	QJsonObject object;
+	object.insert(QStringLiteral("epoch"), QJsonValue(static_cast<qint64>(epoch)));
+	object.insert(QStringLiteral("owner"), owner);
+	object.insert(QStringLiteral("successors"), QJsonArray::fromStringList(successors));
+	return object;
+}
+
+ServiceAuthority ServiceAuthority::fromJson(const QJsonObject& object) {
+	ServiceAuthority authority;
+	authority.epoch = static_cast<quint64>(
+		qMax<qint64>(0, object.value(QStringLiteral("epoch")).toInteger(0)));
+	authority.owner = object.value(QStringLiteral("owner")).toString();
+	authority.successors = stringsFromJson(object.value(QStringLiteral("successors")));
+	return authority;
+}
+
+QString servicePortModeName(ServicePortMode mode) {
+	switch (mode) {
+	case ServicePortMode::Inherit:
+		return QStringLiteral("inherit");
+	case ServicePortMode::Auto:
+		return QStringLiteral("auto");
+	case ServicePortMode::Fixed:
+		return QStringLiteral("fixed");
+	case ServicePortMode::Dedicated:
+		return QStringLiteral("dedicated");
+	}
+	return QStringLiteral("inherit");
+}
+
+std::optional<ServicePortMode> servicePortModeFromName(const QString& name) {
+	if (name == QStringLiteral("inherit")) {
+		return ServicePortMode::Inherit;
+	}
+	if (name == QStringLiteral("auto")) {
+		return ServicePortMode::Auto;
+	}
+	if (name == QStringLiteral("fixed")) {
+		return ServicePortMode::Fixed;
+	}
+	if (name == QStringLiteral("dedicated")) {
+		return ServicePortMode::Dedicated;
+	}
+	return std::nullopt;
+}
+
+QString serviceVisibilityName(ServiceVisibility visibility) {
+	switch (visibility) {
+	case ServiceVisibility::Listed:
+		return QStringLiteral("listed");
+	case ServiceVisibility::Private:
+		return QStringLiteral("private");
+	case ServiceVisibility::Invite:
+		return QStringLiteral("invite");
+	}
+	return QStringLiteral("listed");
+}
+
+std::optional<ServiceVisibility> serviceVisibilityFromName(const QString& name) {
+	if (name == QStringLiteral("listed")) {
+		return ServiceVisibility::Listed;
+	}
+	if (name == QStringLiteral("private")) {
+		return ServiceVisibility::Private;
+	}
+	if (name == QStringLiteral("invite")) {
+		return ServiceVisibility::Invite;
+	}
+	return std::nullopt;
+}
+
+bool ServiceDescriptor::validate(QString* error) const {
+	if (id.trimmed().isEmpty()) {
+		return fail(error, QStringLiteral("У сервиса нет id."));
+	}
+	if (kind.trimmed().isEmpty()) {
+		return fail(error, QStringLiteral("У сервиса не задан вид."));
+	}
+	if (name.trimmed().isEmpty()) {
+		return fail(error, QStringLiteral("У сервиса нет имени."));
+	}
+	if (owner.trimmed().isEmpty()) {
+		return fail(error, QStringLiteral("У сервиса нет владельца."));
+	}
+	if (portMode == ServicePortMode::Fixed && port == 0) {
+		return fail(error, QStringLiteral("Для фиксированного порта нужно значение 1–65535."));
+	}
+	if (documents.size() > kMaxDocumentsPerService) {
+		return fail(error, QStringLiteral("Слишком много документов в сервисе (максимум %1).")
+			.arg(kMaxDocumentsPerService));
+	}
+	QSet<QString> documentIds;
+	for (const auto& document : documents) {
+		if (document.id.trimmed().isEmpty()) {
+			return fail(error, QStringLiteral("У документа сервиса нет id."));
+		}
+		if (documentIds.contains(document.id)) {
+			return fail(error, QStringLiteral("Документ сервиса повторяется: %1.")
+				.arg(document.id));
+		}
+		documentIds.insert(document.id);
+		if (document.documentClass.trimmed().isEmpty()) {
+			return fail(error, QStringLiteral("У документа сервиса не задан класс."));
+		}
+		if (document.storageKind != QStringLiteral("file")
+			&& document.storageKind != QStringLiteral("buffer")) {
+			return fail(error, QStringLiteral("У документа сервиса неизвестное хранилище: %1.")
+				.arg(document.storageKind));
+		}
+		if (document.storageRef.trimmed().isEmpty()) {
+			return fail(error, QStringLiteral("У документа сервиса пустая ссылка на хранилище."));
+		}
+	}
+	if (authority.successors.size() > kMaxSuccessors) {
+		return fail(error, QStringLiteral("Слишком много заместителей сервиса (максимум %1).")
+			.arg(kMaxSuccessors));
+	}
+	for (const auto& successor : authority.successors) {
+		if (successor.trimmed().isEmpty()) {
+			return fail(error, QStringLiteral("Пустой заместитель в списке сервиса."));
+		}
+	}
+	return true;
+}
+
+QJsonObject ServiceDescriptor::toJson() const {
+	QJsonObject object;
+	object.insert(QStringLiteral("id"), id);
+	object.insert(QStringLiteral("kind"), kind);
+	object.insert(QStringLiteral("name"), name);
+	object.insert(QStringLiteral("enabled"), enabled);
+	object.insert(QStringLiteral("owner"), owner);
+	object.insert(QStringLiteral("portMode"), servicePortModeName(portMode));
+	object.insert(QStringLiteral("port"), static_cast<int>(port));
+	object.insert(QStringLiteral("visibility"), serviceVisibilityName(visibility));
+	QJsonArray documentArray;
+	for (const auto& document : documents) {
+		documentArray.append(document.toJson());
+	}
+	object.insert(QStringLiteral("documents"), documentArray);
+	object.insert(QStringLiteral("policyRevision"),
+		QJsonValue(static_cast<qint64>(policyRevision)));
+	object.insert(QStringLiteral("authority"), authority.toJson());
+	object.insert(QStringLiteral("revision"), QJsonValue(static_cast<qint64>(revision)));
+	return object;
+}
+
+std::optional<ServiceDescriptor> ServiceDescriptor::fromJson(const QJsonObject& object,
+	QString* error) {
+	ServiceDescriptor descriptor;
+	descriptor.id = object.value(QStringLiteral("id")).toString();
+	descriptor.kind = object.value(QStringLiteral("kind"))
+		.toString(QStringLiteral("document-room"));
+	descriptor.name = object.value(QStringLiteral("name")).toString();
+	descriptor.enabled = object.value(QStringLiteral("enabled")).toBool(false);
+	descriptor.owner = object.value(QStringLiteral("owner")).toString();
+
+	const QJsonValue portModeValue = object.value(QStringLiteral("portMode"));
+	if (!portModeValue.isUndefined()) {
+		const auto mode = servicePortModeFromName(portModeValue.toString());
+		if (!mode) {
+			fail(error, QStringLiteral("Неизвестный режим порта сервиса: %1.")
+				.arg(portModeValue.toString()));
+			return std::nullopt;
+		}
+		descriptor.portMode = *mode;
+	}
+
+	const QJsonValue portValue = object.value(QStringLiteral("port"));
+	if (!portValue.isUndefined() && !portValue.isDouble()) {
+		fail(error, QStringLiteral("Порт сервиса должен быть числом."));
+		return std::nullopt;
+	}
+	const int port = portValue.toInt(0);
+	if (port < 0 || port > 65535) {
+		fail(error, QStringLiteral("Некорректный порт сервиса."));
+		return std::nullopt;
+	}
+	descriptor.port = static_cast<quint16>(port);
+
+	const QJsonValue visibilityValue = object.value(QStringLiteral("visibility"));
+	if (!visibilityValue.isUndefined()) {
+		const auto visibility = serviceVisibilityFromName(visibilityValue.toString());
+		if (!visibility) {
+			fail(error, QStringLiteral("Неизвестная видимость сервиса: %1.")
+				.arg(visibilityValue.toString()));
+			return std::nullopt;
+		}
+		descriptor.visibility = *visibility;
+	}
+
+	const QJsonValue documentsValue = object.value(QStringLiteral("documents"));
+	if (!documentsValue.isUndefined() && !documentsValue.isArray()) {
+		fail(error, QStringLiteral("Документы сервиса должны быть массивом."));
+		return std::nullopt;
+	}
+	for (const auto& entry : documentsValue.toArray()) {
+		if (!entry.isObject()) {
+			fail(error, QStringLiteral("Документ сервиса должен быть объектом."));
+			return std::nullopt;
+		}
+		const auto document = ServiceDocument::fromJson(entry.toObject(), error);
+		if (!document) {
+			return std::nullopt;
+		}
+		descriptor.documents.append(*document);
+	}
+
+	const qint64 policyRevision = object.value(QStringLiteral("policyRevision")).toInteger(0);
+	if (policyRevision < 0) {
+		fail(error, QStringLiteral("Ревизия политики сервиса не может быть отрицательной."));
+		return std::nullopt;
+	}
+	descriptor.policyRevision = static_cast<quint64>(policyRevision);
+
+	descriptor.authority = ServiceAuthority::fromJson(
+		object.value(QStringLiteral("authority")).toObject());
+
+	const qint64 revision = object.value(QStringLiteral("revision")).toInteger(1);
+	if (revision < 1) {
+		fail(error, QStringLiteral("Ревизия сервиса должна быть положительной."));
+		return std::nullopt;
+	}
+	descriptor.revision = static_cast<quint64>(revision);
+
+	if (!descriptor.validate(error)) {
+		return std::nullopt;
+	}
+	return descriptor;
+}

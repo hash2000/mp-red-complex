@@ -5,39 +5,47 @@
 
 #include <QVBoxLayout>
 
+struct CollabWhiteboardWidget::Private {
+	CollabService* service = nullptr;
+	BoardView* boardView = nullptr;
+};
+
 CollabWhiteboardWidget::CollabWhiteboardWidget(CollabService* service,
 	QWidget* parent)
 	: QWidget(parent)
-	, _service(service)
-	, _boardView(new BoardView(this)) {
+	, d(std::make_unique<Private>()) {
+	d->service = service;
+	d->boardView = new BoardView(this);
 	setMinimumSize(320, 240);
-	setFocusProxy(_boardView);
+	setFocusProxy(d->boardView);
 
 	auto* layout = new QVBoxLayout(this);
 	layout->setContentsMargins(0, 0, 0, 0);
 	layout->setSpacing(0);
-	layout->addWidget(_boardView);
+	layout->addWidget(d->boardView);
 
-	if (_service) {
-		connect(_service, &CollabService::boardChanged, this,
+	if (d->service) {
+		connect(d->service, &CollabService::boardChanged, this,
 			&CollabWhiteboardWidget::refresh);
 	}
 }
 
 CollabService* CollabWhiteboardWidget::service() const {
-	return _service;
+	return d->service;
 }
 
+CollabWhiteboardWidget::~CollabWhiteboardWidget() = default;
+
 BoardView* CollabWhiteboardWidget::boardView() const {
-	return _boardView;
+	return d->boardView;
 }
 
 Board* CollabWhiteboardWidget::board() const {
-	return _boardView ? _boardView->board() : nullptr;
+	return d->boardView ? d->boardView->board() : nullptr;
 }
 
 void CollabWhiteboardWidget::refresh() {
-	if (_boardView) {
-		_boardView->update();
+	if (d->boardView) {
+		d->boardView->update();
 	}
 }

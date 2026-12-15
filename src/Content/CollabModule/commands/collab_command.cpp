@@ -4,6 +4,7 @@
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_controller.h"
 #include "Libs/Engine/services/services_registry.h"
+#include "Libs/Engine/scripting/system_options/system_option.h"
 
 namespace {
 
@@ -93,8 +94,14 @@ bool CollabCommand::execute(std::shared_ptr<CommandContext> context) {
 	const auto password = context->variable(QStringLiteral("password")).toString();
 
 	if (action == QLatin1String(kActionHost)) {
+		int defaultPort = SystemOptions::kCollabListenPortDefault;
+		if (const auto global = controller->globalContext()) {
+			defaultPort = global->variable(
+				QString::fromLatin1(SystemOptions::kCollabListenPort),
+				defaultPort).toInt();
+		}
 		const auto port = static_cast<quint16>(qBound(1,
-			context->variable(QStringLiteral("port"), 48630).toInt(), 65535));
+			context->variable(QStringLiteral("port"), defaultPort).toInt(), 65535));
 		QString error;
 		if (!service->host(port, password, &error)) {
 			controller->printError(QStringLiteral("collab host: %1").arg(error));

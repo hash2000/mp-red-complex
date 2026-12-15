@@ -1,0 +1,192 @@
+#pragma once
+#include "Content/CollabModule/storage/i_collab_storage.h"
+#include "Libs/Collab/access/access_policy.h"
+#include "Libs/Collab/access/i_access_rules.h"
+#include "Libs/Collab/authority/authority_state.h"
+#include "Libs/Collab/catalog/service_catalog.h"
+#include "Libs/Collab/collab_presence.h"
+#include "Libs/Collab/locks/lock_registry.h"
+#include "Libs/Net/net_types.h"
+
+#include <QByteArray>
+#include <QHash>
+#include <QJsonObject>
+#include <QObject>
+#include <QPointF>
+#include <QString>
+#include <QVector>
+
+#include <memory>
+#include <optional>
+
+class CollabNetworkService;
+class CollabNamesService;
+class TextReplica;
+class UsersService;
+class WhiteboardReplica;
+
+/// Служба узла: сервисы, их реплики, каталог и обмен с пирами.
+///
+/// Локальный сервис раздаёт свои документы: хранит реплики и рассылает
+/// операции подключённым пирам. Удалённый сервис можно подключить (join):
+/// тогда служба держит гостевые реплики и отправляет правки хозяину.
+class CollabHostService final : public QObject {
+	Q_OBJECT
+
+public:
+	explicit CollabHostService(CollabNetworkService* network, UsersService* users,
+		std::unique_ptr<ICollabStorage> storage,
+		CollabNamesService* names = nullptr, QObject* parent = nullptr);
+	~CollabHostService() override;
+
+	QVector<ServiceDescriptor> services() const;
+	std::optional<ServiceDescriptor> service(const QString& id) const;
+	ServiceCatalog catalog() const;
+	ServiceCatalog advertisedCatalog() const;
+	quint64 catalogRevision() const;
+	QString lastError() const;
+	CollabNamesService* names() const;
+	QString subjectForPeer(const PeerId& peer) const;
+
+	bool createService(const ServiceDescriptor& descriptor, QString* error = nullptr);
+	bool updateService(const ServiceDescriptor& descriptor, QString* error = nullptr);
+	bool removeService(const QString& id, QString* error = nullptr);
+	bool setEnabled(const QString& id, bool enabled, QString* error = nullptr);
+	/// Создать сервис из документа; владелец — текущий пользователь.
+	bool shareDocument(const QString& documentClass, const QString& documentId,
+		const QString& title, const QString& name, const QString& storageKind,
+		const QString& storageRef, QString* id = nullptr, QString* error = nullptr);
+
+	/// Подключиться к сервису пира и запросить снимок документа.
+	bool joinService(const PeerId& peer, const QString& serviceId,
+		const QString& documentId, QString* error = nullptr);
+	bool leaveService(const QString& serviceId);
+	bool isServiceHostedLocally(const QString& serviceId) const;
+	bool isServiceJoined(const QString& serviceId) const;
+	QVector<QString> joinedServices() const;
+	PeerId serviceHostPeer(const QString& serviceId) const;
+
+	/// Реплики документов локального сервиса или подключённого чужого.
+	/// Возвращают nullptr, если служба/документ ещё не загружены.
+	TextReplica* textReplica(const QString& serviceId,
+		const QString& documentId) const;
+	WhiteboardReplica* boardReplica(const QString& serviceId,
+		const QString& documentId) const;
+	bool insertText(const QString& serviceId, const QString& documentId,
+		int index, const QString& value, QString* error = nullptr);
+	bool removeText(const QString& serviceId, const QString& documentId,
+		int index, int count, QString* error = nullptr);
+	bool addBoardShape(const QString& serviceId, const QString& documentId,
+		const QString& type, const QVector<QPointF>& points, const QString& color,
+		double width = 2.0, QString* error = nullptr);
+	bool removeBoardShape(const QString& serviceId, const QString& documentId,
+		const QString& shapeId, QString* error = nullptr);
+
+	AccessPolicy accessPolicy(const QString& serviceId) const;
+	QVector<RightDeclaration> accessDeclarations(const QString& serviceId) const;
+	bool setAccessRule(const QString& serviceId, const AccessRule& rule,
+		QString* error = nullptr);
+	bool removeAccessRule(const QString& serviceId, const QString& subject,
+		const QString& scope, const QString& key, QString* error = nullptr);
+	std::optional<EffectiveRights> effectiveRights(const QString& serviceId) const;
+	std::optional<EffectiveRights> effectiveRightsForSubject(const QString& serviceId,
+		const QString& subject, const QString& documentId = {},
+		const QString& itemId = {}) const;
+	bool can(const QString& serviceId, const QString& key,
+		const QString& itemId = {}) const;
+	/// Право на конкретную карточку доски для пользователя (пусто — текущий).
+	bool canBoardCard(const QString& serviceId, const QString& documentId,
+		const QString& itemId, const QString& key,
+		const QString& subject = {}) const;
+	/// Администратор доски хранится правилом `board.admin` на уровне сервиса.
+	bool setBoardAdministrator(const QString& serviceId, const QString& subject,
+		bool administrator, QString* error = nullptr);
+	bool isBoardAdministrator(const QString& serviceId,
+		const QString& subject = {}) const;
+
+	/// Presence документа: отправка своего кадра и список известных кадров.
+	bool sendPresence(const QString& serviceId, const QString& documentId,
+		const CollabPresence& presence, QString* error = nullptr);
+	QVector<CollabPresence> presence(const QString& serviceId,
+		const QString& documentId) const;
+	/// Участник только с правом просмотра (для настройки showObservers).
+	bool isPeerObserver(const QString& serviceId, const PeerId& peer) const;
+
+	/// Аренды блокировок: намерение редактировать карточку/объект.
+	bool acquireLock(const QString& serviceId, const QString& documentId,
+		const QString& itemId, QString* error = nullptr);
+	bool releaseLock(const QString& serviceId, const QString& documentId,
+		const QString& itemId, QString* error = nullptr);
+	bool stealLock(const QString& serviceId, const QString& documentId,
+		const QString& itemId, QString* error = nullptr);
+	std::optional<LockLease> lock(const QString& serviceId,
+		const QString& documentId, const QString& itemId) const;
+	QVector<LockLease> locks() const;
+	bool isLockHeldByOther(const QString& serviceId, const QString& documentId,
+		const QString& itemId) const;
+	void clearLocks(const QString& serviceId = {});
+	QString lockHolderName(const LockLease& lease) const;
+
+	/// Состояние авторитета локального или подключённого сервиса.
+	std::optional<AuthorityState> authority(const QString& serviceId) const;
+	/// Добавить заместителя с приоритетом (чем меньше priority, тем выше).
+	bool addSuccessor(const QString& serviceId, const QString& subject,
+		int priority, QString* error = nullptr);
+	/// Поднять сервис из резервной копии после отказа ведущего.
+	bool promoteStandby(const QString& serviceId, QString* error = nullptr);
+	bool hasStandbyCopy(const QString& serviceId) const;
+	AccessPolicy standbyPolicy(const QString& serviceId) const;
+
+	/// Состояние доски сервисного документа (полный JSON, LWW-ревизия).
+	bool setBoardState(const QString& serviceId, const QString& documentId,
+		const QJsonObject& state, QString* error = nullptr);
+	QJsonObject boardState(const QString& serviceId,
+		const QString& documentId) const;
+	quint64 boardRevision(const QString& serviceId,
+		const QString& documentId) const;
+
+	std::optional<ServiceCatalog> remoteCatalog(const PeerId& peer) const;
+	QVector<PeerId> peersWithCatalog() const;
+	void requestCatalog(const PeerId& peer);
+
+signals:
+	void servicesChanged();
+	void remoteCatalogChanged(const PeerId& peer);
+	void errorOccurred(const QString& message);
+	void serviceDocumentChanged(const QString& serviceId, const QString& documentId);
+	void joinedServicesChanged();
+	void accessChanged(const QString& serviceId);
+	void accessDenied(const QString& serviceId, const QString& key,
+		const QString& reason);
+	void presenceChanged(const QString& serviceId, const QString& documentId);
+	void locksChanged(const QString& serviceId, const QString& documentId);
+	void lockDenied(const QString& serviceId, const QString& documentId,
+		const QString& itemId, const QString& holder, qint64 remainingMs,
+		const QString& reason);
+	void authorityChanged(const QString& serviceId);
+	void boardStateChanged(const QString& serviceId, const QString& documentId);
+
+private:
+	void onPeerConnected(const PeerSessionInfo& session);
+	void onPeerDisconnected(const PeerId& peer, DisconnectReason reason);
+	void onMessageReceived(const PeerId& peer, ChannelId channel,
+		const QByteArray& payload);
+	void onNetworkStatusChanged();
+	void onServiceMessage(const PeerId& peer, const QByteArray& payload);
+	void onPresenceMessage(const PeerId& peer, const QByteArray& payload);
+	void syncLocalRuntimes();
+	void rebuildAdvertisedCatalog();
+	void sendToPeer(const PeerId& peer, const QByteArray& payload);
+	void sendCatalogResponse(const PeerId& peer);
+	void sendCatalogChangedToPeers(const ServiceCatalogChange& change);
+	void notifyServiceDocumentChanged(const QString& serviceId, const QString& documentId);
+	void notifyJoinedServicesChanged();
+	void notifyPresenceChanged(const QString& serviceId, const QString& documentId);
+	void notifyLocksChanged(const QString& serviceId, const QString& documentId);
+	void notifyAuthorityChanged(const QString& serviceId);
+	void notifyBoardStateChanged(const QString& serviceId,
+		const QString& documentId);
+
+	class Private;
+	std::unique_ptr<Private> d;
+};

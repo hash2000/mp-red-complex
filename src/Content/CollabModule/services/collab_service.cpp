@@ -1,183 +1,198 @@
 #include "Content/CollabModule/services/collab_service.h"
+#include "Content/CollabModule/services/collab_network_service.h"
 #include "Content/UsersModule/services/users_service.h"
+#include "Libs/Collab/collab_messages.h"
 #include "Libs/Collab/collab_session.h"
-#include "Libs/Net/gns/gns_peer_transport.h"
+#include "Libs/Net/i_peer_channel.h"
 
 #include <QDateTime>
-#include <QHostAddress>
 #include <QUuid>
 
 #include <utility>
 
 namespace {
 
-constexpr auto kAppId = "redcomplex.tools";
-
 QString defaultReplicaId() {
 	return QUuid::createUuid().toString(QUuid::WithoutBraces);
 }
 
-bool parseAddress(const QString& address, QHostAddress* host, quint16* port,
-	QString* error) {
-	const auto trimmed = address.trimmed();
-	const int separator = trimmed.lastIndexOf(QLatin1Char(':'));
-	if (separator <= 0 || separator == trimmed.size() - 1) {
-		if (error) {
-			*error = QStringLiteral("Адрес должен быть в формате host:port.");
-		}
-		return false;
-	}
-
-	bool portOk = false;
-	const auto parsedPort = trimmed.mid(separator + 1).toUShort(&portOk);
-	if (!portOk || parsedPort == 0) {
-		if (error) {
-			*error = QStringLiteral("Некорректный порт в адресе.");
-		}
-		return false;
-	}
-
-	QHostAddress parsedHost;
-	if (!parsedHost.setAddress(trimmed.left(separator))) {
-		if (error) {
-			*error = QStringLiteral("Некорректный адрес хоста.");
-		}
-		return false;
-	}
-
-	*host = parsedHost;
-	*port = parsedPort;
-	return true;
-}
-
 } // namespace
 
-CollabService::CollabService(UsersService* users, QObject* parent)
+struct CollabService::Private {
+	UsersService* users = nullptr;
+	CollabNetworkService* network = nullptr;
+	std::unique_ptr<TextReplica> textReplica;
+	std::unique_ptr<WhiteboardReplica> boardReplica;
+	QHash<PeerId, std::shared_ptr<CollabSession>> sessions;
+	QHash<PeerId, CollabPresence> presences;
+	QString localReplicaId;
+	bool hosting = false;
+};
+
+CollabService::CollabService(UsersService* users, CollabNetworkService* network,
+	QObject* parent)
 	: QObject(parent)
-	, users(users)
-	, textReplica(std::make_unique<TextReplica>(defaultReplicaId()))
-	, boardReplica(std::make_unique<WhiteboardReplica>(textReplica->replicaId())) {
-	localReplicaId = textReplica->replicaId();
+	, d(std::make_unique<Private>()) {
+	d->users = users;
+	d->network = network;
+	d->textReplica = std::make_unique<TextReplica>(defaultReplicaId());
+	d->boardReplica = std::make_unique<WhiteboardReplica>(
+		d->textReplica->replicaId());
+	d->localReplicaId = d->textReplica->replicaId();
 
-	textReplica->setChangedCallback([this] { emit textChanged(); });
-	boardReplica->setChangedCallback([this] { emit boardChanged(); });
+	d->textReplica->setChangedCallback([this] { emit textChanged(); });
+	d->boardReplica->setChangedCallback([this] { emit boardChanged(); });
+
+	if (d->network) {
+		// Сеть может быть разрушена раньше службы (порядок в ServicesRegistry
+		// не определён); обнуляем указатель, чтобы методы не обращались к
+		// разрушенному объекту.
+		connect(d->network, &QObject::destroyed, this,
+			[this] { d->network = nullptr; });
+		connect(d->network, &CollabNetworkService::statusChanged, this,
+			[this] {
+				syncReplicaId();
+				emit statusChanged();
+			});
+		connect(d->network, &CollabNetworkService::peersChanged, this,
+			&CollabService::statusChanged);
+		connect(d->network, &CollabNetworkService::peerConnected, this,
+			&CollabService::onPeerConnected);
+		connect(d->network, &CollabNetworkService::peerDisconnected, this,
+			&CollabService::onPeerDisconnected);
+		connect(d->network, &CollabNetworkService::messageReceived, this,
+			&CollabService::onMessage);
+		connect(d->network, &CollabNetworkService::transportError, this,
+			[this](const QString& context, const QString& message) {
+				emit errorOccurred(context.isEmpty() ? message
+					: QStringLiteral("%1: %2").arg(context, message));
+			});
+	}
 }
 
-CollabService::~CollabService() {
-	leave();
-}
+// ServicesRegistry хранит сервисы в unordered_map, поэтому CollabNetworkService
+// может быть разрушен раньше CollabService. Деструктор не должен обращаться к
+// network: Qt сам снимает соединения при разрушении получателя.
+CollabService::~CollabService() = default;
 
 bool CollabService::host(quint16 port, const QString& roomPassword, QString* error) {
-	if (!ensureTransport(port, roomPassword, true, error)) {
+	if (!d->network) {
+		if (error) {
+			*error = QStringLiteral("Сетевой узел недоступен.");
+		}
+		return false;
+	}
+	if (port != 0 && !d->network->setListenPort(port, error)) {
+		return false;
+	}
+	d->network->setRoomPassword(roomPassword);
+	if (!d->network->setEnabled(true, error)) {
 		return false;
 	}
 
-	hosting = true;
+	d->hosting = true;
 	emit statusChanged();
 	return true;
 }
 
 bool CollabService::join(const QString& address, const QString& roomPassword,
 	QString* error) {
-	QHostAddress hostAddress;
-	quint16 port = 0;
-	if (!parseAddress(address, &hostAddress, &port, error)) {
-		return false;
-	}
-	if (!ensureTransport(0, roomPassword, false, error)) {
-		return false;
-	}
-
-	hosting = false;
-	PeerInfo peer;
-	peer.address = hostAddress;
-	peer.port = port;
-	peer.appId = QByteArray(kAppId);
-	if (!transport->connectTo(peer, roomPassword)) {
+	if (!d->network) {
 		if (error) {
-			*error = QStringLiteral("Не удалось начать подключение к %1:%2.")
-				.arg(hostAddress.toString()).arg(port);
+			*error = QStringLiteral("Сетевой узел недоступен.");
 		}
-		detachTransport();
+		return false;
+	}
+	if (!d->network->connectTo(address, roomPassword, error)) {
 		return false;
 	}
 
+	d->hosting = false;
 	emit statusChanged();
 	return true;
 }
 
 void CollabService::leave() {
-	detachTransport();
+	if (d->network) {
+		d->network->disconnectAll();
+		d->network->setEnabled(false, nullptr);
+	}
+	d->hosting = false;
+	emit statusChanged();
 }
 
 bool CollabService::isActive() const {
-	return transport && transport->isRunning();
+	return d->network && d->network->isRunning();
 }
 
 bool CollabService::isHosting() const {
-	return hosting;
+	return d->hosting;
 }
 
 PeerId CollabService::localPeerId() const {
-	if (transport) {
-		return transport->localPeerId();
+	if (d->network) {
+		const auto id = d->network->localPeerId();
+		if (!id.isEmpty()) {
+			return id;
+		}
 	}
-	if (users && users->identityCard()) {
-		return Identity::peerId(users->identityCard()->signPublicKey).toLatin1();
+	if (d->users && d->users->identityCard()) {
+		return Identity::peerId(d->users->identityCard()->signPublicKey).toLatin1();
 	}
 	return {};
 }
 
 quint16 CollabService::localPort() const {
-	return transport ? transport->localPort() : 0;
+	return d->network ? d->network->localPort() : 0;
 }
 
 QVector<PeerSessionInfo> CollabService::peers() const {
-	return transport ? transport->peers() : QVector<PeerSessionInfo>{};
+	return d->network ? d->network->peers() : QVector<PeerSessionInfo>{};
 }
 
 QVector<PeerInfo> CollabService::discoveredPeers() const {
-	return transport ? transport->discoveredPeers() : QVector<PeerInfo>{};
+	return d->network ? d->network->discoveredPeers() : QVector<PeerInfo>{};
 }
 
 QVector<CollabPresence> CollabService::presence() const {
 	QVector<CollabPresence> result;
-	for (const auto& value : presences) {
+	for (const auto& value : d->presences) {
 		result.append(value);
 	}
 	return result;
 }
 
 TextReplica* CollabService::text() const {
-	return textReplica.get();
+	return d->textReplica.get();
 }
 
 WhiteboardReplica* CollabService::board() const {
-	return boardReplica.get();
+	return d->boardReplica.get();
 }
 
 void CollabService::insertText(int index, const QString& value) {
-	const auto characters = textReplica->insertLocal(index, value);
+	const auto characters = d->textReplica->insertLocal(index, value);
 	broadcastTextInsert(characters);
 }
 
 void CollabService::removeText(int index, int count) {
-	const auto ids = textReplica->removeLocal(index, count);
+	const auto ids = d->textReplica->removeLocal(index, count);
 	broadcastTextDelete(ids);
 }
 
 CollabShape CollabService::addStroke(const QVector<QPointF>& points,
 	const QString& color, double width) {
-	const auto shape = boardReplica->addLocal(QStringLiteral("stroke"), points, color, width);
+	const auto shape = d->boardReplica->addLocal(QStringLiteral("stroke"),
+		points, color, width);
 	broadcastBoardUpsert(shape);
 	return shape;
 }
 
 void CollabService::clearBoard() {
-	const auto shapes = boardReplica->shapes();
+	const auto shapes = d->boardReplica->shapes();
 	for (const auto& shape : shapes) {
-		if (boardReplica->removeLocal(shape.id)) {
-			for (const auto& session : sessions) {
+		if (d->boardReplica->removeLocal(shape.id)) {
+			for (const auto& session : d->sessions) {
 				session->sendBoardRemove(shape.id);
 			}
 		}
@@ -187,137 +202,84 @@ void CollabService::clearBoard() {
 void CollabService::updatePresence(int cursor) {
 	CollabPresence value;
 	value.peerId = QString::fromLatin1(localPeerId());
-	value.name = users ? users->currentDisplayName() : QString();
+	value.name = d->users ? d->users->currentDisplayName() : QString();
 	value.cursor = cursor;
 	value.color = QStringLiteral("#61afef");
 
-	presences.insert(localPeerId(), value);
-	for (const auto& session : sessions) {
+	d->presences.insert(localPeerId(), value);
+	for (const auto& session : d->sessions) {
 		session->sendPresence(value);
 	}
 	emit presenceChanged();
 }
 
-void CollabService::onPeerDiscovered(const PeerInfo&) {
-	emit statusChanged();
+void CollabService::syncReplicaId() {
+	if (!d->network) {
+		return;
+	}
+	const auto peerId = d->network->localPeerId();
+	if (peerId.isEmpty()) {
+		return;
+	}
+	const auto replicaId = QString::fromLatin1(peerId);
+	if (replicaId == d->localReplicaId) {
+		return;
+	}
+	d->localReplicaId = replicaId;
+	d->textReplica->setReplicaId(d->localReplicaId);
+	d->boardReplica->setReplicaId(d->localReplicaId);
 }
 
-void CollabService::onPeerLost(const PeerId&) {
-	emit statusChanged();
-}
+void CollabService::onPeerConnected(const PeerSessionInfo& sessionInfo) {
+	syncReplicaId();
 
-void CollabService::onPeerConnected(const PeerSessionInfo& peer) {
-	auto session = std::make_shared<CollabSession>(QString::fromLatin1(peer.id),
-		peer.displayName, textReplica.get(), boardReplica.get());
+	auto session = std::make_shared<CollabSession>(QString::fromLatin1(sessionInfo.id),
+		sessionInfo.displayName, d->textReplica.get(), d->boardReplica.get());
 
-	const auto remote = peer.id;
+	const auto remote = sessionInfo.id;
 	session->setSendFunction([this, remote](ChannelId channel,
 		const QByteArray& payload) {
-		auto* peerChannel = transport ? transport->channel(remote, channel) : nullptr;
+		auto* peerChannel = d->network ? d->network->channel(remote, channel) : nullptr;
 		if (!peerChannel) {
 			return false;
 		}
 		return peerChannel->send(payload) == SendStatus::Ok;
 	});
-	session->presenceReceived = [this, peer](const CollabPresence& value) {
-		presences.insert(peer.id, value);
+	session->presenceReceived = [this, remote](const CollabPresence& value) {
+		d->presences.insert(remote, value);
 		emit presenceChanged();
 	};
 	session->start();
 
-	sessions.insert(peer.id, session);
+	d->sessions.insert(sessionInfo.id, session);
 	emit statusChanged();
 }
 
 void CollabService::onPeerDisconnected(const PeerId& peer, DisconnectReason) {
-	sessions.remove(peer);
-	presences.remove(peer);
+	d->sessions.remove(peer);
+	d->presences.remove(peer);
 	emit statusChanged();
-}
-
-void CollabService::onChannelOpened(const PeerId&, const ChannelSpec&) {
 }
 
 void CollabService::onMessage(const PeerId& peer, ChannelId channel,
 	const QByteArray& payload) {
-	const auto it = sessions.find(peer);
-	if (it != sessions.end()) {
+	// Сообщения сервисных документов несут service/doc и обрабатываются
+	// CollabHostService; общий текст/доска их не видят.
+	const auto message = CollabMessages::decode(payload);
+	if (message && !message->body.value(QStringLiteral("service")).toString().isEmpty()) {
+		return;
+	}
+	const auto it = d->sessions.find(peer);
+	if (it != d->sessions.end()) {
 		it->get()->onChannelData(channel, payload);
 	}
-}
-
-void CollabService::onTransportError(const QString& context, const QString& message) {
-	const auto text = context.isEmpty()
-		? message
-		: QStringLiteral("%1: %2").arg(context, message);
-	emit errorOccurred(text);
-}
-
-bool CollabService::ensureTransport(quint16 port, const QString& roomPassword,
-	bool asHost, QString* error) {
-	if (!users || !users->isAuthenticated() || !users->identityCard()) {
-		if (error) {
-			*error = QStringLiteral("Сначала войдите в профиль: нужна карточка пользователя.");
-		}
-		return false;
-	}
-
-	if (transport) {
-		detachTransport();
-	}
-
-	transport = std::make_unique<GnsPeerTransport>();
-	transport->setListener(this);
-	password = roomPassword;
-
-	const auto config = buildConfig(asHost ? port : 0, roomPassword);
-	if (!transport->start(config)) {
-		if (error) {
-			*error = QStringLiteral("Не удалось запустить сетевой транспорт.");
-		}
-		transport.reset();
-		return false;
-	}
-
-	if (transport->localPeerId() != localReplicaId.toLatin1()) {
-		localReplicaId = QString::fromLatin1(transport->localPeerId());
-		textReplica->setReplicaId(localReplicaId);
-		boardReplica->setReplicaId(localReplicaId);
-	}
-	return true;
-}
-
-TransportConfig CollabService::buildConfig(quint16 port,
-	const QString& roomPassword) const {
-	TransportConfig config;
-	config.appId = QByteArray(kAppId);
-	config.displayName = users ? users->currentDisplayName() : QString();
-	config.listenPort = port;
-	config.lanDiscovery = true;
-	config.features = { QStringLiteral("doc.text"), QStringLiteral("doc.whiteboard") };
-	config.channels = {
-		{ 0, QStringLiteral("control"), Reliability::ReliableOrdered, 64 * 1024 },
-		{ 1, QStringLiteral("document"), Reliability::ReliableOrdered, 256 * 1024 },
-		{ 7, QStringLiteral("presence"), Reliability::Unreliable, 16 * 1024 },
-	};
-	config.roomPassword = roomPassword.toUtf8();
-
-	if (users) {
-		if (const auto card = users->identityCard()) {
-			config.identity = *card;
-			config.signTranscript = [service = users](const QByteArray& transcript) {
-				return service->signMessage(transcript);
-			};
-		}
-	}
-	return config;
 }
 
 void CollabService::broadcastTextInsert(const QVector<CollabTextChar>& characters) {
 	if (characters.isEmpty()) {
 		return;
 	}
-	for (const auto& session : sessions) {
+	for (const auto& session : d->sessions) {
 		session->sendTextInsert(characters);
 	}
 }
@@ -326,28 +288,13 @@ void CollabService::broadcastTextDelete(const QVector<CollabCharId>& ids) {
 	if (ids.isEmpty()) {
 		return;
 	}
-	for (const auto& session : sessions) {
+	for (const auto& session : d->sessions) {
 		session->sendTextDelete(ids);
 	}
 }
 
 void CollabService::broadcastBoardUpsert(const CollabShape& shape) {
-	for (const auto& session : sessions) {
+	for (const auto& session : d->sessions) {
 		session->sendBoardUpsert(shape);
 	}
-}
-
-void CollabService::detachTransport() {
-	if (!transport) {
-		hosting = false;
-		return;
-	}
-
-	sessions.clear();
-	presences.clear();
-	transport->stop();
-	transport.reset();
-	hosting = false;
-	password.clear();
-	emit statusChanged();
 }

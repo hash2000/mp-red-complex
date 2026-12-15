@@ -1,6 +1,8 @@
 #pragma once
 #include <QPlainTextEdit>
 
+#include <memory>
+
 class CollabService;
 
 /// Простое текстовое поле, синхронизирующее правки с TextReplica.
@@ -13,6 +15,7 @@ class CollabTextWidget final : public QPlainTextEdit {
 
 public:
 	explicit CollabTextWidget(CollabService* service, QWidget* parent = nullptr);
+	~CollabTextWidget() override;
 
 	CollabService* service() const;
 
@@ -26,6 +29,6 @@ private slots:
 private:
 	void applyDiff(const QString& oldText, const QString& newText);
 
-	CollabService* collabService = nullptr;
-	bool applying = false;
+	struct Private;
+	std::unique_ptr<Private> d;
 };

@@ -66,6 +66,10 @@ bool LoopbackTransport::isRunning() const {
 	return running;
 }
 
+quint16 LoopbackTransport::localPort() const {
+	return running ? port : 0;
+}
+
 PeerId LoopbackTransport::localPeerId() const {
 	return localId;
 }

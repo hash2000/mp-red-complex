@@ -40,7 +40,7 @@ public:
 	void setListener(IPeerTransportListener* listener) override;
 	TransportStats stats() const override;
 
-	quint16 localPort() const;
+	quint16 localPort() const override;
 	quint16 p2pVirtualPort() const;
 	bool isP2PListening() const;
 

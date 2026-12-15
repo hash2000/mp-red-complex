@@ -13,7 +13,12 @@
 #include "Content/DatabaseModule/services/database_backup_service.h"
 #include "Content/CollabModule/documents/collab_text_document.h"
 #include "Content/CollabModule/documents/collab_whiteboard_document.h"
+#include "Content/CollabModule/documents/collab_network_document.h"
+#include "Content/CollabModule/documents/collab_services_document.h"
+#include "Content/CollabModule/documents/collab_service_document.h"
 #include "Content/CollabModule/services/collab_service.h"
+#include "Content/CollabModule/services/collab_network_service.h"
+#include "Content/CollabModule/services/collab_host_service.h"
 #include "Content/DiagnosticsModule/documents/diagnostics_document.h"
 #include "Content/DiagnosticsModule/services/diagnostics_service.h"
 #include "Content/DirectoryExplorerModule/documents/dual_explorer_document.h"
@@ -306,13 +311,51 @@ void WidgetsBuilder::Private::registerAll() {
 			auto* databases = requiredService<DatabasesService>(services, type,
 				"DatabasesService");
 			auto* recent = services ? services->get<BoardRecentFilesService>() : nullptr;
+			auto* host = services ? services->get<CollabHostService>() : nullptr;
+			QString collabServiceId;
+			QString collabDocumentId;
+			if (handler.context) {
+				collabServiceId = handler.context->variable(
+					QStringLiteral("collab.service")).toString();
+				collabDocumentId = handler.context->variable(
+					QStringLiteral("collab.document")).toString();
+			}
 			return service && databases
 				? new CollabWhiteboardDocument(service, databases, recent,
-					handler.parent) : nullptr;
+					handler.parent, host, collabServiceId, collabDocumentId) : nullptr;
 		});
 	registry->registerDocumentMetadata(
 		QStringLiteral("Content.Collab.CollabWhiteboardDocument"),
 		std::make_unique<CollabWhiteboardDocumentMetadata>());
+
+	// «Сеть»: выключатель сетевого режима узла, соседи и подключения.
+	registry->registerFactory({ "Content.Collab.CollabNetworkDocument",
+		"collab-network", /*singletone*/ true, QStringLiteral("Сеть") },
+		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
+			auto* service = requiredService<CollabNetworkService>(
+				servicesFor(type, handler), type, "CollabNetworkService");
+			return service
+				? new CollabNetworkDocument(service, handler.parent) : nullptr;
+		});
+
+	// «Сервисы»: список сервисов узла; «Сервис» — редактор одного сервиса.
+	registry->registerFactory({ "Content.Collab.CollabServicesDocument",
+		"collab-services", /*singletone*/ true, QStringLiteral("Сервисы") },
+		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
+			auto* host = requiredService<CollabHostService>(
+				servicesFor(type, handler), type, "CollabHostService");
+			return host
+				? new CollabServicesDocument(host, handler.parent) : nullptr;
+		});
+	registry->registerFactory({ "Content.Collab.CollabServiceDocument",
+		"collab-service", /*singletone*/ false, QStringLiteral("Сервис") },
+		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
+			auto* host = requiredService<CollabHostService>(
+				servicesFor(type, handler), type, "CollabHostService");
+			return host
+				? new CollabServiceDocument(host, handler.name, handler.parent)
+				: nullptr;
+		});
 
 	// Диагностика: журнал, отчёты о падениях, сборка архива и отправка.
 	// Документ-синглтон: состояние одно на приложение.

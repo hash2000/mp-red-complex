@@ -68,8 +68,8 @@ function Get-RedComplexTestSuites {
 		},
 		[pscustomobject]@{
 			Name        = 'collab'
-			Description = 'Совместная работа: текстовая CRDT, доска и её документ'
-			Tests       = @('TestCollab', 'TestCollabWhiteboard')
+			Description = 'Совместная работа: CRDT, доска, сетевой режим'
+			Tests       = @('TestCollab', 'TestCollabNetwork', 'TestCollabWhiteboard')
 		},
 		[pscustomobject]@{
 			Name        = 'users'

@@ -1,0 +1,579 @@
+#include "Content/CollabModule/storage/collab_storage.h"
+#include "Content/DatabaseModule/services/databases_service.h"
+#include "Libs/Resources/db/sqlite/sqlite_connection.h"
+#include "Libs/Resources/db/sqlite/sqlite_reader.h"
+
+#include <QDateTime>
+#include <QDebug>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonValue>
+
+#include <utility>
+
+namespace {
+
+constexpr auto kDatabaseAlias = "collab";
+
+QString serviceInsertSql() {
+	return QStringLiteral(
+		"INSERT INTO collab_services ("
+		"id, name, kind, enabled, port_mode, port, visibility, owner,"
+		"policy_revision, authority_epoch, authority_owner, revision, updated_at"
+		") VALUES ("
+		":id, :name, :kind, :enabled, :port_mode, :port, :visibility, :owner,"
+		":policy_revision, :authority_epoch, :authority_owner, :revision, :updated_at"
+		") ON CONFLICT(id) DO UPDATE SET "
+		"name = excluded.name, kind = excluded.kind, enabled = excluded.enabled,"
+		"port_mode = excluded.port_mode, port = excluded.port,"
+		"visibility = excluded.visibility, owner = excluded.owner,"
+		"policy_revision = excluded.policy_revision,"
+		"authority_epoch = excluded.authority_epoch,"
+		"authority_owner = excluded.authority_owner,"
+		"revision = excluded.revision, updated_at = excluded.updated_at");
+}
+
+} // namespace
+
+CollabStorage::CollabStorage(DatabasesService* databases)
+	: databases(databases) {
+}
+
+SQLiteConnection* CollabStorage::connection(QString* error) const {
+	if (!databases) {
+		assignError(error, QStringLiteral("Служба баз данных недоступна"));
+		return nullptr;
+	}
+	auto* db = databases->connection(QString::fromLatin1(kDatabaseAlias));
+	if (!db) {
+		assignError(error, QStringLiteral("База collab недоступна"));
+	}
+	return db;
+}
+
+void CollabStorage::assignError(QString* error, const QString& message) const {
+	errorText = message;
+	if (error) {
+		*error = message;
+	}
+}
+
+bool CollabStorage::loadServices(QVector<ServiceDescriptor>* services,
+	QString* error) const {
+	errorText.clear();
+	if (error) {
+		error->clear();
+	}
+	if (!services) {
+		assignError(error, QStringLiteral("Не задан приёмник сервисов"));
+		return false;
+	}
+	services->clear();
+	auto* db = connection(error);
+	if (!db) {
+		return false;
+	}
+
+	auto reader = db->executeQuery(QStringLiteral(
+		"SELECT id, name, kind, enabled, port_mode, port, visibility, owner,"
+		" policy_revision, authority_epoch, authority_owner, revision"
+		" FROM collab_services ORDER BY id"));
+	if (!reader) {
+		assignError(error, db->lastError());
+		return false;
+	}
+
+	while (reader->next()) {
+		ServiceDescriptor descriptor;
+		descriptor.id = reader->value(QStringLiteral("id")).toString();
+		descriptor.name = reader->value(QStringLiteral("name")).toString();
+		descriptor.kind = reader->value(QStringLiteral("kind")).toString();
+		descriptor.enabled = reader->value(QStringLiteral("enabled")).toInt() != 0;
+		descriptor.portMode = servicePortModeFromName(
+			reader->value(QStringLiteral("port_mode")).toString())
+			.value_or(ServicePortMode::Inherit);
+		descriptor.port = static_cast<quint16>(
+			qBound(0, reader->value(QStringLiteral("port")).toInt(), 65535));
+		descriptor.visibility = serviceVisibilityFromName(
+			reader->value(QStringLiteral("visibility")).toString())
+			.value_or(ServiceVisibility::Listed);
+		descriptor.owner = reader->value(QStringLiteral("owner")).toString();
+		descriptor.policyRevision = static_cast<quint64>(
+			qMax<qint64>(0, reader->value(QStringLiteral("policy_revision")).toLongLong()));
+		descriptor.authority.epoch = static_cast<quint64>(
+			qMax<qint64>(0, reader->value(QStringLiteral("authority_epoch")).toLongLong()));
+		descriptor.authority.owner =
+			reader->value(QStringLiteral("authority_owner")).toString();
+		descriptor.revision = static_cast<quint64>(
+			qMax<qint64>(1, reader->value(QStringLiteral("revision")).toLongLong()));
+
+		auto documentReader = db->prepare(QStringLiteral(
+			"SELECT document_id, class, title, storage_kind, storage_ref"
+			" FROM collab_service_documents WHERE service_id = :service_id"
+			" ORDER BY document_id"));
+		if (!documentReader) {
+			assignError(error, db->lastError());
+			return false;
+		}
+		documentReader->bindValue(QStringLiteral(":service_id"), descriptor.id);
+		if (!documentReader->execQuesry()) {
+			assignError(error, db->lastError());
+			return false;
+		}
+		while (documentReader->next()) {
+			ServiceDocument document;
+			document.id = documentReader->value(QStringLiteral("document_id")).toString();
+			document.documentClass =
+				documentReader->value(QStringLiteral("class")).toString();
+			document.title = documentReader->value(QStringLiteral("title")).toString();
+			document.storageKind =
+				documentReader->value(QStringLiteral("storage_kind")).toString();
+			document.storageRef =
+				documentReader->value(QStringLiteral("storage_ref")).toString();
+			descriptor.documents.append(document);
+		}
+
+		auto deputyReader = db->prepare(QStringLiteral(
+			"SELECT user_hash FROM collab_deputies"
+			" WHERE service_id = :service_id ORDER BY priority"));
+		if (!deputyReader) {
+			assignError(error, db->lastError());
+			return false;
+		}
+		deputyReader->bindValue(QStringLiteral(":service_id"), descriptor.id);
+		if (!deputyReader->execQuesry()) {
+			assignError(error, db->lastError());
+			return false;
+		}
+		while (deputyReader->next()) {
+			const QString user = deputyReader->value(QStringLiteral("user_hash")).toString();
+			if (!user.isEmpty()) {
+				descriptor.authority.successors.append(user);
+			}
+		}
+
+		QString validationError;
+		if (!descriptor.validate(&validationError)) {
+			assignError(error, QStringLiteral("Сервис %1 повреждён: %2")
+				.arg(descriptor.id, validationError));
+			return false;
+		}
+		services->append(descriptor);
+	}
+	return true;
+}
+
+bool CollabStorage::saveService(const ServiceDescriptor& descriptor, QString* error) {
+	errorText.clear();
+	if (error) {
+		error->clear();
+	}
+	QString validationError;
+	if (!descriptor.validate(&validationError)) {
+		assignError(error, validationError);
+		return false;
+	}
+	auto* db = connection(error);
+	if (!db) {
+		return false;
+	}
+
+	const bool wasInTransaction = db->inTransaction();
+	if (!wasInTransaction && !db->beginTransaction()) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	auto fail = [this, db, error, wasInTransaction](const QString& message) {
+		assignError(error, message.isEmpty() ? db->lastError() : message);
+		if (!wasInTransaction) {
+			db->rollback();
+		}
+		return false;
+	};
+
+	const qint64 now = QDateTime::currentMSecsSinceEpoch();
+	auto statement = db->prepare(serviceInsertSql());
+	if (!statement) {
+		return fail(db->lastError());
+	}
+	statement->bindValues({
+		{ QStringLiteral(":id"), descriptor.id },
+		{ QStringLiteral(":name"), descriptor.name },
+		{ QStringLiteral(":kind"), descriptor.kind },
+		{ QStringLiteral(":enabled"), descriptor.enabled ? 1 : 0 },
+		{ QStringLiteral(":port_mode"), servicePortModeName(descriptor.portMode) },
+		{ QStringLiteral(":port"), static_cast<int>(descriptor.port) },
+		{ QStringLiteral(":visibility"), serviceVisibilityName(descriptor.visibility) },
+		{ QStringLiteral(":owner"), descriptor.owner },
+		{ QStringLiteral(":policy_revision"),
+			QVariant::fromValue<qint64>(static_cast<qint64>(descriptor.policyRevision)) },
+		{ QStringLiteral(":authority_epoch"),
+			QVariant::fromValue<qint64>(static_cast<qint64>(descriptor.authority.epoch)) },
+		{ QStringLiteral(":authority_owner"), descriptor.authority.owner },
+		{ QStringLiteral(":revision"),
+			QVariant::fromValue<qint64>(static_cast<qint64>(descriptor.revision)) },
+		{ QStringLiteral(":updated_at"), QVariant::fromValue<qint64>(now) },
+	});
+	if (!statement->exec()) {
+		return fail(db->lastError());
+	}
+
+	auto deleteDocuments = db->prepare(QStringLiteral(
+		"DELETE FROM collab_service_documents WHERE service_id = :service_id"));
+	if (!deleteDocuments) {
+		return fail(db->lastError());
+	}
+	deleteDocuments->bindValue(QStringLiteral(":service_id"), descriptor.id);
+	if (!deleteDocuments->exec()) {
+		return fail(db->lastError());
+	}
+
+	auto insertDocument = db->prepare(QStringLiteral(
+		"INSERT INTO collab_service_documents"
+		" (service_id, document_id, class, title, storage_kind, storage_ref)"
+		" VALUES (:service_id, :document_id, :class, :title, :storage_kind, :storage_ref)"));
+	if (!insertDocument) {
+		return fail(db->lastError());
+	}
+	for (const auto& document : descriptor.documents) {
+		insertDocument->reset();
+		insertDocument->bindValues({
+			{ QStringLiteral(":service_id"), descriptor.id },
+			{ QStringLiteral(":document_id"), document.id },
+			{ QStringLiteral(":class"), document.documentClass },
+			{ QStringLiteral(":title"), document.title },
+			{ QStringLiteral(":storage_kind"), document.storageKind },
+			{ QStringLiteral(":storage_ref"), document.storageRef },
+		});
+		if (!insertDocument->exec()) {
+			return fail(db->lastError());
+		}
+	}
+
+	auto deleteDeputies = db->prepare(QStringLiteral(
+		"DELETE FROM collab_deputies WHERE service_id = :service_id"));
+	if (!deleteDeputies) {
+		return fail(db->lastError());
+	}
+	deleteDeputies->bindValue(QStringLiteral(":service_id"), descriptor.id);
+	if (!deleteDeputies->exec()) {
+		return fail(db->lastError());
+	}
+	auto insertDeputy = db->prepare(QStringLiteral(
+		"INSERT INTO collab_deputies"
+		" (service_id, user_hash, priority, mode, accepted, updated_at)"
+		" VALUES (:service_id, :user_hash, :priority, 'hot', 0, :updated_at)"));
+	if (!insertDeputy) {
+		return fail(db->lastError());
+	}
+	for (int index = 0; index < descriptor.authority.successors.size(); index++) {
+		insertDeputy->reset();
+		insertDeputy->bindValues({
+			{ QStringLiteral(":service_id"), descriptor.id },
+			{ QStringLiteral(":user_hash"), descriptor.authority.successors.at(index) },
+			{ QStringLiteral(":priority"), index },
+			{ QStringLiteral(":updated_at"), QVariant::fromValue<qint64>(now) },
+		});
+		if (!insertDeputy->exec()) {
+			return fail(db->lastError());
+		}
+	}
+
+	if (!wasInTransaction && !db->commit()) {
+		return fail(db->lastError());
+	}
+	return true;
+}
+
+bool CollabStorage::removeService(const QString& id, QString* error) {
+	errorText.clear();
+	if (error) {
+		error->clear();
+	}
+	auto* db = connection(error);
+	if (!db) {
+		return false;
+	}
+
+	const bool wasInTransaction = db->inTransaction();
+	if (!wasInTransaction && !db->beginTransaction()) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	const auto run = [db, &id](const char* sql) {
+		auto statement = db->prepare(QString::fromLatin1(sql));
+		if (!statement) {
+			return false;
+		}
+		statement->bindValue(QStringLiteral(":id"), id);
+		return statement->exec();
+	};
+	const bool ok = run("DELETE FROM collab_service_documents WHERE service_id = :id")
+		&& run("DELETE FROM collab_deputies WHERE service_id = :id")
+		&& run("DELETE FROM collab_access WHERE service_id = :id")
+		&& run("DELETE FROM collab_services WHERE id = :id");
+	if (!ok) {
+		assignError(error, db->lastError());
+		if (!wasInTransaction) {
+			db->rollback();
+		}
+		return false;
+	}
+	if (!wasInTransaction && !db->commit()) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	return true;
+}
+
+bool CollabStorage::loadAccessPolicy(const QString& serviceId, AccessPolicy* policy,
+	QString* error) const {
+	errorText.clear();
+	if (error) {
+		error->clear();
+	}
+	if (!policy) {
+		assignError(error, QStringLiteral("Не задан приёмник политики доступа"));
+		return false;
+	}
+	auto* db = connection(error);
+	if (!db) {
+		return false;
+	}
+
+	quint64 revision = 0;
+	auto revisionReader = db->prepare(QStringLiteral(
+		"SELECT policy_revision FROM collab_services WHERE id = :id"));
+	if (!revisionReader) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	revisionReader->bindValue(QStringLiteral(":id"), serviceId);
+	if (!revisionReader->execQuesry()) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	if (revisionReader->next()) {
+		revision = static_cast<quint64>(qMax<qint64>(0,
+			revisionReader->value(0).toLongLong()));
+	}
+
+	auto reader = db->prepare(QStringLiteral(
+		"SELECT subject, scope, key, value FROM collab_access"
+		" WHERE service_id = :service_id ORDER BY subject, scope, key"));
+	if (!reader) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	reader->bindValue(QStringLiteral(":service_id"), serviceId);
+	if (!reader->execQuesry()) {
+		assignError(error, db->lastError());
+		return false;
+	}
+
+	QJsonArray rules;
+	while (reader->next()) {
+		QJsonObject rule;
+		rule.insert(QStringLiteral("subject"),
+			reader->value(QStringLiteral("subject")).toString());
+		rule.insert(QStringLiteral("scope"),
+			reader->value(QStringLiteral("scope")).toString());
+		rule.insert(QStringLiteral("key"),
+			reader->value(QStringLiteral("key")).toString());
+		QJsonValue value;
+		const QJsonDocument valueDocument = QJsonDocument::fromJson(
+			reader->value(QStringLiteral("value")).toString().toUtf8());
+		if (valueDocument.isArray() && !valueDocument.array().isEmpty()) {
+			value = valueDocument.array().first();
+		}
+		else {
+			value = QJsonValue(reader->value(QStringLiteral("value")).toString());
+		}
+		rule.insert(QStringLiteral("value"), value);
+		rules.append(rule);
+	}
+
+	QJsonObject object;
+	object.insert(QStringLiteral("revision"), QJsonValue(static_cast<qint64>(revision)));
+	object.insert(QStringLiteral("rules"), rules);
+	const auto parsed = AccessPolicy::fromJson(object, error);
+	if (!parsed) {
+		assignError(error, error ? *error : QStringLiteral("Политика доступа повреждена."));
+		return false;
+	}
+	*policy = *parsed;
+	return true;
+}
+
+bool CollabStorage::saveAccessPolicy(const QString& serviceId,
+	const AccessPolicy& policy, QString* error) {
+	errorText.clear();
+	if (error) {
+		error->clear();
+	}
+	auto* db = connection(error);
+	if (!db) {
+		return false;
+	}
+
+	const bool wasInTransaction = db->inTransaction();
+	if (!wasInTransaction && !db->beginTransaction()) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	auto fail = [this, db, error, wasInTransaction](const QString& message) {
+		assignError(error, message.isEmpty() ? db->lastError() : message);
+		if (!wasInTransaction) {
+			db->rollback();
+		}
+		return false;
+	};
+
+	auto remove = db->prepare(QStringLiteral(
+		"DELETE FROM collab_access WHERE service_id = :service_id"));
+	if (!remove) {
+		return fail(db->lastError());
+	}
+	remove->bindValue(QStringLiteral(":service_id"), serviceId);
+	if (!remove->exec()) {
+		return fail(db->lastError());
+	}
+
+	const qint64 now = QDateTime::currentMSecsSinceEpoch();
+	auto insert = db->prepare(QStringLiteral(
+		"INSERT INTO collab_access"
+		" (service_id, subject, scope, key, value, updated_at)"
+		" VALUES (:service_id, :subject, :scope, :key, :value, :updated_at)"));
+	if (!insert) {
+		return fail(db->lastError());
+	}
+	for (const auto& rule : policy.rules()) {
+		QJsonArray wrapper;
+		wrapper.append(rule.value);
+		const QString value = QString::fromUtf8(
+			QJsonDocument(wrapper).toJson(QJsonDocument::Compact));
+		insert->reset();
+		insert->bindValues({
+			{ QStringLiteral(":service_id"), serviceId },
+			{ QStringLiteral(":subject"), rule.subject },
+			{ QStringLiteral(":scope"), rule.scope },
+			{ QStringLiteral(":key"), rule.key },
+			{ QStringLiteral(":value"), value },
+			{ QStringLiteral(":updated_at"), QVariant::fromValue<qint64>(now) },
+		});
+		if (!insert->exec()) {
+			return fail(db->lastError());
+		}
+	}
+
+	auto update = db->prepare(QStringLiteral(
+		"UPDATE collab_services SET policy_revision = :revision,"
+		" updated_at = :updated_at WHERE id = :id"));
+	if (!update) {
+		return fail(db->lastError());
+	}
+	update->bindValues({
+		{ QStringLiteral(":revision"),
+			QVariant::fromValue<qint64>(static_cast<qint64>(policy.revision())) },
+		{ QStringLiteral(":updated_at"), QVariant::fromValue<qint64>(now) },
+		{ QStringLiteral(":id"), serviceId },
+	});
+	if (!update->exec()) {
+		return fail(db->lastError());
+	}
+
+	if (!wasInTransaction && !db->commit()) {
+		return fail(db->lastError());
+	}
+	return true;
+}
+
+bool CollabStorage::loadAliases(QHash<QString, QString>* aliases,
+	QString* error) const {
+	errorText.clear();
+	if (error) {
+		error->clear();
+	}
+	if (!aliases) {
+		assignError(error, QStringLiteral("Не задан приёмник псевдонимов"));
+		return false;
+	}
+	aliases->clear();
+	auto* db = connection(error);
+	if (!db) {
+		return false;
+	}
+	auto reader = db->executeQuery(QStringLiteral(
+		"SELECT subject, alias FROM collab_aliases ORDER BY subject"));
+	if (!reader) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	while (reader->next()) {
+		const QString subject = reader->value(QStringLiteral("subject")).toString();
+		const QString alias = reader->value(QStringLiteral("alias")).toString();
+		if (!subject.isEmpty() && !alias.isEmpty()) {
+			aliases->insert(subject, alias);
+		}
+	}
+	return true;
+}
+
+bool CollabStorage::saveAlias(const QString& subject, const QString& alias,
+	QString* error) {
+	errorText.clear();
+	if (error) {
+		error->clear();
+	}
+	if (subject.trimmed().isEmpty() || alias.trimmed().isEmpty()) {
+		assignError(error, QStringLiteral("Нужны субъект и локальное имя."));
+		return false;
+	}
+	auto* db = connection(error);
+	if (!db) {
+		return false;
+	}
+	auto statement = db->prepare(QStringLiteral(
+		"INSERT INTO collab_aliases (subject, alias, updated_at)"
+		" VALUES (:subject, :alias, :updated_at)"
+		" ON CONFLICT(subject) DO UPDATE SET alias = excluded.alias,"
+		" updated_at = excluded.updated_at"));
+	if (!statement) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	statement->bindValues({
+		{ QStringLiteral(":subject"), subject },
+		{ QStringLiteral(":alias"), alias },
+		{ QStringLiteral(":updated_at"),
+			QVariant::fromValue<qint64>(QDateTime::currentMSecsSinceEpoch()) },
+	});
+	if (!statement->exec()) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	return true;
+}
+
+bool CollabStorage::removeAlias(const QString& subject, QString* error) {
+	errorText.clear();
+	if (error) {
+		error->clear();
+	}
+	auto* db = connection(error);
+	if (!db) {
+		return false;
+	}
+	auto statement = db->prepare(QStringLiteral(
+		"DELETE FROM collab_aliases WHERE subject = :subject"));
+	if (!statement) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	statement->bindValue(QStringLiteral(":subject"), subject);
+	if (!statement->exec()) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	return true;
+}

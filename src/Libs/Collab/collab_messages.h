@@ -25,13 +25,20 @@ struct Message {
 	QJsonObject body;
 };
 
-QByteArray encodeSyncRequest();
-QByteArray encodeSnapshot(const TextReplica& text, const WhiteboardReplica& board);
-QByteArray encodeTextInsert(const CollabTextChar& character);
-QByteArray encodeTextDelete(const CollabCharId& id);
-QByteArray encodeBoardUpsert(const CollabShape& shape);
-QByteArray encodeBoardRemove(const QString& id);
-QByteArray encodePresence(const CollabPresence& presence);
+QByteArray encodeSyncRequest(const QString& serviceId = {},
+	const QString& documentId = {});
+QByteArray encodeSnapshot(const TextReplica& text, const WhiteboardReplica& board,
+	const QString& serviceId = {}, const QString& documentId = {});
+QByteArray encodeTextInsert(const CollabTextChar& character,
+	const QString& serviceId = {}, const QString& documentId = {});
+QByteArray encodeTextDelete(const CollabCharId& id,
+	const QString& serviceId = {}, const QString& documentId = {});
+QByteArray encodeBoardUpsert(const CollabShape& shape,
+	const QString& serviceId = {}, const QString& documentId = {});
+QByteArray encodeBoardRemove(const QString& id,
+	const QString& serviceId = {}, const QString& documentId = {});
+QByteArray encodePresence(const CollabPresence& presence,
+	const QString& serviceId = {}, const QString& documentId = {});
 
 std::optional<Message> decode(const QByteArray& payload, QString* error = nullptr);
 

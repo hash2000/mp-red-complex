@@ -52,6 +52,12 @@ tabs:
     collab-text: "#56b6c2"
     Content.Collab.CollabWhiteboardDocument: "#e5c07b"
     collab-whiteboard: "#e5c07b"
+    Content.Collab.CollabNetworkDocument: "#61afef"
+    collab-network: "#61afef"
+    Content.Collab.CollabServicesDocument: "#c678dd"
+    collab-services: "#c678dd"
+    Content.Collab.CollabServiceDocument: "#56b6c2"
+    collab-service: "#56b6c2"
 
     # DirectoryExplorerModule
     Content.DirectoryExplorer.DualExplorer: "#e5c07b"
@@ -122,6 +128,12 @@ tabs:
     collab-text: "✏"
     Content.Collab.CollabWhiteboardDocument: "▦"
     collab-whiteboard: "▦"
+    Content.Collab.CollabNetworkDocument: "🖧"
+    collab-network: "🖧"
+    Content.Collab.CollabServicesDocument: "🧩"
+    collab-services: "🧩"
+    Content.Collab.CollabServiceDocument: "🔌"
+    collab-service: "🔌"
 
     # DirectoryExplorerModule
     Content.DirectoryExplorer.DualExplorer: "🗂"

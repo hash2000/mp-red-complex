@@ -1,0 +1,31 @@
+#pragma once
+#include "Libs/Collab/access/access_policy.h"
+#include "Libs/Collab/catalog/service_descriptor.h"
+
+#include <QHash>
+#include <QString>
+#include <QVector>
+
+/// Хранилище сервисов узла. Реализация по умолчанию — CollabStorage (база
+/// типа `collab`); тесты и будущие серверы могут подставить своё.
+class ICollabStorage {
+public:
+	virtual ~ICollabStorage() = default;
+
+	virtual bool loadServices(QVector<ServiceDescriptor>* services,
+		QString* error = nullptr) const = 0;
+	virtual bool saveService(const ServiceDescriptor& descriptor,
+		QString* error = nullptr) = 0;
+	virtual bool removeService(const QString& id,
+		QString* error = nullptr) = 0;
+	virtual bool loadAccessPolicy(const QString& serviceId, AccessPolicy* policy,
+		QString* error = nullptr) const = 0;
+	virtual bool saveAccessPolicy(const QString& serviceId,
+		const AccessPolicy& policy, QString* error = nullptr) = 0;
+	virtual bool loadAliases(QHash<QString, QString>* aliases,
+		QString* error = nullptr) const = 0;
+	virtual bool saveAlias(const QString& subject, const QString& alias,
+		QString* error = nullptr) = 0;
+	virtual bool removeAlias(const QString& subject,
+		QString* error = nullptr) = 0;
+};
