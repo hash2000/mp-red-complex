@@ -239,11 +239,8 @@ void CollabService::onPeerConnected(const PeerSessionInfo& sessionInfo) {
 	const auto remote = sessionInfo.id;
 	session->setSendFunction([this, remote](ChannelId channel,
 		const QByteArray& payload) {
-		auto* peerChannel = d->network ? d->network->channel(remote, channel) : nullptr;
-		if (!peerChannel) {
-			return false;
-		}
-		return peerChannel->send(payload) == SendStatus::Ok;
+		return d->network
+			? d->network->send(remote, channel, payload) : false;
 	});
 	session->presenceReceived = [this, remote](const CollabPresence& value) {
 		d->presences.insert(remote, value);

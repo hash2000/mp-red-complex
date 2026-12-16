@@ -1,4 +1,5 @@
 #include "Content/CollabModule/services/collab_network_service.h"
+#include "Content/CollabModule/services/collab_e2e.h"
 #include "Content/UsersModule/services/users_service.h"
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/system_options/system_option.h"
@@ -11,6 +12,7 @@
 namespace {
 
 constexpr auto kAppId = "redcomplex.tools";
+constexpr int kBoxPublicKeyBytes = 32;
 
 bool parseAddress(const QString& address, QHostAddress* host, quint16* port,
 	QString* error) {
@@ -56,7 +58,8 @@ bool buildUserConfig(UsersService* users, TransportConfig& config, QString* erro
 	config = TransportConfig{};
 	config.appId = QByteArray(kAppId);
 	config.displayName = users->currentDisplayName();
-	config.features = { QStringLiteral("doc.text"), QStringLiteral("doc.whiteboard") };
+	config.features = { QStringLiteral("doc.text"), QStringLiteral("doc.whiteboard"),
+		QStringLiteral("collab.e2e.v1") };
 	config.channels = {
 		{ 0, QStringLiteral("control"), Reliability::ReliableOrdered, 64 * 1024 },
 		{ 1, QStringLiteral("document"), Reliability::ReliableOrdered, 256 * 1024 },
@@ -80,21 +83,33 @@ QString optionName(const char* name) {
 class CollabNetworkService::Private {
 public:
 	Private(CollabNetworkService* q, std::shared_ptr<CommandContext> context,
-		TransportFactory transportFactory, ConfigFactory configFactory)
+		TransportFactory transportFactory, ConfigFactory configFactory,
+		std::shared_ptr<ICollabCrypto> crypto)
 		: q(q)
 		, globalContext(std::move(context))
 		, createTransport(std::move(transportFactory))
-		, buildConfig(std::move(configFactory)) {
+		, buildConfig(std::move(configFactory))
+		, crypto(std::move(crypto)) {
 	}
 
 	CollabNetworkService* q = nullptr;
 	std::shared_ptr<CommandContext> globalContext;
 	TransportFactory createTransport;
 	ConfigFactory buildConfig;
+	std::shared_ptr<ICollabCrypto> crypto;
 	std::unique_ptr<IPeerTransport> transport;
 	QString roomPassword;
 	bool enabled = false;
 	bool applying = false;
+
+	struct PeerSecurity {
+		QByteArray boxPublicKey;
+		bool e2e = false;
+	};
+
+	QHash<PeerId, PeerSecurity> security;
+	QHash<PeerId, QHash<ChannelId, quint64>> outgoingSeq;
+	CollabE2E::ReplayGuard incomingSeq;
 
 	bool readBool(const char* name, bool fallback) const {
 		if (!globalContext) {
@@ -272,14 +287,16 @@ CollabNetworkService::CollabNetworkService(UsersService* users,
 		},
 		[users](TransportConfig& config, QString* error) {
 			return buildUserConfig(users, config, error);
-		}, parent) {
+		},
+		std::make_shared<UsersCollabCrypto>(users), parent) {
 }
 
 CollabNetworkService::CollabNetworkService(std::shared_ptr<CommandContext> globalContext,
-	TransportFactory transportFactory, ConfigFactory configFactory, QObject* parent)
+	TransportFactory transportFactory, ConfigFactory configFactory,
+	std::shared_ptr<ICollabCrypto> crypto, QObject* parent)
 	: QObject(parent)
 	, d(std::make_unique<Private>(this, std::move(globalContext),
-		std::move(transportFactory), std::move(configFactory))) {
+		std::move(transportFactory), std::move(configFactory), std::move(crypto))) {
 	d->connectContext();
 
 	// Сеть всегда стартует выключенной: сохранённое в профиле значение
@@ -305,6 +322,10 @@ bool CollabNetworkService::isRunning() const {
 	return d->transport && d->transport->isRunning();
 }
 
+bool CollabNetworkService::isE2EEnabled() const {
+	return d->crypto != nullptr;
+}
+
 std::shared_ptr<CommandContext> CollabNetworkService::globalContext() const {
 	return d->globalContext;
 }
@@ -327,6 +348,50 @@ QVector<PeerSessionInfo> CollabNetworkService::peers() const {
 
 IPeerChannel* CollabNetworkService::channel(const PeerId& peer, ChannelId id) {
 	return d->transport ? d->transport->channel(peer, id) : nullptr;
+}
+
+bool CollabNetworkService::send(const PeerId& peer, ChannelId channel,
+	const QByteArray& payload, QString* error) {
+	if (error) {
+		error->clear();
+	}
+	if (!d->transport) {
+		if (error) {
+			*error = QStringLiteral("Сетевой транспорт не запущен.");
+		}
+		return false;
+	}
+	const auto security = d->security.constFind(peer);
+	QByteArray wire = payload;
+	if (d->crypto) {
+		if (security == d->security.constEnd() || !security->e2e) {
+			if (error) {
+				*error = QStringLiteral("E2E-сессия с пиром не установлена.");
+			}
+			return false;
+		}
+		auto& channelSeq = d->outgoingSeq[peer];
+		const quint64 seq = channelSeq.value(channel, 0) + 1;
+		const QByteArray sealed = d->crypto->seal(security->boxPublicKey,
+			CollabE2E::encode(seq, payload));
+		if (sealed.isEmpty()) {
+			if (error) {
+				*error = QStringLiteral("Не удалось запечатать E2E-сообщение.");
+			}
+			return false;
+		}
+		channelSeq.insert(channel, seq);
+		wire = sealed;
+	}
+
+	auto* peerChannel = d->transport->channel(peer, channel);
+	if (!peerChannel || peerChannel->send(wire) != SendStatus::Ok) {
+		if (error) {
+			*error = QStringLiteral("Не удалось отправить сообщение пиру.");
+		}
+		return false;
+	}
+	return true;
 }
 
 bool CollabNetworkService::setEnabled(bool enabled, QString* error) {
@@ -448,6 +513,23 @@ void CollabNetworkService::onPeerLost(const PeerId& peer) {
 }
 
 void CollabNetworkService::onPeerConnected(const PeerSessionInfo& session) {
+	Private::PeerSecurity security;
+	security.boxPublicKey = session.identity.boxPublicKey;
+	security.e2e = d->crypto
+		&& session.features.contains(QStringLiteral("collab.e2e.v1"))
+		&& security.boxPublicKey.size() == kBoxPublicKeyBytes;
+	if (d->crypto && !security.e2e) {
+		emit errorOccurred(QStringLiteral(
+			"Пир %1 не поддерживает обязательное E2E-шифрование.")
+			.arg(session.displayName));
+		if (d->transport) {
+			d->transport->disconnect(session.id, DisconnectReason::ProtocolError);
+		}
+		return;
+	}
+	d->security.insert(session.id, security);
+	d->outgoingSeq.remove(session.id);
+	d->incomingSeq.reset(session.id);
 	emit peerConnected(session);
 	emit peersChanged();
 	emit statusChanged();
@@ -455,6 +537,9 @@ void CollabNetworkService::onPeerConnected(const PeerSessionInfo& session) {
 
 void CollabNetworkService::onPeerDisconnected(const PeerId& peer,
 	DisconnectReason reason) {
+	d->security.remove(peer);
+	d->outgoingSeq.remove(peer);
+	d->incomingSeq.reset(peer);
 	emit peerDisconnected(peer, reason);
 	emit peersChanged();
 	emit statusChanged();
@@ -467,6 +552,25 @@ void CollabNetworkService::onChannelOpened(const PeerId& peer,
 
 void CollabNetworkService::onMessage(const PeerId& peer, ChannelId channel,
 	const QByteArray& payload) {
+	const auto security = d->security.constFind(peer);
+	if (security != d->security.constEnd() && security->e2e) {
+		if (!d->crypto) {
+			return;
+		}
+		const auto plaintext = d->crypto->open(security->boxPublicKey, payload);
+		if (!plaintext) {
+			emit errorOccurred(QStringLiteral(
+				"E2E: не удалось расшифровать сообщение от пира."));
+			return;
+		}
+		quint64 seq = 0;
+		const auto body = CollabE2E::decode(*plaintext, &seq);
+		if (!body || !d->incomingSeq.accept(peer, channel, seq)) {
+			return;
+		}
+		emit messageReceived(peer, channel, *body);
+		return;
+	}
 	emit messageReceived(peer, channel, payload);
 }
 

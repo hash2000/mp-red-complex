@@ -10,6 +10,11 @@
   (`GnsPeerTransport`), выключатель `collab.enabled`, порт, обнаружение и
   доставка сигналов `peerConnected`/`messageReceived` сервисам. Сеть стартует
   выключенной; сохранённое `collab.enabled = true` транспорт не поднимает.
+- `services/collab_e2e.*` — app-level E2E v1: `ICollabCrypto`,
+  `IdentityCollabCrypto`/`UsersCollabCrypto`, конверт `[version][seq][payload]`
+  и `ReplayGuard`. `CollabNetworkService::send` запечатывает сообщения ключом
+  получателя, входящие расшифровываются до `messageReceived`; фича
+  `collab.e2e.v1` обязательна при наличии кодека.
 - `services/collab_service.*` — общие `TextReplica`/`WhiteboardReplica`, сессии
   пиров и presence; транспорт берёт у `CollabNetworkService`, сам его не создаёт.
 - `services/collab_options.*` — регистрация системных параметров `collab.*`
@@ -148,6 +153,10 @@
   элементами; API прав карточек и администраторов готов и проверен, но сам
   `BoardView` пока не блокирует операции по `board.card.title.read`/
   `content.read` и не показывает встроенный оверлей presence.
+- E2E сейчас **pair-wise**: сообщение запечатывается для конкретного пира,
+  поэтому релей не читает содержимое, но ведущий как участник его видит.
+  `ReplayGuard` сбрасывается при переподключении; групповой `roomKey`,
+  session-bound replay и ротация при смене состава/эпохи — следующий этап.
 - Автоматический подъём резерва использует первого hot-заместителя без сетевых
   выборов с кворумом. Cold-резерв и полноценная оркестрация transfer/handback
   ещё не подключены.

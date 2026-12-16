@@ -2,6 +2,7 @@
 
 #include "Content/CollabModule/services/collab_network_service.h"
 #include "Content/CollabModule/services/collab_host_service.h"
+#include "Content/CollabModule/services/collab_e2e.h"
 #include "Content/CollabModule/services/collab_names_service.h"
 #include "Content/CollabModule/services/collab_service.h"
 #include "Content/CollabModule/storage/i_collab_storage.h"
@@ -157,7 +158,8 @@ std::optional<CollabPresence> findPresence(const QVector<CollabPresence>& list,
 }
 
 std::unique_ptr<CollabNetworkService> makeService(TestController& controller,
-	LoopbackNetwork& network, quint8 seedStart, const QString& name) {
+	LoopbackNetwork& network, quint8 seedStart, const QString& name,
+	bool e2e = false) {
 	// В loopback-тестах порт узла берём случайным, чтобы два узла не
 	// занимали один и тот же номер.
 	controller.globalContext()->setVariable(QStringLiteral("collab.listenPort"), 0);
@@ -167,13 +169,17 @@ std::unique_ptr<CollabNetworkService> makeService(TestController& controller,
 		return nullptr;
 	}
 
-	auto configFactory = [keys = *keys, name](TransportConfig& config, QString* error) {
+	auto configFactory = [keys = *keys, name, e2e](TransportConfig& config,
+		QString* error) {
 		Q_UNUSED(error);
 		config = TransportConfig{};
 		config.appId = QByteArrayLiteral("redcomplex.tools");
 		config.displayName = name;
 		config.appVersion = QStringLiteral("test");
 		config.features = { QStringLiteral("doc.text"), QStringLiteral("doc.whiteboard") };
+		if (e2e) {
+			config.features.append(QStringLiteral("collab.e2e.v1"));
+		}
 		config.identity = Identity::createCard(keys, name);
 		config.signTranscript = [keys](const QByteArray& transcript) {
 			return Identity::sign(keys, transcript);
@@ -186,12 +192,17 @@ std::unique_ptr<CollabNetworkService> makeService(TestController& controller,
 		return true;
 	};
 
+	std::shared_ptr<ICollabCrypto> crypto;
+	if (e2e) {
+		crypto = std::make_shared<IdentityCollabCrypto>(*keys);
+	}
+
 	return std::make_unique<CollabNetworkService>(
 		controller.globalContext(),
 		[&network]() -> std::unique_ptr<IPeerTransport> {
 			return std::make_unique<LoopbackTransport>(&network);
 		},
-		configFactory);
+		configFactory, std::move(crypto));
 }
 
 } // namespace
@@ -221,6 +232,8 @@ private slots:
 	void testBoard_ServiceSync();
 	void testBoardRights_AdministratorsAndCards();
 	void testLifecycle_NetworkDestroyedBeforeService();
+	void testE2E_CodecReplayAndTamper();
+	void testE2E_NetworkEncryptsAndDropsPlaintext();
 	void testStorage_RoundTrip();
 };
 
@@ -1260,6 +1273,73 @@ void TestCollabNetwork::testLifecycle_NetworkDestroyedBeforeService() {
 	network.reset();
 	service.reset();
 	QVERIFY(true);
+}
+
+void TestCollabNetwork::testE2E_CodecReplayAndTamper() {
+	const auto aliceKeys = Identity::fromMasterSeed(makeSeed(181));
+	const auto bobKeys = Identity::fromMasterSeed(makeSeed(182));
+	QVERIFY(aliceKeys && bobKeys);
+
+	IdentityCollabCrypto alice(*aliceKeys);
+	IdentityCollabCrypto bob(*bobKeys);
+	const QByteArray envelope = CollabE2E::encode(7, QByteArrayLiteral("secret"));
+	const QByteArray sealed = alice.seal(bobKeys->boxPublicKey, envelope);
+	QVERIFY(!sealed.isEmpty());
+
+	const auto opened = bob.open(aliceKeys->boxPublicKey, sealed);
+	QVERIFY(opened);
+	quint64 seq = 0;
+	const auto body = CollabE2E::decode(*opened, &seq);
+	QVERIFY(body);
+	QCOMPARE(seq, quint64(7));
+	QCOMPARE(*body, QByteArrayLiteral("secret"));
+
+	QByteArray tampered = sealed;
+	tampered[tampered.size() - 1] = static_cast<char>(
+		tampered.at(tampered.size() - 1) ^ 0x01);
+	QVERIFY(!bob.open(aliceKeys->boxPublicKey, tampered));
+	const auto otherKeys = Identity::fromMasterSeed(makeSeed(185));
+	QVERIFY(otherKeys);
+	QVERIFY(!bob.open(otherKeys->boxPublicKey, sealed));
+
+	CollabE2E::ReplayGuard guard;
+	QVERIFY(guard.accept(QByteArrayLiteral("peer"), 0, 2));
+	QVERIFY(!guard.accept(QByteArrayLiteral("peer"), 0, 2));
+	QVERIFY(!guard.accept(QByteArrayLiteral("peer"), 0, 1));
+	QVERIFY(guard.accept(QByteArrayLiteral("peer"), 0, 3));
+	QVERIFY(guard.accept(QByteArrayLiteral("peer"), 1, 1));
+}
+
+void TestCollabNetwork::testE2E_NetworkEncryptsAndDropsPlaintext() {
+	LoopbackNetwork network;
+	TestController aliceController;
+	TestController bobController;
+	auto alice = makeService(aliceController, network, 183, QStringLiteral("Alice"), true);
+	auto bob = makeService(bobController, network, 184, QStringLiteral("Bob"), true);
+	QVERIFY(alice && bob);
+	QString error;
+	QVERIFY2(alice->setEnabled(true, &error), qPrintable(error));
+	QVERIFY2(bob->setEnabled(true, &error), qPrintable(error));
+	QTRY_VERIFY_WITH_TIMEOUT(!bob->discoveredPeers().isEmpty(), 3000);
+	QVERIFY(bob->connectTo(QHostAddress::LocalHost, alice->localPort(),
+		QString(), &error));
+	QTRY_COMPARE_WITH_TIMEOUT(alice->peers().size(), 1, 3000);
+	QTRY_COMPARE_WITH_TIMEOUT(bob->peers().size(), 1, 3000);
+
+	QSignalSpy received(bob.get(), &CollabNetworkService::messageReceived);
+	const PeerId bobPeer = bob->localPeerId();
+	QVERIFY2(alice->send(bobPeer, 0, QByteArrayLiteral("secret"), &error),
+		qPrintable(error));
+	QTRY_VERIFY_WITH_TIMEOUT(received.count() >= 1, 3000);
+	const auto args = received.takeFirst();
+	QCOMPARE(args.at(2).toByteArray(), QByteArrayLiteral("secret"));
+
+	// Обход E2E через сырой канал не должен доходить до получателя.
+	auto* raw = alice->channel(bobPeer, 0);
+	QVERIFY(raw);
+	QCOMPARE(raw->send(QByteArrayLiteral("plaintext")), SendStatus::Ok);
+	QTest::qWait(100);
+	QCOMPARE(received.count(), 0);
 }
 
 void TestCollabNetwork::testStorage_RoundTrip() {

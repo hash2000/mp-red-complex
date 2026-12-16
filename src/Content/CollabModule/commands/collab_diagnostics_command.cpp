@@ -42,6 +42,8 @@ bool CollabDiagnosticsCommand::execute(std::shared_ptr<CommandContext> context) 
 	ConsoleTable summary({ QStringLiteral("Поле"), QStringLiteral("Значение") });
 	summary.addRow({ QStringLiteral("Сеть"),
 		network->isRunning() ? QStringLiteral("включена") : QStringLiteral("выключена") });
+	summary.addRow({ QStringLiteral("E2E"),
+		network->isE2EEnabled() ? QStringLiteral("обязательно") : QStringLiteral("выключено") });
 	summary.addRow({ QStringLiteral("Порт"), QString::number(network->localPort()) });
 	summary.addRow({ QStringLiteral("PeerId"),
 		QString::fromLatin1(network->localPeerId().toHex().left(16)) });

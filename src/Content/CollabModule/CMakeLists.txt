@@ -32,4 +32,5 @@ target_link_libraries(RedComplexCollabModule
 		RedComplexBase
 		RedComplexResources
 		RedComplexDiag
+		RedComplexIdentity
 )

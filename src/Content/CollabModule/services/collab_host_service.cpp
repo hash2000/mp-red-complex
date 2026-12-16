@@ -1147,13 +1147,10 @@ public:
 		if (!network) {
 			return;
 		}
-		auto* peerChannel = network->channel(peer, channel);
-		if (!peerChannel) {
-			return;
-		}
-		if (peerChannel->send(payload) != SendStatus::Ok) {
+		QString error;
+		if (!network->send(peer, channel, payload, &error)) {
 			qWarning() << "CollabHostService: cannot send to" << peer
-				<< "on channel" << channel;
+				<< "on channel" << channel << error;
 		}
 	}
 
@@ -2804,12 +2801,9 @@ void CollabHostService::sendToPeer(const PeerId& peer, const QByteArray& payload
 	if (!d->network) {
 		return;
 	}
-	auto* channel = d->network->channel(peer, kControlChannel);
-	if (!channel) {
-		return;
-	}
-	if (channel->send(payload) != SendStatus::Ok) {
-		qWarning() << "CollabHostService: cannot send catalog to" << peer;
+	QString error;
+	if (!d->network->send(peer, kControlChannel, payload, &error)) {
+		qWarning() << "CollabHostService: cannot send catalog to" << peer << error;
 	}
 }
 
