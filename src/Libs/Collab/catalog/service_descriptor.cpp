@@ -7,6 +7,8 @@ namespace {
 
 constexpr int kMaxDocumentsPerService = 64;
 constexpr int kMaxSuccessors = 128;
+constexpr quint32 kMinParticipants = 2;
+constexpr quint32 kMaxParticipants = 64;
 
 bool fail(QString* error, const QString& message) {
 	if (error) {
@@ -145,6 +147,31 @@ std::optional<ServiceVisibility> serviceVisibilityFromName(const QString& name) 
 	return std::nullopt;
 }
 
+QString serviceTrustModeName(ServiceTrustMode mode) {
+	switch (mode) {
+	case ServiceTrustMode::Open:
+		return QStringLiteral("open");
+	case ServiceTrustMode::GuestRoom:
+		return QStringLiteral("guest-room");
+	case ServiceTrustMode::Approval:
+		return QStringLiteral("approval");
+	}
+	return QStringLiteral("guest-room");
+}
+
+std::optional<ServiceTrustMode> serviceTrustModeFromName(const QString& name) {
+	if (name == QStringLiteral("open")) {
+		return ServiceTrustMode::Open;
+	}
+	if (name == QStringLiteral("guest-room")) {
+		return ServiceTrustMode::GuestRoom;
+	}
+	if (name == QStringLiteral("approval")) {
+		return ServiceTrustMode::Approval;
+	}
+	return std::nullopt;
+}
+
 bool ServiceDescriptor::validate(QString* error) const {
 	if (id.trimmed().isEmpty()) {
 		return fail(error, QStringLiteral("У сервиса нет id."));
@@ -160,6 +187,9 @@ bool ServiceDescriptor::validate(QString* error) const {
 	}
 	if (portMode == ServicePortMode::Fixed && port == 0) {
 		return fail(error, QStringLiteral("Для фиксированного порта нужно значение 1–65535."));
+	}
+	if (maxParticipants < kMinParticipants || maxParticipants > kMaxParticipants) {
+		return fail(error, QStringLiteral("Лимит участников сервиса должен быть 2–64."));
 	}
 	if (documents.size() > kMaxDocumentsPerService) {
 		return fail(error, QStringLiteral("Слишком много документов в сервисе (максимум %1).")
@@ -209,6 +239,9 @@ QJsonObject ServiceDescriptor::toJson() const {
 	object.insert(QStringLiteral("portMode"), servicePortModeName(portMode));
 	object.insert(QStringLiteral("port"), static_cast<int>(port));
 	object.insert(QStringLiteral("visibility"), serviceVisibilityName(visibility));
+	object.insert(QStringLiteral("trustMode"), serviceTrustModeName(trustMode));
+	object.insert(QStringLiteral("maxParticipants"),
+		QJsonValue(static_cast<qint64>(maxParticipants)));
 	QJsonArray documentArray;
 	for (const auto& document : documents) {
 		documentArray.append(document.toJson());
@@ -254,6 +287,21 @@ std::optional<ServiceDescriptor> ServiceDescriptor::fromJson(const QJsonObject& 
 	}
 	descriptor.port = static_cast<quint16>(port);
 
+	const QJsonValue participantsValue = object.value(QStringLiteral("maxParticipants"));
+	if (!participantsValue.isUndefined()) {
+		if (!participantsValue.isDouble()) {
+			fail(error, QStringLiteral("Лимит участников сервиса должен быть числом."));
+			return std::nullopt;
+		}
+		const int participants = participantsValue.toInt(16);
+		if (participants < static_cast<int>(kMinParticipants)
+			|| participants > static_cast<int>(kMaxParticipants)) {
+			fail(error, QStringLiteral("Лимит участников сервиса должен быть 2–64."));
+			return std::nullopt;
+		}
+		descriptor.maxParticipants = static_cast<quint32>(participants);
+	}
+
 	const QJsonValue visibilityValue = object.value(QStringLiteral("visibility"));
 	if (!visibilityValue.isUndefined()) {
 		const auto visibility = serviceVisibilityFromName(visibilityValue.toString());
@@ -263,6 +311,17 @@ std::optional<ServiceDescriptor> ServiceDescriptor::fromJson(const QJsonObject& 
 			return std::nullopt;
 		}
 		descriptor.visibility = *visibility;
+	}
+
+	const QJsonValue trustValue = object.value(QStringLiteral("trustMode"));
+	if (!trustValue.isUndefined()) {
+		const auto trust = serviceTrustModeFromName(trustValue.toString());
+		if (!trust) {
+			fail(error, QStringLiteral("Неизвестный режим доверия сервиса: %1.")
+				.arg(trustValue.toString()));
+			return std::nullopt;
+		}
+		descriptor.trustMode = *trust;
 	}
 
 	const QJsonValue documentsValue = object.value(QStringLiteral("documents"));

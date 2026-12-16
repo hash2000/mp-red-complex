@@ -15,6 +15,8 @@
 #include "Libs/Collab/board/board_replica.h"
 #include "Libs/Collab/collab_messages.h"
 #include "Libs/Collab/collab_presence.h"
+#include "Libs/Collab/invite/invite_token.h"
+#include "Libs/Resources/db/sqlite/sqlite_connection.h"
 #include "Libs/Collab/locks/lock_messages.h"
 #include "Libs/Collab/locks/lock_registry.h"
 #include "Libs/Engine/scripting/command_context.h"
@@ -67,6 +69,9 @@ class MemoryStorage : public ICollabStorage {
 public:
 	QHash<QString, ServiceDescriptor> services;
 	QHash<QString, AccessPolicy> policies;
+	QHash<QString, QHash<QString, ServiceRole>> roles;
+	QVector<AuditEntry> auditLog;
+	QHash<QString, InviteRecord> invites;
 
 	bool loadServices(QVector<ServiceDescriptor>* out, QString*) const override {
 		if (out) {
@@ -112,6 +117,78 @@ public:
 		aliases.remove(subject);
 		return true;
 	}
+	bool loadRoles(const QString& serviceId,
+		QHash<QString, ServiceRole>* out, QString*) const override {
+		if (out) {
+			*out = roles.value(serviceId);
+		}
+		return true;
+	}
+	bool saveRole(const QString& serviceId, const QString& subject,
+		ServiceRole role, QString*) override {
+		roles[serviceId].insert(subject, role);
+		return true;
+	}
+	bool removeRole(const QString& serviceId, const QString& subject,
+		QString*) override {
+		if (auto it = roles.find(serviceId); it != roles.end()) {
+			it.value().remove(subject);
+		}
+		return true;
+	}
+	bool appendAudit(const AuditEntry& entry, QString*) override {
+		auditLog.append(entry);
+		return true;
+	}
+	bool loadAudit(const QString& serviceId, int limit,
+		QVector<AuditEntry>* out, QString*) const override {
+		if (!out) {
+			return false;
+		}
+		out->clear();
+		for (const auto& entry : auditLog) {
+			if (entry.serviceId == serviceId) {
+				out->prepend(entry);
+			}
+		}
+		if (out->size() > limit) {
+			out->resize(limit);
+		}
+		return true;
+	}
+	bool saveInvite(const InviteRecord& invite, QString*) override {
+		invites.insert(invite.jti, invite);
+		return true;
+	}
+	bool loadInvites(const QString& serviceId, QVector<InviteRecord>* out,
+		QString*) const override {
+		if (!out) {
+			return false;
+		}
+		out->clear();
+		for (const auto& invite : invites) {
+			if (invite.serviceId == serviceId) {
+				out->append(invite);
+			}
+		}
+		return true;
+	}
+	bool revokeInvite(const QString& jti, QString*) override {
+		if (auto it = invites.find(jti); it != invites.end()) {
+			it.value().revoked = true;
+		}
+		return true;
+	}
+	bool consumeInvite(const QString& jti, qint64 nowMs, QString*) override {
+		auto it = invites.find(jti);
+		if (it == invites.end() || it.value().revoked
+			|| nowMs > it.value().expiresAtMs
+			|| it.value().uses >= it.value().maxUses) {
+			return false;
+		}
+		it.value().uses++;
+		return true;
+	}
 };
 
 ServiceDescriptor makeServiceDescriptor(const QString& id, const QString& owner,
@@ -124,6 +201,7 @@ ServiceDescriptor makeServiceDescriptor(const QString& id, const QString& owner,
 	descriptor.owner = owner;
 	descriptor.portMode = ServicePortMode::Inherit;
 	descriptor.visibility = ServiceVisibility::Listed;
+	descriptor.trustMode = ServiceTrustMode::Open;
 
 	ServiceDocument document;
 	document.id = QStringLiteral("board-1");
@@ -231,10 +309,18 @@ private slots:
 	void testBoardReplica_Lww();
 	void testBoard_ServiceSync();
 	void testBoardRights_AdministratorsAndCards();
+	void testRoles_CapabilitiesAndPersistence();
+	void testService_MaxParticipants();
+	void testInvite_TokenSignAndVerify();
+	void testInvite_RedeemOnce();
+	void testInvite_NetworkRedeem();
+	void testTofu_GuestRoomApprove();
 	void testLifecycle_NetworkDestroyedBeforeService();
 	void testE2E_CodecReplayAndTamper();
 	void testE2E_NetworkEncryptsAndDropsPlaintext();
+	void testGroup_CodecAndRotation();
 	void testStorage_RoundTrip();
+	void testStorage_PlaintextMigration();
 };
 
 void TestCollabNetwork::testNetwork_DisabledByDefault() {
@@ -773,6 +859,7 @@ void TestCollabNetwork::testLocks_HostGrantDenyStealRelease() {
 	QVERIFY(bobNetwork->connectTo(QHostAddress::LocalHost, aliceNetwork->localPort(),
 		QString(), &error));
 	QTRY_COMPARE_WITH_TIMEOUT(aliceNetwork->peers().size(), 1, 3000);
+	QTRY_COMPARE_WITH_TIMEOUT(bobNetwork->peers().size(), 1, 3000);
 	const PeerId alicePeer = aliceNetwork->localPeerId();
 	const PeerId bobPeer = bobNetwork->localPeerId();
 	QTRY_VERIFY_WITH_TIMEOUT(
@@ -1265,6 +1352,242 @@ void TestCollabNetwork::testBoardRights_AdministratorsAndCards() {
 		QStringLiteral("user:bob")));
 }
 
+void TestCollabNetwork::testRoles_CapabilitiesAndPersistence() {
+	LoopbackNetwork network;
+	TestController controller;
+	auto networkService = makeService(controller, network, 171,
+		QStringLiteral("Alice"));
+	auto storage = std::make_unique<MemoryStorage>();
+	auto* storageRaw = storage.get();
+	auto host = std::make_unique<CollabHostService>(networkService.get(), nullptr,
+		std::move(storage));
+
+	QString error;
+	QVERIFY2(host->createService(makeServiceDescriptor(QStringLiteral("svc-1"),
+		QStringLiteral("alice")), &error), qPrintable(error));
+
+	QCOMPARE(host->serviceRole(QStringLiteral("svc-1"), QStringLiteral("alice")),
+		ServiceRole::Owner);
+	QVERIFY(host->canEditAllRules(QStringLiteral("svc-1"), QStringLiteral("alice")));
+
+	QVERIFY2(host->setServiceRole(QStringLiteral("svc-1"),
+		QStringLiteral("user:bob"), ServiceRole::Admin, &error), qPrintable(error));
+	QVERIFY2(host->setServiceRole(QStringLiteral("svc-1"),
+		QStringLiteral("user:carol"), ServiceRole::Moderator, &error), qPrintable(error));
+	QVERIFY2(host->setServiceRole(QStringLiteral("svc-1"),
+		QStringLiteral("user:dave"), ServiceRole::Guest, &error), qPrintable(error));
+
+	QCOMPARE(host->serviceRole(QStringLiteral("svc-1"), QStringLiteral("user:bob")),
+		ServiceRole::Admin);
+	QVERIFY(host->canEditAllRules(QStringLiteral("svc-1"), QStringLiteral("user:bob")));
+	QVERIFY(!host->canEditAllRules(QStringLiteral("svc-1"),
+		QStringLiteral("user:carol")));
+	QVERIFY(host->canModerate(QStringLiteral("svc-1"), QStringLiteral("user:carol")));
+	QVERIFY(!host->canModerate(QStringLiteral("svc-1"), QStringLiteral("user:dave")));
+	QCOMPARE(storageRaw->roles.value(QStringLiteral("svc-1"))
+		.value(QStringLiteral("user:bob")), ServiceRole::Admin);
+	QVERIFY(!host->audit(QStringLiteral("svc-1")).isEmpty());
+
+	QVERIFY2(host->setServiceRole(QStringLiteral("svc-1"),
+		QStringLiteral("user:bob"), ServiceRole::Moderator, &error), qPrintable(error));
+	QVERIFY(!host->canEditAllRules(QStringLiteral("svc-1"),
+		QStringLiteral("user:bob")));
+}
+
+void TestCollabNetwork::testService_MaxParticipants() {
+	auto descriptor = makeServiceDescriptor(QStringLiteral("svc-1"),
+		QStringLiteral("alice"));
+	descriptor.maxParticipants = 2;
+	QString error;
+	QVERIFY2(descriptor.validate(&error), qPrintable(error));
+
+	descriptor.maxParticipants = 1;
+	QVERIFY(!descriptor.validate(&error));
+	descriptor.maxParticipants = 65;
+	QVERIFY(!descriptor.validate(&error));
+
+	descriptor.maxParticipants = 32;
+	const auto decoded = ServiceDescriptor::fromJson(descriptor.toJson(), &error);
+	QVERIFY2(decoded, qPrintable(error));
+	QCOMPARE(decoded->maxParticipants, quint32(32));
+}
+
+void TestCollabNetwork::testInvite_TokenSignAndVerify() {
+	const auto keys = Identity::fromMasterSeed(makeSeed(191));
+	QVERIFY(keys);
+	InvitePayload payload;
+	payload.serviceId = QStringLiteral("svc-1");
+	payload.role = QStringLiteral("guest");
+	payload.jti = QStringLiteral("invite-1");
+	payload.issuedAtMs = 1000;
+	payload.expiresAtMs = 5000;
+	payload.maxUses = 3;
+
+	const QByteArray token = createInviteToken(payload, *keys,
+		QStringLiteral("Alice"));
+	QVERIFY(!token.isEmpty());
+	QString error;
+	const auto parsed = parseInviteToken(token, &error);
+	QVERIFY2(parsed, qPrintable(error));
+	QCOMPARE(parsed->payload.serviceId, QStringLiteral("svc-1"));
+	QVERIFY2(verifyInviteToken(*parsed, 2000, &error), qPrintable(error));
+
+	InviteToken tampered = *parsed;
+	tampered.payload.role = QStringLiteral("admin");
+	QVERIFY(!verifyInviteToken(tampered, 2000, &error));
+	QVERIFY(!verifyInviteToken(*parsed, 6000, &error));
+}
+
+void TestCollabNetwork::testInvite_RedeemOnce() {
+	LoopbackNetwork network;
+	TestController controller;
+	auto networkService = makeService(controller, network, 192,
+		QStringLiteral("Alice"));
+	auto storage = std::make_unique<MemoryStorage>();
+	auto* storageRaw = storage.get();
+	auto host = std::make_unique<CollabHostService>(networkService.get(), nullptr,
+		std::move(storage));
+	QString error;
+	QVERIFY2(host->createService(makeServiceDescriptor(QStringLiteral("svc-1"),
+		QStringLiteral("alice")), &error), qPrintable(error));
+
+	const auto keys = Identity::fromMasterSeed(makeSeed(193));
+	QVERIFY(keys);
+	InvitePayload payload;
+	payload.serviceId = QStringLiteral("svc-1");
+	payload.role = QStringLiteral("moderator");
+	payload.jti = QStringLiteral("invite-redeem-1");
+	payload.issuedAtMs = QDateTime::currentMSecsSinceEpoch();
+	payload.expiresAtMs = payload.issuedAtMs + 60000;
+	payload.maxUses = 1;
+	const QByteArray token = createInviteToken(payload, *keys,
+		QStringLiteral("Alice"));
+	InviteRecord record;
+	record.jti = payload.jti;
+	record.serviceId = payload.serviceId;
+	record.role = payload.role;
+	record.issuer = keys->userHash;
+	record.issuedAtMs = payload.issuedAtMs;
+	record.expiresAtMs = payload.expiresAtMs;
+	record.maxUses = 1;
+	QVERIFY2(storageRaw->saveInvite(record, &error), qPrintable(error));
+
+	const PeerId peer = QByteArrayLiteral("peer-1");
+	QVERIFY2(host->redeemInvite(peer, QString::fromLatin1(token), &error),
+		qPrintable(error));
+	const QString subject = host->subjectForPeer(peer);
+	QCOMPARE(host->serviceRole(QStringLiteral("svc-1"), subject),
+		ServiceRole::Moderator);
+	QVERIFY(!host->redeemInvite(peer, QString::fromLatin1(token), &error));
+}
+
+void TestCollabNetwork::testInvite_NetworkRedeem() {
+	LoopbackNetwork network;
+	TestController aliceController;
+	TestController bobController;
+	auto aliceNetwork = makeService(aliceController, network, 201,
+		QStringLiteral("Alice"), true);
+	auto bobNetwork = makeService(bobController, network, 202,
+		QStringLiteral("Bob"), true);
+	QVERIFY(aliceNetwork && bobNetwork);
+	auto aliceStorage = std::make_unique<MemoryStorage>();
+	auto* storageRaw = aliceStorage.get();
+	auto aliceHost = std::make_unique<CollabHostService>(aliceNetwork.get(), nullptr,
+		std::move(aliceStorage));
+	auto bobHost = std::make_unique<CollabHostService>(bobNetwork.get(), nullptr,
+		std::make_unique<MemoryStorage>());
+
+	QString error;
+	QVERIFY2(aliceHost->createService(makeServiceDescriptor(QStringLiteral("svc-1"),
+		QStringLiteral("alice")), &error), qPrintable(error));
+	const auto keys = Identity::fromMasterSeed(makeSeed(203));
+	QVERIFY(keys);
+	InvitePayload payload;
+	payload.serviceId = QStringLiteral("svc-1");
+	payload.role = QStringLiteral("moderator");
+	payload.jti = QStringLiteral("network-invite");
+	payload.issuedAtMs = QDateTime::currentMSecsSinceEpoch();
+	payload.expiresAtMs = payload.issuedAtMs + 60000;
+	payload.maxUses = 1;
+	const QByteArray token = createInviteToken(payload, *keys,
+		QStringLiteral("Alice"));
+	InviteRecord record;
+	record.jti = payload.jti;
+	record.serviceId = payload.serviceId;
+	record.role = payload.role;
+	record.issuer = keys->userHash;
+	record.issuedAtMs = payload.issuedAtMs;
+	record.expiresAtMs = payload.expiresAtMs;
+	record.maxUses = 1;
+	QVERIFY2(storageRaw->saveInvite(record, &error), qPrintable(error));
+
+	QVERIFY2(aliceNetwork->setEnabled(true, &error), qPrintable(error));
+	QVERIFY2(bobNetwork->setEnabled(true, &error), qPrintable(error));
+	QTRY_VERIFY_WITH_TIMEOUT(!bobNetwork->discoveredPeers().isEmpty(), 3000);
+	QVERIFY(bobNetwork->connectTo(QHostAddress::LocalHost, aliceNetwork->localPort(),
+		QString(), &error));
+	QTRY_COMPARE_WITH_TIMEOUT(aliceNetwork->peers().size(), 1, 3000);
+	QTRY_COMPARE_WITH_TIMEOUT(bobNetwork->peers().size(), 1, 3000);
+	const PeerId alicePeer = aliceNetwork->localPeerId();
+	const PeerId bobPeer = bobNetwork->localPeerId();
+	QSignalSpy accepted(bobHost.get(), &CollabHostService::inviteRedeemed);
+	QSignalSpy denied(bobHost.get(), &CollabHostService::inviteDenied);
+	QVERIFY2(bobHost->sendInvite(alicePeer, QString::fromLatin1(token), &error),
+		qPrintable(error));
+	QTRY_VERIFY_WITH_TIMEOUT(accepted.count() >= 1, 3000);
+	if (accepted.count() == 0) {
+		qWarning() << "invite denied count" << denied.count();
+	}
+	const QString subject = aliceHost->subjectForPeer(bobPeer);
+	QCOMPARE(aliceHost->serviceRole(QStringLiteral("svc-1"), subject),
+		ServiceRole::Moderator);
+}
+
+void TestCollabNetwork::testTofu_GuestRoomApprove() {
+	LoopbackNetwork network;
+	TestController aliceController;
+	TestController bobController;
+	auto aliceNetwork = makeService(aliceController, network, 211,
+		QStringLiteral("Alice"), true);
+	auto bobNetwork = makeService(bobController, network, 212,
+		QStringLiteral("Bob"), true);
+	QVERIFY(aliceNetwork && bobNetwork);
+	auto aliceHost = std::make_unique<CollabHostService>(aliceNetwork.get(), nullptr,
+		std::make_unique<MemoryStorage>());
+	auto bobHost = std::make_unique<CollabHostService>(bobNetwork.get(), nullptr,
+		std::make_unique<MemoryStorage>());
+	QString error;
+	ServiceDescriptor descriptor = makeServiceDescriptor(QStringLiteral("svc-1"),
+		QStringLiteral("alice"));
+	descriptor.trustMode = ServiceTrustMode::GuestRoom;
+	QVERIFY2(aliceHost->createService(descriptor, &error), qPrintable(error));
+
+	QVERIFY2(aliceNetwork->setEnabled(true, &error), qPrintable(error));
+	QVERIFY2(bobNetwork->setEnabled(true, &error), qPrintable(error));
+	QTRY_VERIFY_WITH_TIMEOUT(!bobNetwork->discoveredPeers().isEmpty(), 3000);
+	QVERIFY(bobNetwork->connectTo(QHostAddress::LocalHost, aliceNetwork->localPort(),
+		QString(), &error));
+	QTRY_COMPARE_WITH_TIMEOUT(aliceNetwork->peers().size(), 1, 3000);
+	QTRY_COMPARE_WITH_TIMEOUT(bobNetwork->peers().size(), 1, 3000);
+	const PeerId alicePeer = aliceNetwork->localPeerId();
+	const PeerId bobPeer = bobNetwork->localPeerId();
+	QTRY_VERIFY_WITH_TIMEOUT(
+		bobHost->remoteCatalog(alicePeer).has_value()
+		&& bobHost->remoteCatalog(alicePeer)->service(QStringLiteral("svc-1")).has_value(),
+		3000);
+	QSignalSpy requested(aliceHost.get(), &CollabHostService::guestRequested);
+	QVERIFY(bobHost->joinService(alicePeer, QStringLiteral("svc-1"),
+		QStringLiteral("board-1"), &error));
+	QTRY_VERIFY_WITH_TIMEOUT(requested.count() >= 1, 3000);
+	QVERIFY(aliceHost->pendingGuests(QStringLiteral("svc-1")).size() == 1);
+	QVERIFY2(aliceHost->approveGuest(QStringLiteral("svc-1"), bobPeer,
+		ServiceRole::Member, &error), qPrintable(error));
+	QVERIFY(aliceHost->pendingGuests(QStringLiteral("svc-1")).isEmpty());
+	QVERIFY(bobHost->joinService(alicePeer, QStringLiteral("svc-1"),
+		QStringLiteral("board-1"), &error));
+	QTRY_VERIFY_WITH_TIMEOUT(bobHost->isServiceJoined(QStringLiteral("svc-1")), 3000);
+}
+
 void TestCollabNetwork::testLifecycle_NetworkDestroyedBeforeService() {
 	// В ServicesRegistry порядок разрушения не определён: сеть может уйти
 	// раньше CollabService. Деструктор не должен обращаться к network.
@@ -1342,6 +1665,76 @@ void TestCollabNetwork::testE2E_NetworkEncryptsAndDropsPlaintext() {
 	QCOMPARE(received.count(), 0);
 }
 
+void TestCollabNetwork::testGroup_CodecAndRotation() {
+	const QByteArray key = CollabE2E::generateRoomKey();
+	QCOMPARE(key.size(), 32);
+	const QByteArray sealed = CollabE2E::sealGroup(key, 7, 3, 42,
+		QByteArrayLiteral("group-secret"));
+	quint64 epoch = 0;
+	quint16 channel = 0;
+	quint64 seq = 0;
+	const auto opened = CollabE2E::openGroup(key, sealed, &epoch, &channel, &seq);
+	QVERIFY(opened);
+	QCOMPARE(*opened, QByteArrayLiteral("group-secret"));
+	QCOMPARE(epoch, quint64(7));
+	QCOMPARE(channel, quint16(3));
+	QCOMPARE(seq, quint64(42));
+
+	QByteArray tampered = sealed;
+	tampered[tampered.size() - 1] = static_cast<char>(
+		tampered.at(tampered.size() - 1) ^ 0x01);
+	QVERIFY(!CollabE2E::openGroup(key, tampered));
+	QVERIFY(!CollabE2E::openGroup(CollabE2E::generateRoomKey(), sealed));
+
+	LoopbackNetwork network;
+	TestController aliceController;
+	TestController bobController;
+	auto aliceNetwork = makeService(aliceController, network, 221,
+		QStringLiteral("Alice"), true);
+	auto bobNetwork = makeService(bobController, network, 222,
+		QStringLiteral("Bob"), true);
+	QVERIFY(aliceNetwork && bobNetwork);
+	auto aliceHost = std::make_unique<CollabHostService>(aliceNetwork.get(), nullptr,
+		std::make_unique<MemoryStorage>());
+	auto bobHost = std::make_unique<CollabHostService>(bobNetwork.get(), nullptr,
+		std::make_unique<MemoryStorage>());
+	QString error;
+	QVERIFY2(aliceHost->createService(makeServiceDescriptor(QStringLiteral("svc-1"),
+		QStringLiteral("alice")), &error), qPrintable(error));
+	QVERIFY2(aliceNetwork->setEnabled(true, &error), qPrintable(error));
+	QVERIFY2(bobNetwork->setEnabled(true, &error), qPrintable(error));
+	QTRY_VERIFY_WITH_TIMEOUT(!bobNetwork->discoveredPeers().isEmpty(), 3000);
+	QVERIFY(bobNetwork->connectTo(QHostAddress::LocalHost, aliceNetwork->localPort(),
+		QString(), &error));
+	QTRY_COMPARE_WITH_TIMEOUT(aliceNetwork->peers().size(), 1, 3000);
+	QTRY_COMPARE_WITH_TIMEOUT(bobNetwork->peers().size(), 1, 3000);
+	QTRY_VERIFY_WITH_TIMEOUT(aliceNetwork->groupEpoch() >= 1, 3000);
+	QTRY_VERIFY_WITH_TIMEOUT(bobNetwork->groupEpoch() == aliceNetwork->groupEpoch(),
+		3000);
+	QVERIFY(aliceNetwork->isGroupKeyAuthority());
+
+	QSignalSpy received(bobNetwork.get(), &CollabNetworkService::messageReceived);
+	QVERIFY2(aliceNetwork->send(bobNetwork->localPeerId(), 0,
+		QByteArrayLiteral("group-message"), &error), qPrintable(error));
+	QTRY_VERIFY_WITH_TIMEOUT(received.count() >= 1, 3000);
+	QCOMPARE(received.takeFirst().at(2).toByteArray(),
+		QByteArrayLiteral("group-message"));
+
+	const quint64 epochBefore = aliceNetwork->groupEpoch();
+	TestController carolController;
+	auto carolNetwork = makeService(carolController, network, 223,
+		QStringLiteral("Carol"), true);
+	QVERIFY(carolNetwork);
+	QVERIFY2(carolNetwork->setEnabled(true, &error), qPrintable(error));
+	QTRY_VERIFY_WITH_TIMEOUT(!carolNetwork->discoveredPeers().isEmpty(), 3000);
+	QVERIFY(carolNetwork->connectTo(QHostAddress::LocalHost,
+		aliceNetwork->localPort(), QString(), &error));
+	QTRY_COMPARE_WITH_TIMEOUT(aliceNetwork->peers().size(), 2, 3000);
+	QTRY_VERIFY_WITH_TIMEOUT(aliceNetwork->groupEpoch() > epochBefore, 3000);
+	QTRY_VERIFY_WITH_TIMEOUT(
+		bobNetwork->groupEpoch() == aliceNetwork->groupEpoch(), 3000);
+}
+
 void TestCollabNetwork::testStorage_RoundTrip() {
 	QTemporaryDir directory;
 	QVERIFY(directory.isValid());
@@ -1371,7 +1764,75 @@ void TestCollabNetwork::testStorage_RoundTrip() {
 	migration.insert(QStringLiteral("up"), upSql);
 	migration.insert(QStringLiteral("down"),
 		QStringLiteral("DROP TABLE IF EXISTS collab_services;"));
-	collabType->setVariable(QStringLiteral("migrations"), QVariantList{ migration });
+	QFile rolesMigrationFile(QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR)
+		+ QStringLiteral("/database_types/migrations/collab/"
+			"20261216120000-up-Initialize-roles.sql"));
+	QVERIFY2(rolesMigrationFile.open(QIODevice::ReadOnly | QIODevice::Text),
+		qPrintable(rolesMigrationFile.fileName()));
+	QVariantMap roleMigration;
+	roleMigration.insert(QStringLiteral("version"),
+		QVariant::fromValue<qint64>(20261216120000));
+	roleMigration.insert(QStringLiteral("description"), QStringLiteral("roles"));
+	roleMigration.insert(QStringLiteral("up"),
+		QString::fromUtf8(rolesMigrationFile.readAll()));
+	roleMigration.insert(QStringLiteral("down"),
+		QStringLiteral("DROP TABLE IF EXISTS collab_roles;"));
+	QFile participantsMigrationFile(QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR)
+		+ QStringLiteral("/database_types/migrations/collab/"
+			"20261216130000-up-Add-service-max-participants.sql"));
+	QVERIFY2(participantsMigrationFile.open(QIODevice::ReadOnly | QIODevice::Text),
+		qPrintable(participantsMigrationFile.fileName()));
+	QVariantMap participantsMigration;
+	participantsMigration.insert(QStringLiteral("version"),
+		QVariant::fromValue<qint64>(20261216130000));
+	participantsMigration.insert(QStringLiteral("description"),
+		QStringLiteral("participants"));
+	participantsMigration.insert(QStringLiteral("up"),
+		QString::fromUtf8(participantsMigrationFile.readAll()));
+	participantsMigration.insert(QStringLiteral("down"),
+		QStringLiteral("ALTER TABLE collab_services DROP COLUMN max_participants;"));
+	QFile auditMigrationFile(QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR)
+		+ QStringLiteral("/database_types/migrations/collab/"
+			"20261216140000-up-Add-audit.sql"));
+	QVERIFY2(auditMigrationFile.open(QIODevice::ReadOnly | QIODevice::Text),
+		qPrintable(auditMigrationFile.fileName()));
+	QVariantMap auditMigration;
+	auditMigration.insert(QStringLiteral("version"),
+		QVariant::fromValue<qint64>(20261216140000));
+	auditMigration.insert(QStringLiteral("description"), QStringLiteral("audit"));
+	auditMigration.insert(QStringLiteral("up"),
+		QString::fromUtf8(auditMigrationFile.readAll()));
+	auditMigration.insert(QStringLiteral("down"),
+		QStringLiteral("DROP TABLE IF EXISTS collab_audit;"));
+	QFile invitesMigrationFile(QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR)
+		+ QStringLiteral("/database_types/migrations/collab/"
+			"20261216150000-up-Add-invites.sql"));
+	QVERIFY2(invitesMigrationFile.open(QIODevice::ReadOnly | QIODevice::Text),
+		qPrintable(invitesMigrationFile.fileName()));
+	QVariantMap invitesMigration;
+	invitesMigration.insert(QStringLiteral("version"),
+		QVariant::fromValue<qint64>(20261216150000));
+	invitesMigration.insert(QStringLiteral("description"), QStringLiteral("invites"));
+	invitesMigration.insert(QStringLiteral("up"),
+		QString::fromUtf8(invitesMigrationFile.readAll()));
+	invitesMigration.insert(QStringLiteral("down"),
+		QStringLiteral("DROP TABLE IF EXISTS collab_invites;"));
+	QFile trustMigrationFile(QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR)
+		+ QStringLiteral("/database_types/migrations/collab/"
+			"20261216160000-up-Add-service-trust-mode.sql"));
+	QVERIFY2(trustMigrationFile.open(QIODevice::ReadOnly | QIODevice::Text),
+		qPrintable(trustMigrationFile.fileName()));
+	QVariantMap trustMigration;
+	trustMigration.insert(QStringLiteral("version"),
+		QVariant::fromValue<qint64>(20261216160000));
+	trustMigration.insert(QStringLiteral("description"), QStringLiteral("trust"));
+	trustMigration.insert(QStringLiteral("up"),
+		QString::fromUtf8(trustMigrationFile.readAll()));
+	trustMigration.insert(QStringLiteral("down"),
+		QStringLiteral("ALTER TABLE collab_services DROP COLUMN trust_mode;"));
+	collabType->setVariable(QStringLiteral("migrations"),
+		QVariantList{ migration, roleMigration, participantsMigration, auditMigration,
+			invitesMigration, trustMigration });
 
 	DatabasesService databases(&resources, global);
 	CollabStorage storage(&databases);
@@ -1383,6 +1844,8 @@ void TestCollabNetwork::testStorage_RoundTrip() {
 	ServiceDescriptor descriptor = makeServiceDescriptor(QStringLiteral("svc-1"),
 		QStringLiteral("alice"));
 	descriptor.authority.epoch = 3;
+	descriptor.maxParticipants = 32;
+	descriptor.trustMode = ServiceTrustMode::Approval;
 	descriptor.authority.successors = {
 		QStringLiteral("bob"), QStringLiteral("carol") };
 	QVERIFY2(storage.saveService(descriptor, &error), qPrintable(error));
@@ -1416,9 +1879,90 @@ void TestCollabNetwork::testStorage_RoundTrip() {
 	QVERIFY2(storage.loadAliases(&aliases, &error), qPrintable(error));
 	QVERIFY(aliases.isEmpty());
 
+	QVERIFY2(storage.saveRole(QStringLiteral("svc-1"), QStringLiteral("user:bob"),
+		ServiceRole::Moderator, &error), qPrintable(error));
+	QHash<QString, ServiceRole> roles;
+	QVERIFY2(storage.loadRoles(QStringLiteral("svc-1"), &roles, &error),
+		qPrintable(error));
+	QCOMPARE(roles.value(QStringLiteral("user:bob")), ServiceRole::Moderator);
+	QVERIFY2(storage.removeRole(QStringLiteral("svc-1"), QStringLiteral("user:bob"),
+		&error), qPrintable(error));
+	QVERIFY2(storage.loadRoles(QStringLiteral("svc-1"), &roles, &error),
+		qPrintable(error));
+	QVERIFY(roles.isEmpty());
+
+	AuditEntry auditEntry;
+	auditEntry.serviceId = QStringLiteral("svc-1");
+	auditEntry.actor = QStringLiteral("user:alice");
+	auditEntry.action = QStringLiteral("role.set");
+	auditEntry.target = QStringLiteral("user:bob");
+	auditEntry.details = QStringLiteral("moderator");
+	auditEntry.timestampMs = 123456;
+	QVERIFY2(storage.appendAudit(auditEntry, &error), qPrintable(error));
+	QVector<AuditEntry> audit;
+	QVERIFY2(storage.loadAudit(QStringLiteral("svc-1"), 10, &audit, &error),
+		qPrintable(error));
+	QCOMPARE(audit.size(), 1);
+	QCOMPARE(audit.first().action, QStringLiteral("role.set"));
+
+	InviteRecord invite;
+	invite.jti = QStringLiteral("invite-1");
+	invite.serviceId = QStringLiteral("svc-1");
+	invite.role = QStringLiteral("guest");
+	invite.issuer = QStringLiteral("alice");
+	invite.issuedAtMs = 1000;
+	invite.expiresAtMs = 2000;
+	invite.maxUses = 1;
+	QVERIFY2(storage.saveInvite(invite, &error), qPrintable(error));
+	QVector<InviteRecord> invites;
+	QVERIFY2(storage.loadInvites(QStringLiteral("svc-1"), &invites, &error),
+		qPrintable(error));
+	QCOMPARE(invites.size(), 1);
+	QVERIFY2(storage.revokeInvite(QStringLiteral("invite-1"), &error),
+		qPrintable(error));
+	QVERIFY2(storage.loadInvites(QStringLiteral("svc-1"), &invites, &error),
+		qPrintable(error));
+	QVERIFY(invites.first().revoked);
+
 	QVERIFY2(storage.removeService(QStringLiteral("svc-1"), &error), qPrintable(error));
 	QVERIFY2(storage.loadServices(&loaded, &error), qPrintable(error));
 	QVERIFY(loaded.isEmpty());
+}
+
+void TestCollabNetwork::testStorage_PlaintextMigration() {
+	QTemporaryDir directory;
+	QVERIFY(directory.isValid());
+	const QString path = directory.filePath(QStringLiteral("collab.db"));
+	{
+		SQLiteConnection legacy;
+		QVERIFY(legacy.open(QStringLiteral("file=%1;").arg(path)));
+		QVERIFY(legacy.execute(QStringLiteral(
+			"CREATE TABLE legacy_data (id INTEGER PRIMARY KEY, value TEXT);"
+			"INSERT INTO legacy_data(value) VALUES ('kept');")));
+	}
+
+	Resources resources;
+	resources.Directories.set(QStringLiteral("path.databases"), QDir(directory.path()));
+	TestController controller;
+	const auto global = controller.globalContext();
+	auto database = global->createScopedContext(QStringLiteral("database"));
+	auto types = database->createScopedContext(QStringLiteral("types"));
+	auto collabType = types->createScopedContext(QStringLiteral("collab"));
+	collabType->setVariable(QStringLiteral("description"), QStringLiteral("test"));
+	collabType->setVariable(QStringLiteral("encrypted"), true);
+	collabType->setVariable(QStringLiteral("wal.checkInterval"), 60000);
+	collabType->setVariable(QStringLiteral("wal.maxSizeMb"), 20);
+	collabType->setVariable(QStringLiteral("migrations"), QVariantList{});
+
+	DatabasesService databases(&resources, global);
+	databases.setEncryptionKey(QByteArray(32, 0x42));
+	CollabStorage storage(&databases);
+
+	QFile encrypted(path);
+	QVERIFY(encrypted.open(QIODevice::ReadOnly));
+	QVERIFY(!encrypted.read(16).startsWith("SQLite format 3"));
+	encrypted.close();
+	QVERIFY(QFileInfo::exists(path + QStringLiteral(".plain.bak")));
 }
 
 QTEST_MAIN(TestCollabNetwork)

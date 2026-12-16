@@ -33,4 +33,7 @@ target_link_libraries(RedComplexCollabModule
 		RedComplexResources
 		RedComplexDiag
 		RedComplexIdentity
+		unofficial-sodium::sodium
 )
+
+target_include_directories(RedComplexCollabModule PRIVATE ${SODIUM_INCLUDE_DIRS})

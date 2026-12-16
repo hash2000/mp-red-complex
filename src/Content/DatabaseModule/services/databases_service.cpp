@@ -1014,3 +1014,7 @@ void DatabasesService::cleadEncryptionKey() {
 		d->encryptionKey->clear();
 	}
 }
+
+QByteArray DatabasesService::encryptionKeyHex() const {
+	return d->encryptionKey ? QByteArray(d->encryptionKey->toHex()) : QByteArray();
+}

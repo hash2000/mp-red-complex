@@ -8,6 +8,7 @@
 
 #include <QJsonArray>
 #include <QJsonValue>
+#include <QDateTime>
 #include <QStringList>
 
 #include <algorithm>
@@ -99,7 +100,16 @@ QString CollabAccessCommand::help() const {
 		" scope=service|docclass:<c>|doc:<id>|item:<id>, key=..., value=allow|deny|<...>\n"
 		"collab-access action=remove, service=..., subject=..., scope=..., key=...\n"
 		"collab-access action=effective, service=..., subject=...,"
-		" [document=<id>], [item=<id>]");
+		" [document=<id>], [item=<id>]\n"
+		"collab-access action=roles, service=<id>\n"
+		"collab-access action=role, service=<id>, subject=user:<hash>,"
+		" role=admin|moderator|member|guest\n"
+		"collab-access action=audit, service=<id>, [limit=100]\n"
+		"collab-access action=trust, service=<id>, mode=open|guest-room|approval\n"
+		"collab-access action=guests, service=<id>\n"
+		"collab-access action=approve, service=<id>, guest=<peerHex>,"
+		" role=member\n"
+		"collab-access action=deny, service=<id>, guest=<peerHex>, [reason=...]");
 }
 
 bool CollabAccessCommand::execute(std::shared_ptr<CommandContext> context) {
@@ -175,6 +185,103 @@ bool CollabAccessCommand::execute(std::shared_ptr<CommandContext> context) {
 		}
 		controller->printSuccess(QStringLiteral("Правило сохранено, ревизия %1.")
 			.arg(host->accessPolicy(serviceId).revision()));
+		return true;
+	}
+
+	if (action == QStringLiteral("roles")) {
+		ConsoleTable table({ QStringLiteral("Субъект"), QStringLiteral("Роль") });
+		const auto roles = host->serviceRoles(serviceId);
+		for (auto it = roles.cbegin(); it != roles.cend(); ++it) {
+			table.addRow({ it.key(), serviceRoleName(it.value()) });
+		}
+		controller->print(table);
+		return true;
+	}
+
+	if (action == QStringLiteral("role")) {
+		const QString subject = context->variable(QStringLiteral("subject"))
+			.toString().trimmed();
+		const QString roleText = context->variable(QStringLiteral("role"))
+			.toString().trimmed().toLower();
+		const auto role = serviceRoleFromName(roleText);
+		if (subject.isEmpty() || !role) {
+			controller->printError(QStringLiteral(
+				"collab-access: нужны subject и role=admin|moderator|member|guest."));
+			return false;
+		}
+		QString error;
+		if (!host->setServiceRole(serviceId, subject, *role, &error)) {
+			controller->printError(QStringLiteral("collab-access: %1").arg(error));
+			return false;
+		}
+		controller->printSuccess(QStringLiteral("Роль сохранена: %1.")
+			.arg(serviceRoleName(*role)));
+		return true;
+	}
+
+	if (action == QStringLiteral("audit")) {
+		const int limit = context->variable(QStringLiteral("limit"), 100).toInt();
+		ConsoleTable table({ QStringLiteral("Время"), QStringLiteral("Кто"),
+			QStringLiteral("Действие"), QStringLiteral("Цель"),
+			QStringLiteral("Детали") });
+		const auto entries = host->audit(serviceId, qMax(1, limit));
+		for (const auto& entry : entries) {
+			table.addRow({ QDateTime::fromMSecsSinceEpoch(entry.timestampMs)
+				.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")),
+				entry.actor, entry.action, entry.target, entry.details });
+		}
+		controller->print(table);
+		return true;
+	}
+
+	if (action == QStringLiteral("trust")) {
+		const auto mode = serviceTrustModeFromName(
+			context->variable(QStringLiteral("mode")).toString());
+		if (!mode) {
+			controller->printError(QStringLiteral(
+				"collab-access: mode=open|guest-room|approval."));
+			return false;
+		}
+		QString error;
+		if (!host->setTrustMode(serviceId, *mode, &error)) {
+			controller->printError(QStringLiteral("collab-access: %1").arg(error));
+			return false;
+		}
+		controller->printSuccess(QStringLiteral("Режим доверия обновлён."));
+		return true;
+	}
+
+	if (action == QStringLiteral("guests")) {
+		ConsoleTable table({ QStringLiteral("Peer"), QStringLiteral("Субъект"),
+			QStringLiteral("Запрошен") });
+		for (const auto& guest : host->pendingGuests(serviceId)) {
+			table.addRow({ QString::fromLatin1(guest.peer.toHex()),
+				guest.subject,
+				QDateTime::fromMSecsSinceEpoch(guest.requestedAtMs)
+					.toString(QStringLiteral("HH:mm:ss")) });
+		}
+		controller->print(table);
+		return true;
+	}
+
+	if (action == QStringLiteral("approve") || action == QStringLiteral("deny")) {
+		const PeerId peer = QByteArray::fromHex(context->variable(
+			QStringLiteral("guest")).toString().toLatin1());
+		QString error;
+		if (action == QStringLiteral("approve")) {
+			const auto role = serviceRoleFromName(context->variable(
+				QStringLiteral("role"), QStringLiteral("member")).toString());
+			if (!role || !host->approveGuest(serviceId, peer, *role, &error)) {
+				controller->printError(QStringLiteral("collab-access: %1").arg(error));
+				return false;
+			}
+		}
+		else if (!host->denyGuest(serviceId, peer,
+			context->variable(QStringLiteral("reason")).toString(), &error)) {
+			controller->printError(QStringLiteral("collab-access: %1").arg(error));
+			return false;
+		}
+		controller->printSuccess(QStringLiteral("Гость обновлён."));
 		return true;
 	}
 

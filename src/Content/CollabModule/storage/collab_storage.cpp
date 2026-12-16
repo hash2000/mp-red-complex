@@ -3,6 +3,10 @@
 #include "Libs/Resources/db/sqlite/sqlite_connection.h"
 #include "Libs/Resources/db/sqlite/sqlite_reader.h"
 
+#include <QFile>
+#include <QFileInfo>
+#include <QDir>
+
 #include <QDateTime>
 #include <QDebug>
 #include <QJsonArray>
@@ -18,15 +22,18 @@ constexpr auto kDatabaseAlias = "collab";
 QString serviceInsertSql() {
 	return QStringLiteral(
 		"INSERT INTO collab_services ("
-		"id, name, kind, enabled, port_mode, port, visibility, owner,"
+		"id, name, kind, enabled, port_mode, port, visibility, trust_mode,"
+		" max_participants, owner,"
 		"policy_revision, authority_epoch, authority_owner, revision, updated_at"
 		") VALUES ("
-		":id, :name, :kind, :enabled, :port_mode, :port, :visibility, :owner,"
+		":id, :name, :kind, :enabled, :port_mode, :port, :visibility, :trust_mode,"
+		":max_participants, :owner,"
 		":policy_revision, :authority_epoch, :authority_owner, :revision, :updated_at"
 		") ON CONFLICT(id) DO UPDATE SET "
 		"name = excluded.name, kind = excluded.kind, enabled = excluded.enabled,"
 		"port_mode = excluded.port_mode, port = excluded.port,"
-		"visibility = excluded.visibility, owner = excluded.owner,"
+		"visibility = excluded.visibility, trust_mode = excluded.trust_mode,"
+		"max_participants = excluded.max_participants, owner = excluded.owner,"
 		"policy_revision = excluded.policy_revision,"
 		"authority_epoch = excluded.authority_epoch,"
 		"authority_owner = excluded.authority_owner,"
@@ -37,6 +44,70 @@ QString serviceInsertSql() {
 
 CollabStorage::CollabStorage(DatabasesService* databases)
 	: databases(databases) {
+	migrateLegacyPlaintext();
+}
+
+void CollabStorage::migrateLegacyPlaintext() {
+	if (!databases) {
+		return;
+	}
+	const auto type = databases->databaseType(QStringLiteral("collab"));
+	if (!type || !type->encrypted) {
+		return;
+	}
+	const QString path = databases->databasePath(QStringLiteral("collab"));
+	if (path.isEmpty() || !QFileInfo::exists(path)) {
+		return;
+	}
+	QFile file(path);
+	if (!file.open(QIODevice::ReadOnly)) {
+		return;
+	}
+	const QByteArray header = file.read(16);
+	file.close();
+	if (!header.startsWith("SQLite format 3")) {
+		return;
+	}
+	const QByteArray key = databases->encryptionKeyHex();
+	if (key.isEmpty()) {
+		qWarning() << "CollabStorage: plaintext collab.db and no encryption key";
+		return;
+	}
+
+	const QString encryptedPath = path + QStringLiteral(".encrypted");
+	QFile::remove(encryptedPath);
+	SQLiteConnection legacy;
+	if (!legacy.open(QStringLiteral("file=%1;").arg(path))) {
+		qWarning() << "CollabStorage: cannot open legacy collab.db";
+		return;
+	}
+	const QString escapedPath = encryptedPath;
+	const bool attached = legacy.execute(QStringLiteral(
+		"ATTACH DATABASE '%1' AS encrypted KEY \"x'%2'\"")
+		.arg(escapedPath, QString::fromLatin1(key)));
+	if (!attached || !legacy.execute(QStringLiteral(
+		"SELECT sqlcipher_export('encrypted')"))) {
+		qWarning() << "CollabStorage: sqlcipher export failed";
+		legacy.close();
+		QFile::remove(encryptedPath);
+		return;
+	}
+	legacy.execute(QStringLiteral("DETACH DATABASE encrypted"));
+	legacy.close();
+
+	const QString backupPath = path + QStringLiteral(".plain.bak");
+	QFile::remove(backupPath);
+	if (!QFile::rename(path, backupPath)
+		|| !QFile::rename(encryptedPath, path)) {
+		qWarning() << "CollabStorage: cannot replace plaintext collab.db";
+		if (QFileInfo::exists(backupPath) && !QFileInfo::exists(path)) {
+			QFile::rename(backupPath, path);
+		}
+		return;
+	}
+	QFile::remove(path + QStringLiteral("-wal"));
+	QFile::remove(path + QStringLiteral("-shm"));
+	qInfo() << "CollabStorage: migrated collab.db to SQLCipher";
 }
 
 SQLiteConnection* CollabStorage::connection(QString* error) const {
@@ -75,7 +146,8 @@ bool CollabStorage::loadServices(QVector<ServiceDescriptor>* services,
 	}
 
 	auto reader = db->executeQuery(QStringLiteral(
-		"SELECT id, name, kind, enabled, port_mode, port, visibility, owner,"
+		"SELECT id, name, kind, enabled, port_mode, port, visibility, trust_mode,"
+		" max_participants, owner,"
 		" policy_revision, authority_epoch, authority_owner, revision"
 		" FROM collab_services ORDER BY id"));
 	if (!reader) {
@@ -97,6 +169,13 @@ bool CollabStorage::loadServices(QVector<ServiceDescriptor>* services,
 		descriptor.visibility = serviceVisibilityFromName(
 			reader->value(QStringLiteral("visibility")).toString())
 			.value_or(ServiceVisibility::Listed);
+		descriptor.trustMode = serviceTrustModeFromName(
+			reader->value(QStringLiteral("trust_mode")).toString())
+			.value_or(ServiceTrustMode::GuestRoom);
+		const int storedParticipants =
+			reader->value(QStringLiteral("max_participants")).toInt();
+		descriptor.maxParticipants = static_cast<quint32>(qBound(2,
+			storedParticipants > 0 ? storedParticipants : 16, 64));
 		descriptor.owner = reader->value(QStringLiteral("owner")).toString();
 		descriptor.policyRevision = static_cast<quint64>(
 			qMax<qint64>(0, reader->value(QStringLiteral("policy_revision")).toLongLong()));
@@ -204,6 +283,9 @@ bool CollabStorage::saveService(const ServiceDescriptor& descriptor, QString* er
 		{ QStringLiteral(":port_mode"), servicePortModeName(descriptor.portMode) },
 		{ QStringLiteral(":port"), static_cast<int>(descriptor.port) },
 		{ QStringLiteral(":visibility"), serviceVisibilityName(descriptor.visibility) },
+		{ QStringLiteral(":trust_mode"), serviceTrustModeName(descriptor.trustMode) },
+		{ QStringLiteral(":max_participants"),
+			static_cast<int>(descriptor.maxParticipants) },
 		{ QStringLiteral(":owner"), descriptor.owner },
 		{ QStringLiteral(":policy_revision"),
 			QVariant::fromValue<qint64>(static_cast<qint64>(descriptor.policyRevision)) },
@@ -572,6 +654,340 @@ bool CollabStorage::removeAlias(const QString& subject, QString* error) {
 	}
 	statement->bindValue(QStringLiteral(":subject"), subject);
 	if (!statement->exec()) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	return true;
+}
+
+bool CollabStorage::loadRoles(const QString& serviceId,
+	QHash<QString, ServiceRole>* roles, QString* error) const {
+	errorText.clear();
+	if (error) {
+		error->clear();
+	}
+	if (!roles) {
+		assignError(error, QStringLiteral("Не задан приёмник ролей."));
+		return false;
+	}
+	roles->clear();
+	auto* db = connection(error);
+	if (!db) {
+		return false;
+	}
+	auto statement = db->prepare(QStringLiteral(
+		"SELECT subject, role FROM collab_roles"
+		" WHERE service_id = :service_id ORDER BY subject"));
+	if (!statement) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	statement->bindValue(QStringLiteral(":service_id"), serviceId);
+	if (!statement->execQuesry()) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	while (statement->next()) {
+		const QString subject = statement->value(QStringLiteral("subject")).toString();
+		const auto role = serviceRoleFromName(
+			statement->value(QStringLiteral("role")).toString());
+		if (!subject.isEmpty() && role) {
+			roles->insert(subject, *role);
+		}
+	}
+	return true;
+}
+
+bool CollabStorage::saveRole(const QString& serviceId, const QString& subject,
+	ServiceRole role, QString* error) {
+	errorText.clear();
+	if (error) {
+		error->clear();
+	}
+	if (serviceId.trimmed().isEmpty() || subject.trimmed().isEmpty()) {
+		assignError(error, QStringLiteral("Нужны сервис и субъект роли."));
+		return false;
+	}
+	auto* db = connection(error);
+	if (!db) {
+		return false;
+	}
+	auto statement = db->prepare(QStringLiteral(
+		"INSERT INTO collab_roles (service_id, subject, role, granted_at)"
+		" VALUES (:service_id, :subject, :role, :granted_at)"
+		" ON CONFLICT(service_id, subject) DO UPDATE SET"
+		" role = excluded.role, granted_at = excluded.granted_at"));
+	if (!statement) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	statement->bindValues({
+		{ QStringLiteral(":service_id"), serviceId },
+		{ QStringLiteral(":subject"), subject },
+		{ QStringLiteral(":role"), serviceRoleName(role) },
+		{ QStringLiteral(":granted_at"),
+			QVariant::fromValue<qint64>(QDateTime::currentMSecsSinceEpoch()) },
+	});
+	if (!statement->exec()) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	return true;
+}
+
+bool CollabStorage::removeRole(const QString& serviceId, const QString& subject,
+	QString* error) {
+	errorText.clear();
+	if (error) {
+		error->clear();
+	}
+	auto* db = connection(error);
+	if (!db) {
+		return false;
+	}
+	auto statement = db->prepare(QStringLiteral(
+		"DELETE FROM collab_roles"
+		" WHERE service_id = :service_id AND subject = :subject"));
+	if (!statement) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	statement->bindValues({
+		{ QStringLiteral(":service_id"), serviceId },
+		{ QStringLiteral(":subject"), subject },
+	});
+	if (!statement->exec()) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	return true;
+}
+
+bool CollabStorage::appendAudit(const AuditEntry& entry, QString* error) {
+	errorText.clear();
+	if (error) {
+		error->clear();
+	}
+	auto* db = connection(error);
+	if (!db) {
+		return false;
+	}
+	auto statement = db->prepare(QStringLiteral(
+		"INSERT INTO collab_audit"
+		" (service_id, actor, action, target, details, created_at)"
+		" VALUES (:service_id, :actor, :action, :target, :details, :created_at)"));
+	if (!statement) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	statement->bindValues({
+		{ QStringLiteral(":service_id"), entry.serviceId },
+		{ QStringLiteral(":actor"), entry.actor },
+		{ QStringLiteral(":action"), entry.action },
+		{ QStringLiteral(":target"), entry.target },
+		{ QStringLiteral(":details"), entry.details },
+		{ QStringLiteral(":created_at"),
+			QVariant::fromValue<qint64>(entry.timestampMs) },
+	});
+	if (!statement->exec()) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	return true;
+}
+
+bool CollabStorage::loadAudit(const QString& serviceId, int limit,
+	QVector<AuditEntry>* entries, QString* error) const {
+	errorText.clear();
+	if (error) {
+		error->clear();
+	}
+	if (!entries) {
+		assignError(error, QStringLiteral("Не задан приёмник аудита."));
+		return false;
+	}
+	entries->clear();
+	auto* db = connection(error);
+	if (!db) {
+		return false;
+	}
+	auto statement = db->prepare(QStringLiteral(
+		"SELECT service_id, actor, action, target, details, created_at"
+		" FROM collab_audit WHERE service_id = :service_id"
+		" ORDER BY id DESC LIMIT :limit"));
+	if (!statement) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	statement->bindValues({
+		{ QStringLiteral(":service_id"), serviceId },
+		{ QStringLiteral(":limit"), qMax(1, limit) },
+	});
+	if (!statement->execQuesry()) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	while (statement->next()) {
+		AuditEntry entry;
+		entry.serviceId = statement->value(QStringLiteral("service_id")).toString();
+		entry.actor = statement->value(QStringLiteral("actor")).toString();
+		entry.action = statement->value(QStringLiteral("action")).toString();
+		entry.target = statement->value(QStringLiteral("target")).toString();
+		entry.details = statement->value(QStringLiteral("details")).toString();
+		entry.timestampMs = statement->value(QStringLiteral("created_at")).toLongLong();
+		entries->append(entry);
+	}
+	return true;
+}
+
+bool CollabStorage::saveInvite(const InviteRecord& invite, QString* error) {
+	errorText.clear();
+	if (error) {
+		error->clear();
+	}
+	auto* db = connection(error);
+	if (!db) {
+		return false;
+	}
+	auto statement = db->prepare(QStringLiteral(
+		"INSERT INTO collab_invites"
+		" (jti, service_id, role, issuer, issued_at, expires_at,"
+		" max_uses, uses, revoked)"
+		" VALUES (:jti, :service_id, :role, :issuer, :issued_at, :expires_at,"
+		" :max_uses, :uses, :revoked)"
+		" ON CONFLICT(jti) DO UPDATE SET revoked = excluded.revoked,"
+		" uses = excluded.uses"));
+	if (!statement) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	statement->bindValues({
+		{ QStringLiteral(":jti"), invite.jti },
+		{ QStringLiteral(":service_id"), invite.serviceId },
+		{ QStringLiteral(":role"), invite.role },
+		{ QStringLiteral(":issuer"), invite.issuer },
+		{ QStringLiteral(":issued_at"), invite.issuedAtMs },
+		{ QStringLiteral(":expires_at"), invite.expiresAtMs },
+		{ QStringLiteral(":max_uses"), invite.maxUses },
+		{ QStringLiteral(":uses"), invite.uses },
+		{ QStringLiteral(":revoked"), invite.revoked ? 1 : 0 },
+	});
+	if (!statement->exec()) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	return true;
+}
+
+bool CollabStorage::loadInvites(const QString& serviceId,
+	QVector<InviteRecord>* invites, QString* error) const {
+	errorText.clear();
+	if (error) {
+		error->clear();
+	}
+	if (!invites) {
+		assignError(error, QStringLiteral("Не задан приёмник приглашений."));
+		return false;
+	}
+	invites->clear();
+	auto* db = connection(error);
+	if (!db) {
+		return false;
+	}
+	auto statement = db->prepare(QStringLiteral(
+		"SELECT jti, service_id, role, issuer, issued_at, expires_at,"
+		" max_uses, uses, revoked FROM collab_invites"
+		" WHERE service_id = :service_id ORDER BY issued_at DESC"));
+	if (!statement) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	statement->bindValue(QStringLiteral(":service_id"), serviceId);
+	if (!statement->execQuesry()) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	while (statement->next()) {
+		InviteRecord invite;
+		invite.jti = statement->value(QStringLiteral("jti")).toString();
+		invite.serviceId = statement->value(QStringLiteral("service_id")).toString();
+		invite.role = statement->value(QStringLiteral("role")).toString();
+		invite.issuer = statement->value(QStringLiteral("issuer")).toString();
+		invite.issuedAtMs = statement->value(QStringLiteral("issued_at")).toLongLong();
+		invite.expiresAtMs = statement->value(QStringLiteral("expires_at")).toLongLong();
+		invite.maxUses = statement->value(QStringLiteral("max_uses")).toInt();
+		invite.uses = statement->value(QStringLiteral("uses")).toInt();
+		invite.revoked = statement->value(QStringLiteral("revoked")).toInt() != 0;
+		invites->append(invite);
+	}
+	return true;
+}
+
+bool CollabStorage::revokeInvite(const QString& jti, QString* error) {
+	errorText.clear();
+	if (error) {
+		error->clear();
+	}
+	auto* db = connection(error);
+	if (!db) {
+		return false;
+	}
+	auto statement = db->prepare(QStringLiteral(
+		"UPDATE collab_invites SET revoked = 1 WHERE jti = :jti"));
+	if (!statement) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	statement->bindValue(QStringLiteral(":jti"), jti);
+	if (!statement->exec()) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	return true;
+}
+
+bool CollabStorage::consumeInvite(const QString& jti, qint64 nowMs,
+	QString* error) {
+	errorText.clear();
+	if (error) {
+		error->clear();
+	}
+	auto* db = connection(error);
+	if (!db) {
+		return false;
+	}
+	auto reader = db->prepare(QStringLiteral(
+		"SELECT uses, max_uses, revoked, expires_at"
+		" FROM collab_invites WHERE jti = :jti"));
+	if (!reader) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	reader->bindValue(QStringLiteral(":jti"), jti);
+	if (!reader->execQuesry()) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	if (!reader->next()) {
+		assignError(error, QStringLiteral("Приглашение не найдено."));
+		return false;
+	}
+	const int uses = reader->value(QStringLiteral("uses")).toInt();
+	const int maxUses = reader->value(QStringLiteral("max_uses")).toInt();
+	const bool revoked = reader->value(QStringLiteral("revoked")).toInt() != 0;
+	const qint64 expiresAt = reader->value(QStringLiteral("expires_at")).toLongLong();
+	if (revoked || nowMs > expiresAt || uses >= maxUses) {
+		assignError(error, QStringLiteral("Приглашение отозвано или исчерпано."));
+		return false;
+	}
+	auto update = db->prepare(QStringLiteral(
+		"UPDATE collab_invites SET uses = uses + 1 WHERE jti = :jti"));
+	if (!update) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	update->bindValue(QStringLiteral(":jti"), jti);
+	if (!update->exec()) {
 		assignError(error, db->lastError());
 		return false;
 	}

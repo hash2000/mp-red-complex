@@ -25,10 +25,28 @@ public:
 	bool saveAlias(const QString& subject, const QString& alias,
 		QString* error = nullptr) override;
 	bool removeAlias(const QString& subject, QString* error = nullptr) override;
+	bool loadRoles(const QString& serviceId,
+		QHash<QString, ServiceRole>* roles,
+		QString* error = nullptr) const override;
+	bool saveRole(const QString& serviceId, const QString& subject,
+		ServiceRole role, QString* error = nullptr) override;
+	bool removeRole(const QString& serviceId, const QString& subject,
+		QString* error = nullptr) override;
+	bool appendAudit(const AuditEntry& entry, QString* error = nullptr) override;
+	bool loadAudit(const QString& serviceId, int limit,
+		QVector<AuditEntry>* entries, QString* error = nullptr) const override;
+	bool saveInvite(const InviteRecord& invite,
+		QString* error = nullptr) override;
+	bool loadInvites(const QString& serviceId,
+		QVector<InviteRecord>* invites, QString* error = nullptr) const override;
+	bool revokeInvite(const QString& jti, QString* error = nullptr) override;
+	bool consumeInvite(const QString& jti, qint64 nowMs,
+		QString* error = nullptr) override;
 
 private:
 	SQLiteConnection* connection(QString* error) const;
 	void assignError(QString* error, const QString& message) const;
+	void migrateLegacyPlaintext();
 
 	DatabasesService* databases = nullptr;
 	mutable QString errorText;

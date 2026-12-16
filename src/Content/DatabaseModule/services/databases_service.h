@@ -33,6 +33,8 @@ public:
 
 	void setEncryptionKey(const QByteArray& data);
 	void cleadEncryptionKey();
+	/// Ключ в hex для служебной миграции существующей plaintext-базы.
+	QByteArray encryptionKeyHex() const;
 
 	/// Закрывает открытые соединения и перечитывает типы и реестр баз.
 	/// Следующие вызовы открывают базы заново.

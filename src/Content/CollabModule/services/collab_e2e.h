@@ -60,6 +60,14 @@ QByteArray encode(quint64 seq, const QByteArray& payload);
 std::optional<QByteArray> decode(const QByteArray& plaintext,
 	quint64* seq = nullptr);
 
+/// Групповой ключ комнаты и AEAD-конверт.
+QByteArray generateRoomKey();
+QByteArray sealGroup(const QByteArray& roomKey, quint64 epoch, quint16 channel,
+	quint64 seq, const QByteArray& payload);
+std::optional<QByteArray> openGroup(const QByteArray& roomKey,
+	const QByteArray& sealed, quint64* epoch = nullptr,
+	quint16* channel = nullptr, quint64* seq = nullptr);
+
 /// Защита от повторов входящих сообщений по (peer, channel, seq).
 class ReplayGuard {
 public:

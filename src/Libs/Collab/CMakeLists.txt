@@ -16,4 +16,5 @@ target_link_libraries(RedComplexCollab
 	PUBLIC
 		Qt6::Core
 		RedComplexNet
+		RedComplexIdentity
 )

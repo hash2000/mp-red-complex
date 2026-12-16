@@ -27,6 +27,7 @@
 #include "Content/CollabModule/commands/collab_access_command.h"
 #include "Content/CollabModule/commands/collab_authority_command.h"
 #include "Content/CollabModule/commands/collab_diagnostics_command.h"
+#include "Content/CollabModule/commands/collab_invite_command.h"
 #include "Content/CollabModule/commands/collab_network_command.h"
 #include "Content/CollabModule/commands/collab_service_command.h"
 #include "Content/CollabModule/services/collab_options.h"
@@ -103,6 +104,7 @@ void ApplicationController::initContext() {
 	commands->registerCommand(std::make_unique<CollabAccessCommand>(this));
 	commands->registerCommand(std::make_unique<CollabAuthorityCommand>(this));
 	commands->registerCommand(std::make_unique<CollabDiagnosticsCommand>(this));
+	commands->registerCommand(std::make_unique<CollabInviteCommand>(this));
 
 	// Восстановление открытых документов — после того, как оболочка
 	// построена: команда создания документа найдёт главное окно.

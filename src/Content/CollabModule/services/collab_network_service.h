@@ -37,6 +37,9 @@ public:
 	bool isNetworkEnabled() const;
 	bool isRunning() const;
 	bool isE2EEnabled() const;
+	void setGroupKeyAuthority(bool enabled);
+	bool isGroupKeyAuthority() const;
+	quint64 groupEpoch() const;
 	std::shared_ptr<CommandContext> globalContext() const;
 	quint16 localPort() const;
 	PeerId localPeerId() const;

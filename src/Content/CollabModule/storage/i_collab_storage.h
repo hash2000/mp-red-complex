@@ -1,5 +1,8 @@
 #pragma once
 #include "Libs/Collab/access/access_policy.h"
+#include "Libs/Collab/access/audit_entry.h"
+#include "Libs/Collab/access/service_role.h"
+#include "Libs/Collab/invite/invite_token.h"
 #include "Libs/Collab/catalog/service_descriptor.h"
 
 #include <QHash>
@@ -27,5 +30,23 @@ public:
 	virtual bool saveAlias(const QString& subject, const QString& alias,
 		QString* error = nullptr) = 0;
 	virtual bool removeAlias(const QString& subject,
+		QString* error = nullptr) = 0;
+	virtual bool loadRoles(const QString& serviceId,
+		QHash<QString, ServiceRole>* roles, QString* error = nullptr) const = 0;
+	virtual bool saveRole(const QString& serviceId, const QString& subject,
+		ServiceRole role, QString* error = nullptr) = 0;
+	virtual bool removeRole(const QString& serviceId, const QString& subject,
+		QString* error = nullptr) = 0;
+	virtual bool appendAudit(const AuditEntry& entry,
+		QString* error = nullptr) = 0;
+	virtual bool loadAudit(const QString& serviceId, int limit,
+		QVector<AuditEntry>* entries, QString* error = nullptr) const = 0;
+	virtual bool saveInvite(const InviteRecord& invite,
+		QString* error = nullptr) = 0;
+	virtual bool loadInvites(const QString& serviceId,
+		QVector<InviteRecord>* invites, QString* error = nullptr) const = 0;
+	virtual bool revokeInvite(const QString& jti,
+		QString* error = nullptr) = 0;
+	virtual bool consumeInvite(const QString& jti, qint64 nowMs,
 		QString* error = nullptr) = 0;
 };

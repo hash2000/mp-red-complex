@@ -6,6 +6,7 @@
 #include "Libs/Net/gns/gns_peer_transport.h"
 
 #include <QHostAddress>
+#include <QDataStream>
 
 #include <utility>
 
@@ -48,9 +49,12 @@ bool parseAddress(const QString& address, QHostAddress* host, quint16* port,
 }
 
 bool buildUserConfig(UsersService* users, TransportConfig& config, QString* error) {
-	if (!users || !users->isAuthenticated() || !users->identityCard()) {
+	if (!users || !users->isAuthenticated() || users->currentUserHash().isEmpty()
+		|| !users->identityCard()) {
 		if (error) {
-			*error = QStringLiteral("Сначала войдите в профиль: нужна карточка пользователя.");
+			*error = QStringLiteral(
+				"Сетевой режим доступен только в профиле пользователя;"
+				" профиль default и анонимный запуск запрещены.");
 		}
 		return false;
 	}
@@ -110,6 +114,74 @@ public:
 	QHash<PeerId, PeerSecurity> security;
 	QHash<PeerId, QHash<ChannelId, quint64>> outgoingSeq;
 	CollabE2E::ReplayGuard incomingSeq;
+	bool groupAuthority = false;
+	bool groupReady = false;
+	QByteArray roomKey;
+	quint64 roomEpoch = 0;
+	quint64 groupSeq = 0;
+	QHash<PeerId, bool> peerGroupReady;
+	CollabE2E::ReplayGuard groupReplay;
+
+	bool sendPairwise(const PeerId& peer, ChannelId channel,
+		const QByteArray& payload, QString* error) {
+		const auto peerSecurity = security.constFind(peer);
+		if (!transport || peerSecurity == security.constEnd() || !peerSecurity->e2e) {
+			if (error) {
+				*error = QStringLiteral("E2E-сессия с пиром не установлена.");
+			}
+			return false;
+		}
+		auto& channelSeq = outgoingSeq[peer];
+		const quint64 seq = channelSeq.value(channel, 0) + 1;
+		const QByteArray sealed = crypto->seal(peerSecurity->boxPublicKey,
+			CollabE2E::encode(seq, payload));
+		if (sealed.isEmpty()) {
+			if (error) {
+				*error = QStringLiteral("Не удалось запечатать E2E-сообщение.");
+			}
+			return false;
+		}
+		channelSeq.insert(channel, seq);
+		auto* peerChannel = transport->channel(peer, channel);
+		if (!peerChannel || peerChannel->send(sealed) != SendStatus::Ok) {
+			if (error) {
+				*error = QStringLiteral("Не удалось отправить сообщение пиру.");
+			}
+			return false;
+		}
+		return true;
+	}
+
+	void rotateRoomKey() {
+		if (!groupAuthority || !crypto) {
+			return;
+		}
+		roomKey = CollabE2E::generateRoomKey();
+		roomEpoch++;
+		groupSeq = 0;
+		groupReady = true;
+		peerGroupReady.clear();
+		groupReplay.clear();
+		const auto peers = security.keys();
+		for (const auto& peer : peers) {
+			QByteArray offer;
+			offer.append(char(1));
+			QDataStream stream(&offer, QIODevice::Append);
+			stream.setByteOrder(QDataStream::BigEndian);
+			stream << roomEpoch;
+			offer.append(roomKey);
+			sendPairwise(peer, 0, offer, nullptr);
+		}
+	}
+
+	void sendKeyAck(const PeerId& peer) {
+		QByteArray ack;
+		ack.append(char(2));
+		QDataStream stream(&ack, QIODevice::Append);
+		stream.setByteOrder(QDataStream::BigEndian);
+		stream << roomEpoch;
+		sendPairwise(peer, 0, ack, nullptr);
+	}
 
 	bool readBool(const char* name, bool fallback) const {
 		if (!globalContext) {
@@ -326,6 +398,33 @@ bool CollabNetworkService::isE2EEnabled() const {
 	return d->crypto != nullptr;
 }
 
+void CollabNetworkService::setGroupKeyAuthority(bool enabled) {
+	if (enabled == d->groupAuthority) {
+		return;
+	}
+	d->groupAuthority = enabled;
+	if (!enabled) {
+		d->groupReady = false;
+		d->peerGroupReady.clear();
+		d->roomKey.clear();
+		d->roomEpoch = 0;
+		d->groupSeq = 0;
+		d->groupReplay.clear();
+		return;
+	}
+	if (d->crypto && d->transport && !d->security.isEmpty()) {
+		d->rotateRoomKey();
+	}
+}
+
+bool CollabNetworkService::isGroupKeyAuthority() const {
+	return d->groupAuthority;
+}
+
+quint64 CollabNetworkService::groupEpoch() const {
+	return d->roomEpoch;
+}
+
 std::shared_ptr<CommandContext> CollabNetworkService::globalContext() const {
 	return d->globalContext;
 }
@@ -370,18 +469,26 @@ bool CollabNetworkService::send(const PeerId& peer, ChannelId channel,
 			}
 			return false;
 		}
-		auto& channelSeq = d->outgoingSeq[peer];
-		const quint64 seq = channelSeq.value(channel, 0) + 1;
-		const QByteArray sealed = d->crypto->seal(security->boxPublicKey,
-			CollabE2E::encode(seq, payload));
-		if (sealed.isEmpty()) {
-			if (error) {
-				*error = QStringLiteral("Не удалось запечатать E2E-сообщение.");
+		if (d->groupReady && d->peerGroupReady.value(peer, false)) {
+			const quint64 seq = ++d->groupSeq;
+			wire = CollabE2E::sealGroup(d->roomKey, d->roomEpoch, channel, seq,
+				payload);
+			if (wire.isEmpty()) {
+				if (error) {
+					*error = QStringLiteral("Не удалось запечатать групповое E2E-сообщение.");
+				}
+				return false;
 			}
-			return false;
+			auto* peerChannel = d->transport->channel(peer, channel);
+			if (!peerChannel || peerChannel->send(wire) != SendStatus::Ok) {
+				if (error) {
+					*error = QStringLiteral("Не удалось отправить сообщение пиру.");
+				}
+				return false;
+			}
+			return true;
 		}
-		channelSeq.insert(channel, seq);
-		wire = sealed;
+		return d->sendPairwise(peer, channel, payload, error);
 	}
 
 	auto* peerChannel = d->transport->channel(peer, channel);
@@ -530,6 +637,9 @@ void CollabNetworkService::onPeerConnected(const PeerSessionInfo& session) {
 	d->security.insert(session.id, security);
 	d->outgoingSeq.remove(session.id);
 	d->incomingSeq.reset(session.id);
+	if (d->groupAuthority) {
+		d->rotateRoomKey();
+	}
 	emit peerConnected(session);
 	emit peersChanged();
 	emit statusChanged();
@@ -540,6 +650,10 @@ void CollabNetworkService::onPeerDisconnected(const PeerId& peer,
 	d->security.remove(peer);
 	d->outgoingSeq.remove(peer);
 	d->incomingSeq.reset(peer);
+	d->peerGroupReady.remove(peer);
+	if (d->groupAuthority && !d->security.isEmpty()) {
+		d->rotateRoomKey();
+	}
 	emit peerDisconnected(peer, reason);
 	emit peersChanged();
 	emit statusChanged();
@@ -552,6 +666,21 @@ void CollabNetworkService::onChannelOpened(const PeerId& peer,
 
 void CollabNetworkService::onMessage(const PeerId& peer, ChannelId channel,
 	const QByteArray& payload) {
+	if (d->groupReady && payload.startsWith(QByteArrayLiteral("CGRP"))) {
+		quint64 epoch = 0;
+		quint16 groupChannel = 0;
+		quint64 seq = 0;
+		const auto body = CollabE2E::openGroup(d->roomKey, payload, &epoch,
+			&groupChannel, &seq);
+		if (!body || epoch != d->roomEpoch || groupChannel != channel) {
+			return;
+		}
+		if (!d->groupReplay.accept(peer, channel, seq)) {
+			return;
+		}
+		emit messageReceived(peer, channel, *body);
+		return;
+	}
 	const auto security = d->security.constFind(peer);
 	if (security != d->security.constEnd() && security->e2e) {
 		if (!d->crypto) {
@@ -567,6 +696,40 @@ void CollabNetworkService::onMessage(const PeerId& peer, ChannelId channel,
 		const auto body = CollabE2E::decode(*plaintext, &seq);
 		if (!body || !d->incomingSeq.accept(peer, channel, seq)) {
 			return;
+		}
+		if (!d->groupAuthority && !body->isEmpty()
+			&& static_cast<quint8>(body->at(0)) == 1
+			&& body->size() >= 1 + 8 + 32) {
+			QDataStream stream(*body);
+			stream.setByteOrder(QDataStream::BigEndian);
+			char type = 0;
+			quint64 epoch = 0;
+			stream >> type;
+			stream >> epoch;
+			if (type == 1) {
+				const QByteArray key = body->mid(9, 32);
+				if (key.size() == 32) {
+					d->roomKey = key;
+					d->roomEpoch = epoch;
+					d->groupReady = true;
+					d->peerGroupReady[peer] = true;
+					d->groupReplay.reset(peer);
+					d->sendKeyAck(peer);
+					return;
+				}
+			}
+		}
+		if (!body->isEmpty() && static_cast<quint8>(body->at(0)) == 2
+			&& body->size() >= 9) {
+			QDataStream stream(*body);
+			stream.setByteOrder(QDataStream::BigEndian);
+			char type = 0;
+			quint64 epoch = 0;
+			stream >> type >> epoch;
+			if (type == 2 && epoch == d->roomEpoch) {
+				d->peerGroupReady[peer] = true;
+				return;
+			}
 		}
 		emit messageReceived(peer, channel, *body);
 		return;

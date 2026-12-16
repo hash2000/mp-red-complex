@@ -10,11 +10,13 @@
   (`GnsPeerTransport`), выключатель `collab.enabled`, порт, обнаружение и
   доставка сигналов `peerConnected`/`messageReceived` сервисам. Сеть стартует
   выключенной; сохранённое `collab.enabled = true` транспорт не поднимает.
-- `services/collab_e2e.*` — app-level E2E v1: `ICollabCrypto`,
-  `IdentityCollabCrypto`/`UsersCollabCrypto`, конверт `[version][seq][payload]`
-  и `ReplayGuard`. `CollabNetworkService::send` запечатывает сообщения ключом
-  получателя, входящие расшифровываются до `messageReceived`; фича
-  `collab.e2e.v1` обязательна при наличии кодека.
+- `services/collab_e2e.*` — app-level E2E v1/1б: `ICollabCrypto`,
+  `IdentityCollabCrypto`/`UsersCollabCrypto`, pair-wise конверт
+  `[version][seq][payload]`, `ReplayGuard`, а также групповые
+  `generateRoomKey`/`sealGroup`/`openGroup` (XSalsa20-Poly1305, `epoch`).
+  `CollabNetworkService::send` использует групповой ключ, когда хост-авторитет
+  его выдал и пир подтвердил ack; иначе — pair-wise. При смене состава ключ
+  ротируется, старые epoch отклоняются.
 - `services/collab_service.*` — общие `TextReplica`/`WhiteboardReplica`, сессии
   пиров и presence; транспорт берёт у `CollabNetworkService`, сам его не создаёт.
 - `services/collab_options.*` — регистрация системных параметров `collab.*`
@@ -22,7 +24,8 @@
 - `documents/collab_network_document.*` — документ `collab-network` («Сеть»):
   выключатель, peerId, порт и список соседей; `widgets/collab_network_widget.*`
   — его виджет с вкладками «Сеть» и «Рядом».
-- `storage/collab_storage.*` — сервисы узла в базе типа `collab` (data/collab.db):
+- `storage/collab_storage.*` — сервисы узла в зашифрованной базе типа `collab`
+  (data/collab.db, SQLCipher):
   `collab_services`, `collab_service_documents`, `collab_deputies`, `collab_access`;
   также локальные псевдонимы `collab_aliases`; интерфейс
   `storage/i_collab_storage.h` позволяет подменить хранилище в тестах.
@@ -132,6 +135,33 @@
   `.presence.messages`, `.presence.dropped`, `.fanout.relays`,
   `.fanout.copies` через `Libs/Diag`.
 
+- `Libs/Collab/access/service_role.*` и таблица `collab_roles` — роли owner/
+  admin/moderator/member/guest и capability-функции. `CollabHostService`
+  хранит роли через `setServiceRole`/`serviceRole`/`serviceRoles`, проверяет
+  `canEditAllRules`/`canModerate`; `collab-access action=roles|role` показывает
+  и назначает роли. UI-принуждение и аудит — следующий шаг.
+- Таблица `collab_audit` и `CollabHostService::audit`: записи `role.set`,
+  `access.set`/`access.remove` с актором, целью, деталями и временем;
+  `collab-access action=audit` выводит журнал. UI-принуждение ролей пока не
+  включено.
+- `Libs/Collab/invite/invite_token.*` — подписанный `InvitePayload`
+  (`service`, `role`, `jti`, `iat`/`exp`, `maxUses`) и `InviteToken` с карточкой
+  издателя; проверяются карточка, подпись, срок и роль. Таблица
+  `collab_invites`, `createInvite`/`verifyInvite`/`revokeInvite` и команда
+  `collab-invite` реализованы; `redeemInvite` списывает использование и
+  назначает роль. Сетевой обмен `invite-redeem`/`invite-accepted`/
+  `invite-denied` реализован; автоматическое подключение по ссылке и TOFU —
+  следующий шаг.
+- TOFU: `ServiceTrustMode` (`open`/`guest-room`/`approval`) в дескрипторе,
+  `pendingGuests`, `approveGuest`/`denyGuest`/`setTrustMode`, сигналы
+  `guestRequested`/`guestChanged`; команды
+  `collab-access action=trust|guests|approve|deny`. Неизвестный гость в
+  `guest-room`/`approval` не получает снимки до решения.
+- `ServiceDescriptor::maxParticipants` (2–64, default 16) и миграция
+  `max_participants`: хост проверяет `runtime->peers.size() + 1` при
+  `sync-request` и отвечает `access-denied` «Комната заполнена». Это лимит
+  комнаты, отдельный от `collab.maxPeers`.
+
 ## Ограничения
 
 - Синхронизация элементов доски с пирами пока не реализована: сетевые штрихи
@@ -153,10 +183,10 @@
   элементами; API прав карточек и администраторов готов и проверен, но сам
   `BoardView` пока не блокирует операции по `board.card.title.read`/
   `content.read` и не показывает встроенный оверлей presence.
-- E2E сейчас **pair-wise**: сообщение запечатывается для конкретного пира,
-  поэтому релей не читает содержимое, но ведущий как участник его видит.
-  `ReplayGuard` сбрасывается при переподключении; групповой `roomKey`,
-  session-bound replay и ротация при смене состава/эпохи — следующий этап.
+- E2E работает в двух режимах: pair-wise fallback и групповой `roomKey`
+  (XSalsa20-Poly1305). Хост-авторитет рассылает ключ pair-wise, гости
+  подтверждают ack; при подключении/отключении пира ключ и epoch ротируются,
+  старые сообщения отклоняются. Релей содержимого не читает.
 - Автоматический подъём резерва использует первого hot-заместителя без сетевых
   выборов с кворумом. Cold-резерв и полноценная оркестрация transfer/handback
   ещё не подключены.

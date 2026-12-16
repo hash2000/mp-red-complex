@@ -3,7 +3,7 @@
 # data/collab.db (алиас `collab`).
 name: collab
 description: Сеть и сервисы CollabModule
-encrypted: false
+encrypted: true
 
 wal:
   checkInterval: 60000
@@ -14,3 +14,23 @@ migrations:
     description: Initialize collab database
     up: database_types/migrations/collab/20261215100000-up-Initialize-database.sql
     down: database_types/migrations/collab/20261215100000-down.sql
+  - version: 20261216120000
+    description: Initialize collab roles
+    up: database_types/migrations/collab/20261216120000-up-Initialize-roles.sql
+    down: database_types/migrations/collab/20261216120000-down.sql
+  - version: 20261216130000
+    description: Add service max participants
+    up: database_types/migrations/collab/20261216130000-up-Add-service-max-participants.sql
+    down: database_types/migrations/collab/20261216130000-down.sql
+  - version: 20261216140000
+    description: Add access audit
+    up: database_types/migrations/collab/20261216140000-up-Add-audit.sql
+    down: database_types/migrations/collab/20261216140000-down.sql
+  - version: 20261216150000
+    description: Add invites
+    up: database_types/migrations/collab/20261216150000-up-Add-invites.sql
+    down: database_types/migrations/collab/20261216150000-down.sql
+  - version: 20261216160000
+    description: Add service trust mode
+    up: database_types/migrations/collab/20261216160000-up-Add-service-trust-mode.sql
+    down: database_types/migrations/collab/20261216160000-down.sql

@@ -9,6 +9,7 @@
 #include "Libs/Collab/authority/authority_messages.h"
 #include "Libs/Collab/board/board_messages.h"
 #include "Libs/Collab/board/board_replica.h"
+#include "Libs/Collab/invite/invite_messages.h"
 #include "Libs/Collab/locks/lock_messages.h"
 #include "Libs/Collab/text_replica.h"
 #include "Libs/Collab/whiteboard_replica.h"
@@ -16,6 +17,11 @@
 #include "Libs/Engine/scripting/system_options/system_option.h"
 #include "Libs/Net/i_peer_channel.h"
 #include "Libs/Diag/metrics/metrics_service.h"
+
+#include <QJsonArray>
+#include <QJsonDocument>
+
+#include <algorithm>
 
 #include <QDateTime>
 #include <QDebug>
@@ -85,6 +91,8 @@ public:
 	QHash<PeerId, ServiceCatalog> remoteCatalogs;
 	QHash<QString, std::shared_ptr<ServiceRuntime>> runtimes;
 	QHash<QString, AccessPolicy> policies;
+	QHash<QString, QHash<QString, ServiceRole>> roles;
+	QHash<QString, QHash<PeerId, PendingGuest>> pendingGuests;
 	QHash<PeerId, QString> peerUsers;
 	QHash<QString, EffectiveRights> guestRights;
 	QHash<QString, QHash<PeerId, PresenceEntry>> presences;
@@ -109,12 +117,35 @@ public:
 		}
 		for (const auto& descriptor : loaded) {
 			localCatalog.addOrUpdate(descriptor);
+			QHash<QString, ServiceRole> loadedRoles;
+			QString roleError;
+			if (storage->loadRoles(descriptor.id, &loadedRoles, &roleError)) {
+				roles.insert(descriptor.id, loadedRoles);
+			}
 		}
 	}
 
 	void metricCounter(const char* name, qint64 delta = 1) {
 		if (auto* metrics = MetricsService::active()) {
 			metrics->addCounter(QString::fromLatin1(name), delta);
+		}
+	}
+
+	void recordAudit(const QString& serviceId, const QString& action,
+		const QString& target, const QString& details) {
+		if (!storage) {
+			return;
+		}
+		AuditEntry entry;
+		entry.serviceId = serviceId;
+		entry.actor = localSubject();
+		entry.action = action;
+		entry.target = target;
+		entry.details = details;
+		entry.timestampMs = QDateTime::currentMSecsSinceEpoch();
+		QString error;
+		if (!storage->appendAudit(entry, &error)) {
+			qWarning() << "CollabHostService: audit write failed:" << error;
 		}
 	}
 
@@ -225,7 +256,7 @@ public:
 		const QString documentKey = document ? document->id : documentId;
 		const QVector<RightDeclaration> declarations =
 			DocumentRights::declarationsFor(documentClass);
-		if (!descriptor->owner.isEmpty() && descriptor->owner == effectiveSubject) {
+		if (isOwnerSubject(*descriptor, effectiveSubject)) {
 			return ownerRights(*descriptor, policy, declarations);
 		}
 		if (!itemId.isEmpty()) {
@@ -234,6 +265,35 @@ public:
 		}
 		return policy.effectiveForDocument(effectiveSubject, declarations,
 			documentClass, documentKey);
+	}
+
+	QString bareSubject(const QString& subject) const {
+		return subject.startsWith(QStringLiteral("user:"))
+			? subject.mid(5) : subject;
+	}
+
+	bool isOwnerSubject(const ServiceDescriptor& descriptor,
+		const QString& subject) const {
+		if (descriptor.owner.isEmpty()) {
+			return false;
+		}
+		return descriptor.owner == subject
+			|| descriptor.owner == bareSubject(subject);
+	}
+
+	bool isTrustedSubject(const QString& serviceId, const QString& subject) const {
+		const auto descriptor = localCatalog.service(serviceId);
+		if (!descriptor) {
+			return false;
+		}
+		if (isOwnerSubject(*descriptor, subject)) {
+			return true;
+		}
+		if (roles.value(serviceId).contains(subject)) {
+			return true;
+		}
+		return descriptor->authority.successors.contains(subject)
+			|| descriptor->authority.successors.contains(bareSubject(subject));
 	}
 
 	bool allowedByRights(const EffectiveRights& rights, const QString& key,
@@ -921,6 +981,41 @@ public:
 		q->notifyBoardStateChanged(message->service, message->document);
 	}
 
+	void handleInviteMessage(const PeerId& peer, const QString& type,
+		const QJsonObject& body) {
+		if (type == QStringLiteral("invite-redeem")) {
+			QString error;
+			const auto request = InviteMessages::decodeRedeem(body, &error);
+			if (!request) {
+				sendToChannel(peer, kControlChannel,
+					InviteMessages::encodeDenied(QString(), error));
+				return;
+			}
+			InvitePayload payload;
+			if (!q->verifyInvite(request->token, &payload, &error)
+				|| !q->redeemInvite(peer, request->token, &error)) {
+				sendToChannel(peer, kControlChannel,
+					InviteMessages::encodeDenied(request->serviceId, error));
+				return;
+			}
+			sendToChannel(peer, kControlChannel,
+				InviteMessages::encodeAccepted(payload.serviceId, payload.role));
+			return;
+		}
+		if (type == QStringLiteral("invite-accepted")) {
+			QString error;
+			const auto accepted = InviteMessages::decodeAccepted(body, &error);
+			if (accepted) {
+				emit q->inviteRedeemed(accepted->serviceId, accepted->role);
+			}
+			return;
+		}
+		if (type == QStringLiteral("invite-denied")) {
+			emit q->inviteDenied(body.value(QStringLiteral("service")).toString(),
+				InviteMessages::decodeDeniedReason(body));
+		}
+	}
+
 	QString localSubject() const {
 		if (users && !users->currentUserHash().isEmpty()) {
 			return QStringLiteral("user:%1").arg(users->currentUserHash());
@@ -1117,6 +1212,9 @@ public:
 				}
 			}
 		}
+		if (network && !localCatalog.services().isEmpty()) {
+			network->setGroupKeyAuthority(true);
+		}
 	}
 
 	void removePeer(const PeerId& peer) {
@@ -1223,6 +1321,10 @@ public:
 			handleLockMessage(peer, message->type, message->body);
 			return;
 		}
+		if (message->type.startsWith(QStringLiteral("invite-"))) {
+			handleInviteMessage(peer, message->type, message->body);
+			return;
+		}
 		if (message->type == QStringLiteral("board-state")) {
 			handleBoardState(peer, message->body);
 			return;
@@ -1231,6 +1333,45 @@ public:
 		if (message->type == QStringLiteral("sync-request")) {
 			if (!runtime->hosting || documentId.isEmpty()) {
 				return;
+			}
+			const auto serviceDescriptor = localCatalog.service(serviceId);
+			if (serviceDescriptor && !runtime->peers.contains(peer)
+				&& runtime->peers.size() + 1
+					>= serviceDescriptor->maxParticipants) {
+				AccessMessages::AccessDenied denied;
+				denied.service = serviceId;
+				denied.key = QStringLiteral("service.join");
+				denied.reason = QStringLiteral("Комната заполнена.");
+				sendToChannel(peer, kControlChannel,
+					AccessMessages::encodeAccessDenied(denied));
+				return;
+			}
+			const QString guestSubject = q->subjectForPeer(peer);
+			if (!isTrustedSubject(serviceId, guestSubject)) {
+				if (serviceDescriptor
+					&& serviceDescriptor->trustMode == ServiceTrustMode::Open) {
+					roles[serviceId].insert(guestSubject, ServiceRole::Guest);
+					if (storage) {
+						QString roleError;
+						storage->saveRole(serviceId, guestSubject,
+							ServiceRole::Guest, &roleError);
+					}
+					recordAudit(serviceId, QStringLiteral("guest.open"),
+						guestSubject, QString());
+				}
+				else {
+					PendingGuest pending;
+					pending.peer = peer;
+					pending.subject = guestSubject;
+					pending.displayName = QString::fromLatin1(peer);
+					pending.requestedAtMs = QDateTime::currentMSecsSinceEpoch();
+					pendingGuests[serviceId].insert(peer, pending);
+					sendAccessDenied(peer, serviceId, QStringLiteral("service.join"),
+						documentId, QStringLiteral("Ожидает подтверждения в гостевой комнате."));
+					emit q->guestRequested(serviceId, peer, pending.displayName);
+					emit q->guestChanged(serviceId);
+					return;
+				}
 			}
 			const auto document = runtime->documents.constFind(documentId);
 			if (document == runtime->documents.constEnd()) {
@@ -1536,6 +1677,7 @@ bool CollabHostService::removeService(const QString& id, QString* error) {
 	}
 	d->localCatalog.remove(id);
 	d->policies.remove(id);
+	d->roles.remove(id);
 	d->guestRights.remove(id);
 	d->standbyDescriptors.remove(id);
 	d->standbyPolicies.remove(id);
@@ -1975,6 +2117,10 @@ bool CollabHostService::setAccessRule(const QString& serviceId,
 	}
 	d->broadcastAccess(serviceId, true);
 	emit accessChanged(serviceId);
+	d->recordAudit(serviceId, QStringLiteral("access.set"),
+		QStringLiteral("%1|%2|%3").arg(rule.subject, rule.scope, rule.key),
+		QString::fromUtf8(QJsonDocument(QJsonArray{ rule.value }).toJson(
+			QJsonDocument::Compact)));
 	return true;
 }
 
@@ -2013,6 +2159,8 @@ bool CollabHostService::removeAccessRule(const QString& serviceId,
 	}
 	d->broadcastAccess(serviceId, true);
 	emit accessChanged(serviceId);
+	d->recordAudit(serviceId, QStringLiteral("access.remove"),
+		QStringLiteral("%1|%2|%3").arg(subject, scope, key), QString());
 	return true;
 }
 
@@ -2080,6 +2228,332 @@ bool CollabHostService::isBoardAdministrator(const QString& serviceId,
 		? effectiveRights(serviceId)
 		: effectiveRightsForSubject(serviceId, subject);
 	return rights && rights->allowed(QStringLiteral("board.admin"));
+}
+
+bool CollabHostService::setServiceRole(const QString& serviceId,
+	const QString& subject, ServiceRole role, QString* error) {
+	d->lastError.clear();
+	if (error) {
+		error->clear();
+	}
+	const auto descriptor = d->localCatalog.service(serviceId);
+	if (!descriptor) {
+		d->lastError = QStringLiteral("Сервис %1 не найден.").arg(serviceId);
+		if (error) {
+			*error = d->lastError;
+		}
+		return false;
+	}
+	const QString target = subject.trimmed();
+	if (target.isEmpty()) {
+		d->lastError = QStringLiteral("Не задан субъект роли.");
+		if (error) {
+			*error = d->lastError;
+		}
+		return false;
+	}
+	if (role == ServiceRole::Owner) {
+		d->lastError = QStringLiteral("Владелец задаётся только дескриптором сервиса.");
+		if (error) {
+			*error = d->lastError;
+		}
+		return false;
+	}
+	if (d->storage && !d->storage->saveRole(serviceId, target, role, error)) {
+		d->lastError = error ? *error : QStringLiteral("Не удалось сохранить роль.");
+		return false;
+	}
+	d->roles[serviceId].insert(target, role);
+	d->recordAudit(serviceId, QStringLiteral("role.set"), target,
+		serviceRoleName(role));
+	emit rolesChanged(serviceId);
+	return true;
+}
+
+ServiceRole CollabHostService::serviceRole(const QString& serviceId,
+	const QString& subject) const {
+	const auto descriptor = d->localCatalog.service(serviceId);
+	if (!descriptor) {
+		return ServiceRole::Member;
+	}
+	const QString target = subject.isEmpty() ? d->localSubject() : subject;
+	if (d->isOwnerSubject(*descriptor, target)) {
+		return ServiceRole::Owner;
+	}
+	return d->roles.value(serviceId).value(target, ServiceRole::Member);
+}
+
+QHash<QString, ServiceRole> CollabHostService::serviceRoles(
+	const QString& serviceId) const {
+	QHash<QString, ServiceRole> result = d->roles.value(serviceId);
+	const auto descriptor = d->localCatalog.service(serviceId);
+	if (descriptor && !descriptor->owner.isEmpty()) {
+		result.insert(descriptor->owner, ServiceRole::Owner);
+	}
+	return result;
+}
+
+QVector<AuditEntry> CollabHostService::audit(const QString& serviceId,
+	int limit) const {
+	QVector<AuditEntry> entries;
+	if (!d->storage) {
+		return entries;
+	}
+	QString error;
+	if (!d->storage->loadAudit(serviceId, limit, &entries, &error)) {
+		qWarning() << "CollabHostService: audit read failed:" << error;
+	}
+	return entries;
+}
+
+bool CollabHostService::createInvite(const QString& serviceId, ServiceRole role,
+	int ttlSeconds, int maxUses, QString* token, QString* error) {
+	d->lastError.clear();
+	if (error) {
+		error->clear();
+	}
+	if (token) {
+		token->clear();
+	}
+	auto fail = [this, error](const QString& message) {
+		d->lastError = message;
+		if (error) {
+			*error = message;
+		}
+		return false;
+	};
+	if (!d->users || !d->users->identityCard()) {
+		return fail(QStringLiteral("Для приглашения нужен авторизованный профиль."));
+	}
+	if (!d->localCatalog.service(serviceId)) {
+		return fail(QStringLiteral("Сервис %1 не найден.").arg(serviceId));
+	}
+	if (role == ServiceRole::Owner) {
+		return fail(QStringLiteral("Приглашение владельца запрещено."));
+	}
+	const qint64 now = QDateTime::currentMSecsSinceEpoch();
+	InvitePayload payload;
+	payload.serviceId = serviceId;
+	payload.role = serviceRoleName(role);
+	payload.jti = QUuid::createUuid().toString(QUuid::WithoutBraces);
+	payload.issuedAtMs = now;
+	payload.expiresAtMs = now
+		+ static_cast<qint64>(qBound(60, ttlSeconds, 7 * 24 * 3600)) * 1000;
+	payload.maxUses = qBound(1, maxUses, 100);
+	const auto card = d->users->identityCard();
+	const QByteArray encoded = createInviteToken(payload, *card,
+		[this](const QByteArray& bytes) {
+			return d->users ? d->users->signMessage(bytes) : QByteArray();
+		});
+	if (encoded.isEmpty()) {
+		return fail(QStringLiteral("Не удалось подписать приглашение."));
+	}
+	InviteRecord record;
+	record.jti = payload.jti;
+	record.serviceId = serviceId;
+	record.role = payload.role;
+	record.issuer = card->userHash;
+	record.issuedAtMs = payload.issuedAtMs;
+	record.expiresAtMs = payload.expiresAtMs;
+	record.maxUses = payload.maxUses;
+	if (d->storage && !d->storage->saveInvite(record, error)) {
+		return fail(error ? *error : QStringLiteral("Не удалось сохранить приглашение."));
+	}
+	d->recordAudit(serviceId, QStringLiteral("invite.create"), payload.jti,
+		payload.role);
+	if (token) {
+		*token = QString::fromLatin1(encoded);
+	}
+	return true;
+}
+
+bool CollabHostService::verifyInvite(const QString& token, InvitePayload* payload,
+	QString* error) const {
+	QString localError;
+	const auto parsed = parseInviteToken(token.toLatin1(), &localError);
+	if (!parsed) {
+		if (error) {
+			*error = localError;
+		}
+		return false;
+	}
+	if (!verifyInviteToken(*parsed, QDateTime::currentMSecsSinceEpoch(),
+		&localError)) {
+		if (error) {
+			*error = localError;
+		}
+		return false;
+	}
+	if (!d->localCatalog.service(parsed->payload.serviceId)) {
+		if (error) {
+			*error = QStringLiteral("Сервис приглашения не найден.");
+		}
+		return false;
+	}
+	QVector<InviteRecord> records;
+	QString storageError;
+	if (d->storage && d->storage->loadInvites(parsed->payload.serviceId,
+		&records, &storageError)) {
+		const auto record = std::find_if(records.cbegin(), records.cend(),
+			[&parsed](const InviteRecord& entry) {
+				return entry.jti == parsed->payload.jti;
+			});
+		if (record == records.cend() || record->revoked
+			|| record->uses >= record->maxUses) {
+			if (error) {
+				*error = QStringLiteral("Приглашение отозвано или исчерпано.");
+			}
+			return false;
+		}
+	}
+	if (payload) {
+		*payload = parsed->payload;
+	}
+	return true;
+}
+
+QVector<InviteRecord> CollabHostService::invites(const QString& serviceId) const {
+	QVector<InviteRecord> records;
+	if (d->storage) {
+		QString error;
+		d->storage->loadInvites(serviceId, &records, &error);
+	}
+	return records;
+}
+
+bool CollabHostService::revokeInvite(const QString& jti, QString* error) {
+	if (!d->storage) {
+		if (error) {
+			*error = QStringLiteral("Хранилище недоступно.");
+		}
+		return false;
+	}
+	if (!d->storage->revokeInvite(jti, error)) {
+		return false;
+	}
+	return true;
+}
+
+bool CollabHostService::redeemInvite(const PeerId& peer, const QString& token,
+	QString* error) {
+	InvitePayload payload;
+	if (!verifyInvite(token, &payload, error)) {
+		return false;
+	}
+	const auto role = serviceRoleFromName(payload.role);
+	if (!role || *role == ServiceRole::Owner) {
+		if (error) {
+			*error = QStringLiteral("Недопустимая роль приглашения.");
+		}
+		return false;
+	}
+	if (d->storage && !d->storage->consumeInvite(payload.jti,
+		QDateTime::currentMSecsSinceEpoch(), error)) {
+		return false;
+	}
+	const QString subject = subjectForPeer(peer);
+	if (d->storage && !d->storage->saveRole(payload.serviceId, subject,
+		*role, error)) {
+		return false;
+	}
+	d->roles[payload.serviceId].insert(subject, *role);
+	d->recordAudit(payload.serviceId, QStringLiteral("invite.redeem"),
+		subject, payload.jti);
+	emit rolesChanged(payload.serviceId);
+	return true;
+}
+
+bool CollabHostService::sendInvite(const PeerId& peer, const QString& token,
+	QString* error) {
+	if (!d->network || !d->network->isRunning()) {
+		if (error) {
+			*error = QStringLiteral("Сетевой режим выключен.");
+		}
+		return false;
+	}
+	return d->network->send(peer, kControlChannel,
+		InviteMessages::encodeRedeem(QString(), token), error);
+}
+
+QVector<PendingGuest> CollabHostService::pendingGuests(
+	const QString& serviceId) const {
+	QVector<PendingGuest> result;
+	const auto guests = d->pendingGuests.constFind(serviceId);
+	if (guests == d->pendingGuests.constEnd()) {
+		return result;
+	}
+	for (const auto& guest : guests.value()) {
+		result.append(guest);
+	}
+	return result;
+}
+
+bool CollabHostService::approveGuest(const QString& serviceId,
+	const PeerId& peer, ServiceRole role, QString* error) {
+	auto guests = d->pendingGuests.find(serviceId);
+	if (guests == d->pendingGuests.end() || !guests.value().contains(peer)) {
+		if (error) {
+			*error = QStringLiteral("Гость не найден в очереди.");
+		}
+		return false;
+	}
+	const PendingGuest guest = guests.value().value(peer);
+	if (d->storage && !d->storage->saveRole(serviceId, guest.subject, role, error)) {
+		return false;
+	}
+	d->roles[serviceId].insert(guest.subject, role);
+	guests.value().remove(peer);
+	d->recordAudit(serviceId, QStringLiteral("guest.approve"), guest.subject,
+		serviceRoleName(role));
+	emit rolesChanged(serviceId);
+	emit guestChanged(serviceId);
+	return true;
+}
+
+bool CollabHostService::denyGuest(const QString& serviceId, const PeerId& peer,
+	const QString& reason, QString* error) {
+	auto guests = d->pendingGuests.find(serviceId);
+	if (guests == d->pendingGuests.end() || !guests.value().contains(peer)) {
+		if (error) {
+			*error = QStringLiteral("Гость не найден в очереди.");
+		}
+		return false;
+	}
+	const PendingGuest guest = guests.value().take(peer);
+	d->recordAudit(serviceId, QStringLiteral("guest.deny"), guest.subject, reason);
+	d->sendAccessDenied(peer, serviceId, QStringLiteral("service.join"), QString(),
+		reason.isEmpty() ? QStringLiteral("Доступ отклонён.") : reason);
+	emit guestChanged(serviceId);
+	return true;
+}
+
+bool CollabHostService::setTrustMode(const QString& serviceId,
+	ServiceTrustMode mode, QString* error) {
+	const auto descriptor = d->localCatalog.service(serviceId);
+	if (!descriptor) {
+		if (error) {
+			*error = QStringLiteral("Сервис не найден.");
+		}
+		return false;
+	}
+	ServiceDescriptor updated = *descriptor;
+	updated.trustMode = mode;
+	if (!updateService(updated, error)) {
+		return false;
+	}
+	d->recordAudit(serviceId, QStringLiteral("trust.mode"), serviceTrustModeName(mode),
+		QString());
+	return true;
+}
+
+bool CollabHostService::canEditAllRules(const QString& serviceId,
+	const QString& subject) const {
+	return roleCanEditAllRules(serviceRole(serviceId, subject));
+}
+
+bool CollabHostService::canModerate(const QString& serviceId,
+	const QString& subject) const {
+	return roleCanModerate(serviceRole(serviceId, subject));
 }
 
 bool CollabHostService::sendPresence(const QString& serviceId,
@@ -2660,6 +3134,11 @@ void CollabHostService::onMessageReceived(const PeerId& peer, ChannelId channel,
 			return;
 		}
 		emit accessDenied(denied->service, denied->key, denied->reason);
+		return;
+	}
+
+	if (message->type.startsWith(QStringLiteral("invite-"))) {
+		d->handleInviteMessage(peer, message->type, message->body);
 		return;
 	}
 

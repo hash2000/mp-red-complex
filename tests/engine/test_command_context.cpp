@@ -788,12 +788,28 @@ void TestEngine::testContext_ReferenceBootstrap() {
 	// Тип collab: сервисы, документы сервисов, заместители, права и пиры.
 	const auto* collab = findStore(QStringLiteral("collab"));
 	QVERIFY(collab);
-	QVERIFY(!collab->encrypted);
-	QCOMPARE(collab->migrations.size(), size_t(1));
+	QVERIFY(collab->encrypted);
+	QCOMPARE(collab->migrations.size(), size_t(6));
 	QVERIFY(collab->migrations.front().up.contains(
 		QStringLiteral("CREATE TABLE IF NOT EXISTS \"collab_services\"")));
 	QVERIFY(collab->migrations.front().up.contains(
 		QStringLiteral("CREATE TABLE IF NOT EXISTS \"collab_access\"")));
+	QVERIFY(collab->migrations.back().up.contains(
+		QStringLiteral("trust_mode")));
+	auto rolesMigration = collab->migrations.begin();
+	std::advance(rolesMigration, 1);
+	QVERIFY(rolesMigration->up.contains(
+		QStringLiteral("CREATE TABLE IF NOT EXISTS collab_roles")));
+	auto participantsMigration = collab->migrations.begin();
+	std::advance(participantsMigration, 2);
+	QVERIFY(participantsMigration->up.contains(
+		QStringLiteral("max_participants")));
+	auto auditMigration = collab->migrations.begin();
+	std::advance(auditMigration, 3);
+	QVERIFY(auditMigration->up.contains(QStringLiteral("collab_audit")));
+	auto invitesMigration = collab->migrations.begin();
+	std::advance(invitesMigration, 4);
+	QVERIFY(invitesMigration->up.contains(QStringLiteral("collab_invites")));
 
 	// Тип базы правил частей текста: языки и простые правила start/end,
 	// миграции с seed-данными.

@@ -34,6 +34,13 @@ enum class ServiceVisibility {
 	Invite,
 };
 
+/// Как сервис принимает неизвестных участников.
+enum class ServiceTrustMode {
+	Open,       ///< сразу guest-права
+	GuestRoom,  ///< ожидание подтверждения (по умолчанию)
+	Approval,   ///< строгое подтверждение
+};
+
 /// Полномочия сервиса: эпоха, ведущий и упорядоченные заместители.
 struct ServiceAuthority {
 	quint64 epoch = 0;
@@ -54,6 +61,9 @@ struct ServiceDescriptor {
 	ServicePortMode portMode = ServicePortMode::Inherit;
 	quint16 port = 0;
 	ServiceVisibility visibility = ServiceVisibility::Listed;
+	ServiceTrustMode trustMode = ServiceTrustMode::GuestRoom;
+	/// Лимит участников комнаты, не путать с `collab.maxPeers`.
+	quint32 maxParticipants = 16;
 	QVector<ServiceDocument> documents;
 	quint64 policyRevision = 0;
 	ServiceAuthority authority;
@@ -69,3 +79,5 @@ QString servicePortModeName(ServicePortMode mode);
 std::optional<ServicePortMode> servicePortModeFromName(const QString& name);
 QString serviceVisibilityName(ServiceVisibility visibility);
 std::optional<ServiceVisibility> serviceVisibilityFromName(const QString& name);
+QString serviceTrustModeName(ServiceTrustMode mode);
+std::optional<ServiceTrustMode> serviceTrustModeFromName(const QString& name);

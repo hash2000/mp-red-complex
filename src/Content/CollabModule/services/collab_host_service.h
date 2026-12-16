@@ -2,6 +2,7 @@
 #include "Content/CollabModule/storage/i_collab_storage.h"
 #include "Libs/Collab/access/access_policy.h"
 #include "Libs/Collab/access/i_access_rules.h"
+#include "Libs/Collab/access/service_role.h"
 #include "Libs/Collab/authority/authority_state.h"
 #include "Libs/Collab/catalog/service_catalog.h"
 #include "Libs/Collab/collab_presence.h"
@@ -24,6 +25,14 @@ class CollabNamesService;
 class TextReplica;
 class UsersService;
 class WhiteboardReplica;
+
+/// Неизвестный участник, ожидающий решения в гостевой комнате.
+struct PendingGuest {
+	PeerId peer;
+	QString subject;
+	QString displayName;
+	qint64 requestedAtMs = 0;
+};
 
 /// Служба узла: сервисы, их реплики, каталог и обмен с пирами.
 ///
@@ -103,6 +112,33 @@ public:
 		bool administrator, QString* error = nullptr);
 	bool isBoardAdministrator(const QString& serviceId,
 		const QString& subject = {}) const;
+	bool setServiceRole(const QString& serviceId, const QString& subject,
+		ServiceRole role, QString* error = nullptr);
+	ServiceRole serviceRole(const QString& serviceId,
+		const QString& subject = {}) const;
+	QHash<QString, ServiceRole> serviceRoles(const QString& serviceId) const;
+	QVector<AuditEntry> audit(const QString& serviceId, int limit = 100) const;
+	bool createInvite(const QString& serviceId, ServiceRole role, int ttlSeconds,
+		int maxUses, QString* token, QString* error = nullptr);
+	bool verifyInvite(const QString& token, InvitePayload* payload,
+		QString* error = nullptr) const;
+	QVector<InviteRecord> invites(const QString& serviceId) const;
+	bool revokeInvite(const QString& jti, QString* error = nullptr);
+	bool redeemInvite(const PeerId& peer, const QString& token,
+		QString* error = nullptr);
+	bool sendInvite(const PeerId& peer, const QString& token,
+		QString* error = nullptr);
+	QVector<PendingGuest> pendingGuests(const QString& serviceId) const;
+	bool approveGuest(const QString& serviceId, const PeerId& peer,
+		ServiceRole role, QString* error = nullptr);
+	bool denyGuest(const QString& serviceId, const PeerId& peer,
+		const QString& reason = {}, QString* error = nullptr);
+	bool setTrustMode(const QString& serviceId, ServiceTrustMode mode,
+		QString* error = nullptr);
+	bool canEditAllRules(const QString& serviceId,
+		const QString& subject = {}) const;
+	bool canModerate(const QString& serviceId,
+		const QString& subject = {}) const;
 
 	/// Presence документа: отправка своего кадра и список известных кадров.
 	bool sendPresence(const QString& serviceId, const QString& documentId,
@@ -165,6 +201,12 @@ signals:
 		const QString& reason);
 	void authorityChanged(const QString& serviceId);
 	void boardStateChanged(const QString& serviceId, const QString& documentId);
+	void rolesChanged(const QString& serviceId);
+	void inviteRedeemed(const QString& serviceId, const QString& role);
+	void inviteDenied(const QString& serviceId, const QString& reason);
+	void guestRequested(const QString& serviceId, const PeerId& peer,
+		const QString& displayName);
+	void guestChanged(const QString& serviceId);
 
 private:
 	void onPeerConnected(const PeerSessionInfo& session);
