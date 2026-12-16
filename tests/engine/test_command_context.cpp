@@ -789,13 +789,13 @@ void TestEngine::testContext_ReferenceBootstrap() {
 	const auto* collab = findStore(QStringLiteral("collab"));
 	QVERIFY(collab);
 	QVERIFY(collab->encrypted);
-	QCOMPARE(collab->migrations.size(), size_t(6));
+	QCOMPARE(collab->migrations.size(), size_t(7));
 	QVERIFY(collab->migrations.front().up.contains(
 		QStringLiteral("CREATE TABLE IF NOT EXISTS \"collab_services\"")));
 	QVERIFY(collab->migrations.front().up.contains(
 		QStringLiteral("CREATE TABLE IF NOT EXISTS \"collab_access\"")));
 	QVERIFY(collab->migrations.back().up.contains(
-		QStringLiteral("trust_mode")));
+		QStringLiteral("collab_chat")));
 	auto rolesMigration = collab->migrations.begin();
 	std::advance(rolesMigration, 1);
 	QVERIFY(rolesMigration->up.contains(
@@ -810,6 +810,9 @@ void TestEngine::testContext_ReferenceBootstrap() {
 	auto invitesMigration = collab->migrations.begin();
 	std::advance(invitesMigration, 4);
 	QVERIFY(invitesMigration->up.contains(QStringLiteral("collab_invites")));
+	auto trustMigration = collab->migrations.begin();
+	std::advance(trustMigration, 5);
+	QVERIFY(trustMigration->up.contains(QStringLiteral("trust_mode")));
 
 	// Тип базы правил частей текста: языки и простые правила start/end,
 	// миграции с seed-данными.

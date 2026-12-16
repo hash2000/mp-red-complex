@@ -25,7 +25,8 @@ QString CollabInviteCommand::help() const {
 		" [ttl=3600], [uses=1]\n"
 		"collab-invite action=list, service=<id>\n"
 		"collab-invite action=revoke, jti=<id>\n"
-		"collab-invite action=verify, token=<base64url>");
+		"collab-invite action=verify, token=<base64url>\n"
+		"collab-invite action=accept, address=host:port, token=<base64url>");
 }
 
 bool CollabInviteCommand::execute(std::shared_ptr<CommandContext> context) {
@@ -107,6 +108,20 @@ bool CollabInviteCommand::execute(std::shared_ptr<CommandContext> context) {
 		table.addRow({ QStringLiteral("JTI"), payload.jti });
 		table.addRow({ QStringLiteral("Использований"), QString::number(payload.maxUses) });
 		controller->print(table);
+		return true;
+	}
+
+	if (action == QStringLiteral("accept")) {
+		const QString address = context->variable(QStringLiteral("address"))
+			.toString().trimmed();
+		const QString token = context->variable(QStringLiteral("token"))
+			.toString().trimmed();
+		QString error;
+		if (!host->acceptInvite(address, token, &error)) {
+			controller->printError(QStringLiteral("collab-invite: %1").arg(error));
+			return false;
+		}
+		controller->printSuccess(QStringLiteral("Приглашение принято."));
 		return true;
 	}
 

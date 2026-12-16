@@ -3,6 +3,7 @@
 #include "Libs/Collab/access/access_policy.h"
 #include "Libs/Collab/access/i_access_rules.h"
 #include "Libs/Collab/access/service_role.h"
+#include "Libs/Collab/chat/chat_message.h"
 #include "Libs/Collab/authority/authority_state.h"
 #include "Libs/Collab/catalog/service_catalog.h"
 #include "Libs/Collab/collab_presence.h"
@@ -47,6 +48,8 @@ public:
 		std::unique_ptr<ICollabStorage> storage,
 		CollabNamesService* names = nullptr, QObject* parent = nullptr);
 	~CollabHostService() override;
+
+	CollabNetworkService* network() const;
 
 	QVector<ServiceDescriptor> services() const;
 	std::optional<ServiceDescriptor> service(const QString& id) const;
@@ -128,6 +131,8 @@ public:
 		QString* error = nullptr);
 	bool sendInvite(const PeerId& peer, const QString& token,
 		QString* error = nullptr);
+	bool acceptInvite(const QString& address, const QString& token,
+		QString* error = nullptr);
 	QVector<PendingGuest> pendingGuests(const QString& serviceId) const;
 	bool approveGuest(const QString& serviceId, const PeerId& peer,
 		ServiceRole role, QString* error = nullptr);
@@ -135,6 +140,10 @@ public:
 		const QString& reason = {}, QString* error = nullptr);
 	bool setTrustMode(const QString& serviceId, ServiceTrustMode mode,
 		QString* error = nullptr);
+	bool sendChat(const QString& serviceId, const QString& text,
+		QString* error = nullptr);
+	QVector<ChatMessage> chatHistory(const QString& serviceId,
+		int limit = 200) const;
 	bool canEditAllRules(const QString& serviceId,
 		const QString& subject = {}) const;
 	bool canModerate(const QString& serviceId,
@@ -207,6 +216,7 @@ signals:
 	void guestRequested(const QString& serviceId, const PeerId& peer,
 		const QString& displayName);
 	void guestChanged(const QString& serviceId);
+	void chatMessageReceived(const QString& serviceId, const ChatMessage& message);
 
 private:
 	void onPeerConnected(const PeerSessionInfo& session);

@@ -127,6 +127,7 @@ struct CollabWhiteboardDocument::Private {
 	bool updatingPath = false;
 	bool restoring = false;
 	bool initialized = false;
+	bool readOnly = false;
 	quint64 savedRevision = 0;
 
 	Board* board() const;
@@ -139,6 +140,7 @@ struct CollabWhiteboardDocument::Private {
 	void recordRecent();
 	void markSaved();
 	void updateEditButtons();
+	void applyRights();
 	void chooseOpenFile();
 	void chooseSaveToBuffer();
 	void showCreateCardDialog();
@@ -304,11 +306,37 @@ void CollabWhiteboardDocument::Private::updateEditButtons() {
 			button->mainButton()->setEnabled(enabled);
 		}
 	};
-	setEnabled(undoButton, target && target->canUndo());
-	setEnabled(redoButton, target && target->canRedo());
-	setEnabled(deleteButton, selected || connectionSelected);
+	setEnabled(undoButton, !readOnly && target && target->canUndo());
+	setEnabled(redoButton, !readOnly && target && target->canRedo());
+	setEnabled(deleteButton, !readOnly && (selected || connectionSelected));
 	setEnabled(copyButton, selected);
-	setEnabled(pasteButton, target && target->canPaste());
+	setEnabled(pasteButton, !readOnly && target && target->canPaste());
+}
+
+void CollabWhiteboardDocument::Private::applyRights() {
+	if (!collabHost || collabServiceId.isEmpty()) {
+		return;
+	}
+	const auto rights = collabHost->effectiveRights(collabServiceId);
+	if (!rights) {
+		return;
+	}
+	const bool canEdit = rights->allowed(QStringLiteral("board.card.create"))
+		|| rights->allowed(QStringLiteral("board.card.move"))
+		|| rights->allowed(QStringLiteral("board.card.resize"))
+		|| rights->allowed(QStringLiteral("board.card.content.edit"))
+		|| rights->allowed(QStringLiteral("board.connection.edit"))
+		|| rights->allowed(QStringLiteral("board.line.edit"));
+	readOnly = !canEdit;
+	if (view) {
+		view->setAttribute(Qt::WA_TransparentForMouseEvents, readOnly);
+		view->setFocusPolicy(readOnly ? Qt::NoFocus : Qt::StrongFocus);
+		view->setToolTip(readOnly
+			? CollabWhiteboardDocument::tr(
+				"Доска доступна только для просмотра: нет прав на редактирование.")
+			: QString());
+	}
+	updateEditButtons();
 }
 
 void CollabWhiteboardDocument::Private::setPathVariable(const QString& value) {
@@ -1134,6 +1162,13 @@ QWidget* CollabWhiteboardDocument::createPropertiesEditor(QWidget* parent) {
 			const QSignalBlocker blocker(grid);
 			grid->setChecked(board()->gridVisible());
 		});
+		QObject::connect(d->collabHost, &CollabHostService::accessChanged, this,
+			[this](const QString& serviceId) {
+				if (serviceId == d->collabServiceId) {
+					d->applyRights();
+				}
+			});
+		d->applyRights();
 	}
 	form->addRow(tr("▦  Показать сетку:"), grid);
 	layout->addLayout(form);

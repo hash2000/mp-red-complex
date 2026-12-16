@@ -42,6 +42,10 @@ public:
 	bool revokeInvite(const QString& jti, QString* error = nullptr) override;
 	bool consumeInvite(const QString& jti, qint64 nowMs,
 		QString* error = nullptr) override;
+	bool saveChatMessage(const ChatMessage& message,
+		QString* error = nullptr) override;
+	bool loadChatMessages(const QString& serviceId, int limit,
+		QVector<ChatMessage>* messages, QString* error = nullptr) const override;
 
 private:
 	SQLiteConnection* connection(QString* error) const;

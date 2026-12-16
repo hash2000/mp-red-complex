@@ -7,7 +7,9 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
+#include <QDateTime>
 #include <QFormLayout>
+#include <QHeaderView>
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QLabel>
@@ -15,6 +17,7 @@
 #include <QListWidget>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QTableWidget>
 #include <QVBoxLayout>
 
 class CollabServiceWidget::Private {
@@ -27,11 +30,18 @@ public:
 	QComboBox* portModeCombo = nullptr;
 	QSpinBox* portSpin = nullptr;
 	QComboBox* visibilityCombo = nullptr;
+	QComboBox* trustCombo = nullptr;
 	QListWidget* documentsList = nullptr;
 	QListWidget* participantsList = nullptr;
+	QListWidget* guestsList = nullptr;
+	QListWidget* chatList = nullptr;
+	QLineEdit* chatEdit = nullptr;
+	QPushButton* approveGuestButton = nullptr;
+	QPushButton* denyGuestButton = nullptr;
 	QString presenceDocumentId;
 	QLabel* revisionValue = nullptr;
 	bool updating = false;
+	bool canManage = false;
 };
 
 CollabServiceWidget::CollabServiceWidget(CollabHostService* host,
@@ -59,8 +69,16 @@ CollabServiceWidget::CollabServiceWidget(CollabHostService* host,
 	d->visibilityCombo->addItem(QStringLiteral("В каталоге"), QStringLiteral("listed"));
 	d->visibilityCombo->addItem(QStringLiteral("Приватный"), QStringLiteral("private"));
 	d->visibilityCombo->addItem(QStringLiteral("По приглашению"), QStringLiteral("invite"));
+	d->trustCombo = new QComboBox(this);
+	d->trustCombo->addItem(QStringLiteral("Открыто"), QStringLiteral("open"));
+	d->trustCombo->addItem(QStringLiteral("Гостевая комната"), QStringLiteral("guest-room"));
+	d->trustCombo->addItem(QStringLiteral("Строгое подтверждение"), QStringLiteral("approval"));
 	d->documentsList = new QListWidget(this);
 	d->participantsList = new QListWidget(this);
+	d->guestsList = new QListWidget(this);
+	d->chatList = new QListWidget(this);
+	d->chatEdit = new QLineEdit(this);
+	d->chatEdit->setPlaceholderText(QStringLiteral("Сообщение…"));
 	d->revisionValue = new QLabel(this);
 
 	form->addRow(QStringLiteral("ID"), d->idValue);
@@ -68,25 +86,49 @@ CollabServiceWidget::CollabServiceWidget(CollabHostService* host,
 	form->addRow(QString(), d->enabledCheck);
 	form->addRow(QStringLiteral("Порт"), portRow);
 	form->addRow(QStringLiteral("Видимость"), d->visibilityCombo);
+	form->addRow(QStringLiteral("Доверие"), d->trustCombo);
 	form->addRow(QStringLiteral("Документы"), d->documentsList);
 	form->addRow(QStringLiteral("Участники"), d->participantsList);
+	form->addRow(QStringLiteral("Гостевая комната"), d->guestsList);
+	form->addRow(QStringLiteral("Чат"), d->chatList);
 	form->addRow(QStringLiteral("Ревизия"), d->revisionValue);
 
 	auto* saveButton = new QPushButton(QStringLiteral("Сохранить"), this);
 	auto* accessButton = new QPushButton(QStringLiteral("Права доступа…"), this);
+	auto* auditButton = new QPushButton(QStringLiteral("Аудит…"), this);
+	d->approveGuestButton = new QPushButton(QStringLiteral("Принять гостя"), this);
+	d->denyGuestButton = new QPushButton(QStringLiteral("Отклонить"), this);
+	auto* chatSendButton = new QPushButton(QStringLiteral("Отправить"), this);
+	auto* chatRow = new QHBoxLayout();
+	chatRow->addWidget(d->chatEdit);
+	chatRow->addWidget(chatSendButton);
 	auto* buttons = new QHBoxLayout();
 	buttons->addWidget(saveButton);
 	buttons->addWidget(accessButton);
+	buttons->addWidget(auditButton);
+	buttons->addWidget(d->approveGuestButton);
+	buttons->addWidget(d->denyGuestButton);
 	buttons->addStretch(1);
 	auto* layout = new QVBoxLayout(this);
 	layout->setContentsMargins(0, 0, 0, 0);
 	layout->addLayout(form);
+	layout->addLayout(chatRow);
 	layout->addLayout(buttons);
 	layout->addStretch(1);
 
 	connect(saveButton, &QPushButton::clicked, this, &CollabServiceWidget::save);
 	connect(accessButton, &QPushButton::clicked, this,
 		&CollabServiceWidget::openAccessEditor);
+	connect(auditButton, &QPushButton::clicked, this,
+		&CollabServiceWidget::openAudit);
+	connect(d->approveGuestButton, &QPushButton::clicked, this,
+		&CollabServiceWidget::approveSelectedGuest);
+	connect(d->denyGuestButton, &QPushButton::clicked, this,
+		&CollabServiceWidget::denySelectedGuest);
+	connect(chatSendButton, &QPushButton::clicked, this,
+		&CollabServiceWidget::sendChat);
+	connect(d->chatEdit, &QLineEdit::returnPressed, this,
+		&CollabServiceWidget::sendChat);
 	connect(d->participantsList, &QListWidget::itemDoubleClicked, this,
 		[this](QListWidgetItem*) { renameSelectedParticipant(); });
 	connect(d->portModeCombo, &QComboBox::currentIndexChanged, this,
@@ -98,6 +140,18 @@ CollabServiceWidget::CollabServiceWidget(CollabHostService* host,
 			[this](const QString& service, const QString&) {
 				if (service == d->serviceId) {
 					refreshPresence();
+				}
+		});
+		connect(host, &CollabHostService::guestChanged, this,
+			[this](const QString& service) {
+				if (service == d->serviceId) {
+					refreshGuests();
+				}
+			});
+		connect(host, &CollabHostService::chatMessageReceived, this,
+			[this](const QString& service, const ChatMessage&) {
+				if (service == d->serviceId) {
+					refreshChat();
 				}
 			});
 		if (host->names()) {
@@ -143,6 +197,8 @@ void CollabServiceWidget::refresh() {
 	d->enabledCheck->setEnabled(true);
 	d->portModeCombo->setEnabled(true);
 	d->visibilityCombo->setEnabled(true);
+	d->canManage = d->host->canModerate(d->serviceId, QString());
+	d->trustCombo->setEnabled(d->canManage);
 	d->nameEdit->setText(descriptor->name);
 	d->enabledCheck->setChecked(descriptor->enabled);
 	const QString mode = servicePortModeName(descriptor->portMode);
@@ -153,6 +209,9 @@ void CollabServiceWidget::refresh() {
 	const int visibilityIndex = d->visibilityCombo->findData(
 		serviceVisibilityName(descriptor->visibility));
 	d->visibilityCombo->setCurrentIndex(visibilityIndex >= 0 ? visibilityIndex : 0);
+	const int trustIndex = d->trustCombo->findData(
+		serviceTrustModeName(descriptor->trustMode));
+	d->trustCombo->setCurrentIndex(trustIndex >= 0 ? trustIndex : 1);
 	d->documentsList->clear();
 	for (const auto& document : descriptor->documents) {
 		d->documentsList->addItem(QStringLiteral("%1 — %2 (%3)")
@@ -164,6 +223,8 @@ void CollabServiceWidget::refresh() {
 		.arg(descriptor->authority.epoch));
 	d->updating = false;
 	refreshPresence();
+	refreshGuests();
+	refreshChat();
 }
 
 void CollabServiceWidget::save() {
@@ -197,6 +258,11 @@ void CollabServiceWidget::save() {
 	if (visibility) {
 		updated.visibility = *visibility;
 	}
+	const auto trust = serviceTrustModeFromName(
+		d->trustCombo->currentData().toString());
+	if (trust) {
+		updated.trustMode = *trust;
+	}
 
 	QString error;
 	if (!d->host->updateService(updated, &error)) {
@@ -220,6 +286,138 @@ void CollabServiceWidget::openAccessEditor() {
 		&CollabServiceWidget::statusMessage);
 	dialog.resize(760, 460);
 	dialog.exec();
+}
+
+void CollabServiceWidget::openAudit() {
+	if (!d->host) {
+		return;
+	}
+	QDialog dialog(this);
+	dialog.setWindowTitle(QStringLiteral("Аудит сервиса"));
+	auto* layout = new QVBoxLayout(&dialog);
+	auto* table = new QTableWidget(&dialog);
+	table->setColumnCount(5);
+	table->setHorizontalHeaderLabels({ QStringLiteral("Время"),
+		QStringLiteral("Кто"), QStringLiteral("Действие"),
+		QStringLiteral("Цель"), QStringLiteral("Детали") });
+	table->horizontalHeader()->setStretchLastSection(true);
+	table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+	table->setSelectionBehavior(QAbstractItemView::SelectRows);
+	const auto entries = d->host->audit(d->serviceId, 200);
+	table->setRowCount(entries.size());
+	for (int row = 0; row < entries.size(); row++) {
+		const auto& entry = entries.at(row);
+		table->setItem(row, 0, new QTableWidgetItem(
+			QDateTime::fromMSecsSinceEpoch(entry.timestampMs)
+				.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"))));
+		table->setItem(row, 1, new QTableWidgetItem(entry.actor));
+		table->setItem(row, 2, new QTableWidgetItem(entry.action));
+		table->setItem(row, 3, new QTableWidgetItem(entry.target));
+		table->setItem(row, 4, new QTableWidgetItem(entry.details));
+	}
+	table->resizeColumnsToContents();
+	layout->addWidget(table);
+	dialog.resize(760, 420);
+	dialog.exec();
+}
+
+void CollabServiceWidget::refreshGuests() {
+	if (!d->host || !d->guestsList) {
+		return;
+	}
+	d->guestsList->clear();
+	for (const auto& guest : d->host->pendingGuests(d->serviceId)) {
+		auto* item = new QListWidgetItem(QStringLiteral("%1 (%2)")
+			.arg(guest.displayName, guest.subject), d->guestsList);
+		item->setData(Qt::UserRole, guest.peer.toHex());
+	}
+	const bool enabled = d->canManage && d->guestsList->count() > 0;
+	d->approveGuestButton->setEnabled(enabled);
+	d->denyGuestButton->setEnabled(enabled);
+}
+
+void CollabServiceWidget::approveSelectedGuest() {
+	if (!d->host || !d->guestsList) {
+		return;
+	}
+	const auto* item = d->guestsList->currentItem();
+	if (!item) {
+		return;
+	}
+	bool ok = false;
+	const QString roleName = QInputDialog::getItem(this,
+		QStringLiteral("Принять гостя"), QStringLiteral("Роль:"),
+		{ QStringLiteral("guest"), QStringLiteral("member"),
+			QStringLiteral("moderator") }, 1, false, &ok);
+	if (!ok) {
+		return;
+	}
+	const auto role = serviceRoleFromName(roleName);
+	if (!role) {
+		return;
+	}
+	QString error;
+	if (!d->host->approveGuest(d->serviceId,
+		QByteArray::fromHex(item->data(Qt::UserRole).toByteArray()), *role,
+		&error)) {
+		emit statusMessage(QStringLiteral("Гость не принят: %1").arg(error), true);
+		return;
+	}
+	emit statusMessage(QStringLiteral("Гость принят."), false);
+	refreshGuests();
+}
+
+void CollabServiceWidget::denySelectedGuest() {
+	if (!d->host || !d->guestsList) {
+		return;
+	}
+	const auto* item = d->guestsList->currentItem();
+	if (!item) {
+		return;
+	}
+	QString error;
+	if (!d->host->denyGuest(d->serviceId,
+		QByteArray::fromHex(item->data(Qt::UserRole).toByteArray()),
+		QStringLiteral("Отклонено владельцем."), &error)) {
+		emit statusMessage(QStringLiteral("Гость не отклонён: %1").arg(error), true);
+		return;
+	}
+	emit statusMessage(QStringLiteral("Гость отклонён."), false);
+	refreshGuests();
+}
+
+void CollabServiceWidget::refreshChat() {
+	if (!d->host || !d->chatList) {
+		return;
+	}
+	d->chatList->clear();
+	const auto messages = d->host->chatHistory(d->serviceId, 200);
+	for (const auto& message : messages) {
+		const QString author = message.authorName.isEmpty()
+			? message.author : message.authorName;
+		d->chatList->addItem(QStringLiteral("%1  %2")
+			.arg(QDateTime::fromMSecsSinceEpoch(message.timestampMs)
+				.toString(QStringLiteral("HH:mm")), author)
+			+ QStringLiteral(": ") + message.text);
+	}
+	d->chatList->scrollToBottom();
+}
+
+void CollabServiceWidget::sendChat() {
+	if (!d->host || !d->chatEdit) {
+		return;
+	}
+	const QString text = d->chatEdit->text().trimmed();
+	if (text.isEmpty()) {
+		return;
+	}
+	QString error;
+	if (!d->host->sendChat(d->serviceId, text, &error)) {
+		emit statusMessage(QStringLiteral("Чат: %1").arg(error), true);
+		return;
+	}
+	d->chatEdit->clear();
+	refreshChat();
 }
 
 void CollabServiceWidget::refreshPresence() {

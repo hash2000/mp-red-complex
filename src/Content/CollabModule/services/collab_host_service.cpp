@@ -25,6 +25,7 @@
 
 #include <QDateTime>
 #include <QDebug>
+#include <QEventLoop>
 #include <QSet>
 #include <QTimer>
 #include <QUuid>
@@ -1016,6 +1017,37 @@ public:
 		}
 	}
 
+	void handleChatMessage(const PeerId& peer, const QJsonObject& body) {
+		QString error;
+		auto message = ChatMessage::fromJson(body, &error);
+		if (!message) {
+			return;
+		}
+		const auto runtime = runtimeFor(message->serviceId);
+		if (!runtime) {
+			return;
+		}
+		if (runtime->hosting) {
+			message->author = q->subjectForPeer(peer);
+			message->authorName = names
+				? names->displayName(message->author, QString()) : QString();
+			message->timestampMs = QDateTime::currentMSecsSinceEpoch();
+			if (storage) {
+				storage->saveChatMessage(*message, nullptr);
+			}
+			for (const auto& target : runtime->peers) {
+				sendToChannel(target, kControlChannel,
+					ChatMessages::encode(*message));
+			}
+		}
+		else {
+			if (storage) {
+				storage->saveChatMessage(*message, nullptr);
+			}
+		}
+		emit q->chatMessageReceived(message->serviceId, *message);
+	}
+
 	QString localSubject() const {
 		if (users && !users->currentUserHash().isEmpty()) {
 			return QStringLiteral("user:%1").arg(users->currentUserHash());
@@ -1532,6 +1564,10 @@ CollabHostService::CollabHostService(CollabNetworkService* network, UsersService
 }
 
 CollabHostService::~CollabHostService() = default;
+
+CollabNetworkService* CollabHostService::network() const {
+	return d->network;
+}
 
 QVector<ServiceDescriptor> CollabHostService::services() const {
 	return d->localCatalog.services();
@@ -2264,6 +2300,12 @@ bool CollabHostService::setServiceRole(const QString& serviceId,
 		return false;
 	}
 	d->roles[serviceId].insert(target, role);
+	if (role == ServiceRole::Admin) {
+		const auto descriptor = d->localCatalog.service(serviceId);
+		if (descriptor && descriptor->authority.successors.isEmpty()) {
+			addSuccessor(serviceId, target, 0, nullptr);
+		}
+	}
 	d->recordAudit(serviceId, QStringLiteral("role.set"), target,
 		serviceRoleName(role));
 	emit rolesChanged(serviceId);
@@ -2475,6 +2517,78 @@ bool CollabHostService::sendInvite(const PeerId& peer, const QString& token,
 		InviteMessages::encodeRedeem(QString(), token), error);
 }
 
+bool CollabHostService::acceptInvite(const QString& address, const QString& token,
+	QString* error) {
+	if (!d->network || !d->network->isRunning()) {
+		if (error) {
+			*error = QStringLiteral("Сетевой режим выключен.");
+		}
+		return false;
+	}
+	PeerId target;
+	const auto connected = d->network->peers();
+	if (!connected.isEmpty()) {
+		target = connected.first().id;
+	}
+	else {
+		QEventLoop loop;
+		QTimer timer;
+		timer.setSingleShot(true);
+		QObject::connect(&timer, &QTimer::timeout, &loop, &QEventLoop::quit);
+		QObject::connect(d->network, &CollabNetworkService::peerConnected,
+			&loop, [&](const PeerSessionInfo& session) {
+				target = session.id;
+				loop.quit();
+			});
+		timer.start(5000);
+		if (!d->network->connectTo(address, QString(), error)) {
+			return false;
+		}
+		loop.exec();
+	}
+	if (target.isEmpty()) {
+		if (error) {
+			*error = QStringLiteral("Не удалось подключиться к серверу приглашения.");
+		}
+		return false;
+	}
+	bool accepted = false;
+	QString denied;
+	QEventLoop wait;
+	QTimer waitTimer;
+	waitTimer.setSingleShot(true);
+	QObject::connect(&waitTimer, &QTimer::timeout, &wait, &QEventLoop::quit);
+	const auto acceptedConnection = QObject::connect(this,
+		&CollabHostService::inviteRedeemed, &wait,
+		[&](const QString&, const QString&) {
+			accepted = true;
+			wait.quit();
+		});
+	const auto deniedConnection = QObject::connect(this,
+		&CollabHostService::inviteDenied, &wait,
+		[&](const QString&, const QString& reason) {
+			denied = reason;
+			wait.quit();
+		});
+	if (!sendInvite(target, token, error)) {
+		QObject::disconnect(acceptedConnection);
+		QObject::disconnect(deniedConnection);
+		return false;
+	}
+	waitTimer.start(5000);
+	wait.exec();
+	QObject::disconnect(acceptedConnection);
+	QObject::disconnect(deniedConnection);
+	if (!accepted) {
+		if (error) {
+			*error = denied.isEmpty()
+				? QStringLiteral("Приглашение не подтверждено.") : denied;
+		}
+		return false;
+	}
+	return true;
+}
+
 QVector<PendingGuest> CollabHostService::pendingGuests(
 	const QString& serviceId) const {
 	QVector<PendingGuest> result;
@@ -2544,6 +2658,59 @@ bool CollabHostService::setTrustMode(const QString& serviceId,
 	d->recordAudit(serviceId, QStringLiteral("trust.mode"), serviceTrustModeName(mode),
 		QString());
 	return true;
+}
+
+bool CollabHostService::sendChat(const QString& serviceId, const QString& text,
+	QString* error) {
+	const QString body = text.trimmed();
+	if (body.isEmpty() || body.size() > ChatMessages::kMaxTextLength) {
+		if (error) {
+			*error = QStringLiteral("Сообщение чата пустое или слишком длинное.");
+		}
+		return false;
+	}
+	const auto runtime = d->runtimeFor(serviceId);
+	if (!runtime) {
+		if (error) {
+			*error = QStringLiteral("Сервис не открыт.");
+		}
+		return false;
+	}
+	ChatMessage message;
+	message.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+	message.serviceId = serviceId;
+	message.author = d->localSubject();
+	message.authorName = d->users && d->users->identityCard()
+		? d->users->identityCard()->displayName : QString();
+	message.text = body;
+	message.timestampMs = QDateTime::currentMSecsSinceEpoch();
+	if (runtime->hosting) {
+		if (d->storage) {
+			d->storage->saveChatMessage(message, nullptr);
+		}
+		for (const auto& peer : runtime->peers) {
+			d->sendToChannel(peer, kControlChannel, ChatMessages::encode(message));
+		}
+		emit chatMessageReceived(serviceId, message);
+		return true;
+	}
+	if (runtime->hostPeer.isEmpty()) {
+		if (error) {
+			*error = QStringLiteral("Нет ведущего для чата.");
+		}
+		return false;
+	}
+	return d->network && d->network->send(runtime->hostPeer, kControlChannel,
+		ChatMessages::encode(message), error);
+}
+
+QVector<ChatMessage> CollabHostService::chatHistory(const QString& serviceId,
+	int limit) const {
+	QVector<ChatMessage> messages;
+	if (d->storage) {
+		d->storage->loadChatMessages(serviceId, limit, &messages, nullptr);
+	}
+	return messages;
 }
 
 bool CollabHostService::canEditAllRules(const QString& serviceId,
@@ -3139,6 +3306,10 @@ void CollabHostService::onMessageReceived(const PeerId& peer, ChannelId channel,
 
 	if (message->type.startsWith(QStringLiteral("invite-"))) {
 		d->handleInviteMessage(peer, message->type, message->body);
+		return;
+	}
+	if (message->type == QStringLiteral("chat-message")) {
+		d->handleChatMessage(peer, message->body);
 		return;
 	}
 

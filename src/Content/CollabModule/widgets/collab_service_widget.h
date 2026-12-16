@@ -27,8 +27,14 @@ private:
 	void save();
 	void onPortModeChanged();
 	void openAccessEditor();
+	void openAudit();
 	void refreshPresence();
+	void refreshGuests();
+	void refreshChat();
+	void sendChat();
 	void renameSelectedParticipant();
+	void approveSelectedGuest();
+	void denySelectedGuest();
 
 	class Private;
 	std::unique_ptr<Private> d;

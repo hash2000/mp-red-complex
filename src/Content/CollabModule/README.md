@@ -157,6 +157,14 @@
   `guestRequested`/`guestChanged`; команды
   `collab-access action=trust|guests|approve|deny`. Неизвестный гость в
   `guest-room`/`approval` не получает снимки до решения.
+- Чат v1: `Libs/Collab/chat/chat_message.*`, таблица `collab_chat` в
+  зашифрованной `collab.db`, `CollabHostService::sendChat/chatHistory`.
+  Хост проверяет автора, сохраняет сообщение и рассылает участникам; гость
+  отправляет хосту, получает эхо и историю. UI — панель чата в
+  `CollabServiceWidget`.
+- UI сервиса: режим доверия, очередь гостей с approve/deny, журнал аудита;
+  `CollabWhiteboardDocument` отключает редактирование доски, если
+  `effectiveRights` не дают ни одного права на правку.
 - `ServiceDescriptor::maxParticipants` (2–64, default 16) и миграция
   `max_participants`: хост проверяет `runtime->peers.size() + 1` при
   `sync-request` и отвечает `access-denied` «Комната заполнена». Это лимит

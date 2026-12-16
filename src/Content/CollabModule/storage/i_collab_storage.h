@@ -3,6 +3,7 @@
 #include "Libs/Collab/access/audit_entry.h"
 #include "Libs/Collab/access/service_role.h"
 #include "Libs/Collab/invite/invite_token.h"
+#include "Libs/Collab/chat/chat_message.h"
 #include "Libs/Collab/catalog/service_descriptor.h"
 
 #include <QHash>
@@ -49,4 +50,8 @@ public:
 		QString* error = nullptr) = 0;
 	virtual bool consumeInvite(const QString& jti, qint64 nowMs,
 		QString* error = nullptr) = 0;
+	virtual bool saveChatMessage(const ChatMessage& message,
+		QString* error = nullptr) = 0;
+	virtual bool loadChatMessages(const QString& serviceId, int limit,
+		QVector<ChatMessage>* messages, QString* error = nullptr) const = 0;
 };

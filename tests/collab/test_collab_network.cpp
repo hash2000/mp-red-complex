@@ -72,6 +72,7 @@ public:
 	QHash<QString, QHash<QString, ServiceRole>> roles;
 	QVector<AuditEntry> auditLog;
 	QHash<QString, InviteRecord> invites;
+	QVector<ChatMessage> chat;
 
 	bool loadServices(QVector<ServiceDescriptor>* out, QString*) const override {
 		if (out) {
@@ -187,6 +188,26 @@ public:
 			return false;
 		}
 		it.value().uses++;
+		return true;
+	}
+	bool saveChatMessage(const ChatMessage& message, QString*) override {
+		chat.append(message);
+		return true;
+	}
+	bool loadChatMessages(const QString& serviceId, int limit,
+		QVector<ChatMessage>* out, QString*) const override {
+		if (!out) {
+			return false;
+		}
+		out->clear();
+		for (const auto& message : chat) {
+			if (message.serviceId == serviceId) {
+				out->prepend(message);
+			}
+		}
+		if (out->size() > limit) {
+			out->resize(limit);
+		}
 		return true;
 	}
 };
@@ -315,6 +336,7 @@ private slots:
 	void testInvite_RedeemOnce();
 	void testInvite_NetworkRedeem();
 	void testTofu_GuestRoomApprove();
+	void testChat_RelayAndHistory();
 	void testLifecycle_NetworkDestroyedBeforeService();
 	void testE2E_CodecReplayAndTamper();
 	void testE2E_NetworkEncryptsAndDropsPlaintext();
@@ -1588,6 +1610,54 @@ void TestCollabNetwork::testTofu_GuestRoomApprove() {
 	QTRY_VERIFY_WITH_TIMEOUT(bobHost->isServiceJoined(QStringLiteral("svc-1")), 3000);
 }
 
+void TestCollabNetwork::testChat_RelayAndHistory() {
+	LoopbackNetwork network;
+	TestController aliceController;
+	TestController bobController;
+	auto aliceNetwork = makeService(aliceController, network, 231,
+		QStringLiteral("Alice"), true);
+	auto bobNetwork = makeService(bobController, network, 232,
+		QStringLiteral("Bob"), true);
+	QVERIFY(aliceNetwork && bobNetwork);
+	auto aliceHost = std::make_unique<CollabHostService>(aliceNetwork.get(), nullptr,
+		std::make_unique<MemoryStorage>());
+	auto bobHost = std::make_unique<CollabHostService>(bobNetwork.get(), nullptr,
+		std::make_unique<MemoryStorage>());
+	QString error;
+	QVERIFY2(aliceHost->createService(makeServiceDescriptor(QStringLiteral("svc-1"),
+		QStringLiteral("alice")), &error), qPrintable(error));
+	QVERIFY2(aliceNetwork->setEnabled(true, &error), qPrintable(error));
+	QVERIFY2(bobNetwork->setEnabled(true, &error), qPrintable(error));
+	QTRY_VERIFY_WITH_TIMEOUT(!bobNetwork->discoveredPeers().isEmpty(), 3000);
+	QVERIFY(bobNetwork->connectTo(QHostAddress::LocalHost, aliceNetwork->localPort(),
+		QString(), &error));
+	QTRY_COMPARE_WITH_TIMEOUT(aliceNetwork->peers().size(), 1, 3000);
+	QTRY_COMPARE_WITH_TIMEOUT(bobNetwork->peers().size(), 1, 3000);
+	const PeerId alicePeer = aliceNetwork->localPeerId();
+	QTRY_VERIFY_WITH_TIMEOUT(
+		bobHost->remoteCatalog(alicePeer).has_value()
+		&& bobHost->remoteCatalog(alicePeer)->service(QStringLiteral("svc-1")).has_value(),
+		3000);
+	QVERIFY(bobHost->joinService(alicePeer, QStringLiteral("svc-1"),
+		QStringLiteral("board-1"), &error));
+	QTRY_VERIFY_WITH_TIMEOUT(bobHost->isServiceJoined(QStringLiteral("svc-1")), 3000);
+
+	QSignalSpy aliceChat(aliceHost.get(), &CollabHostService::chatMessageReceived);
+	QVERIFY2(bobHost->sendChat(QStringLiteral("svc-1"),
+		QStringLiteral("from bob"), &error), qPrintable(error));
+	QTRY_VERIFY_WITH_TIMEOUT(aliceChat.count() >= 1, 3000);
+	const auto aliceHistory = aliceHost->chatHistory(QStringLiteral("svc-1"));
+	QVERIFY(!aliceHistory.isEmpty());
+	QCOMPARE(aliceHistory.first().text, QStringLiteral("from bob"));
+
+	QVERIFY2(aliceHost->sendChat(QStringLiteral("svc-1"),
+		QStringLiteral("from alice"), &error), qPrintable(error));
+	QTRY_VERIFY_WITH_TIMEOUT(!bobHost->chatHistory(QStringLiteral("svc-1")).isEmpty(),
+		3000);
+	QCOMPARE(bobHost->chatHistory(QStringLiteral("svc-1")).first().text,
+		QStringLiteral("from alice"));
+}
+
 void TestCollabNetwork::testLifecycle_NetworkDestroyedBeforeService() {
 	// В ServicesRegistry порядок разрушения не определён: сеть может уйти
 	// раньше CollabService. Деструктор не должен обращаться к network.
@@ -1830,9 +1900,22 @@ void TestCollabNetwork::testStorage_RoundTrip() {
 		QString::fromUtf8(trustMigrationFile.readAll()));
 	trustMigration.insert(QStringLiteral("down"),
 		QStringLiteral("ALTER TABLE collab_services DROP COLUMN trust_mode;"));
+	QFile chatMigrationFile(QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR)
+		+ QStringLiteral("/database_types/migrations/collab/"
+			"20261216170000-up-Add-chat.sql"));
+	QVERIFY2(chatMigrationFile.open(QIODevice::ReadOnly | QIODevice::Text),
+		qPrintable(chatMigrationFile.fileName()));
+	QVariantMap chatMigration;
+	chatMigration.insert(QStringLiteral("version"),
+		QVariant::fromValue<qint64>(20261216170000));
+	chatMigration.insert(QStringLiteral("description"), QStringLiteral("chat"));
+	chatMigration.insert(QStringLiteral("up"),
+		QString::fromUtf8(chatMigrationFile.readAll()));
+	chatMigration.insert(QStringLiteral("down"),
+		QStringLiteral("DROP TABLE IF EXISTS collab_chat;"));
 	collabType->setVariable(QStringLiteral("migrations"),
 		QVariantList{ migration, roleMigration, participantsMigration, auditMigration,
-			invitesMigration, trustMigration });
+			invitesMigration, trustMigration, chatMigration });
 
 	DatabasesService databases(&resources, global);
 	CollabStorage storage(&databases);
@@ -1923,6 +2006,19 @@ void TestCollabNetwork::testStorage_RoundTrip() {
 	QVERIFY2(storage.loadInvites(QStringLiteral("svc-1"), &invites, &error),
 		qPrintable(error));
 	QVERIFY(invites.first().revoked);
+
+	ChatMessage chatMessage;
+	chatMessage.id = QStringLiteral("chat-1");
+	chatMessage.serviceId = QStringLiteral("svc-1");
+	chatMessage.author = QStringLiteral("alice");
+	chatMessage.text = QStringLiteral("привет");
+	chatMessage.timestampMs = 1000;
+	QVERIFY2(storage.saveChatMessage(chatMessage, &error), qPrintable(error));
+	QVector<ChatMessage> chat;
+	QVERIFY2(storage.loadChatMessages(QStringLiteral("svc-1"), 10, &chat, &error),
+		qPrintable(error));
+	QCOMPARE(chat.size(), 1);
+	QCOMPARE(chat.first().text, QStringLiteral("привет"));
 
 	QVERIFY2(storage.removeService(QStringLiteral("svc-1"), &error), qPrintable(error));
 	QVERIFY2(storage.loadServices(&loaded, &error), qPrintable(error));
