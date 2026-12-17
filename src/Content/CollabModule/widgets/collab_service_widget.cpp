@@ -13,6 +13,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QSpinBox>
 #include <QSplitter>
@@ -30,6 +31,7 @@ public:
 	QSpinBox* portSpin = nullptr;
 	QComboBox* visibilityCombo = nullptr;
 	QComboBox* trustCombo = nullptr;
+	QCheckBox* lobbyVisible = nullptr;
 	QListWidget* members = nullptr;
 	PropertiesListWidget* rights = nullptr;
 	QLabel* rightsDescription = nullptr;
@@ -67,11 +69,13 @@ CollabServiceWidget::CollabServiceWidget(CollabHostService* host,
 	d->trustCombo->addItem(QStringLiteral("Открыто"), QStringLiteral("open"));
 	d->trustCombo->addItem(QStringLiteral("Гостевая комната"), QStringLiteral("guest-room"));
 	d->trustCombo->addItem(QStringLiteral("Строгое подтверждение"), QStringLiteral("approval"));
+	d->lobbyVisible = new QCheckBox(QStringLiteral("Показывать в коридоре"), this);
 	form->addRow(QStringLiteral("ID"), d->idValue);
 	form->addRow(QStringLiteral("Имя"), d->nameEdit);
 	form->addRow(QStringLiteral("Порт"), portRow);
 	form->addRow(QStringLiteral("Видимость"), d->visibilityCombo);
 	form->addRow(QStringLiteral("Доверие"), d->trustCombo);
+	form->addRow(QString(), d->lobbyVisible);
 
 	d->members = new QListWidget(this);
 	d->members->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -118,10 +122,14 @@ CollabServiceWidget::CollabServiceWidget(CollabHostService* host,
 	auto* documentButton = new QPushButton(QStringLiteral("Открыть документ"), this);
 	auto* guestButton = new QPushButton(QStringLiteral("Гостевая комната"), this);
 	auto* auditButton = new QPushButton(QStringLiteral("Аудит"), this);
+	auto* ejectButton = new QPushButton(QStringLiteral("🚪 Выгнать всех"), this);
+	ejectButton->setToolTip(QStringLiteral(
+		"Исключить из комнаты всех, кроме администраторов и модераторов"));
 	auto* buttons = new QHBoxLayout();
 	buttons->addWidget(documentButton);
 	buttons->addWidget(guestButton);
 	buttons->addWidget(auditButton);
+	buttons->addWidget(ejectButton);
 	buttons->addStretch(1);
 
 	auto* layout = new QVBoxLayout(this);
@@ -148,6 +156,20 @@ CollabServiceWidget::CollabServiceWidget(CollabHostService* host,
 	});
 	connect(auditButton, &QPushButton::clicked, this, [this] {
 		emit openAuditRequested(d->serviceId);
+	});
+	connect(ejectButton, &QPushButton::clicked, this, [this] {
+		if (QMessageBox::question(this, QStringLiteral("Выгнать всех"),
+			QStringLiteral("Исключить из комнаты всех, кроме администраторов "
+				"и модераторов?")) != QMessageBox::Yes) {
+			return;
+		}
+		QString error;
+		if (!d->host->ejectAll(d->serviceId, &error)) {
+			emit statusMessage(QStringLiteral("Не удалось выгнать: %1").arg(error),
+				true);
+			return;
+		}
+		emit statusMessage(QStringLiteral("Участники исключены."), false);
 	});
 	connect(d->members, &QListWidget::itemSelectionChanged, this,
 		&CollabServiceWidget::loadRights);
@@ -220,6 +242,7 @@ void CollabServiceWidget::refresh() {
 	const int trustIndex = d->trustCombo->findData(
 		serviceTrustModeName(descriptor->trustMode));
 	d->trustCombo->setCurrentIndex(trustIndex >= 0 ? trustIndex : 1);
+	d->lobbyVisible->setChecked(descriptor->visibleInLobby);
 	d->updating = false;
 	refreshMembers();
 }
@@ -253,6 +276,7 @@ void CollabServiceWidget::save() {
 		d->trustCombo->currentData().toString())) {
 		updated.trustMode = *trust;
 	}
+	updated.visibleInLobby = d->lobbyVisible->isChecked();
 	QString error;
 	if (!d->host->updateService(updated, &error)) {
 		emit statusMessage(QStringLiteral("Сервис не сохранён: %1").arg(error), true);

@@ -201,7 +201,8 @@ public:
 		else {
 			return serviceId;
 		}
-		if (descriptor.document.documentClass == QStringLiteral("collab-chat")
+		if (descriptor.document.documentClass
+				== QStringLiteral("Content.Collab.CollabChatDocument")
 			&& !descriptor.document.storageRef.isEmpty()) {
 			return descriptor.document.storageRef;
 		}
@@ -1438,6 +1439,7 @@ public:
 				sendBoardState(peer, serviceId, it.key());
 			}
 			runtime->peers.insert(peer);
+			q->rebuildAdvertisedCatalog();
 			sendAuthorityHeartbeat(serviceId, peer);
 			sendStandbyApply(peer, serviceId);
 			return;
@@ -1540,9 +1542,26 @@ CollabHostService::CollabHostService(CollabNetworkService* network, UsersService
 
 	ServiceCatalog next;
 	for (const auto& descriptor : d->localCatalog.services()) {
-		if (descriptor.enabled) {
-			next.addOrUpdate(descriptor);
+		ServiceDescriptor advertised = descriptor;
+		advertised.lobbyParticipants.clear();
+		const QString hostName = d->names
+			? d->names->displayName(d->localSubject(), QString()) : QString();
+		advertised.lobbyParticipants.append(
+			hostName.isEmpty() ? QStringLiteral("Вы") : hostName);
+		const auto runtime = d->runtimes.constFind(descriptor.id);
+		if (runtime != d->runtimes.constEnd()) {
+			for (const auto& peer : runtime.value()->peers) {
+				const QString subject = subjectForPeer(peer);
+				QString name = d->names
+					? d->names->displayName(subject, QString()) : QString();
+				if (name.isEmpty()) {
+					name = QStringLiteral("peer:%1")
+						.arg(QString::fromLatin1(peer.toHex().left(8)));
+				}
+				advertised.lobbyParticipants.append(name);
+			}
 		}
+		next.addOrUpdate(advertised);
 	}
 	next.setRevision(d->localCatalog.revision());
 	d->advertisedCatalog = next;
@@ -1586,6 +1605,93 @@ QVector<ServiceDescriptor> CollabHostService::services() const {
 
 std::optional<ServiceDescriptor> CollabHostService::service(const QString& id) const {
 	return d->localCatalog.service(id);
+}
+
+QVector<LobbyService> CollabHostService::lobby() const {
+	QVector<LobbyService> result;
+	const QString hostName = d->names
+		? d->names->displayName(d->localSubject(), QString()) : QString();
+	for (const auto& descriptor : d->localCatalog.services()) {
+		LobbyService entry;
+		entry.descriptor = descriptor;
+		entry.local = true;
+		entry.descriptor.lobbyParticipants.clear();
+		entry.descriptor.lobbyParticipants.append(
+			hostName.isEmpty() ? QStringLiteral("Вы") : hostName);
+		const auto runtime = d->runtimes.constFind(descriptor.id);
+		if (runtime != d->runtimes.constEnd()) {
+			for (const auto& peer : runtime.value()->peers) {
+				const QString subject = subjectForPeer(peer);
+				QString name = d->names
+					? d->names->displayName(subject, QString()) : QString();
+				if (name.isEmpty()) {
+					name = QStringLiteral("peer:%1")
+						.arg(QString::fromLatin1(peer.toHex().left(8)));
+				}
+				entry.descriptor.lobbyParticipants.append(name);
+			}
+		}
+		result.append(entry);
+	}
+	for (auto it = d->remoteCatalogs.constBegin();
+		it != d->remoteCatalogs.constEnd(); ++it) {
+		for (const auto& descriptor : it.value().services()) {
+			LobbyService entry;
+			entry.descriptor = descriptor;
+			entry.hostPeer = it.key();
+			entry.local = false;
+			result.append(entry);
+		}
+	}
+	return result;
+}
+
+bool CollabHostService::enterLobbyService(const PeerId& hostPeer,
+	const QString& serviceId, QString* error) {
+	if (hostPeer.isEmpty()) {
+		return true;
+	}
+	return joinService(hostPeer, serviceId, {}, error);
+}
+
+bool CollabHostService::ejectAll(const QString& serviceId, QString* error) {
+	auto* runtime = d->runtimeFor(serviceId);
+	if (!runtime || !runtime->hosting) {
+		if (error) {
+			*error = QStringLiteral("Сервис не hosted локально.");
+		}
+		return false;
+	}
+	for (const auto& peer : runtime->peers) {
+		const QString subject = subjectForPeer(peer);
+		const auto role = serviceRole(serviceId, subject);
+		if (role == ServiceRole::Owner || role == ServiceRole::Admin
+			|| role == ServiceRole::Moderator) {
+			continue;
+		}
+		AccessMessages::AccessDenied denied;
+		denied.service = serviceId;
+		denied.key = QStringLiteral("service.join");
+		denied.reason = QStringLiteral("Вы исключены из комнаты.");
+		d->sendToChannel(peer, kControlChannel,
+			AccessMessages::encodeAccessDenied(denied));
+	}
+	// После eject сбрасываем only guest-подключения; админы/модераторы
+	// остаются в runtime, поэтому удаляем не всех, а только их.
+	QSet<PeerId> keep;
+	for (const auto& peer : runtime->peers) {
+		const auto role = serviceRole(serviceId, subjectForPeer(peer));
+		if (role == ServiceRole::Owner || role == ServiceRole::Admin
+			|| role == ServiceRole::Moderator) {
+			keep.insert(peer);
+		}
+	}
+	runtime->peers = keep;
+	d->recordAudit(serviceId, QStringLiteral("service.eject-all"), QString(),
+		QString());
+	rebuildAdvertisedCatalog();
+	emit servicesChanged();
+	return true;
 }
 
 ServiceCatalog CollabHostService::catalog() const {
@@ -1830,6 +1936,9 @@ bool CollabHostService::joinService(const PeerId& peer, const QString& serviceId
 	const auto descriptor = remote->service(serviceId);
 	if (!descriptor) {
 		return fail(QStringLiteral("Сервис не найден в каталоге пира."));
+	}
+	if (!descriptor->enabled) {
+		return fail(QStringLiteral("Сервис временно недоступен."));
 	}
 	QString targetDocument = documentId;
 	if (targetDocument.isEmpty()) {
@@ -3288,6 +3397,9 @@ void CollabHostService::onPeerConnected(const PeerSessionInfo& session) {
 			session.identity.displayName);
 	}
 	requestCatalog(session.id);
+	if (!d->localCatalog.services().isEmpty()) {
+		rebuildAdvertisedCatalog();
+	}
 }
 
 void CollabHostService::onPeerDisconnected(const PeerId& peer, DisconnectReason) {
@@ -3298,6 +3410,9 @@ void CollabHostService::onPeerDisconnected(const PeerId& peer, DisconnectReason)
 	d->peerUsers.remove(peer);
 	if (d->remoteCatalogs.remove(peer) > 0) {
 		emit remoteCatalogChanged(peer);
+	}
+	if (!d->localCatalog.services().isEmpty()) {
+		rebuildAdvertisedCatalog();
 	}
 }
 
@@ -3448,9 +3563,26 @@ void CollabHostService::rebuildAdvertisedCatalog() {
 	const ServiceCatalog previous = d->advertisedCatalog;
 	ServiceCatalog next;
 	for (const auto& descriptor : d->localCatalog.services()) {
-		if (descriptor.enabled) {
-			next.addOrUpdate(descriptor);
+		ServiceDescriptor advertised = descriptor;
+		advertised.lobbyParticipants.clear();
+		const QString hostName = d->names
+			? d->names->displayName(d->localSubject(), QString()) : QString();
+		advertised.lobbyParticipants.append(
+			hostName.isEmpty() ? QStringLiteral("Вы") : hostName);
+		const auto runtime = d->runtimes.constFind(descriptor.id);
+		if (runtime != d->runtimes.constEnd()) {
+			for (const auto& peer : runtime.value()->peers) {
+				const QString subject = subjectForPeer(peer);
+				QString name = d->names
+					? d->names->displayName(subject, QString()) : QString();
+				if (name.isEmpty()) {
+					name = QStringLiteral("peer:%1")
+						.arg(QString::fromLatin1(peer.toHex().left(8)));
+				}
+				advertised.lobbyParticipants.append(name);
+			}
 		}
+		next.addOrUpdate(advertised);
 	}
 	next.setRevision(d->localCatalog.revision());
 	d->advertisedCatalog = next;

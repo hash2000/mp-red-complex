@@ -44,6 +44,13 @@ CollabNetworkDocument::CollabNetworkDocument(CollabNetworkService* service,
 				"documents action=create, target=collab-services"));
 		}
 	});
+	connect(d->widget, &CollabNetworkWidget::openLobbyRequested, this, [this] {
+		auto* controller = context() ? context()->commandController() : nullptr;
+		if (controller) {
+			controller->execute(QStringLiteral(
+				"documents action=create, target=collab-lobby"));
+		}
+	});
 
 	if (service) {
 		connect(service, &CollabNetworkService::statusChanged, this,

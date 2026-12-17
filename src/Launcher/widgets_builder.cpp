@@ -19,6 +19,7 @@
 #include "Content/CollabModule/documents/collab_guest_room_document.h"
 #include "Content/CollabModule/documents/collab_chat_document.h"
 #include "Content/CollabModule/documents/collab_audit_document.h"
+#include "Content/CollabModule/documents/collab_lobby_document.h"
 #include "Content/CollabModule/services/collab_service.h"
 #include "Content/CollabModule/services/collab_network_service.h"
 #include "Content/CollabModule/services/collab_host_service.h"
@@ -399,6 +400,13 @@ void WidgetsBuilder::Private::registerAll() {
 			return host
 				? new CollabAuditDocument(host, serviceId, handler.parent)
 				: nullptr;
+		});
+	registry->registerFactory({ "Content.Collab.CollabLobbyDocument",
+		"collab-lobby", /*singletone*/ true, QStringLiteral("Лобби") },
+		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
+			auto* host = requiredService<CollabHostService>(
+				servicesFor(type, handler), type, "CollabHostService");
+			return host ? new CollabLobbyDocument(host, handler.parent) : nullptr;
 		});
 
 	// Диагностика: журнал, отчёты о падениях, сборка архива и отправка.

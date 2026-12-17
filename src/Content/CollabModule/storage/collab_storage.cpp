@@ -22,17 +22,21 @@ constexpr auto kDatabaseAlias = "collab";
 QString serviceInsertSql() {
 	return QStringLiteral(
 		"INSERT INTO collab_services ("
-		"id, name, kind, enabled, port_mode, port, visibility, trust_mode,"
+		"id, name, kind, enabled, port_mode, port, visibility, visible_in_lobby,"
+		" trust_mode,"
 		" max_participants, owner,"
 		"policy_revision, authority_epoch, authority_owner, revision, updated_at"
 		") VALUES ("
-		":id, :name, :kind, :enabled, :port_mode, :port, :visibility, :trust_mode,"
+		":id, :name, :kind, :enabled, :port_mode, :port, :visibility,"
+		":visible_in_lobby, :trust_mode,"
 		":max_participants, :owner,"
 		":policy_revision, :authority_epoch, :authority_owner, :revision, :updated_at"
 		") ON CONFLICT(id) DO UPDATE SET "
 		"name = excluded.name, kind = excluded.kind, enabled = excluded.enabled,"
 		"port_mode = excluded.port_mode, port = excluded.port,"
-		"visibility = excluded.visibility, trust_mode = excluded.trust_mode,"
+		"visibility = excluded.visibility,"
+		"visible_in_lobby = excluded.visible_in_lobby,"
+		"trust_mode = excluded.trust_mode,"
 		"max_participants = excluded.max_participants, owner = excluded.owner,"
 		"policy_revision = excluded.policy_revision,"
 		"authority_epoch = excluded.authority_epoch,"
@@ -146,7 +150,8 @@ bool CollabStorage::loadServices(QVector<ServiceDescriptor>* services,
 	}
 
 	auto reader = db->executeQuery(QStringLiteral(
-		"SELECT id, name, kind, enabled, port_mode, port, visibility, trust_mode,"
+		"SELECT id, name, kind, enabled, port_mode, port, visibility,"
+		" visible_in_lobby, trust_mode,"
 		" max_participants, owner,"
 		" policy_revision, authority_epoch, authority_owner, revision"
 		" FROM collab_services ORDER BY id"));
@@ -169,6 +174,8 @@ bool CollabStorage::loadServices(QVector<ServiceDescriptor>* services,
 		descriptor.visibility = serviceVisibilityFromName(
 			reader->value(QStringLiteral("visibility")).toString())
 			.value_or(ServiceVisibility::Listed);
+		descriptor.visibleInLobby =
+			reader->value(QStringLiteral("visible_in_lobby")).toInt() != 0;
 		descriptor.trustMode = serviceTrustModeFromName(
 			reader->value(QStringLiteral("trust_mode")).toString())
 			.value_or(ServiceTrustMode::GuestRoom);
@@ -283,6 +290,7 @@ bool CollabStorage::saveService(const ServiceDescriptor& descriptor, QString* er
 		{ QStringLiteral(":port_mode"), servicePortModeName(descriptor.portMode) },
 		{ QStringLiteral(":port"), static_cast<int>(descriptor.port) },
 		{ QStringLiteral(":visibility"), serviceVisibilityName(descriptor.visibility) },
+		{ QStringLiteral(":visible_in_lobby"), descriptor.visibleInLobby ? 1 : 0 },
 		{ QStringLiteral(":trust_mode"), serviceTrustModeName(descriptor.trustMode) },
 		{ QStringLiteral(":max_participants"),
 			static_cast<int>(descriptor.maxParticipants) },

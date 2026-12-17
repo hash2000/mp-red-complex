@@ -43,6 +43,10 @@ CollabNetworkWidget::CollabNetworkWidget(CollabNetworkService* service,
 	servicesButton->setToolTip(QStringLiteral("Перейти к сервисам"));
 	servicesButton->setAccessibleName(QStringLiteral("Сервисы"));
 	networkHeader->addWidget(servicesButton);
+	auto* lobbyButton = new QPushButton(QStringLiteral("🏠"), networkTab);
+	lobbyButton->setToolTip(QStringLiteral("Открыть лобби"));
+	lobbyButton->setAccessibleName(QStringLiteral("Лобби"));
+	networkHeader->addWidget(lobbyButton);
 	networkLayout->addLayout(networkHeader);
 
 	auto* form = new QFormLayout();
@@ -88,6 +92,8 @@ CollabNetworkWidget::CollabNetworkWidget(CollabNetworkService* service,
 		&CollabNetworkWidget::refresh);
 	connect(servicesButton, &QPushButton::clicked, this,
 		&CollabNetworkWidget::openServicesRequested);
+	connect(lobbyButton, &QPushButton::clicked, this,
+		&CollabNetworkWidget::openLobbyRequested);
 
 	if (d->service) {
 		connect(d->service, &CollabNetworkService::statusChanged, this,

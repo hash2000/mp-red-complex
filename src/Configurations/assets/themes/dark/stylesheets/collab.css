@@ -76,3 +76,67 @@ QPushButton#CollabServiceIconButton:hover {
     background: palette(highlight);
     color: palette(highlighted-text);
 }
+
+QLabel#CollabLobbyTitle {
+    font-size: 22px;
+    font-weight: 600;
+    color: #e5e9f0;
+}
+
+QLabel#CollabLobbyHint {
+    color: #abb2bf;
+    padding-bottom: 6px;
+}
+
+QFrame#CollabLobbyCard {
+    background: palette(alternate-base);
+    border: 2px solid palette(midlight);
+    border-radius: 10px;
+}
+
+QFrame#CollabLobbyCard:hover {
+    border-color: palette(highlight);
+}
+
+QLabel#CollabLobbyGlyph {
+    font-size: 30px;
+    min-width: 40px;
+}
+
+QLabel#CollabLobbyRoomName {
+    font-size: 16px;
+    font-weight: 600;
+    color: #e5e9f0;
+}
+
+QLabel#CollabLobbyStatus {
+    color: #98c379;
+}
+
+QLabel#CollabLobbyStatus[offline="true"] {
+    color: #d19a66;
+}
+
+QLabel#CollabLobbyMeta {
+    color: #b6beca;
+}
+
+QPushButton#CollabLobbyIconButton {
+    background: palette(highlight);
+    color: palette(highlighted-text);
+    border: none;
+    border-radius: 5px;
+    min-width: 32px;
+    min-height: 30px;
+    font-size: 15px;
+}
+
+QPushButton#CollabLobbyIconButton:hover {
+    background: palette(mid);
+}
+
+QPushButton#CollabLobbyIconButton:disabled {
+    background: transparent;
+    border: 1px solid palette(mid);
+    color: palette(placeholder-text);
+}

@@ -38,3 +38,7 @@ migrations:
     description: Add chat history
     up: database_types/migrations/collab/20261216170000-up-Add-chat.sql
     down: database_types/migrations/collab/20261216170000-down.sql
+  - version: 20261216180000
+    description: Add service lobby visibility
+    up: database_types/migrations/collab/20261216180000-up-Add-service-lobby-visibility.sql
+    down: database_types/migrations/collab/20261216180000-down.sql

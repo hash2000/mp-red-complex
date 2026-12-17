@@ -225,6 +225,7 @@ QJsonObject ServiceDescriptor::toJson() const {
 	object.insert(QStringLiteral("portMode"), servicePortModeName(portMode));
 	object.insert(QStringLiteral("port"), static_cast<int>(port));
 	object.insert(QStringLiteral("visibility"), serviceVisibilityName(visibility));
+	object.insert(QStringLiteral("visibleInLobby"), visibleInLobby);
 	object.insert(QStringLiteral("trustMode"), serviceTrustModeName(trustMode));
 	object.insert(QStringLiteral("maxParticipants"),
 		QJsonValue(static_cast<qint64>(maxParticipants)));
@@ -232,6 +233,8 @@ QJsonObject ServiceDescriptor::toJson() const {
 	object.insert(QStringLiteral("policyRevision"),
 		QJsonValue(static_cast<qint64>(policyRevision)));
 	object.insert(QStringLiteral("authority"), authority.toJson());
+	object.insert(QStringLiteral("lobbyParticipants"),
+		QJsonArray::fromStringList(lobbyParticipants));
 	object.insert(QStringLiteral("revision"), QJsonValue(static_cast<qint64>(revision)));
 	return object;
 }
@@ -304,6 +307,15 @@ std::optional<ServiceDescriptor> ServiceDescriptor::fromJson(const QJsonObject& 
 			return std::nullopt;
 		}
 		descriptor.trustMode = *trust;
+	}
+	descriptor.visibleInLobby =
+		object.value(QStringLiteral("visibleInLobby")).toBool(true);
+	for (const auto& entry : object.value(QStringLiteral("lobbyParticipants"))
+		.toArray()) {
+		const QString name = entry.toString();
+		if (!name.isEmpty()) {
+			descriptor.lobbyParticipants.append(name);
+		}
 	}
 
 	const QJsonValue documentValue = object.value(QStringLiteral("document"));

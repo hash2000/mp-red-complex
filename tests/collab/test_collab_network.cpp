@@ -443,7 +443,8 @@ void TestCollabNetwork::testHost_PersistsAndManagesServices() {
 	QVERIFY2(host->setEnabled(QStringLiteral("svc-1"), false, &error), qPrintable(error));
 	QVERIFY(host->service(QStringLiteral("svc-1")));
 	QVERIFY(!host->service(QStringLiteral("svc-1"))->enabled);
-	QVERIFY(!host->advertisedCatalog().service(QStringLiteral("svc-1")).has_value());
+	QVERIFY(host->advertisedCatalog().service(QStringLiteral("svc-1")).has_value());
+	QVERIFY(!host->advertisedCatalog().service(QStringLiteral("svc-1"))->enabled);
 	QVERIFY(!storagePtr->services.value(QStringLiteral("svc-1")).enabled);
 
 	// Новая служба с тем же хранилищем поднимает сервис из сохранённого.
@@ -451,7 +452,8 @@ void TestCollabNetwork::testHost_PersistsAndManagesServices() {
 	auto restored = std::make_unique<CollabHostService>(networkService.get(), nullptr,
 		std::make_unique<MemoryStorage>(snapshot));
 	QVERIFY(restored->service(QStringLiteral("svc-1")));
-	QVERIFY(!restored->advertisedCatalog().service(QStringLiteral("svc-1")).has_value());
+	QVERIFY(restored->advertisedCatalog().service(QStringLiteral("svc-1")).has_value());
+	QVERIFY(!restored->advertisedCatalog().service(QStringLiteral("svc-1"))->enabled);
 
 	QVERIFY2(host->removeService(QStringLiteral("svc-1"), &error), qPrintable(error));
 	QVERIFY(host->services().isEmpty());
@@ -502,7 +504,8 @@ void TestCollabNetwork::testHost_CatalogExchange() {
 		qPrintable(error));
 	QTRY_VERIFY_WITH_TIMEOUT(
 		bobHost->remoteCatalog(alicePeer).has_value()
-		&& !bobHost->remoteCatalog(alicePeer)->service(QStringLiteral("svc-1")).has_value(),
+		&& bobHost->remoteCatalog(alicePeer)->service(QStringLiteral("svc-1")).has_value()
+		&& !bobHost->remoteCatalog(alicePeer)->service(QStringLiteral("svc-1"))->enabled,
 		3000);
 
 	QVERIFY2(aliceHost->removeService(QStringLiteral("svc-2"), &error), qPrintable(error));
@@ -1913,9 +1916,22 @@ void TestCollabNetwork::testStorage_RoundTrip() {
 		QString::fromUtf8(chatMigrationFile.readAll()));
 	chatMigration.insert(QStringLiteral("down"),
 		QStringLiteral("DROP TABLE IF EXISTS collab_chat;"));
+	QFile lobbyMigrationFile(QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR)
+		+ QStringLiteral("/database_types/migrations/collab/"
+			"20261216180000-up-Add-service-lobby-visibility.sql"));
+	QVERIFY2(lobbyMigrationFile.open(QIODevice::ReadOnly | QIODevice::Text),
+		qPrintable(lobbyMigrationFile.fileName()));
+	QVariantMap lobbyMigration;
+	lobbyMigration.insert(QStringLiteral("version"),
+		QVariant::fromValue<qint64>(20261216180000));
+	lobbyMigration.insert(QStringLiteral("description"), QStringLiteral("lobby"));
+	lobbyMigration.insert(QStringLiteral("up"),
+		QString::fromUtf8(lobbyMigrationFile.readAll()));
+	lobbyMigration.insert(QStringLiteral("down"),
+		QStringLiteral("ALTER TABLE collab_services DROP COLUMN visible_in_lobby;"));
 	collabType->setVariable(QStringLiteral("migrations"),
 		QVariantList{ migration, roleMigration, participantsMigration, auditMigration,
-			invitesMigration, trustMigration, chatMigration });
+			invitesMigration, trustMigration, chatMigration, lobbyMigration });
 
 	DatabasesService databases(&resources, global);
 	CollabStorage storage(&databases);
@@ -1929,6 +1945,7 @@ void TestCollabNetwork::testStorage_RoundTrip() {
 	descriptor.authority.epoch = 3;
 	descriptor.maxParticipants = 32;
 	descriptor.trustMode = ServiceTrustMode::Approval;
+	descriptor.visibleInLobby = false;
 	descriptor.authority.successors = {
 		QStringLiteral("bob"), QStringLiteral("carol") };
 	QVERIFY2(storage.saveService(descriptor, &error), qPrintable(error));

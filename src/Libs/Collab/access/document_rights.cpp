@@ -70,10 +70,12 @@ QVector<RightDeclaration> textDeclarations() {
 }
 
 QVector<RightDeclaration> declarationsFor(const QString& documentClass) {
-	if (documentClass == QStringLiteral("collab-whiteboard")) {
+	if (documentClass == QStringLiteral("Content.Collab.CollabWhiteboardDocument")
+		|| documentClass == QStringLiteral("collab-whiteboard")) {
 		return whiteboardDeclarations();
 	}
-	if (documentClass == QStringLiteral("collab-text")) {
+	if (documentClass == QStringLiteral("Content.Collab.CollabTextDocument")
+		|| documentClass == QStringLiteral("collab-text")) {
 		return textDeclarations();
 	}
 	return {
@@ -85,20 +87,24 @@ QVector<RightDeclaration> declarationsFor(const QString& documentClass) {
 }
 
 QString viewKey(const QString& documentClass) {
-	if (documentClass == QStringLiteral("collab-whiteboard")) {
+	if (documentClass == QStringLiteral("Content.Collab.CollabWhiteboardDocument")
+		|| documentClass == QStringLiteral("collab-whiteboard")) {
 		return QStringLiteral("board.view");
 	}
-	if (documentClass == QStringLiteral("collab-text")) {
+	if (documentClass == QStringLiteral("Content.Collab.CollabTextDocument")
+		|| documentClass == QStringLiteral("collab-text")) {
 		return QStringLiteral("text.view");
 	}
 	return QStringLiteral("document.view");
 }
 
 QString editKey(const QString& documentClass) {
-	if (documentClass == QStringLiteral("collab-whiteboard")) {
+	if (documentClass == QStringLiteral("Content.Collab.CollabWhiteboardDocument")
+		|| documentClass == QStringLiteral("collab-whiteboard")) {
 		return QStringLiteral("board.card.content.edit");
 	}
-	if (documentClass == QStringLiteral("collab-text")) {
+	if (documentClass == QStringLiteral("Content.Collab.CollabTextDocument")
+		|| documentClass == QStringLiteral("collab-text")) {
 		return QStringLiteral("text.edit");
 	}
 	return QStringLiteral("document.edit");

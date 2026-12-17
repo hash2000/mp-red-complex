@@ -35,6 +35,13 @@ struct PendingGuest {
 	qint64 requestedAtMs = 0;
 };
 
+/// Комната в «Коридоре»: локальный или удалённый сервис.
+struct LobbyService {
+	ServiceDescriptor descriptor;
+	PeerId hostPeer;
+	bool local = false;
+};
+
 /// Служба узла: сервисы, их реплики, каталог и обмен с пирами.
 ///
 /// Локальный сервис раздаёт свои документы: хранит реплики и рассылает
@@ -52,6 +59,10 @@ public:
 	CollabNetworkService* network() const;
 
 	QVector<ServiceDescriptor> services() const;
+	QVector<LobbyService> lobby() const;
+	bool enterLobbyService(const PeerId& hostPeer, const QString& serviceId,
+		QString* error = nullptr);
+	bool ejectAll(const QString& serviceId, QString* error = nullptr);
 	std::optional<ServiceDescriptor> service(const QString& id) const;
 	ServiceCatalog catalog() const;
 	ServiceCatalog advertisedCatalog() const;

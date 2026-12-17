@@ -61,12 +61,14 @@ struct ServiceDescriptor {
 	ServicePortMode portMode = ServicePortMode::Inherit;
 	quint16 port = 0;
 	ServiceVisibility visibility = ServiceVisibility::Listed;
+	bool visibleInLobby = true;
 	ServiceTrustMode trustMode = ServiceTrustMode::GuestRoom;
 	/// Лимит участников комнаты, не путать с `collab.maxPeers`.
 	quint32 maxParticipants = 16;
 	ServiceDocument document;   ///< один сервис — один расшаренный документ
 	quint64 policyRevision = 0;
 	ServiceAuthority authority;
+	QStringList lobbyParticipants;   ///< транзиентно для каталога/коридора
 	quint64 revision = 1;
 
 	bool validate(QString* error = nullptr) const;

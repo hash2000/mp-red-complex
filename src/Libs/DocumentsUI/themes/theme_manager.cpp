@@ -1,6 +1,7 @@
 #include "Libs/DocumentsUI/themes/theme_manager.h"
 #include <yaml-cpp/yaml.h>
 #include <QFile>
+#include <QFileInfo>
 #include <QDir>
 #include <QDebug>
 
@@ -36,12 +37,20 @@ QByteArray ThemeManager::loadStylesheet() {
 
 	for (const auto& item : root["items"]) {
 		std::string styleName = item.as<std::string>();
-		QString fileName = QString::fromStdString(styleName) + ".qss";
-		QString fullPath = _themeDir + "/stylesheets/" + fileName;
+		QString fullPath = _themeDir + "/stylesheets/"
+			+ QString::fromStdString(styleName) + ".qss";
 
 		QFile qssFile(fullPath);
+		// Часть модулей хранит стили как .css (например, HTML-стили консоли),
+		// остальные — как .qss. Индекс задаёт базовое имя, расширение выбираем
+		// здесь, чтобы новый файл не терялся молча.
+		if (!qssFile.exists()) {
+			fullPath = _themeDir + "/stylesheets/"
+				+ QString::fromStdString(styleName) + ".css";
+			qssFile.setFileName(fullPath);
+		}
 		if (qssFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
-			out << "\n/* Included: " << fileName << " */\n";
+			out << "\n/* Included: " << QFileInfo(qssFile).fileName() << " */\n";
 			out << qssFile.readAll();
 			out << "\n";
 		}
