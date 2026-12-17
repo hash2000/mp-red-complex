@@ -58,7 +58,7 @@ ServiceDescriptor makeDescriptor(const QString& id) {
 	document.title = QStringLiteral("Доска");
 	document.storageKind = QStringLiteral("file");
 	document.storageRef = QStringLiteral("boards/project.db");
-	descriptor.documents.append(document);
+	descriptor.document = document;
 	return descriptor;
 }
 
@@ -284,7 +284,7 @@ void TestCollab::testServiceDescriptor_JsonRoundTrip() {
 	const auto parsed = ServiceDescriptor::fromJson(descriptor.toJson());
 	QVERIFY(parsed.has_value());
 	QCOMPARE(parsed->toJson(), descriptor.toJson());
-	QCOMPARE(parsed->documents.size(), 1);
+	QCOMPARE(parsed->document.id, QStringLiteral("board-1"));
 	QVERIFY(parsed->portMode == ServicePortMode::Fixed);
 	QVERIFY(parsed->visibility == ServiceVisibility::Listed);
 	QCOMPARE(parsed->authority.successors, descriptor.authority.successors);
@@ -313,14 +313,12 @@ void TestCollab::testServiceDescriptor_RejectsInvalid() {
 
 	error.clear();
 	object = descriptor.toJson();
-	QJsonArray documents = object.value(QStringLiteral("documents")).toArray();
-	QJsonObject document = documents.at(0).toObject();
+	QJsonObject document = object.value(QStringLiteral("document")).toObject();
 	QJsonObject storage;
 	storage.insert(QStringLiteral("kind"), QStringLiteral("ftp"));
 	storage.insert(QStringLiteral("ref"), QStringLiteral("x"));
 	document.insert(QStringLiteral("storage"), storage);
-	documents.replace(0, document);
-	object.insert(QStringLiteral("documents"), documents);
+	object.insert(QStringLiteral("document"), document);
 	QVERIFY(!ServiceDescriptor::fromJson(object, &error).has_value());
 }
 

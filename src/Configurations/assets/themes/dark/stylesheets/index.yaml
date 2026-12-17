@@ -9,3 +9,4 @@ items:
   - directory-explorer # модуль DirectoryExplorer: панели проводника
   - system-router # модуль SystemRouter: просмотр узла
   - diagnostics # модуль DiagnosticsModule: документ «Диагностика»
+  - collab # модуль CollabModule: чат, гостевая комната, сервисы

@@ -1,0 +1,78 @@
+/* Оформление CollabModule. Цвета берутся из палитры темы, здесь — только
+   структура и акценты, чтобы виджеты не носили стили в коде. */
+
+QWidget#CollabChatRoot {
+    background: palette(base);
+}
+
+QWidget#CollabChatSidebar {
+    background: palette(window);
+    border-right: 1px solid palette(mid);
+}
+
+QLabel#CollabChatBrand {
+    color: palette(bright-text);
+    font-size: 16px;
+    font-weight: 600;
+    padding: 6px;
+}
+
+QLabel#CollabChatHint {
+    color: palette(placeholder-text);
+    padding: 6px;
+}
+
+QLabel#CollabChatChannel {
+    color: palette(text);
+    font-size: 16px;
+    font-weight: 600;
+    padding: 12px;
+    border-bottom: 1px solid palette(mid);
+}
+
+QListWidget#CollabChatMessages {
+    background: palette(base);
+    border: none;
+    padding: 8px;
+}
+
+QLineEdit#CollabChatInput {
+    background: palette(alternate-base);
+    border: 1px solid palette(mid);
+    border-radius: 6px;
+    padding: 8px;
+}
+
+QPushButton#CollabChatSend {
+    background: palette(highlight);
+    color: palette(highlighted-text);
+    border: none;
+    border-radius: 6px;
+    padding: 8px 14px;
+}
+
+QPushButton#CollabChatSend:hover {
+    background: palette(highlight);
+}
+
+QTableWidget#CollabAuditTable {
+    border: 1px solid palette(mid);
+}
+
+QWidget#CollabServiceSideButtons {
+    background: transparent;
+}
+
+QPushButton#CollabServiceIconButton {
+    min-width: 32px;
+    min-height: 32px;
+    background: palette(button);
+    border: 1px solid palette(mid);
+    border-radius: 4px;
+    font-size: 16px;
+}
+
+QPushButton#CollabServiceIconButton:hover {
+    background: palette(highlight);
+    color: palette(highlighted-text);
+}

@@ -209,7 +209,7 @@ bool CollabStorage::loadServices(QVector<ServiceDescriptor>* services,
 				documentReader->value(QStringLiteral("storage_kind")).toString();
 			document.storageRef =
 				documentReader->value(QStringLiteral("storage_ref")).toString();
-			descriptor.documents.append(document);
+			descriptor.document = document;
 		}
 
 		auto deputyReader = db->prepare(QStringLiteral(
@@ -317,19 +317,16 @@ bool CollabStorage::saveService(const ServiceDescriptor& descriptor, QString* er
 	if (!insertDocument) {
 		return fail(db->lastError());
 	}
-	for (const auto& document : descriptor.documents) {
-		insertDocument->reset();
-		insertDocument->bindValues({
-			{ QStringLiteral(":service_id"), descriptor.id },
-			{ QStringLiteral(":document_id"), document.id },
-			{ QStringLiteral(":class"), document.documentClass },
-			{ QStringLiteral(":title"), document.title },
-			{ QStringLiteral(":storage_kind"), document.storageKind },
-			{ QStringLiteral(":storage_ref"), document.storageRef },
-		});
-		if (!insertDocument->exec()) {
-			return fail(db->lastError());
-		}
+	insertDocument->bindValues({
+		{ QStringLiteral(":service_id"), descriptor.id },
+		{ QStringLiteral(":document_id"), descriptor.document.id },
+		{ QStringLiteral(":class"), descriptor.document.documentClass },
+		{ QStringLiteral(":title"), descriptor.document.title },
+		{ QStringLiteral(":storage_kind"), descriptor.document.storageKind },
+		{ QStringLiteral(":storage_ref"), descriptor.document.storageRef },
+	});
+	if (!insertDocument->exec()) {
+		return fail(db->lastError());
 	}
 
 	auto deleteDeputies = db->prepare(QStringLiteral(
@@ -1013,7 +1010,8 @@ bool CollabStorage::saveChatMessage(const ChatMessage& message, QString* error) 
 	}
 	statement->bindValues({
 		{ QStringLiteral(":id"), message.id },
-		{ QStringLiteral(":service_id"), message.serviceId },
+		{ QStringLiteral(":service_id"),
+			message.storageId.isEmpty() ? message.serviceId : message.storageId },
 		{ QStringLiteral(":author"), message.author },
 		{ QStringLiteral(":author_name"), message.authorName },
 		{ QStringLiteral(":text"), message.text },

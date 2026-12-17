@@ -5,6 +5,7 @@
 #include "Libs/Engine/scripting/command_controller.h"
 
 #include <QVBoxLayout>
+#include <QTimer>
 
 struct CollabServiceDocument::Private {
 	CollabHostService* host = nullptr;
@@ -39,10 +40,58 @@ CollabServiceDocument::CollabServiceDocument(CollabHostService* host,
 				controller->printSuccess(message);
 			}
 		});
+	connect(d->widget, &CollabServiceWidget::openGuestRoomRequested, this,
+		[this](const QString& serviceId) {
+			auto* controller = context() ? context()->commandController() : nullptr;
+			if (!controller) {
+				return;
+			}
+			controller->execute(QStringLiteral(
+				"documents action=create, target=collab-guest-room, id=%1-guest,"
+				" collab.service=%1").arg(serviceId));
+		});
+	connect(d->widget, &CollabServiceWidget::openAuditRequested, this,
+		[this](const QString& serviceId) {
+			auto* controller = context() ? context()->commandController() : nullptr;
+			if (!controller) {
+				return;
+			}
+			controller->execute(QStringLiteral(
+				"documents action=create, target=collab-audit, id=%1-audit,"
+				" collab.service=%1").arg(serviceId));
+		});
+	connect(d->widget, &CollabServiceWidget::openSharedDocumentRequested, this,
+		[this](const QString& serviceId, const QString& documentId) {
+			auto* controller = context() ? context()->commandController() : nullptr;
+			const auto service = d->host ? d->host->service(serviceId) : std::nullopt;
+			if (!controller || !service) {
+				return;
+			}
+			QString target;
+			const auto& document = service->document;
+			if (document.id == documentId) {
+				if (document.documentClass == QStringLiteral("Content.Collab.CollabWhiteboardDocument")) {
+					target = QStringLiteral("Content.Collab.CollabWhiteboardDocument");
+				}
+				else if (document.documentClass == QStringLiteral("Content.Collab.CollabChatDocument")) {
+					target = QStringLiteral("Content.Collab.CollabChatDocument");
+				}
+			}
+			if (target.isEmpty()) {
+				return;
+			}
+			controller->execute(QStringLiteral(
+				"documents action=create, target=%1, id=%2-doc-%3,"
+				" collab.service=%2, collab.document=%3, chat.id=%3")
+				.arg(target, serviceId, documentId));
+		});
 	if (host) {
 		connect(host, &CollabHostService::servicesChanged, this,
 			[this] { publishVariables(); });
 	}
+	// MainWindow выставляет title команды (обычно «Сервис») после setContext.
+	// Возвращаем имя сервиса в context/title уже после этой записи.
+	QTimer::singleShot(0, this, [this] { publishVariables(); });
 }
 
 CollabServiceDocument::~CollabServiceDocument() = default;
@@ -83,4 +132,7 @@ void CollabServiceDocument::publishVariables() {
 	documentContext->setVariable(QStringLiteral("service.state"),
 		service->enabled ? QStringLiteral("running") : QStringLiteral("stopped"));
 	documentContext->setVariable(QStringLiteral("location"), service->name);
+	// Общее правило вкладок: имя берётся из title; для сервиса title совпадает
+	// с location, поэтому переименование сервиса сразу меняет подпись вкладки.
+	documentContext->setVariable(QStringLiteral("title"), service->name);
 }

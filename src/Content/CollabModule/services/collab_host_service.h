@@ -144,6 +144,10 @@ public:
 		QString* error = nullptr);
 	QVector<ChatMessage> chatHistory(const QString& serviceId,
 		int limit = 200) const;
+	QVector<ChatMessage> localChatHistory(const QString& chatId,
+		int limit = 200) const;
+	bool appendLocalChat(const QString& chatId, const QString& text,
+		QString* error = nullptr);
 	bool canEditAllRules(const QString& serviceId,
 		const QString& subject = {}) const;
 	bool canModerate(const QString& serviceId,

@@ -181,30 +181,42 @@ public:
 	QVector<RightDeclaration> declarationsForDescriptor(
 		const ServiceDescriptor& descriptor) const {
 		QVector<RightDeclaration> result;
-		QSet<QString> seen;
-		for (const auto& document : descriptor.documents) {
-			for (const auto& declaration :
-				DocumentRights::declarationsFor(document.documentClass)) {
-				if (!seen.contains(declaration.key)) {
-					seen.insert(declaration.key);
-					result.append(declaration);
-				}
-			}
-		}
+		result = DocumentRights::declarationsFor(
+			descriptor.document.documentClass);
 		if (result.isEmpty()) {
 			result = DocumentRights::declarationsFor(QString());
 		}
 		return result;
 	}
 
+	QString chatStorageId(const QString& serviceId) const {
+		ServiceDescriptor descriptor;
+		const auto local = localCatalog.service(serviceId);
+		if (local) {
+			descriptor = *local;
+		}
+		else if (standbyDescriptors.contains(serviceId)) {
+			descriptor = standbyDescriptors.value(serviceId);
+		}
+		else {
+			return serviceId;
+		}
+		if (descriptor.document.documentClass == QStringLiteral("collab-chat")
+			&& !descriptor.document.storageRef.isEmpty()) {
+			return descriptor.document.storageRef;
+		}
+		return serviceId;
+	}
+
 	const ServiceDocument* findDocument(const ServiceDescriptor& descriptor,
 		const QString& documentId) const {
-		for (const auto& document : descriptor.documents) {
-			if (document.id == documentId) {
-				return &document;
-			}
+		if (descriptor.document.id.isEmpty()) {
+			return nullptr;
 		}
-		return descriptor.documents.isEmpty() ? nullptr : &descriptor.documents.first();
+		if (documentId.isEmpty() || descriptor.document.id == documentId) {
+			return &descriptor.document;
+		}
+		return nullptr;
 	}
 
 	EffectiveRights ownerRights(const ServiceDescriptor& descriptor,
@@ -1032,6 +1044,7 @@ public:
 			message->authorName = names
 				? names->displayName(message->author, QString()) : QString();
 			message->timestampMs = QDateTime::currentMSecsSinceEpoch();
+			message->storageId = chatStorageId(message->serviceId);
 			if (storage) {
 				storage->saveChatMessage(*message, nullptr);
 			}
@@ -1041,6 +1054,7 @@ public:
 			}
 		}
 		else {
+			message->storageId = chatStorageId(message->serviceId);
 			if (storage) {
 				storage->saveChatMessage(*message, nullptr);
 			}
@@ -1227,16 +1241,13 @@ public:
 			runtime->hosting = true;
 			runtime->hostPeer.clear();
 
-			QSet<QString> desired;
-			for (const auto& document : descriptor.documents) {
-				desired.insert(document.id);
-				if (!runtime->documents.contains(document.id)) {
-					runtime->documents.insert(document.id,
-						std::make_shared<DocumentRuntime>(q, descriptor.id, document.id));
-				}
+			if (!runtime->documents.contains(descriptor.document.id)) {
+				runtime->documents.insert(descriptor.document.id,
+					std::make_shared<DocumentRuntime>(q, descriptor.id,
+						descriptor.document.id));
 			}
 			for (auto it = runtime->documents.begin(); it != runtime->documents.end();) {
-				if (!desired.contains(it.key())) {
+				if (it.key() != descriptor.document.id) {
 					it = runtime->documents.erase(it);
 				}
 				else {
@@ -1772,7 +1783,7 @@ bool CollabHostService::shareDocument(const QString& documentClass,
 	document.title = title;
 	document.storageKind = storageKind;
 	document.storageRef = storageRef;
-	descriptor.documents.append(document);
+	descriptor.document = document;
 
 	if (!createService(descriptor, error)) {
 		return false;
@@ -1821,19 +1832,13 @@ bool CollabHostService::joinService(const PeerId& peer, const QString& serviceId
 		return fail(QStringLiteral("Сервис не найден в каталоге пира."));
 	}
 	QString targetDocument = documentId;
-	if (targetDocument.isEmpty() && !descriptor->documents.isEmpty()) {
-		targetDocument = descriptor->documents.first().id;
+	if (targetDocument.isEmpty()) {
+		targetDocument = descriptor->document.id;
 	}
 	if (targetDocument.isEmpty()) {
 		return fail(QStringLiteral("У сервиса нет документов."));
 	}
-	bool documentFound = false;
-	for (const auto& document : descriptor->documents) {
-		if (document.id == targetDocument) {
-			documentFound = true;
-			break;
-		}
-	}
+	const bool documentFound = descriptor->document.id == targetDocument;
 	if (!documentFound) {
 		return fail(QStringLiteral("Документ не найден в описании сервиса."));
 	}
@@ -2679,6 +2684,7 @@ bool CollabHostService::sendChat(const QString& serviceId, const QString& text,
 	ChatMessage message;
 	message.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
 	message.serviceId = serviceId;
+	message.storageId = d->chatStorageId(serviceId);
 	message.author = d->localSubject();
 	message.authorName = d->users && d->users->identityCard()
 		? d->users->identityCard()->displayName : QString();
@@ -2708,9 +2714,44 @@ QVector<ChatMessage> CollabHostService::chatHistory(const QString& serviceId,
 	int limit) const {
 	QVector<ChatMessage> messages;
 	if (d->storage) {
-		d->storage->loadChatMessages(serviceId, limit, &messages, nullptr);
+		d->storage->loadChatMessages(d->chatStorageId(serviceId), limit,
+			&messages, nullptr);
 	}
 	return messages;
+}
+
+QVector<ChatMessage> CollabHostService::localChatHistory(const QString& chatId,
+	int limit) const {
+	QVector<ChatMessage> messages;
+	if (d->storage) {
+		d->storage->loadChatMessages(chatId, limit, &messages, nullptr);
+	}
+	return messages;
+}
+
+bool CollabHostService::appendLocalChat(const QString& chatId,
+	const QString& text, QString* error) {
+	const QString body = text.trimmed();
+	if (body.isEmpty() || body.size() > ChatMessages::kMaxTextLength) {
+		if (error) {
+			*error = QStringLiteral("Сообщение чата пустое или слишком длинное.");
+		}
+		return false;
+	}
+	ChatMessage message;
+	message.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+	message.serviceId = chatId;
+	message.storageId = chatId;
+	message.author = d->localSubject();
+	message.authorName = d->users && d->users->identityCard()
+		? d->users->identityCard()->displayName : QString();
+	message.text = body;
+	message.timestampMs = QDateTime::currentMSecsSinceEpoch();
+	if (d->storage && !d->storage->saveChatMessage(message, error)) {
+		return false;
+	}
+	emit chatMessageReceived(chatId, message);
+	return true;
 }
 
 bool CollabHostService::canEditAllRules(const QString& serviceId,
@@ -2790,8 +2831,7 @@ bool CollabHostService::isPeerObserver(const QString& serviceId,
 	if (!descriptor) {
 		return false;
 	}
-	const QString documentId = descriptor->documents.isEmpty()
-		? QString() : descriptor->documents.first().id;
+	const QString documentId = descriptor->document.id;
 	return !d->canPeerEdit(peer, serviceId, documentId);
 }
 

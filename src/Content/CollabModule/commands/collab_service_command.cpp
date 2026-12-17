@@ -32,7 +32,7 @@ void printServices(CommandController* controller, CollabHostService* host) {
 			descriptor.id.left(8),
 			descriptor.name,
 			boolText(descriptor.enabled),
-			QString::number(descriptor.documents.size()),
+		descriptor.document.id.isEmpty() ? QStringLiteral("0") : QStringLiteral("1"),
 		});
 	}
 	controller->print(table);
@@ -59,7 +59,7 @@ void printRemote(CommandController* controller, CollabHostService* host) {
 				QString::fromLatin1(peer.toHex().left(8)),
 				descriptor.id.left(8),
 				descriptor.name,
-				QString::number(descriptor.documents.size()),
+		descriptor.document.id.isEmpty() ? QStringLiteral("0") : QStringLiteral("1"),
 			});
 			any = true;
 		}

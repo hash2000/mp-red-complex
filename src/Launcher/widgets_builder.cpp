@@ -16,6 +16,9 @@
 #include "Content/CollabModule/documents/collab_network_document.h"
 #include "Content/CollabModule/documents/collab_services_document.h"
 #include "Content/CollabModule/documents/collab_service_document.h"
+#include "Content/CollabModule/documents/collab_guest_room_document.h"
+#include "Content/CollabModule/documents/collab_chat_document.h"
+#include "Content/CollabModule/documents/collab_audit_document.h"
 #include "Content/CollabModule/services/collab_service.h"
 #include "Content/CollabModule/services/collab_network_service.h"
 #include "Content/CollabModule/services/collab_host_service.h"
@@ -354,6 +357,47 @@ void WidgetsBuilder::Private::registerAll() {
 				servicesFor(type, handler), type, "CollabHostService");
 			return host
 				? new CollabServiceDocument(host, handler.name, handler.parent)
+				: nullptr;
+		});
+	registry->registerFactory({ "Content.Collab.CollabGuestRoomDocument",
+		"collab-guest-room", /*singletone*/ false,
+		QStringLiteral("Гостевая комната") },
+		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
+			auto* host = requiredService<CollabHostService>(
+				servicesFor(type, handler), type, "CollabHostService");
+			const QString serviceId = handler.context
+				? handler.context->variable(QStringLiteral("collab.service")).toString()
+				: handler.name;
+			return host
+				? new CollabGuestRoomDocument(host, serviceId, handler.parent)
+				: nullptr;
+		});
+	registry->registerFactory({ "Content.Collab.CollabChatDocument",
+		"collab-chat", /*singletone*/ false, QStringLiteral("Чат") },
+		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
+			auto* host = requiredService<CollabHostService>(
+				servicesFor(type, handler), type, "CollabHostService");
+			const QString serviceId = handler.context
+				? handler.context->variable(QStringLiteral("collab.service")).toString()
+				: handler.name;
+			const QString chatId = handler.context
+				? handler.context->variable(QStringLiteral("chat.id"),
+					handler.name).toString()
+				: handler.name;
+			return host
+				? new CollabChatDocument(host, chatId, serviceId, handler.parent)
+				: nullptr;
+		});
+	registry->registerFactory({ "Content.Collab.CollabAuditDocument",
+		"collab-audit", /*singletone*/ false, QStringLiteral("Аудит") },
+		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
+			auto* host = requiredService<CollabHostService>(
+				servicesFor(type, handler), type, "CollabHostService");
+			const QString serviceId = handler.context
+				? handler.context->variable(QStringLiteral("collab.service")).toString()
+				: handler.name;
+			return host
+				? new CollabAuditDocument(host, serviceId, handler.parent)
 				: nullptr;
 		});
 

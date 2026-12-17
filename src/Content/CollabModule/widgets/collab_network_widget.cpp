@@ -3,6 +3,7 @@
 
 #include <QCheckBox>
 #include <QFormLayout>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QListWidget>
 #include <QPushButton>
@@ -35,7 +36,14 @@ CollabNetworkWidget::CollabNetworkWidget(CollabNetworkService* service,
 	auto* networkTab = new QWidget(tabs);
 	auto* networkLayout = new QVBoxLayout(networkTab);
 	d->enabledCheck = new QCheckBox(QStringLiteral("Сетевой режим"), networkTab);
-	networkLayout->addWidget(d->enabledCheck);
+	auto* networkHeader = new QHBoxLayout();
+	networkHeader->addWidget(d->enabledCheck);
+	networkHeader->addStretch(1);
+	auto* servicesButton = new QPushButton(QStringLiteral("🧩"), networkTab);
+	servicesButton->setToolTip(QStringLiteral("Перейти к сервисам"));
+	servicesButton->setAccessibleName(QStringLiteral("Сервисы"));
+	networkHeader->addWidget(servicesButton);
+	networkLayout->addLayout(networkHeader);
 
 	auto* form = new QFormLayout();
 	d->statusValue = new QLabel(networkTab);
@@ -78,6 +86,8 @@ CollabNetworkWidget::CollabNetworkWidget(CollabNetworkService* service,
 	});
 	connect(refreshButton, &QPushButton::clicked, this,
 		&CollabNetworkWidget::refresh);
+	connect(servicesButton, &QPushButton::clicked, this,
+		&CollabNetworkWidget::openServicesRequested);
 
 	if (d->service) {
 		connect(d->service, &CollabNetworkService::statusChanged, this,

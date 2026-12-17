@@ -58,6 +58,12 @@ tabs:
     collab-services: "#c678dd"
     Content.Collab.CollabServiceDocument: "#56b6c2"
     collab-service: "#56b6c2"
+    Content.Collab.CollabGuestRoomDocument: "#e06c75"
+    collab-guest-room: "#e06c75"
+    Content.Collab.CollabChatDocument: "#98c379"
+    collab-chat: "#98c379"
+    Content.Collab.CollabAuditDocument: "#d19a66"
+    collab-audit: "#d19a66"
 
     # DirectoryExplorerModule
     Content.DirectoryExplorer.DualExplorer: "#e5c07b"
@@ -134,6 +140,12 @@ tabs:
     collab-services: "🧩"
     Content.Collab.CollabServiceDocument: "🔌"
     collab-service: "🔌"
+    Content.Collab.CollabGuestRoomDocument: "🚪"
+    collab-guest-room: "🚪"
+    Content.Collab.CollabChatDocument: "💬"
+    collab-chat: "💬"
+    Content.Collab.CollabAuditDocument: "🧾"
+    collab-audit: "🧾"
 
     # DirectoryExplorerModule
     Content.DirectoryExplorer.DualExplorer: "🗂"

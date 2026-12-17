@@ -18,6 +18,7 @@ std::optional<ChatMessage> ChatMessage::fromJson(const QJsonObject& object,
 	ChatMessage message;
 	message.id = object.value(QStringLiteral("id")).toString();
 	message.serviceId = object.value(QStringLiteral("service")).toString();
+	message.storageId = message.serviceId;
 	message.author = object.value(QStringLiteral("author")).toString();
 	message.authorName = object.value(QStringLiteral("authorName")).toString();
 	message.text = object.value(QStringLiteral("text")).toString();

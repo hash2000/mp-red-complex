@@ -5,6 +5,7 @@
 #include "Libs/Engine/scripting/command_controller.h"
 
 #include <QVBoxLayout>
+#include <QUuid>
 
 struct CollabServicesDocument::Private {
 	CollabHostService* host = nullptr;

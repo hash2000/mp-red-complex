@@ -22,19 +22,19 @@ public slots:
 
 signals:
 	void statusMessage(const QString& message, bool error);
+	void openSharedDocumentRequested(const QString& serviceId,
+		const QString& documentId);
+	void openGuestRoomRequested(const QString& serviceId);
+	void openAuditRequested(const QString& serviceId);
 
 private:
 	void save();
 	void onPortModeChanged();
-	void openAccessEditor();
-	void openAudit();
-	void refreshPresence();
-	void refreshGuests();
-	void refreshChat();
-	void sendChat();
-	void renameSelectedParticipant();
-	void approveSelectedGuest();
-	void denySelectedGuest();
+	void refreshMembers();
+	void loadRights();
+	void applyRights();
+	void cancelRights();
+	void updateDescription(const QString& key);
 
 	class Private;
 	std::unique_ptr<Private> d;

@@ -79,6 +79,12 @@ signals:
 	/// Нажатие на кнопку
 	void propertyButtonClick(const QString& propertyId);
 
+	/// Пользователь выбрал строку свойства (клик или фокус), не меняя значение.
+	void propertySelected(const QString& propertyId);
+
+protected:
+	bool eventFilter(QObject* watched, QEvent* event) override;
+
 private:
 	class Private;
 	std::unique_ptr<Private> d;

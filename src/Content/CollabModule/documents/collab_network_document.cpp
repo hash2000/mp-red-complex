@@ -37,6 +37,13 @@ CollabNetworkDocument::CollabNetworkDocument(CollabNetworkService* service,
 				controller->printSuccess(message);
 			}
 		});
+	connect(d->widget, &CollabNetworkWidget::openServicesRequested, this, [this] {
+		auto* controller = context() ? context()->commandController() : nullptr;
+		if (controller) {
+			controller->execute(QStringLiteral(
+				"documents action=create, target=collab-services"));
+		}
+	});
 
 	if (service) {
 		connect(service, &CollabNetworkService::statusChanged, this,

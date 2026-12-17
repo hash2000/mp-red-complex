@@ -6,13 +6,15 @@
 
 class QComboBox;
 class QLineEdit;
+class CommandContext;
 
 /// Простое создание сервиса из документа: имя, документ и хранилище.
 class ServiceCreateDialog final : public QDialog {
 	Q_OBJECT
 
 public:
-	explicit ServiceCreateDialog(QWidget* parent = nullptr);
+	explicit ServiceCreateDialog(std::shared_ptr<CommandContext> context,
+		QWidget* parent = nullptr);
 	~ServiceCreateDialog() override;
 
 	QString serviceName() const;

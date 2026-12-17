@@ -1,11 +1,9 @@
 #include "Libs/Collab/catalog/service_descriptor.h"
 
 #include <QJsonArray>
-#include <QSet>
 
 namespace {
 
-constexpr int kMaxDocumentsPerService = 64;
 constexpr int kMaxSuccessors = 128;
 constexpr quint32 kMinParticipants = 2;
 constexpr quint32 kMaxParticipants = 64;
@@ -191,31 +189,19 @@ bool ServiceDescriptor::validate(QString* error) const {
 	if (maxParticipants < kMinParticipants || maxParticipants > kMaxParticipants) {
 		return fail(error, QStringLiteral("Лимит участников сервиса должен быть 2–64."));
 	}
-	if (documents.size() > kMaxDocumentsPerService) {
-		return fail(error, QStringLiteral("Слишком много документов в сервисе (максимум %1).")
-			.arg(kMaxDocumentsPerService));
+	if (document.id.trimmed().isEmpty()) {
+		return fail(error, QStringLiteral("У документа сервиса нет id."));
 	}
-	QSet<QString> documentIds;
-	for (const auto& document : documents) {
-		if (document.id.trimmed().isEmpty()) {
-			return fail(error, QStringLiteral("У документа сервиса нет id."));
-		}
-		if (documentIds.contains(document.id)) {
-			return fail(error, QStringLiteral("Документ сервиса повторяется: %1.")
-				.arg(document.id));
-		}
-		documentIds.insert(document.id);
-		if (document.documentClass.trimmed().isEmpty()) {
-			return fail(error, QStringLiteral("У документа сервиса не задан класс."));
-		}
-		if (document.storageKind != QStringLiteral("file")
-			&& document.storageKind != QStringLiteral("buffer")) {
-			return fail(error, QStringLiteral("У документа сервиса неизвестное хранилище: %1.")
-				.arg(document.storageKind));
-		}
-		if (document.storageRef.trimmed().isEmpty()) {
-			return fail(error, QStringLiteral("У документа сервиса пустая ссылка на хранилище."));
-		}
+	if (document.documentClass.trimmed().isEmpty()) {
+		return fail(error, QStringLiteral("У документа сервиса не задан класс."));
+	}
+	if (document.storageKind != QStringLiteral("file")
+		&& document.storageKind != QStringLiteral("buffer")) {
+		return fail(error, QStringLiteral("У документа сервиса неизвестное хранилище: %1.")
+			.arg(document.storageKind));
+	}
+	if (document.storageRef.trimmed().isEmpty()) {
+		return fail(error, QStringLiteral("У документа сервиса пустая ссылка на хранилище."));
 	}
 	if (authority.successors.size() > kMaxSuccessors) {
 		return fail(error, QStringLiteral("Слишком много заместителей сервиса (максимум %1).")
@@ -242,11 +228,7 @@ QJsonObject ServiceDescriptor::toJson() const {
 	object.insert(QStringLiteral("trustMode"), serviceTrustModeName(trustMode));
 	object.insert(QStringLiteral("maxParticipants"),
 		QJsonValue(static_cast<qint64>(maxParticipants)));
-	QJsonArray documentArray;
-	for (const auto& document : documents) {
-		documentArray.append(document.toJson());
-	}
-	object.insert(QStringLiteral("documents"), documentArray);
+	object.insert(QStringLiteral("document"), document.toJson());
 	object.insert(QStringLiteral("policyRevision"),
 		QJsonValue(static_cast<qint64>(policyRevision)));
 	object.insert(QStringLiteral("authority"), authority.toJson());
@@ -324,21 +306,35 @@ std::optional<ServiceDescriptor> ServiceDescriptor::fromJson(const QJsonObject& 
 		descriptor.trustMode = *trust;
 	}
 
-	const QJsonValue documentsValue = object.value(QStringLiteral("documents"));
-	if (!documentsValue.isUndefined() && !documentsValue.isArray()) {
-		fail(error, QStringLiteral("Документы сервиса должны быть массивом."));
-		return std::nullopt;
-	}
-	for (const auto& entry : documentsValue.toArray()) {
-		if (!entry.isObject()) {
+	const QJsonValue documentValue = object.value(QStringLiteral("document"));
+	if (!documentValue.isUndefined()) {
+		if (!documentValue.isObject()) {
 			fail(error, QStringLiteral("Документ сервиса должен быть объектом."));
 			return std::nullopt;
 		}
-		const auto document = ServiceDocument::fromJson(entry.toObject(), error);
+		const auto document = ServiceDocument::fromJson(
+			documentValue.toObject(), error);
 		if (!document) {
 			return std::nullopt;
 		}
-		descriptor.documents.append(*document);
+		descriptor.document = *document;
+	}
+	else {
+		// Старый формат: массив документов; новый формат хранит один.
+		const QJsonValue legacy = object.value(QStringLiteral("documents"));
+		if (legacy.isArray() && !legacy.toArray().isEmpty()) {
+			const auto first = legacy.toArray().first();
+			if (!first.isObject()) {
+				fail(error, QStringLiteral("Документ сервиса должен быть объектом."));
+				return std::nullopt;
+			}
+			const auto document = ServiceDocument::fromJson(
+				first.toObject(), error);
+			if (!document) {
+				return std::nullopt;
+			}
+			descriptor.document = *document;
+		}
 	}
 
 	const qint64 policyRevision = object.value(QStringLiteral("policyRevision")).toInteger(0);

@@ -230,7 +230,7 @@ ServiceDescriptor makeServiceDescriptor(const QString& id, const QString& owner,
 	document.title = QStringLiteral("Доска");
 	document.storageKind = QStringLiteral("file");
 	document.storageRef = QStringLiteral("boards/project.db");
-	descriptor.documents.append(document);
+	descriptor.document = document;
 	descriptor.authority.owner = owner;
 	return descriptor;
 }

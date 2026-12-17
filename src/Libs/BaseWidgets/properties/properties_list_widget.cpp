@@ -16,6 +16,7 @@
 #include <QColor>
 #include <QColorDialog>
 #include <QSpacerItem>
+#include <QEvent>
 
 class PropertiesListWidget::Private {
 public:
@@ -175,6 +176,14 @@ bool PropertiesListWidget::Private::insertProperty(const PropertyData& prop, int
 
 	auto* label = new QLabel(prop.label);
 	label->setToolTip(prop.tooltip);
+	label->setProperty("propertyId", prop.id);
+	label->installEventFilter(q);
+	editor->setProperty("propertyId", prop.id);
+	editor->installEventFilter(q);
+	for (auto* child : editor->findChildren<QWidget*>()) {
+		child->setProperty("propertyId", prop.id);
+		child->installEventFilter(q);
+	}
 	formLayout->insertRow(row, label, editor);
 	return true;
 }
@@ -529,4 +538,15 @@ int PropertiesListWidget::propertyCount() const {
 
 void PropertiesListWidget::setBasePath(const QString& path) {
 	d->basePath = path;
+}
+
+bool PropertiesListWidget::eventFilter(QObject* watched, QEvent* event) {
+	if (event && (event->type() == QEvent::MouseButtonPress
+		|| event->type() == QEvent::FocusIn)) {
+		const auto id = watched->property("propertyId").toString();
+		if (!id.isEmpty()) {
+			emit propertySelected(id);
+		}
+	}
+	return QWidget::eventFilter(watched, event);
 }

@@ -9,6 +9,7 @@
 struct ChatMessage {
 	QString id;
 	QString serviceId;
+	QString storageId;   ///< ключ истории; у сервиса — storageRef/chatId
 	QString author;
 	QString authorName;
 	QString text;

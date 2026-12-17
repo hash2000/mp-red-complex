@@ -64,7 +64,7 @@ struct ServiceDescriptor {
 	ServiceTrustMode trustMode = ServiceTrustMode::GuestRoom;
 	/// Лимит участников комнаты, не путать с `collab.maxPeers`.
 	quint32 maxParticipants = 16;
-	QVector<ServiceDocument> documents;
+	ServiceDocument document;   ///< один сервис — один расшаренный документ
 	quint64 policyRevision = 0;
 	ServiceAuthority authority;
 	quint64 revision = 1;

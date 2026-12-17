@@ -1,24 +1,24 @@
 #include "Content/CollabModule/widgets/collab_service_widget.h"
 #include "Content/CollabModule/services/collab_host_service.h"
 #include "Content/CollabModule/services/collab_names_service.h"
-#include "Content/CollabModule/widgets/access_rules_editor.h"
+#include "Libs/BaseWidgets/properties/properties_list_widget.h"
 #include "Libs/Collab/catalog/service_descriptor.h"
 
 #include <QCheckBox>
 #include <QComboBox>
-#include <QDialog>
-#include <QDateTime>
 #include <QFormLayout>
-#include <QHeaderView>
 #include <QHBoxLayout>
-#include <QInputDialog>
+#include <QHash>
+#include <QJsonArray>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QPushButton>
 #include <QSpinBox>
-#include <QTableWidget>
+#include <QSplitter>
 #include <QVBoxLayout>
+
+#include <algorithm>
 
 class CollabServiceWidget::Private {
 public:
@@ -26,22 +26,17 @@ public:
 	QString serviceId;
 	QLabel* idValue = nullptr;
 	QLineEdit* nameEdit = nullptr;
-	QCheckBox* enabledCheck = nullptr;
 	QComboBox* portModeCombo = nullptr;
 	QSpinBox* portSpin = nullptr;
 	QComboBox* visibilityCombo = nullptr;
 	QComboBox* trustCombo = nullptr;
-	QListWidget* documentsList = nullptr;
-	QListWidget* participantsList = nullptr;
-	QListWidget* guestsList = nullptr;
-	QListWidget* chatList = nullptr;
-	QLineEdit* chatEdit = nullptr;
-	QPushButton* approveGuestButton = nullptr;
-	QPushButton* denyGuestButton = nullptr;
-	QString presenceDocumentId;
-	QLabel* revisionValue = nullptr;
+	QListWidget* members = nullptr;
+	PropertiesListWidget* rights = nullptr;
+	QLabel* rightsDescription = nullptr;
+	QString rightsSubject;
+	QVector<RightDeclaration> declarations;
+	QHash<QString, QVariant> values;
 	bool updating = false;
-	bool canManage = false;
 };
 
 CollabServiceWidget::CollabServiceWidget(CollabHostService* host,
@@ -55,7 +50,6 @@ CollabServiceWidget::CollabServiceWidget(CollabHostService* host,
 	d->idValue = new QLabel(serviceId, this);
 	d->idValue->setTextInteractionFlags(Qt::TextSelectableByMouse);
 	d->nameEdit = new QLineEdit(this);
-	d->enabledCheck = new QCheckBox(QStringLiteral("Включён"), this);
 	d->portModeCombo = new QComboBox(this);
 	d->portModeCombo->addItem(QStringLiteral("Порт узла"), QStringLiteral("inherit"));
 	d->portModeCombo->addItem(QStringLiteral("Фиксированный"), QStringLiteral("fixed"));
@@ -73,90 +67,118 @@ CollabServiceWidget::CollabServiceWidget(CollabHostService* host,
 	d->trustCombo->addItem(QStringLiteral("Открыто"), QStringLiteral("open"));
 	d->trustCombo->addItem(QStringLiteral("Гостевая комната"), QStringLiteral("guest-room"));
 	d->trustCombo->addItem(QStringLiteral("Строгое подтверждение"), QStringLiteral("approval"));
-	d->documentsList = new QListWidget(this);
-	d->participantsList = new QListWidget(this);
-	d->guestsList = new QListWidget(this);
-	d->chatList = new QListWidget(this);
-	d->chatEdit = new QLineEdit(this);
-	d->chatEdit->setPlaceholderText(QStringLiteral("Сообщение…"));
-	d->revisionValue = new QLabel(this);
-
 	form->addRow(QStringLiteral("ID"), d->idValue);
 	form->addRow(QStringLiteral("Имя"), d->nameEdit);
-	form->addRow(QString(), d->enabledCheck);
 	form->addRow(QStringLiteral("Порт"), portRow);
 	form->addRow(QStringLiteral("Видимость"), d->visibilityCombo);
 	form->addRow(QStringLiteral("Доверие"), d->trustCombo);
-	form->addRow(QStringLiteral("Документы"), d->documentsList);
-	form->addRow(QStringLiteral("Участники"), d->participantsList);
-	form->addRow(QStringLiteral("Гостевая комната"), d->guestsList);
-	form->addRow(QStringLiteral("Чат"), d->chatList);
-	form->addRow(QStringLiteral("Ревизия"), d->revisionValue);
 
-	auto* saveButton = new QPushButton(QStringLiteral("Сохранить"), this);
-	auto* accessButton = new QPushButton(QStringLiteral("Права доступа…"), this);
-	auto* auditButton = new QPushButton(QStringLiteral("Аудит…"), this);
-	d->approveGuestButton = new QPushButton(QStringLiteral("Принять гостя"), this);
-	d->denyGuestButton = new QPushButton(QStringLiteral("Отклонить"), this);
-	auto* chatSendButton = new QPushButton(QStringLiteral("Отправить"), this);
-	auto* chatRow = new QHBoxLayout();
-	chatRow->addWidget(d->chatEdit);
-	chatRow->addWidget(chatSendButton);
+	d->members = new QListWidget(this);
+	d->members->setSelectionMode(QAbstractItemView::SingleSelection);
+	d->rights = new PropertiesListWidget(this);
+	d->rights->setHeaderVisible(false);
+	d->rights->setScrollable(true);
+	d->rightsDescription = new QLabel(this);
+	d->rightsDescription->setWordWrap(true);
+	d->rightsDescription->setMinimumHeight(48);
+	auto* rightsPane = new QWidget(this);
+	auto* rightsLayout = new QVBoxLayout(rightsPane);
+	rightsLayout->setContentsMargins(0, 0, 0, 0);
+	rightsLayout->addWidget(d->rights, 1);
+	rightsLayout->addWidget(d->rightsDescription);
+
+	auto* splitter = new QSplitter(Qt::Vertical, this);
+	splitter->addWidget(d->members);
+	splitter->addWidget(rightsPane);
+	splitter->setStretchFactor(0, 1);
+	splitter->setStretchFactor(1, 2);
+
+	auto* sideButtons = new QWidget(this);
+	sideButtons->setObjectName(QStringLiteral("CollabServiceSideButtons"));
+	auto* sideLayout = new QVBoxLayout(sideButtons);
+	sideLayout->setContentsMargins(4, 0, 0, 0);
+	sideLayout->setSpacing(4);
+	auto* saveIcon = new QPushButton(QStringLiteral("💾"), sideButtons);
+	saveIcon->setObjectName(QStringLiteral("CollabServiceIconButton"));
+	saveIcon->setToolTip(QStringLiteral("Сохранить настройки и права"));
+	auto* cancelIcon = new QPushButton(QStringLiteral("↩"), sideButtons);
+	cancelIcon->setObjectName(QStringLiteral("CollabServiceIconButton"));
+	cancelIcon->setToolTip(QStringLiteral("Отменить изменения"));
+	sideLayout->addStretch(1);
+	sideLayout->addWidget(saveIcon);
+	sideLayout->addWidget(cancelIcon);
+
+	auto* memberArea = new QWidget(this);
+	auto* memberLayout = new QHBoxLayout(memberArea);
+	memberLayout->setContentsMargins(0, 0, 0, 0);
+	memberLayout->addWidget(splitter, 1);
+	memberLayout->addWidget(sideButtons);
+	form->addRow(QStringLiteral("Участники / права"), memberArea);
+
+	auto* documentButton = new QPushButton(QStringLiteral("Открыть документ"), this);
+	auto* guestButton = new QPushButton(QStringLiteral("Гостевая комната"), this);
+	auto* auditButton = new QPushButton(QStringLiteral("Аудит"), this);
 	auto* buttons = new QHBoxLayout();
-	buttons->addWidget(saveButton);
-	buttons->addWidget(accessButton);
+	buttons->addWidget(documentButton);
+	buttons->addWidget(guestButton);
 	buttons->addWidget(auditButton);
-	buttons->addWidget(d->approveGuestButton);
-	buttons->addWidget(d->denyGuestButton);
 	buttons->addStretch(1);
+
 	auto* layout = new QVBoxLayout(this);
 	layout->setContentsMargins(0, 0, 0, 0);
 	layout->addLayout(form);
-	layout->addLayout(chatRow);
 	layout->addLayout(buttons);
-	layout->addStretch(1);
 
-	connect(saveButton, &QPushButton::clicked, this, &CollabServiceWidget::save);
-	connect(accessButton, &QPushButton::clicked, this,
-		&CollabServiceWidget::openAccessEditor);
-	connect(auditButton, &QPushButton::clicked, this,
-		&CollabServiceWidget::openAudit);
-	connect(d->approveGuestButton, &QPushButton::clicked, this,
-		&CollabServiceWidget::approveSelectedGuest);
-	connect(d->denyGuestButton, &QPushButton::clicked, this,
-		&CollabServiceWidget::denySelectedGuest);
-	connect(chatSendButton, &QPushButton::clicked, this,
-		&CollabServiceWidget::sendChat);
-	connect(d->chatEdit, &QLineEdit::returnPressed, this,
-		&CollabServiceWidget::sendChat);
-	connect(d->participantsList, &QListWidget::itemDoubleClicked, this,
-		[this](QListWidgetItem*) { renameSelectedParticipant(); });
+	connect(saveIcon, &QPushButton::clicked, this, [this] {
+		applyRights();
+		save();
+	});
+	connect(cancelIcon, &QPushButton::clicked, this,
+		&CollabServiceWidget::cancelRights);
+	connect(documentButton, &QPushButton::clicked, this, [this] {
+		const auto descriptor = d->host ? d->host->service(d->serviceId)
+			: std::nullopt;
+		if (descriptor && !descriptor->document.id.isEmpty()) {
+			emit openSharedDocumentRequested(d->serviceId,
+				descriptor->document.id);
+		}
+	});
+	connect(guestButton, &QPushButton::clicked, this, [this] {
+		emit openGuestRoomRequested(d->serviceId);
+	});
+	connect(auditButton, &QPushButton::clicked, this, [this] {
+		emit openAuditRequested(d->serviceId);
+	});
+	connect(d->members, &QListWidget::itemSelectionChanged, this,
+		&CollabServiceWidget::loadRights);
+	connect(d->rights, &PropertiesListWidget::propertyChanged, this,
+		[this](const QString& key, const QVariant& value) {
+			if (d->updating) {
+				return;
+			}
+			d->values.insert(key, value);
+			updateDescription(key);
+		});
+	connect(d->rights, &PropertiesListWidget::propertySelected, this,
+		[this](const QString& key) {
+			if (!d->updating) {
+				updateDescription(key);
+			}
+		});
 	connect(d->portModeCombo, &QComboBox::currentIndexChanged, this,
 		[this](int) { onPortModeChanged(); });
 	if (host) {
 		connect(host, &CollabHostService::servicesChanged, this,
 			&CollabServiceWidget::refresh);
-		connect(host, &CollabHostService::presenceChanged, this,
-			[this](const QString& service, const QString&) {
-				if (service == d->serviceId) {
-					refreshPresence();
-				}
-		});
-		connect(host, &CollabHostService::guestChanged, this,
+		connect(host, &CollabHostService::rolesChanged, this,
 			[this](const QString& service) {
 				if (service == d->serviceId) {
-					refreshGuests();
-				}
-			});
-		connect(host, &CollabHostService::chatMessageReceived, this,
-			[this](const QString& service, const ChatMessage&) {
-				if (service == d->serviceId) {
-					refreshChat();
+					refreshMembers();
 				}
 			});
 		if (host->names()) {
 			connect(host->names(), &CollabNamesService::aliasesChanged, this,
-				&CollabServiceWidget::refreshPresence);
+				&CollabServiceWidget::refreshMembers);
 		}
 	}
 	refresh();
@@ -181,28 +203,14 @@ void CollabServiceWidget::refresh() {
 	d->updating = true;
 	if (!descriptor) {
 		d->nameEdit->clear();
-		d->enabledCheck->setChecked(false);
-		d->portModeCombo->setEnabled(false);
-		d->portSpin->setEnabled(false);
-		d->visibilityCombo->setEnabled(false);
-		d->documentsList->clear();
 		d->nameEdit->setEnabled(false);
-		d->enabledCheck->setEnabled(false);
-		d->revisionValue->setText(QStringLiteral("сервис не найден"));
 		d->updating = false;
 		return;
 	}
-
 	d->nameEdit->setEnabled(true);
-	d->enabledCheck->setEnabled(true);
-	d->portModeCombo->setEnabled(true);
-	d->visibilityCombo->setEnabled(true);
-	d->canManage = d->host->canModerate(d->serviceId, QString());
-	d->trustCombo->setEnabled(d->canManage);
 	d->nameEdit->setText(descriptor->name);
-	d->enabledCheck->setChecked(descriptor->enabled);
-	const QString mode = servicePortModeName(descriptor->portMode);
-	const int modeIndex = d->portModeCombo->findData(mode);
+	const int modeIndex = d->portModeCombo->findData(
+		servicePortModeName(descriptor->portMode));
 	d->portModeCombo->setCurrentIndex(modeIndex >= 0 ? modeIndex : 0);
 	d->portSpin->setValue(static_cast<int>(descriptor->port));
 	d->portSpin->setEnabled(descriptor->portMode == ServicePortMode::Fixed);
@@ -212,26 +220,12 @@ void CollabServiceWidget::refresh() {
 	const int trustIndex = d->trustCombo->findData(
 		serviceTrustModeName(descriptor->trustMode));
 	d->trustCombo->setCurrentIndex(trustIndex >= 0 ? trustIndex : 1);
-	d->documentsList->clear();
-	for (const auto& document : descriptor->documents) {
-		d->documentsList->addItem(QStringLiteral("%1 — %2 (%3)")
-			.arg(document.title, document.documentClass, document.id));
-	}
-	d->revisionValue->setText(QStringLiteral("%1, политика %2, эпоха %3")
-		.arg(descriptor->revision)
-		.arg(descriptor->policyRevision)
-		.arg(descriptor->authority.epoch));
 	d->updating = false;
-	refreshPresence();
-	refreshGuests();
-	refreshChat();
+	refreshMembers();
 }
 
 void CollabServiceWidget::save() {
-	if (!d->host) {
-		return;
-	}
-	const auto existing = d->host->service(d->serviceId);
+	const auto existing = d->host ? d->host->service(d->serviceId) : std::nullopt;
 	if (!existing) {
 		emit statusMessage(QStringLiteral("Сервис не найден."), true);
 		return;
@@ -242,10 +236,8 @@ void CollabServiceWidget::save() {
 		emit statusMessage(QStringLiteral("Имя сервиса не может быть пустым."), true);
 		return;
 	}
-	updated.enabled = d->enabledCheck->isChecked();
-	const QString modeName = d->portModeCombo->currentData().toString();
-	const auto mode = servicePortModeFromName(modeName);
-	if (mode) {
+	if (const auto mode = servicePortModeFromName(
+		d->portModeCombo->currentData().toString())) {
 		updated.portMode = *mode;
 	}
 	updated.port = static_cast<quint16>(d->portSpin->value());
@@ -253,17 +245,14 @@ void CollabServiceWidget::save() {
 		emit statusMessage(QStringLiteral("Для фиксированного порта нужен номер."), true);
 		return;
 	}
-	const QString visibilityName = d->visibilityCombo->currentData().toString();
-	const auto visibility = serviceVisibilityFromName(visibilityName);
-	if (visibility) {
+	if (const auto visibility = serviceVisibilityFromName(
+		d->visibilityCombo->currentData().toString())) {
 		updated.visibility = *visibility;
 	}
-	const auto trust = serviceTrustModeFromName(
-		d->trustCombo->currentData().toString());
-	if (trust) {
+	if (const auto trust = serviceTrustModeFromName(
+		d->trustCombo->currentData().toString())) {
 		updated.trustMode = *trust;
 	}
-
 	QString error;
 	if (!d->host->updateService(updated, &error)) {
 		emit statusMessage(QStringLiteral("Сервис не сохранён: %1").arg(error), true);
@@ -273,209 +262,156 @@ void CollabServiceWidget::save() {
 	refresh();
 }
 
-void CollabServiceWidget::openAccessEditor() {
-	if (!d->host) {
+void CollabServiceWidget::refreshMembers() {
+	if (!d->host || !d->members) {
 		return;
 	}
-	QDialog dialog(this);
-	dialog.setWindowTitle(QStringLiteral("Права сервиса"));
-	auto* layout = new QVBoxLayout(&dialog);
-	auto* editor = new AccessRulesEditor(d->host, d->serviceId, &dialog);
-	layout->addWidget(editor);
-	connect(editor, &AccessRulesEditor::statusMessage, this,
-		&CollabServiceWidget::statusMessage);
-	dialog.resize(760, 460);
-	dialog.exec();
-}
-
-void CollabServiceWidget::openAudit() {
-	if (!d->host) {
-		return;
+	const QString previous = d->rightsSubject;
+	d->members->clear();
+	auto roles = d->host->serviceRoles(d->serviceId);
+	QStringList subjects = roles.keys();
+	std::sort(subjects.begin(), subjects.end());
+	if (!subjects.contains(QStringLiteral("all"))) {
+		auto* item = new QListWidgetItem(QStringLiteral("all  ·  все"),
+			d->members);
+		item->setData(Qt::UserRole, QStringLiteral("all"));
+		if (previous == QStringLiteral("all")) {
+			d->members->setCurrentItem(item);
+		}
 	}
-	QDialog dialog(this);
-	dialog.setWindowTitle(QStringLiteral("Аудит сервиса"));
-	auto* layout = new QVBoxLayout(&dialog);
-	auto* table = new QTableWidget(&dialog);
-	table->setColumnCount(5);
-	table->setHorizontalHeaderLabels({ QStringLiteral("Время"),
-		QStringLiteral("Кто"), QStringLiteral("Действие"),
-		QStringLiteral("Цель"), QStringLiteral("Детали") });
-	table->horizontalHeader()->setStretchLastSection(true);
-	table->setEditTriggers(QAbstractItemView::NoEditTriggers);
-	table->setSelectionBehavior(QAbstractItemView::SelectRows);
-	const auto entries = d->host->audit(d->serviceId, 200);
-	table->setRowCount(entries.size());
-	for (int row = 0; row < entries.size(); row++) {
-		const auto& entry = entries.at(row);
-		table->setItem(row, 0, new QTableWidgetItem(
-			QDateTime::fromMSecsSinceEpoch(entry.timestampMs)
-				.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"))));
-		table->setItem(row, 1, new QTableWidgetItem(entry.actor));
-		table->setItem(row, 2, new QTableWidgetItem(entry.action));
-		table->setItem(row, 3, new QTableWidgetItem(entry.target));
-		table->setItem(row, 4, new QTableWidgetItem(entry.details));
-	}
-	table->resizeColumnsToContents();
-	layout->addWidget(table);
-	dialog.resize(760, 420);
-	dialog.exec();
-}
-
-void CollabServiceWidget::refreshGuests() {
-	if (!d->host || !d->guestsList) {
-		return;
-	}
-	d->guestsList->clear();
-	for (const auto& guest : d->host->pendingGuests(d->serviceId)) {
-		auto* item = new QListWidgetItem(QStringLiteral("%1 (%2)")
-			.arg(guest.displayName, guest.subject), d->guestsList);
-		item->setData(Qt::UserRole, guest.peer.toHex());
-	}
-	const bool enabled = d->canManage && d->guestsList->count() > 0;
-	d->approveGuestButton->setEnabled(enabled);
-	d->denyGuestButton->setEnabled(enabled);
-}
-
-void CollabServiceWidget::approveSelectedGuest() {
-	if (!d->host || !d->guestsList) {
-		return;
-	}
-	const auto* item = d->guestsList->currentItem();
-	if (!item) {
-		return;
-	}
-	bool ok = false;
-	const QString roleName = QInputDialog::getItem(this,
-		QStringLiteral("Принять гостя"), QStringLiteral("Роль:"),
-		{ QStringLiteral("guest"), QStringLiteral("member"),
-			QStringLiteral("moderator") }, 1, false, &ok);
-	if (!ok) {
-		return;
-	}
-	const auto role = serviceRoleFromName(roleName);
-	if (!role) {
-		return;
-	}
-	QString error;
-	if (!d->host->approveGuest(d->serviceId,
-		QByteArray::fromHex(item->data(Qt::UserRole).toByteArray()), *role,
-		&error)) {
-		emit statusMessage(QStringLiteral("Гость не принят: %1").arg(error), true);
-		return;
-	}
-	emit statusMessage(QStringLiteral("Гость принят."), false);
-	refreshGuests();
-}
-
-void CollabServiceWidget::denySelectedGuest() {
-	if (!d->host || !d->guestsList) {
-		return;
-	}
-	const auto* item = d->guestsList->currentItem();
-	if (!item) {
-		return;
-	}
-	QString error;
-	if (!d->host->denyGuest(d->serviceId,
-		QByteArray::fromHex(item->data(Qt::UserRole).toByteArray()),
-		QStringLiteral("Отклонено владельцем."), &error)) {
-		emit statusMessage(QStringLiteral("Гость не отклонён: %1").arg(error), true);
-		return;
-	}
-	emit statusMessage(QStringLiteral("Гость отклонён."), false);
-	refreshGuests();
-}
-
-void CollabServiceWidget::refreshChat() {
-	if (!d->host || !d->chatList) {
-		return;
-	}
-	d->chatList->clear();
-	const auto messages = d->host->chatHistory(d->serviceId, 200);
-	for (const auto& message : messages) {
-		const QString author = message.authorName.isEmpty()
-			? message.author : message.authorName;
-		d->chatList->addItem(QStringLiteral("%1  %2")
-			.arg(QDateTime::fromMSecsSinceEpoch(message.timestampMs)
-				.toString(QStringLiteral("HH:mm")), author)
-			+ QStringLiteral(": ") + message.text);
-	}
-	d->chatList->scrollToBottom();
-}
-
-void CollabServiceWidget::sendChat() {
-	if (!d->host || !d->chatEdit) {
-		return;
-	}
-	const QString text = d->chatEdit->text().trimmed();
-	if (text.isEmpty()) {
-		return;
-	}
-	QString error;
-	if (!d->host->sendChat(d->serviceId, text, &error)) {
-		emit statusMessage(QStringLiteral("Чат: %1").arg(error), true);
-		return;
-	}
-	d->chatEdit->clear();
-	refreshChat();
-}
-
-void CollabServiceWidget::refreshPresence() {
-	if (!d->host || !d->participantsList) {
-		return;
-	}
-	d->participantsList->clear();
-	const auto descriptor = d->host->service(d->serviceId);
-	if (!descriptor || descriptor->documents.isEmpty()) {
-		d->presenceDocumentId.clear();
-		return;
-	}
-	d->presenceDocumentId = descriptor->documents.first().id;
-	auto* names = d->host->names();
-	for (const auto& presence : d->host->presence(d->serviceId,
-		d->presenceDocumentId)) {
-		const QByteArray peerId = QByteArray::fromHex(presence.peerId.toLatin1());
-		const QString subject = d->host->subjectForPeer(peerId);
-		const QString name = names
-			? names->displayName(subject, presence.name)
-			: (presence.name.isEmpty()
-				? QStringLiteral("Участник %1").arg(presence.peerId.left(4))
-				: presence.name);
-		const QString tool = presence.tool.isEmpty()
-			? QStringLiteral("—") : presence.tool;
-		auto* item = new QListWidgetItem(QStringLiteral("%1 — %2 (%3; %4)")
-			.arg(name, tool)
-			.arg(presence.boardCursor.x(), 0, 'f', 1)
-			.arg(presence.boardCursor.y(), 0, 'f', 1), d->participantsList);
+	for (const auto& subject : subjects) {
+		const QString name = d->host->names()
+			? d->host->names()->displayName(subject, subject) : subject;
+		auto* item = new QListWidgetItem(QStringLiteral("%1  ·  %2")
+			.arg(name, serviceRoleName(roles.value(subject))), d->members);
 		item->setData(Qt::UserRole, subject);
+		if (subject == previous) {
+			d->members->setCurrentItem(item);
+		}
 	}
+	if (d->members->currentRow() < 0 && d->members->count() > 0) {
+		d->members->setCurrentRow(0);
+	}
+	loadRights();
 }
 
-void CollabServiceWidget::renameSelectedParticipant() {
-	if (!d->host || !d->host->names() || !d->participantsList) {
+void CollabServiceWidget::loadRights() {
+	const auto* item = d->members ? d->members->currentItem() : nullptr;
+	d->updating = true;
+	d->rights->clearProperties();
+	d->declarations.clear();
+	d->values.clear();
+	if (!item || !d->host) {
+		d->rightsDescription->clear();
+		d->updating = false;
 		return;
 	}
-	const auto* item = d->participantsList->currentItem();
-	if (!item) {
+	d->rightsSubject = item->data(Qt::UserRole).toString();
+	const auto descriptor = d->host->service(d->serviceId);
+	const QString documentId = descriptor ? descriptor->document.id : QString();
+	const auto effective = d->host->effectiveRightsForSubject(d->serviceId,
+		d->rightsSubject, documentId);
+	d->declarations = d->host->accessDeclarations(d->serviceId);
+	QList<PropertyData> properties;
+	for (const auto& declaration : d->declarations) {
+		PropertyData property;
+		property.id = declaration.key;
+		property.label = declaration.title.isEmpty()
+			? declaration.key : declaration.title;
+		property.tooltip = declaration.key;
+		const QVariant current = effective
+			? effective->value(declaration.key, declaration.defaultValue)
+			: declaration.defaultValue;
+		d->values.insert(declaration.key, current);
+		switch (declaration.type) {
+		case RightType::Bool:
+			property.type = PropertyType::Boolean;
+			property.value = current.toBool();
+			break;
+		case RightType::Integer:
+			property.type = PropertyType::Number;
+			property.value = current.toInt();
+			property.minVal = 0;
+			property.maxVal = 100000;
+			break;
+		case RightType::Set:
+			property.type = PropertyType::Text;
+			property.value = current.toStringList().join(QStringLiteral(", "));
+			break;
+		}
+		properties.append(property);
+	}
+	d->rights->setProperties(properties);
+	d->rightsDescription->setText(QStringLiteral(
+		"Выберите право, чтобы увидеть описание. Область задаётся автоматически "
+		"по типу права."));
+	d->updating = false;
+}
+
+void CollabServiceWidget::updateDescription(const QString& key) {
+	const auto declaration = std::find_if(d->declarations.cbegin(),
+		d->declarations.cend(),
+		[&key](const RightDeclaration& entry) { return entry.key == key; });
+	if (declaration == d->declarations.cend()) {
 		return;
 	}
-	const QString subject = item->data(Qt::UserRole).toString();
-	if (subject.isEmpty()) {
+	d->rightsDescription->setText(QStringLiteral("%1\n%2\nОбласть: %3")
+		.arg(declaration->title, declaration->key,
+			declaration->itemScoped
+				? QStringLiteral("документ/объект")
+				: QStringLiteral("сервис")));
+}
+
+void CollabServiceWidget::applyRights() {
+	if (!d->host || d->rightsSubject.isEmpty()) {
 		return;
 	}
-	bool accepted = false;
-	const QString alias = QInputDialog::getText(this,
-		QStringLiteral("Локальное имя"), QStringLiteral("Как называть участника:"),
-		QLineEdit::Normal, d->host->names()->alias(subject), &accepted);
-	if (!accepted) {
-		return;
-	}
+	const auto descriptor = d->host->service(d->serviceId);
+	const QString documentId = descriptor ? descriptor->document.id : QString();
+	// setAccessRule() ниже испускает servicesChanged и перезагружает список
+	// прав; работаем с копиями, иначе range-for идёт по очищенному вектору.
+	const QVector<RightDeclaration> declarations = d->declarations;
+	const QHash<QString, QVariant> values = d->values;
+	const QString subject = d->rightsSubject;
 	QString error;
-	if (!d->host->names()->setAlias(subject, alias, &error)) {
-		emit statusMessage(QStringLiteral("Локальное имя не сохранено: %1").arg(error),
-			true);
-		return;
+	for (const auto& declaration : declarations) {
+		const QVariant value = values.value(declaration.key,
+			declaration.defaultValue);
+		AccessRule rule;
+		rule.subject = subject;
+		rule.scope = declaration.itemScoped && !documentId.isEmpty()
+			? QStringLiteral("doc:%1").arg(documentId)
+			: QStringLiteral("service");
+		rule.key = declaration.key;
+		if (declaration.type == RightType::Bool) {
+			rule.value = value.toBool()
+				? QStringLiteral("allow") : QStringLiteral("deny");
+		}
+		else if (declaration.type == RightType::Integer) {
+			rule.value = value.toInt();
+		}
+		else {
+			QStringList entries;
+			QString text = value.toString();
+			if (text.isEmpty()) {
+				text = value.toStringList().join(QStringLiteral(", "));
+			}
+			for (const auto& entry : text.split(
+				QLatin1Char(','), Qt::SkipEmptyParts)) {
+				entries.append(entry.trimmed());
+			}
+			rule.value = QJsonArray::fromStringList(entries);
+		}
+		if (!d->host->setAccessRule(d->serviceId, rule, &error)) {
+			emit statusMessage(QStringLiteral("Права не сохранены: %1").arg(error), true);
+			return;
+		}
 	}
-	emit statusMessage(QStringLiteral("Локальное имя сохранено."), false);
-	refreshPresence();
+	emit statusMessage(QStringLiteral("Права сохранены."), false);
+	loadRights();
+}
+
+void CollabServiceWidget::cancelRights() {
+	refresh();
+	loadRights();
 }

@@ -1,52 +1,75 @@
 #include "Content/CollabModule/widgets/collab_services_widget.h"
 #include "Content/CollabModule/services/collab_host_service.h"
+#include "Content/CollabModule/services/collab_network_service.h"
 #include "Content/CollabModule/widgets/service_create_dialog.h"
+#include "Libs/DocumentsUI/themes/document_tab_theme.h"
+#include "Libs/Engine/scripting/command_context.h"
 
+#include <QColor>
 #include <QHBoxLayout>
-#include <QListWidget>
+#include <QHeaderView>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QTableWidget>
 #include <QVBoxLayout>
 
 class CollabServicesWidget::Private {
 public:
 	CollabHostService* host = nullptr;
-	QListWidget* list = nullptr;
+	QTableWidget* table = nullptr;
+	DocumentTabTheme theme;
 };
 
 CollabServicesWidget::CollabServicesWidget(CollabHostService* host, QWidget* parent)
 	: QWidget(parent)
 	, d(std::make_unique<Private>()) {
 	d->host = host;
+	if (host && host->network()) {
+		const auto context = host->network()->globalContext();
+		if (context) {
+			const QString themePath = context->variable(
+				QStringLiteral("path.theme")).toString();
+			if (!themePath.isEmpty()) {
+				d->theme = DocumentTabTheme::loadFromThemeDirectory(themePath);
+			}
+		}
+	}
 
-	d->list = new QListWidget(this);
+	d->table = new QTableWidget(this);
+	d->table->setColumnCount(4);
+	d->table->setHorizontalHeaderLabels({ QStringLiteral("●"),
+		QStringLiteral("Сервис"), QStringLiteral("Документ"),
+		QStringLiteral("Действия") });
+	d->table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+	d->table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+	d->table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+	d->table->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+	d->table->verticalHeader()->setVisible(false);
+	d->table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+	d->table->setSelectionBehavior(QAbstractItemView::SelectRows);
+	d->table->setSelectionMode(QAbstractItemView::SingleSelection);
+
 	auto* buttons = new QHBoxLayout();
-	auto* createButton = new QPushButton(QStringLiteral("Создать…"), this);
-	auto* enableButton = new QPushButton(QStringLiteral("Включить"), this);
-	auto* disableButton = new QPushButton(QStringLiteral("Выключить"), this);
-	auto* removeButton = new QPushButton(QStringLiteral("Удалить"), this);
-	auto* openButton = new QPushButton(QStringLiteral("Открыть"), this);
-	buttons->addWidget(createButton);
-	buttons->addWidget(enableButton);
-	buttons->addWidget(disableButton);
-	buttons->addWidget(removeButton);
-	buttons->addWidget(openButton);
+	auto addButton = [buttons, this](const QString& glyph, const QString& tooltip,
+		auto handler) {
+		auto* button = new QPushButton(glyph, this);
+		button->setToolTip(tooltip);
+		button->setAccessibleName(tooltip);
+		button->setFixedWidth(32);
+		buttons->addWidget(button);
+		connect(button, &QPushButton::clicked, this, handler);
+	};
+	addButton(QStringLiteral("＋"), QStringLiteral("Создать сервис"),
+		[this] { createService(); });
 	buttons->addStretch(1);
 
 	auto* layout = new QVBoxLayout(this);
 	layout->setContentsMargins(0, 0, 0, 0);
-	layout->addWidget(d->list);
+	layout->addWidget(d->table);
 	layout->addLayout(buttons);
 
-	connect(createButton, &QPushButton::clicked, this, &CollabServicesWidget::createService);
-	connect(enableButton, &QPushButton::clicked, this,
-		[this] { setSelectedEnabled(true); });
-	connect(disableButton, &QPushButton::clicked, this,
-		[this] { setSelectedEnabled(false); });
-	connect(removeButton, &QPushButton::clicked, this, &CollabServicesWidget::removeSelected);
-	connect(openButton, &QPushButton::clicked, this, &CollabServicesWidget::openSelected);
-	connect(d->list, &QListWidget::itemDoubleClicked, this, &CollabServicesWidget::openSelected);
-
+	connect(d->table, &QTableWidget::cellDoubleClicked, this,
+		[this](int, int) { openSelected(); });
 	if (host) {
 		connect(host, &CollabHostService::servicesChanged, this,
 			&CollabServicesWidget::refresh);
@@ -61,25 +84,95 @@ CollabHostService* CollabServicesWidget::host() const {
 }
 
 QString CollabServicesWidget::selectedId() const {
-	const auto* item = d->list->currentItem();
+	const int row = d->table->currentRow();
+	if (row < 0) {
+		return {};
+	}
+	const auto* item = d->table->item(row, 1);
 	return item ? item->data(Qt::UserRole).toString() : QString();
 }
 
 void CollabServicesWidget::refresh() {
-	const QString previous = selectedId();
-	d->list->clear();
 	if (!d->host) {
 		return;
 	}
+	const QString previous = selectedId();
+	d->table->setRowCount(0);
+	int row = 0;
 	for (const auto& descriptor : d->host->services()) {
-		auto* item = new QListWidgetItem(QStringLiteral("%1  —  %2  —  документов: %3")
-			.arg(descriptor.name,
-				descriptor.enabled ? QStringLiteral("включён") : QStringLiteral("выключен"))
-			.arg(descriptor.documents.size()), d->list);
-		item->setData(Qt::UserRole, descriptor.id);
-		if (descriptor.id == previous) {
-			d->list->setCurrentItem(item);
+		d->table->insertRow(row);
+		auto* status = new QTableWidgetItem(
+			descriptor.enabled ? QStringLiteral("●") : QStringLiteral("○"));
+		status->setTextAlignment(Qt::AlignCenter);
+		status->setForeground(descriptor.enabled
+			? palette().color(QPalette::Highlight)
+			: palette().color(QPalette::Disabled, QPalette::WindowText));
+		status->setToolTip(descriptor.enabled
+			? QStringLiteral("Сервис включён") : QStringLiteral("Сервис выключен"));
+		d->table->setItem(row, 0, status);
+
+		QString glyph = QStringLiteral("📄");
+		QColor color;
+		if (!descriptor.document.id.isEmpty()) {
+			const auto& document = descriptor.document;
+			glyph = d->theme.glyphFor(document.documentClass,
+				document.documentClass);
+			color = d->theme.colorFor(document.documentClass,
+				document.documentClass);
+			if (glyph.isEmpty()) {
+				glyph = QStringLiteral("📄");
+			}
 		}
+		auto* name = new QTableWidgetItem(QStringLiteral("%1  %2")
+			.arg(glyph, descriptor.name));
+		name->setData(Qt::UserRole, descriptor.id);
+		if (color.isValid()) {
+			name->setForeground(color);
+		}
+		name->setToolTip(descriptor.id);
+		d->table->setItem(row, 1, name);
+		d->table->setItem(row, 2, new QTableWidgetItem(
+			descriptor.document.title.isEmpty()
+				? descriptor.document.documentClass : descriptor.document.title));
+		auto* actions = new QWidget(d->table);
+		auto* actionsLayout = new QHBoxLayout(actions);
+		actionsLayout->setContentsMargins(0, 0, 0, 0);
+		auto* toggle = new QPushButton(descriptor.enabled
+			? QStringLiteral("⏸") : QStringLiteral("▶"), actions);
+		toggle->setToolTip(descriptor.enabled
+			? QStringLiteral("Выключить сервис") : QStringLiteral("Включить сервис"));
+		toggle->setFixedWidth(30);
+		auto* remove = new QPushButton(QStringLiteral("🗑"), actions);
+		remove->setToolTip(QStringLiteral("Удалить сервис"));
+		remove->setFixedWidth(30);
+		actionsLayout->addWidget(toggle);
+		actionsLayout->addWidget(remove);
+		d->table->setCellWidget(row, 3, actions);
+		const QString serviceId = descriptor.id;
+		connect(toggle, &QPushButton::clicked, this,
+			[this, serviceId, enabled = descriptor.enabled] {
+				QString error;
+				if (!d->host->setEnabled(serviceId, !enabled, &error)) {
+					emit statusMessage(QStringLiteral("Сервис не изменён: %1")
+						.arg(error), true);
+				}
+			});
+		connect(remove, &QPushButton::clicked, this, [this, serviceId] {
+			if (QMessageBox::question(this, QStringLiteral("Удалить сервис"),
+				QStringLiteral("Удалить сервис %1? Документ останется локальным.")
+					.arg(serviceId)) != QMessageBox::Yes) {
+				return;
+			}
+			QString error;
+			if (!d->host->removeService(serviceId, &error)) {
+				emit statusMessage(QStringLiteral("Сервис не удалён: %1").arg(error),
+					true);
+			}
+		});
+		if (descriptor.id == previous) {
+			d->table->selectRow(row);
+		}
+		row++;
 	}
 }
 
@@ -87,7 +180,9 @@ void CollabServicesWidget::createService() {
 	if (!d->host) {
 		return;
 	}
-	ServiceCreateDialog dialog(this);
+	const auto context = d->host && d->host->network()
+		? d->host->network()->globalContext() : nullptr;
+	ServiceCreateDialog dialog(context, this);
 	if (dialog.exec() != QDialog::Accepted) {
 		return;
 	}
@@ -104,9 +199,6 @@ void CollabServicesWidget::createService() {
 }
 
 void CollabServicesWidget::setSelectedEnabled(bool enabled) {
-	if (!d->host) {
-		return;
-	}
 	const QString id = selectedId();
 	if (id.isEmpty()) {
 		emit statusMessage(QStringLiteral("Выберите сервис."), true);
@@ -122,9 +214,6 @@ void CollabServicesWidget::setSelectedEnabled(bool enabled) {
 }
 
 void CollabServicesWidget::removeSelected() {
-	if (!d->host) {
-		return;
-	}
 	const QString id = selectedId();
 	if (id.isEmpty()) {
 		emit statusMessage(QStringLiteral("Выберите сервис."), true);

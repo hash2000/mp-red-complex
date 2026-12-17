@@ -72,7 +72,8 @@ bool CollabDiagnosticsCommand::execute(std::shared_ptr<CommandContext> context) 
 		service.addRow({ QStringLiteral("Политика"),
 			QString::number(host->accessPolicy(descriptor.id).revision()) });
 		int presenceCount = 0;
-		for (const auto& document : descriptor.documents) {
+	if (!descriptor.document.id.isEmpty()) {
+		const auto& document = descriptor.document;
 			presenceCount += host->presence(descriptor.id, document.id).size();
 		}
 		service.addRow({ QStringLiteral("Presence"),
