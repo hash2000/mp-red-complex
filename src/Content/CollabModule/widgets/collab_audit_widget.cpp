@@ -73,7 +73,9 @@ void CollabAuditWidget::refresh() {
 	if (!d->host || !d->table) {
 		return;
 	}
-	const auto entries = d->host->audit(d->serviceId, 500);
+	const auto entries = d->serviceId.isEmpty()
+		? d->host->auditServer(500)
+		: d->host->audit(d->serviceId, 500);
 	d->table->setRowCount(entries.size());
 	for (int row = 0; row < entries.size(); row++) {
 		const auto& entry = entries.at(row);

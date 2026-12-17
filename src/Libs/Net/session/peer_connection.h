@@ -45,6 +45,7 @@ public:
 	void startInitiator();
 	void startResponder();
 	void disconnect(DisconnectReason reason);
+	bool isInitiator() const;
 
 	bool isConnected() const;
 	PeerId peerId() const;
@@ -85,6 +86,7 @@ private:
 	State state = State::Idle;
 	bool notified = false;
 	bool localClose = false;
+	bool initiator = false;
 
 	QString sessionId;
 	QByteArray localNonce;

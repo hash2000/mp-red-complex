@@ -313,6 +313,7 @@ private slots:
 	void testNetwork_DisabledByDefault();
 	void testNetwork_SavedEnabledDoesNotStart();
 	void testNetwork_DiscoversAndConnects();
+	void testHost_ServerGuestApproval();
 	void testHost_PersistsAndManagesServices();
 	void testHost_CatalogExchange();
 	void testHost_ServiceDocumentReplication();
@@ -418,6 +419,37 @@ void TestCollabNetwork::testNetwork_DiscoversAndConnects() {
 	QVERIFY2(bob->setEnabled(false, &error), qPrintable(error));
 	QTRY_VERIFY_WITH_TIMEOUT(bob->peers().isEmpty(), 3000);
 	QTRY_VERIFY_WITH_TIMEOUT(alice->peers().isEmpty(), 3000);
+}
+
+void TestCollabNetwork::testHost_ServerGuestApproval() {
+	LoopbackNetwork network;
+	TestController aliceController;
+	TestController bobController;
+	auto aliceNetwork = makeService(aliceController, network, 63,
+		QStringLiteral("Alice"));
+	auto bobNetwork = makeService(bobController, network, 64,
+		QStringLiteral("Bob"));
+	QVERIFY(aliceNetwork && bobNetwork);
+	auto aliceHost = std::make_unique<CollabHostService>(aliceNetwork.get(),
+		nullptr, std::make_unique<MemoryStorage>());
+	auto bobHost = std::make_unique<CollabHostService>(bobNetwork.get(),
+		nullptr, std::make_unique<MemoryStorage>());
+	QString error;
+	QVERIFY2(aliceHost->createService(makeServiceDescriptor(
+		QStringLiteral("svc-guest"), QStringLiteral("alice"), true), &error),
+		qPrintable(error));
+	QVERIFY2(aliceNetwork->setEnabled(true, &error), qPrintable(error));
+	QVERIFY2(bobNetwork->setEnabled(true, &error), qPrintable(error));
+	QTRY_VERIFY_WITH_TIMEOUT(!bobNetwork->discoveredPeers().isEmpty(), 3000);
+	QVERIFY2(bobNetwork->connectTo(QHostAddress::LocalHost,
+		aliceNetwork->localPort(), QString(), &error), qPrintable(error));
+	QTRY_COMPARE_WITH_TIMEOUT(aliceNetwork->peers().size(), 1, 3000);
+	QTRY_COMPARE_WITH_TIMEOUT(aliceHost->serverGuests().size(), 1, 3000);
+	const auto guest = aliceHost->serverGuests().first();
+	QVERIFY2(aliceHost->approveServerGuest(guest.peer, &error), qPrintable(error));
+	QVERIFY(aliceHost->serverGuests().isEmpty());
+	QTRY_VERIFY_WITH_TIMEOUT(
+		bobHost->isLobbyApproved(aliceNetwork->localPeerId()), 3000);
 }
 
 void TestCollabNetwork::testHost_PersistsAndManagesServices() {

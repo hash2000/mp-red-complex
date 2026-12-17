@@ -338,8 +338,10 @@ void WidgetsBuilder::Private::registerAll() {
 		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
 			auto* service = requiredService<CollabNetworkService>(
 				servicesFor(type, handler), type, "CollabNetworkService");
+			auto* host = servicesFor(type, handler)
+				? servicesFor(type, handler)->get<CollabHostService>() : nullptr;
 			return service
-				? new CollabNetworkDocument(service, handler.parent) : nullptr;
+				? new CollabNetworkDocument(service, host, handler.parent) : nullptr;
 		});
 
 	// «Сервисы»: список сервисов узла; «Сервис» — редактор одного сервиса.
@@ -361,16 +363,13 @@ void WidgetsBuilder::Private::registerAll() {
 				: nullptr;
 		});
 	registry->registerFactory({ "Content.Collab.CollabGuestRoomDocument",
-		"collab-guest-room", /*singletone*/ false,
+		"collab-guest-room", /*singletone*/ true,
 		QStringLiteral("Гостевая комната") },
 		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
 			auto* host = requiredService<CollabHostService>(
 				servicesFor(type, handler), type, "CollabHostService");
-			const QString serviceId = handler.context
-				? handler.context->variable(QStringLiteral("collab.service")).toString()
-				: handler.name;
 			return host
-				? new CollabGuestRoomDocument(host, serviceId, handler.parent)
+				? new CollabGuestRoomDocument(host, handler.parent)
 				: nullptr;
 		});
 	registry->registerFactory({ "Content.Collab.CollabChatDocument",

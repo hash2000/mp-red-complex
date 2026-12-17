@@ -357,8 +357,14 @@ CollabNetworkService::CollabNetworkService(UsersService* users,
 		[]() -> std::unique_ptr<IPeerTransport> {
 			return std::make_unique<GnsPeerTransport>();
 		},
-		[users](TransportConfig& config, QString* error) {
-			return buildUserConfig(users, config, error);
+		[users, context = globalContext](TransportConfig& config, QString* error) {
+			if (!buildUserConfig(users, config, error)) {
+				return false;
+			}
+			config.capabilities.insert(QStringLiteral("collab.server"),
+				context ? context->variable(QStringLiteral("collab.server"), false)
+					.toBool() : false);
+			return true;
 		},
 		std::make_shared<UsersCollabCrypto>(users), parent) {
 }
@@ -568,12 +574,17 @@ bool CollabNetworkService::connectTo(const QHostAddress& address, quint16 port,
 	}
 
 	if (!d->transport->connectTo(peer, password)) {
+		emit connectionLog(QStringLiteral("connect %1:%2: транспорт отказал")
+			.arg(address.toString()).arg(port));
 		if (error) {
 			*error = QStringLiteral("Не удалось начать подключение к %1:%2.")
 				.arg(address.toString()).arg(port);
 		}
 		return false;
 	}
+	emit connectionLog(QStringLiteral("connect → %1:%2 (%3)")
+		.arg(address.toString()).arg(port)
+		.arg(QString::fromLatin1(peer.id)));
 	return true;
 }
 
@@ -626,6 +637,11 @@ void CollabNetworkService::onPeerConnected(const PeerSessionInfo& session) {
 		&& session.features.contains(QStringLiteral("collab.e2e.v1"))
 		&& security.boxPublicKey.size() == kBoxPublicKeyBytes;
 	if (d->crypto && !security.e2e) {
+		emit connectionLog(QStringLiteral(
+			"peer %1: E2E недоступно (features=%2, box=%3)")
+			.arg(session.displayName,
+				session.features.join(QLatin1Char(',')),
+				QString::number(security.boxPublicKey.size())));
 		emit errorOccurred(QStringLiteral(
 			"Пир %1 не поддерживает обязательное E2E-шифрование.")
 			.arg(session.displayName));
@@ -641,6 +657,8 @@ void CollabNetworkService::onPeerConnected(const PeerSessionInfo& session) {
 		d->rotateRoomKey();
 	}
 	emit peerConnected(session);
+	emit connectionLog(QStringLiteral("peer %1 подключён (E2E)")
+		.arg(session.displayName));
 	emit peersChanged();
 	emit statusChanged();
 }
@@ -655,6 +673,8 @@ void CollabNetworkService::onPeerDisconnected(const PeerId& peer,
 		d->rotateRoomKey();
 	}
 	emit peerDisconnected(peer, reason);
+	emit connectionLog(QStringLiteral("peer %1 отключён (reason=%2)")
+		.arg(QString::fromLatin1(peer)).arg(static_cast<int>(reason)));
 	emit peersChanged();
 	emit statusChanged();
 }
@@ -739,6 +759,7 @@ void CollabNetworkService::onMessage(const PeerId& peer, ChannelId channel,
 
 void CollabNetworkService::onTransportError(const QString& context,
 	const QString& message) {
+	emit connectionLog(QStringLiteral("transport %1: %2").arg(context, message));
 	emit transportError(context, message);
 	emit errorOccurred(context.isEmpty() ? message
 		: QStringLiteral("%1: %2").arg(context, message));

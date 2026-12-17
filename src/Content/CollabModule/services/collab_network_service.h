@@ -85,6 +85,7 @@ signals:
 	void messageReceived(const PeerId& peer, ChannelId channel,
 		const QByteArray& payload);
 	void transportError(const QString& context, const QString& message);
+	void connectionLog(const QString& message);
 
 private:
 	class Private;

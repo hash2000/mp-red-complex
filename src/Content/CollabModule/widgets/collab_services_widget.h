@@ -23,6 +23,8 @@ public slots:
 signals:
 	void statusMessage(const QString& message, bool error);
 	void openServiceRequested(const QString& serviceId);
+	void openLobbyRequested();
+	void openGuestRoomRequested();
 
 private:
 	void createService();

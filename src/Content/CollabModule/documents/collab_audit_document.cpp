@@ -35,7 +35,9 @@ void CollabAuditDocument::onContextAttached() {
 	if (auto documentContext = context()) {
 		const auto service = d->host ? d->host->service(d->serviceId) : std::nullopt;
 		documentContext->setVariable(QStringLiteral("location"),
-			QStringLiteral("Аудит · %1").arg(
-				service ? service->name : QStringLiteral("сервис")));
+			d->serviceId.isEmpty()
+				? QStringLiteral("Аудит сервера")
+				: QStringLiteral("Аудит · %1").arg(
+					service ? service->name : QStringLiteral("сервис")));
 	}
 }

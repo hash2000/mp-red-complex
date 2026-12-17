@@ -4,6 +4,7 @@
 #include <memory>
 
 class CollabNetworkService;
+class CollabHostService;
 class CollabNetworkWidget;
 
 /// Документ «Сеть» (xtype collab-network): режим узла, соседи и подключения.
@@ -12,7 +13,7 @@ class CollabNetworkDocument final : public DocumentWidget {
 
 public:
 	explicit CollabNetworkDocument(CollabNetworkService* service,
-		QWidget* parent = nullptr);
+		CollabHostService* host = nullptr, QWidget* parent = nullptr);
 	~CollabNetworkDocument() override;
 
 	CollabNetworkWidget* widget() const;

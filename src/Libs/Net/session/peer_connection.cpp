@@ -131,6 +131,7 @@ IPeerLink* PeerConnection::link() const {
 }
 
 void PeerConnection::startInitiator() {
+	initiator = true;
 	if (!peerLink) {
 		failHandshake(QStringLiteral("Соединение не установлено."),
 			DisconnectReason::TransportError);
@@ -158,8 +159,13 @@ void PeerConnection::startInitiator() {
 }
 
 void PeerConnection::startResponder() {
+	initiator = false;
 	state = State::Handshaking;
 	startTimers();
+}
+
+bool PeerConnection::isInitiator() const {
+	return initiator;
 }
 
 void PeerConnection::startTimers() {

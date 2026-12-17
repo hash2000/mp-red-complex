@@ -1,5 +1,6 @@
 #include "Content/CollabModule/documents/collab_network_document.h"
 #include "Content/CollabModule/services/collab_network_service.h"
+#include "Content/CollabModule/services/collab_host_service.h"
 #include "Content/CollabModule/widgets/collab_network_widget.h"
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_controller.h"
@@ -8,15 +9,17 @@
 
 struct CollabNetworkDocument::Private {
 	CollabNetworkService* service = nullptr;
+	CollabHostService* host = nullptr;
 	CollabNetworkWidget* widget = nullptr;
 };
 
 CollabNetworkDocument::CollabNetworkDocument(CollabNetworkService* service,
-	QWidget* parent)
+	CollabHostService* host, QWidget* parent)
 	: DocumentWidget(parent)
 	, d(std::make_unique<Private>()) {
 	d->service = service;
-	d->widget = new CollabNetworkWidget(service, this);
+	d->host = host;
+	d->widget = new CollabNetworkWidget(service, host, this);
 
 	auto* layout = new QVBoxLayout(this);
 	layout->setContentsMargins(0, 0, 0, 0);
@@ -49,6 +52,20 @@ CollabNetworkDocument::CollabNetworkDocument(CollabNetworkService* service,
 		if (controller) {
 			controller->execute(QStringLiteral(
 				"documents action=create, target=collab-lobby"));
+		}
+	});
+	connect(d->widget, &CollabNetworkWidget::openGuestRoomRequested, this, [this] {
+		auto* controller = context() ? context()->commandController() : nullptr;
+		if (controller) {
+			controller->execute(QStringLiteral(
+				"documents action=create, target=collab-guest-room"));
+		}
+	});
+	connect(d->widget, &CollabNetworkWidget::openAuditRequested, this, [this] {
+		auto* controller = context() ? context()->commandController() : nullptr;
+		if (controller) {
+			controller->execute(QStringLiteral(
+				"documents action=create, target=collab-audit"));
 		}
 	});
 

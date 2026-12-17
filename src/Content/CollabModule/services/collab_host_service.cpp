@@ -20,6 +20,7 @@
 
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QPointer>
 
 #include <algorithm>
 
@@ -83,10 +84,10 @@ public:
 	}
 
 	CollabHostService* q = nullptr;
-	CollabNetworkService* network = nullptr;
-	UsersService* users = nullptr;
+	QPointer<CollabNetworkService> network;
+	QPointer<UsersService> users;
 	std::unique_ptr<ICollabStorage> storage;
-	CollabNamesService* names = nullptr;
+	QPointer<CollabNamesService> names;
 	ServiceCatalog localCatalog;
 	ServiceCatalog advertisedCatalog;
 	QHash<PeerId, ServiceCatalog> remoteCatalogs;
@@ -94,6 +95,8 @@ public:
 	QHash<QString, AccessPolicy> policies;
 	QHash<QString, QHash<QString, ServiceRole>> roles;
 	QHash<QString, QHash<PeerId, PendingGuest>> pendingGuests;
+	QHash<PeerId, ServerGuest> serverGuestList;
+	QSet<PeerId> lobbyApproved;
 	QHash<PeerId, QString> peerUsers;
 	QHash<QString, EffectiveRights> guestRights;
 	QHash<QString, QHash<PeerId, PresenceEntry>> presences;
@@ -105,6 +108,7 @@ public:
 	QHash<QString, AccessPolicy> standbyPolicies;
 	int lockTick = 0;
 	QString lastError;
+	bool shuttingDown = false;
 
 	void loadFromStorage() {
 		if (!storage) {
@@ -1523,6 +1527,10 @@ CollabHostService::CollabHostService(CollabNetworkService* network, UsersService
 	d->loadFromStorage();
 	d->loadPolicies();
 	d->syncLocalRuntimes();
+	if (network && network->globalContext()) {
+		network->globalContext()->setVariable(QStringLiteral("collab.server"),
+			!d->localCatalog.services().isEmpty());
+	}
 
 	if (network) {
 		connect(network, &QObject::destroyed, this, [this, network] {
@@ -1593,7 +1601,12 @@ CollabHostService::CollabHostService(CollabNetworkService* network, UsersService
 	authorityFailureTimer->start();
 }
 
-CollabHostService::~CollabHostService() = default;
+CollabHostService::~CollabHostService() {
+	d->shuttingDown = true;
+	if (d->network) {
+		QObject::disconnect(d->network, nullptr, this, nullptr);
+	}
+}
 
 CollabNetworkService* CollabHostService::network() const {
 	return d->network;
@@ -1692,6 +1705,103 @@ bool CollabHostService::ejectAll(const QString& serviceId, QString* error) {
 	rebuildAdvertisedCatalog();
 	emit servicesChanged();
 	return true;
+}
+
+QVector<ServerGuest> CollabHostService::serverGuests() const {
+	QVector<ServerGuest> result;
+	if (d->localCatalog.services().isEmpty()) {
+		return result;
+	}
+	for (const auto& guest : d->serverGuestList) {
+		if (!d->lobbyApproved.contains(guest.peer)) {
+			result.append(guest);
+		}
+	}
+	return result;
+}
+
+bool CollabHostService::approveServerGuest(const PeerId& peer, QString* error) {
+	if (d->localCatalog.services().isEmpty()) {
+		if (error) {
+			*error = QStringLiteral("У узла нет серверных комнат.");
+		}
+		return false;
+	}
+	if (!d->serverGuestList.contains(peer)) {
+		if (error) {
+			*error = QStringLiteral("Подключение не найдено.");
+		}
+		return false;
+	}
+	d->lobbyApproved.insert(peer);
+	d->serverGuestList.remove(peer);
+	// Серверное одобрение — это допуск в лобби и во все hosted-комнаты.
+	// Иначе host не включает гостя в runtime->peers и его сообщения/доска
+	// уходят только в одну сторону.
+	const QString subject = subjectForPeer(peer);
+	for (auto it = d->runtimes.begin(); it != d->runtimes.end(); ++it) {
+		auto* runtime = it.value().get();
+		if (!runtime || !runtime->hosting) {
+			continue;
+		}
+		if (!d->isTrustedSubject(it.key(), subject)) {
+			d->roles[it.key()].insert(subject, ServiceRole::Guest);
+			if (d->storage) {
+				d->storage->saveRole(it.key(), subject, ServiceRole::Guest, nullptr);
+			}
+		}
+		d->pendingGuests[it.key()].remove(peer);
+		runtime->peers.insert(peer);
+		for (auto document = runtime->documents.constBegin();
+			document != runtime->documents.constEnd(); ++document) {
+			if (!d->canPeerView(peer, it.key(), document.key())) {
+				continue;
+			}
+			d->sendServicePayload(peer, CollabMessages::encodeSnapshot(
+				*document.value()->text, *document.value()->board,
+				it.key(), document.key()));
+			d->sendBoardState(peer, it.key(), document.key());
+		}
+	}
+	rebuildAdvertisedCatalog();
+	if (d->network) {
+		QJsonObject object;
+		object.insert(QStringLiteral("v"), 1);
+		object.insert(QStringLiteral("type"), QStringLiteral("lobby-approved"));
+		d->network->send(peer, kControlChannel,
+			QJsonDocument(object).toJson(QJsonDocument::Compact), nullptr);
+	}
+	emit serverGuestsChanged();
+	emit lobbyAccessGranted(peer);
+	return true;
+}
+
+bool CollabHostService::denyServerGuest(const PeerId& peer,
+	const QString& reason, QString* error) {
+	if (d->localCatalog.services().isEmpty()) {
+		if (error) {
+			*error = QStringLiteral("У узла нет серверных комнат.");
+		}
+		return false;
+	}
+	if (!d->serverGuestList.contains(peer)) {
+		if (error) {
+			*error = QStringLiteral("Подключение не найдено.");
+		}
+		return false;
+	}
+	d->serverGuestList.remove(peer);
+	AccessMessages::AccessDenied denied;
+	denied.key = QStringLiteral("lobby.join");
+	denied.reason = reason.isEmpty() ? QStringLiteral("Доступ отклонён.") : reason;
+	d->sendToChannel(peer, kControlChannel,
+		AccessMessages::encodeAccessDenied(denied));
+	emit serverGuestsChanged();
+	return true;
+}
+
+bool CollabHostService::isLobbyApproved(const PeerId& peer) const {
+	return d->lobbyApproved.contains(peer);
 }
 
 ServiceCatalog CollabHostService::catalog() const {
@@ -2458,6 +2568,24 @@ QVector<AuditEntry> CollabHostService::audit(const QString& serviceId,
 	QString error;
 	if (!d->storage->loadAudit(serviceId, limit, &entries, &error)) {
 		qWarning() << "CollabHostService: audit read failed:" << error;
+	}
+	return entries;
+}
+
+QVector<AuditEntry> CollabHostService::auditServer(int limit) const {
+	QVector<AuditEntry> entries;
+	if (!d->storage || limit <= 0) {
+		return entries;
+	}
+	for (const auto& descriptor : d->localCatalog.services()) {
+		entries.append(audit(descriptor.id, limit));
+	}
+	std::sort(entries.begin(), entries.end(),
+		[](const AuditEntry& left, const AuditEntry& right) {
+			return left.timestampMs > right.timestampMs;
+		});
+	if (entries.size() > limit) {
+		entries.resize(limit);
 	}
 	return entries;
 }
@@ -3396,6 +3524,18 @@ void CollabHostService::onPeerConnected(const PeerSessionInfo& session) {
 		d->names->registerPeer(session.id, session.identity.userHash,
 			session.identity.displayName);
 	}
+	// Гостевая комната — серверная: клиент без hosted-сервисов не должен
+	// показывать у себя подключения и «принимать» их.
+	if (!d->localCatalog.services().isEmpty()) {
+		ServerGuest guest;
+		guest.peer = session.id;
+		guest.subject = subjectForPeer(session.id);
+		guest.displayName = session.displayName.isEmpty()
+			? guest.subject : session.displayName;
+		guest.requestedAtMs = QDateTime::currentMSecsSinceEpoch();
+		d->serverGuestList.insert(session.id, guest);
+		emit serverGuestsChanged();
+	}
 	requestCatalog(session.id);
 	if (!d->localCatalog.services().isEmpty()) {
 		rebuildAdvertisedCatalog();
@@ -3408,6 +3548,9 @@ void CollabHostService::onPeerDisconnected(const PeerId& peer, DisconnectReason)
 	d->removeLocksForHolder(QString::fromLatin1(peer.toHex()));
 	d->markAuthorityDegradedForPeer(peer);
 	d->peerUsers.remove(peer);
+	d->serverGuestList.remove(peer);
+	d->lobbyApproved.remove(peer);
+	emit serverGuestsChanged();
 	if (d->remoteCatalogs.remove(peer) > 0) {
 		emit remoteCatalogChanged(peer);
 	}
@@ -3456,6 +3599,12 @@ void CollabHostService::onMessageReceived(const PeerId& peer, ChannelId channel,
 			return;
 		}
 		emit accessDenied(denied->service, denied->key, denied->reason);
+		return;
+	}
+
+	if (message->type == QStringLiteral("lobby-approved")) {
+		d->lobbyApproved.insert(peer);
+		emit lobbyAccessGranted(peer);
 		return;
 	}
 
@@ -3560,6 +3709,13 @@ void CollabHostService::notifyBoardStateChanged(const QString& serviceId,
 }
 
 void CollabHostService::rebuildAdvertisedCatalog() {
+	if (d->shuttingDown) {
+		return;
+	}
+	if (d->network && d->network->globalContext()) {
+		d->network->globalContext()->setVariable(QStringLiteral("collab.server"),
+			!d->localCatalog.services().isEmpty());
+	}
 	const ServiceCatalog previous = d->advertisedCatalog;
 	ServiceCatalog next;
 	for (const auto& descriptor : d->localCatalog.services()) {

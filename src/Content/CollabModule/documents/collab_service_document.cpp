@@ -41,14 +41,13 @@ CollabServiceDocument::CollabServiceDocument(CollabHostService* host,
 			}
 		});
 	connect(d->widget, &CollabServiceWidget::openGuestRoomRequested, this,
-		[this](const QString& serviceId) {
+		[this](const QString&) {
 			auto* controller = context() ? context()->commandController() : nullptr;
 			if (!controller) {
 				return;
 			}
 			controller->execute(QStringLiteral(
-				"documents action=create, target=collab-guest-room, id=%1-guest,"
-				" collab.service=%1").arg(serviceId));
+				"documents action=create, target=collab-guest-room"));
 		});
 	connect(d->widget, &CollabServiceWidget::openAuditRequested, this,
 		[this](const QString& serviceId) {

@@ -7,6 +7,7 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QFormLayout>
+#include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHash>
 #include <QJsonArray>
@@ -38,6 +39,10 @@ public:
 	QString rightsSubject;
 	QVector<RightDeclaration> declarations;
 	QHash<QString, QVariant> values;
+	QVector<RightDeclaration> pendingDeclarations;
+	QHash<QString, QVariant> pendingValues;
+	QString pendingSubject;
+	bool hasPendingRights = false;
 	bool updating = false;
 };
 
@@ -76,6 +81,16 @@ CollabServiceWidget::CollabServiceWidget(CollabHostService* host,
 	form->addRow(QStringLiteral("Видимость"), d->visibilityCombo);
 	form->addRow(QStringLiteral("Доверие"), d->trustCombo);
 	form->addRow(QString(), d->lobbyVisible);
+
+	auto* settingsBox = new QGroupBox(QStringLiteral("Настройки сервиса"), this);
+	settingsBox->setObjectName(QStringLiteral("CollabServiceSettingsBox"));
+	auto* settingsLayout = new QVBoxLayout(settingsBox);
+	settingsLayout->addLayout(form);
+	auto* settingsSave = new QPushButton(QStringLiteral("💾"), settingsBox);
+	settingsSave->setObjectName(QStringLiteral("CollabServiceIconButton"));
+	settingsSave->setToolTip(QStringLiteral("Сохранить настройки сервиса"));
+	settingsSave->setAccessibleName(QStringLiteral("Сохранить настройки"));
+	settingsLayout->addWidget(settingsSave, 0, Qt::AlignRight);
 
 	d->members = new QListWidget(this);
 	d->members->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -134,12 +149,20 @@ CollabServiceWidget::CollabServiceWidget(CollabHostService* host,
 
 	auto* layout = new QVBoxLayout(this);
 	layout->setContentsMargins(0, 0, 0, 0);
-	layout->addLayout(form);
+	layout->addWidget(settingsBox);
 	layout->addLayout(buttons);
 
+	connect(settingsSave, &QPushButton::clicked, this, [this] { save(); });
 	connect(saveIcon, &QPushButton::clicked, this, [this] {
+		d->pendingDeclarations = d->declarations;
+		d->pendingValues = d->values;
+		d->pendingSubject = d->rightsSubject;
+		d->hasPendingRights = true;
+		if (!save()) {
+			d->hasPendingRights = false;
+			return;
+		}
 		applyRights();
-		save();
 	});
 	connect(cancelIcon, &QPushButton::clicked, this,
 		&CollabServiceWidget::cancelRights);
@@ -247,17 +270,17 @@ void CollabServiceWidget::refresh() {
 	refreshMembers();
 }
 
-void CollabServiceWidget::save() {
+bool CollabServiceWidget::save() {
 	const auto existing = d->host ? d->host->service(d->serviceId) : std::nullopt;
 	if (!existing) {
 		emit statusMessage(QStringLiteral("Сервис не найден."), true);
-		return;
+		return false;
 	}
 	ServiceDescriptor updated = *existing;
 	updated.name = d->nameEdit->text().trimmed();
 	if (updated.name.isEmpty()) {
 		emit statusMessage(QStringLiteral("Имя сервиса не может быть пустым."), true);
-		return;
+		return false;
 	}
 	if (const auto mode = servicePortModeFromName(
 		d->portModeCombo->currentData().toString())) {
@@ -266,7 +289,7 @@ void CollabServiceWidget::save() {
 	updated.port = static_cast<quint16>(d->portSpin->value());
 	if (updated.portMode == ServicePortMode::Fixed && updated.port == 0) {
 		emit statusMessage(QStringLiteral("Для фиксированного порта нужен номер."), true);
-		return;
+		return false;
 	}
 	if (const auto visibility = serviceVisibilityFromName(
 		d->visibilityCombo->currentData().toString())) {
@@ -280,10 +303,11 @@ void CollabServiceWidget::save() {
 	QString error;
 	if (!d->host->updateService(updated, &error)) {
 		emit statusMessage(QStringLiteral("Сервис не сохранён: %1").arg(error), true);
-		return;
+		return false;
 	}
 	emit statusMessage(QStringLiteral("Сервис сохранён."), false);
 	refresh();
+	return true;
 }
 
 void CollabServiceWidget::refreshMembers() {
@@ -387,16 +411,20 @@ void CollabServiceWidget::updateDescription(const QString& key) {
 }
 
 void CollabServiceWidget::applyRights() {
-	if (!d->host || d->rightsSubject.isEmpty()) {
+	const bool pending = d->hasPendingRights;
+	const QString subject = pending ? d->pendingSubject : d->rightsSubject;
+	if (!d->host || subject.isEmpty()) {
+		d->hasPendingRights = false;
 		return;
 	}
 	const auto descriptor = d->host->service(d->serviceId);
 	const QString documentId = descriptor ? descriptor->document.id : QString();
 	// setAccessRule() ниже испускает servicesChanged и перезагружает список
 	// прав; работаем с копиями, иначе range-for идёт по очищенному вектору.
-	const QVector<RightDeclaration> declarations = d->declarations;
-	const QHash<QString, QVariant> values = d->values;
-	const QString subject = d->rightsSubject;
+	const QVector<RightDeclaration> declarations = pending
+		? d->pendingDeclarations : d->declarations;
+	const QHash<QString, QVariant> values = pending
+		? d->pendingValues : d->values;
 	QString error;
 	for (const auto& declaration : declarations) {
 		const QVariant value = values.value(declaration.key,
@@ -427,10 +455,12 @@ void CollabServiceWidget::applyRights() {
 			rule.value = QJsonArray::fromStringList(entries);
 		}
 		if (!d->host->setAccessRule(d->serviceId, rule, &error)) {
+			d->hasPendingRights = false;
 			emit statusMessage(QStringLiteral("Права не сохранены: %1").arg(error), true);
 			return;
 		}
 	}
+	d->hasPendingRights = false;
 	emit statusMessage(QStringLiteral("Права сохранены."), false);
 	loadRights();
 }

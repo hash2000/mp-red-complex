@@ -28,7 +28,7 @@ signals:
 	void openAuditRequested(const QString& serviceId);
 
 private:
-	void save();
+	bool save();
 	void onPortModeChanged();
 	void refreshMembers();
 	void loadRights();

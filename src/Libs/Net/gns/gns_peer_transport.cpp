@@ -6,6 +6,7 @@
 
 #include <QAbstractSocket>
 #include <QDebug>
+#include <QNetworkInterface>
 #include <QRandomGenerator>
 #include <QTimer>
 
@@ -222,8 +223,19 @@ bool GnsPeerTransport::connectTo(const PeerInfo& peer, const QString& roomPasswo
 		return false;
 	}
 
-	const bool hasDirectAddress = !peer.address.isNull() && peer.port != 0;
-	if (hasDirectAddress && peer.address.protocol() != QAbstractSocket::IPv4Protocol) {
+	QHostAddress targetAddress = peer.address;
+	if (!targetAddress.isNull()) {
+		const auto localAddresses = QNetworkInterface::allAddresses();
+		if (localAddresses.contains(targetAddress)) {
+			// Два экземпляра на одной машине: LAN-адрес может быть закрыт
+			// файрволом, loopback работает всегда.
+			targetAddress = QHostAddress::LocalHost;
+		}
+	}
+	const bool hasDirectAddress = !targetAddress.isNull() && peer.port != 0;
+	if (hasDirectAddress
+		&& targetAddress.protocol() != QAbstractSocket::IPv4Protocol
+		&& targetAddress.protocol() != QAbstractSocket::IPv6Protocol) {
 		return false;
 	}
 
@@ -231,7 +243,13 @@ bool GnsPeerTransport::connectTo(const PeerInfo& peer, const QString& roomPasswo
 	if (hasDirectAddress) {
 		SteamNetworkingIPAddr address;
 		address.Clear();
-		address.SetIPv4(peer.address.toIPv4Address(), peer.port);
+		if (targetAddress.protocol() == QAbstractSocket::IPv4Protocol) {
+			address.SetIPv4(targetAddress.toIPv4Address(), peer.port);
+		}
+		else {
+			const QIPv6Address ipv6 = targetAddress.toIPv6Address();
+			address.SetIPv6(reinterpret_cast<const uint8*>(ipv6.c), peer.port);
+		}
 		connection = SteamNetworkingSockets()->ConnectByIPAddress(address, 0, nullptr);
 	}
 	else if (config.enableP2P) {
@@ -369,6 +387,48 @@ void GnsPeerTransport::onPeerConnected(PeerConnection& connection,
 			pending.erase(pendingIt);
 			break;
 		}
+	}
+	// Одновременное встречное подключение (glare): обе стороны могут открыть
+	// соединение друг к другу. Оставляем одно по детерминированному правилу:
+	// инициатор с меньшим peerId. Иначе обе стороны могут закрыть «лишние»
+	// соединения и остаться без связи.
+	std::shared_ptr<PeerConnection> duplicate;
+	const auto existing = connections.find(session.id);
+	if (existing != connections.end() && existing.value().get() != &connection) {
+		duplicate = existing.value();
+	}
+	if (!duplicate) {
+		for (auto pendingIt = pending.begin(); pendingIt != pending.end();
+			++pendingIt) {
+			if (pendingIt.value().get() != &connection
+				&& pendingIt.value()->peerId() == session.id) {
+				duplicate = pendingIt.value();
+				pending.erase(pendingIt);
+				break;
+			}
+		}
+	}
+	if (duplicate) {
+		const bool localServer = config.capabilities
+			.value(QStringLiteral("collab.server")).toBool();
+		const bool remoteServer = connection.remoteHandshake().capabilities
+			.value(QStringLiteral("collab.server")).toBool();
+		bool keepCurrent = false;
+		if (localServer != remoteServer) {
+			// Сервер должен принять соединение клиента, а не навязывать своё:
+			// иначе роли Host/Guest меняются местами и клиент не видит комнаты.
+			keepCurrent = localServer
+				? !connection.isInitiator() : connection.isInitiator();
+		}
+		else {
+			keepCurrent = connection.isInitiator() == (localId < session.id);
+		}
+		if (!keepCurrent) {
+			connection.disconnect(DisconnectReason::ProtocolError);
+			return;
+		}
+		duplicate->disconnect(DisconnectReason::ProtocolError);
+		connections.remove(session.id);
 	}
 	if (owned) {
 		connections.insert(session.id, owned);

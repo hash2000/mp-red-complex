@@ -8,17 +8,15 @@
 
 struct CollabGuestRoomDocument::Private {
 	CollabHostService* host = nullptr;
-	QString serviceId;
 	CollabGuestRoomWidget* widget = nullptr;
 };
 
 CollabGuestRoomDocument::CollabGuestRoomDocument(CollabHostService* host,
-	const QString& serviceId, QWidget* parent)
+	QWidget* parent)
 	: DocumentWidget(parent)
 	, d(std::make_unique<Private>()) {
 	d->host = host;
-	d->serviceId = serviceId;
-	d->widget = new CollabGuestRoomWidget(host, serviceId, this);
+	d->widget = new CollabGuestRoomWidget(host, this);
 	auto* layout = new QVBoxLayout(this);
 	layout->setContentsMargins(0, 0, 0, 0);
 	layout->addWidget(d->widget);
@@ -47,9 +45,7 @@ void CollabGuestRoomDocument::refresh() {
 
 void CollabGuestRoomDocument::onContextAttached() {
 	if (auto documentContext = context()) {
-		const auto service = d->host ? d->host->service(d->serviceId) : std::nullopt;
 		documentContext->setVariable(QStringLiteral("location"),
-			service ? service->name + QStringLiteral(" · гости")
-				: QStringLiteral("Гостевая комната"));
+			QStringLiteral("Гостевая комната"));
 	}
 }

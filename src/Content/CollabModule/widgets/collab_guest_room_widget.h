@@ -7,13 +7,13 @@
 
 class CollabHostService;
 
-/// Гостевая комната сервиса: режим доверия, очередь и приглашения.
+/// Серверная гостевая комната: подключения, ожидающие решения.
 class CollabGuestRoomWidget final : public QWidget {
 	Q_OBJECT
 
 public:
 	explicit CollabGuestRoomWidget(CollabHostService* host,
-		const QString& serviceId, QWidget* parent = nullptr);
+		QWidget* parent = nullptr);
 	~CollabGuestRoomWidget() override;
 
 public slots:
@@ -25,7 +25,6 @@ signals:
 private:
 	void approve(const QByteArray& peerHex);
 	void denyPeer(const QByteArray& peerHex);
-	void createInvite();
 
 	class Private;
 	std::unique_ptr<Private> d;

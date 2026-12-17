@@ -39,6 +39,20 @@ CollabServicesDocument::CollabServicesDocument(CollabHostService* host, QWidget*
 		});
 	connect(d->widget, &CollabServicesWidget::openServiceRequested, this,
 		&CollabServicesDocument::openService);
+	connect(d->widget, &CollabServicesWidget::openLobbyRequested, this, [this] {
+		auto* controller = context() ? context()->commandController() : nullptr;
+		if (controller) {
+			controller->execute(QStringLiteral(
+				"documents action=create, target=collab-lobby"));
+		}
+	});
+	connect(d->widget, &CollabServicesWidget::openGuestRoomRequested, this, [this] {
+		auto* controller = context() ? context()->commandController() : nullptr;
+		if (controller) {
+			controller->execute(QStringLiteral(
+				"documents action=create, target=collab-guest-room"));
+		}
+	});
 
 	if (host) {
 		connect(host, &CollabHostService::servicesChanged, this,

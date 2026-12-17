@@ -61,6 +61,11 @@ CollabServicesWidget::CollabServicesWidget(CollabHostService* host, QWidget* par
 	};
 	addButton(QStringLiteral("＋"), QStringLiteral("Создать сервис"),
 		[this] { createService(); });
+	buttons->addSpacing(8);
+	addButton(QStringLiteral("👥"), QStringLiteral("Гостевая комната"),
+		[this] { emit openGuestRoomRequested(); });
+	addButton(QStringLiteral("🏠"), QStringLiteral("Открыть лобби"),
+		[this] { emit openLobbyRequested(); });
 	buttons->addStretch(1);
 
 	auto* layout = new QVBoxLayout(this);

@@ -12,7 +12,7 @@ class CollabGuestRoomDocument final : public DocumentWidget {
 
 public:
 	explicit CollabGuestRoomDocument(CollabHostService* host,
-		const QString& serviceId, QWidget* parent = nullptr);
+		QWidget* parent = nullptr);
 	~CollabGuestRoomDocument() override;
 
 	void refresh() override;

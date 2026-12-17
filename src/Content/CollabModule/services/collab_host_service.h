@@ -42,6 +42,14 @@ struct LobbyService {
 	bool local = false;
 };
 
+/// Подключение, ожидающее решения в серверной гостевой комнате.
+struct ServerGuest {
+	PeerId peer;
+	QString subject;
+	QString displayName;
+	qint64 requestedAtMs = 0;
+};
+
 /// Служба узла: сервисы, их реплики, каталог и обмен с пирами.
 ///
 /// Локальный сервис раздаёт свои документы: хранит реплики и рассылает
@@ -63,6 +71,11 @@ public:
 	bool enterLobbyService(const PeerId& hostPeer, const QString& serviceId,
 		QString* error = nullptr);
 	bool ejectAll(const QString& serviceId, QString* error = nullptr);
+	QVector<ServerGuest> serverGuests() const;
+	bool approveServerGuest(const PeerId& peer, QString* error = nullptr);
+	bool denyServerGuest(const PeerId& peer, const QString& reason = {},
+		QString* error = nullptr);
+	bool isLobbyApproved(const PeerId& peer) const;
 	std::optional<ServiceDescriptor> service(const QString& id) const;
 	ServiceCatalog catalog() const;
 	ServiceCatalog advertisedCatalog() const;
@@ -132,6 +145,7 @@ public:
 		const QString& subject = {}) const;
 	QHash<QString, ServiceRole> serviceRoles(const QString& serviceId) const;
 	QVector<AuditEntry> audit(const QString& serviceId, int limit = 100) const;
+	QVector<AuditEntry> auditServer(int limit = 500) const;
 	bool createInvite(const QString& serviceId, ServiceRole role, int ttlSeconds,
 		int maxUses, QString* token, QString* error = nullptr);
 	bool verifyInvite(const QString& token, InvitePayload* payload,
@@ -232,6 +246,8 @@ signals:
 		const QString& displayName);
 	void guestChanged(const QString& serviceId);
 	void chatMessageReceived(const QString& serviceId, const ChatMessage& message);
+	void serverGuestsChanged();
+	void lobbyAccessGranted(const PeerId& peer);
 
 private:
 	void onPeerConnected(const PeerSessionInfo& session);
