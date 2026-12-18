@@ -76,6 +76,9 @@ public:
 	bool denyServerGuest(const PeerId& peer, const QString& reason = {},
 		QString* error = nullptr);
 	bool isLobbyApproved(const PeerId& peer) const;
+	bool hasLocalServices() const;
+	bool sendGuestChat(const PeerId& peer, const QString& text,
+		QString* error = nullptr);
 	std::optional<ServiceDescriptor> service(const QString& id) const;
 	ServiceCatalog catalog() const;
 	ServiceCatalog advertisedCatalog() const;
@@ -248,6 +251,8 @@ signals:
 	void chatMessageReceived(const QString& serviceId, const ChatMessage& message);
 	void serverGuestsChanged();
 	void lobbyAccessGranted(const PeerId& peer);
+	void guestChatMessageReceived(const PeerId& peer, const QString& author,
+		const QString& text, qint64 timestampMs);
 
 private:
 	void onPeerConnected(const PeerSessionInfo& session);

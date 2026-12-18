@@ -861,6 +861,10 @@ bool BoardInteractionController::rubberBandActive() const {
 	return _mode == Mode::RubberBand && _dragged;
 }
 
+bool BoardInteractionController::isInteracting() const {
+	return _mode != Mode::None;
+}
+
 QRectF BoardInteractionController::rubberBandScreenRect() const {
 	return QRectF(_rubberStartScreen, _pointerScreen).normalized();
 }

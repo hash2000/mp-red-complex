@@ -8,7 +8,8 @@ BoardItem::BoardItem(const BoardItem& other)
 	: _kind(other._kind)
 	, _id(other._id)
 	, _selected(other._selected)
-	, _locked(other._locked) {
+	, _locked(other._locked)
+	, _remoteLocked(other._remoteLocked) {
 	// Колбэки принадлежат модели-владельцу: копия их не наследует.
 }
 
@@ -63,7 +64,7 @@ void BoardItem::setSelected(bool selected) {
 }
 
 bool BoardItem::locked() const {
-	return _locked;
+	return _locked || _remoteLocked;
 }
 
 void BoardItem::setLocked(bool locked) {
@@ -72,6 +73,20 @@ void BoardItem::setLocked(bool locked) {
 	}
 	_locked = locked;
 	if (_locked) {
+		_selected = false;
+	}
+}
+
+bool BoardItem::remoteLocked() const {
+	return _remoteLocked;
+}
+
+void BoardItem::setRemoteLocked(bool locked) {
+	if (_remoteLocked == locked) {
+		return;
+	}
+	_remoteLocked = locked;
+	if (_remoteLocked) {
 		_selected = false;
 	}
 }

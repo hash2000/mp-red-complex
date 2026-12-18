@@ -1,6 +1,7 @@
 #include "Content/CollabModule/widgets/collab_network_widget.h"
 #include "Content/CollabModule/services/collab_network_service.h"
 #include "Content/CollabModule/services/collab_host_service.h"
+#include "Content/CollabModule/widgets/guest_chat_dialog.h"
 
 #include <QCheckBox>
 #include <QDateTime>
@@ -10,6 +11,7 @@
 #include <QListWidget>
 #include <QMessageBox>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QPushButton>
 #include <QSet>
 #include <QSignalBlocker>
@@ -53,6 +55,7 @@ public:
 	QListWidget* peersList = nullptr;
 	QTimer* refreshTimer = nullptr;
 	QPushButton* lobbyButton = nullptr;
+	QPushButton* chatButton = nullptr;
 	QPlainTextEdit* log = nullptr;
 	QString selectedPeer;
 	struct RowState {
@@ -64,6 +67,7 @@ public:
 		QString status;
 	};
 	QHash<QString, RowState> rows;
+	QHash<PeerId, QPointer<GuestChatDialog>> guestChatDialogs;
 	QString lastSignature;
 	bool updating = false;
 };
@@ -139,6 +143,10 @@ CollabNetworkWidget::CollabNetworkWidget(CollabNetworkService* service,
 	d->lobbyButton->setToolTip(QStringLiteral("Открыть лобби узла"));
 	d->lobbyButton->setAccessibleName(QStringLiteral("В лобби"));
 	d->lobbyButton->setVisible(false);
+	d->chatButton = new QPushButton(QStringLiteral("💬"), peersTab);
+	d->chatButton->setToolTip(QStringLiteral("Чат с гостем до входа в лобби"));
+	d->chatButton->setAccessibleName(QStringLiteral("Чат с гостем"));
+	d->chatButton->setVisible(false);
 	auto* clearLogButton = new QPushButton(QStringLiteral("🧹"), peersTab);
 	clearLogButton->setToolTip(QStringLiteral("Очистить журнал подключений"));
 	clearLogButton->setAccessibleName(QStringLiteral("Очистить журнал"));
@@ -147,6 +155,7 @@ CollabNetworkWidget::CollabNetworkWidget(CollabNetworkService* service,
 	helpButton->setAccessibleName(QStringLiteral("Справка"));
 	auto* peerActions = new QHBoxLayout();
 	peerActions->addWidget(d->lobbyButton);
+	peerActions->addWidget(d->chatButton);
 	peerActions->addStretch(1);
 	peerActions->addWidget(helpButton);
 	peerActions->addWidget(clearLogButton);
@@ -192,6 +201,43 @@ CollabNetworkWidget::CollabNetworkWidget(CollabNetworkService* service,
 		&CollabNetworkWidget::refresh);
 	connect(d->lobbyButton, &QPushButton::clicked, this,
 		&CollabNetworkWidget::openLobbyRequested);
+	connect(d->chatButton, &QPushButton::clicked, this, [this] {
+		const auto it = d->rows.constFind(d->selectedPeer);
+		if (it == d->rows.constEnd() || !d->host) {
+			return;
+		}
+		auto* dialog = new GuestChatDialog(d->host,
+			QByteArray::fromHex(d->selectedPeer.toLatin1()),
+			QStringLiteral("Чат с %1").arg(it->peer.displayName), this);
+		dialog->setAttribute(Qt::WA_DeleteOnClose);
+		dialog->show();
+	});
+	if (d->host) {
+		connect(d->host, &CollabHostService::guestChatMessageReceived, this,
+			[this](const PeerId& peer, const QString& author,
+				const QString& text, qint64) {
+				// На сервере чатом занимается гостевая комната. Клиенту
+				// открываем диалог, иначе сообщение до входа в лобби
+				// просто некуда показать.
+				if (d->host->hasLocalServices()) {
+					return;
+				}
+				auto& dialog = d->guestChatDialogs[peer];
+				if (!dialog) {
+					QString name;
+					const auto it = d->rows.constFind(QString::fromLatin1(peer.toHex()));
+					if (it != d->rows.constEnd()) {
+						name = it->peer.displayName;
+					}
+					dialog = new GuestChatDialog(d->host, peer,
+						name.isEmpty() ? QStringLiteral("Чат с сервером")
+							: QStringLiteral("Чат с %1").arg(name), this);
+					dialog->setAttribute(Qt::WA_DeleteOnClose);
+					dialog->show();
+				}
+				dialog->addIncoming(author, text);
+			});
+	}
 	connect(clearLogButton, &QPushButton::clicked, d->log,
 		&QPlainTextEdit::clear);
 	connect(helpButton, &QPushButton::clicked, this, [this] {
@@ -437,4 +483,8 @@ void CollabNetworkWidget::updateLobbyButton() {
 	const auto it = d->rows.constFind(d->selectedPeer);
 	d->lobbyButton->setVisible(it != d->rows.constEnd()
 		&& it->connected && it->lobby);
+	if (d->chatButton) {
+		d->chatButton->setVisible(it != d->rows.constEnd()
+			&& it->connected && !it->lobby);
+	}
 }

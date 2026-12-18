@@ -51,6 +51,8 @@ public:
 
 	/// Активно ли сейчас выделение рамкой.
 	bool rubberBandActive() const;
+	/// Идёт перетаскивание/масштабирование/создание связи.
+	bool isInteracting() const;
 
 	/// Начать редактирование текста простой карточки.
 	void beginEditing(BoardCard* card);

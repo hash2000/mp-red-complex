@@ -48,6 +48,7 @@ public:
 
 	/// Рамка выделения в экранных координатах.
 	bool rubberBandActive() const;
+	bool isInteracting() const;
 	QRectF rubberBandScreenRect() const;
 
 	/// Обновить курсор вне события Interaction (например, после панорамы).

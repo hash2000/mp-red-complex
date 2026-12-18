@@ -445,6 +445,10 @@ void TestCollabNetwork::testHost_ServerGuestApproval() {
 		nullptr, std::make_unique<MemoryStorage>());
 	auto bobHost = std::make_unique<CollabHostService>(bobNetwork.get(),
 		nullptr, std::make_unique<MemoryStorage>());
+	QSignalSpy aliceGuestChat(aliceHost.get(),
+		&CollabHostService::guestChatMessageReceived);
+	QSignalSpy bobGuestChat(bobHost.get(),
+		&CollabHostService::guestChatMessageReceived);
 	QString error;
 	QVERIFY2(aliceHost->createService(makeServiceDescriptor(
 		QStringLiteral("svc-guest"), QStringLiteral("alice"), true), &error),
@@ -456,6 +460,22 @@ void TestCollabNetwork::testHost_ServerGuestApproval() {
 		aliceNetwork->localPort(), QString(), &error), qPrintable(error));
 	QTRY_COMPARE_WITH_TIMEOUT(aliceNetwork->peers().size(), 1, 3000);
 	QTRY_COMPARE_WITH_TIMEOUT(aliceHost->serverGuests().size(), 1, 3000);
+	bool hasConnectionAudit = false;
+	for (const auto& entry : aliceHost->auditServer(50)) {
+		if (entry.action == QStringLiteral("connection.open")
+			&& entry.target == QString::fromLatin1(bobNetwork->localPeerId())) {
+			hasConnectionAudit = true;
+		}
+	}
+	QVERIFY(hasConnectionAudit);
+	QTRY_COMPARE_WITH_TIMEOUT(bobHost->isLobbyApproved(
+		aliceNetwork->localPeerId()) == false, true, 1000);
+	QVERIFY2(aliceHost->sendGuestChat(bobNetwork->localPeerId(),
+		QStringLiteral("кто вы?"), &error), qPrintable(error));
+	QTRY_COMPARE_WITH_TIMEOUT(bobGuestChat.size(), 1, 3000);
+	QVERIFY2(bobHost->sendGuestChat(aliceNetwork->localPeerId(),
+		QStringLiteral("я гость"), &error), qPrintable(error));
+	QTRY_COMPARE_WITH_TIMEOUT(aliceGuestChat.size(), 1, 3000);
 	const auto guest = aliceHost->serverGuests().first();
 	QVERIFY2(aliceHost->approveServerGuest(guest.peer, &error), qPrintable(error));
 	QVERIFY(aliceHost->serverGuests().isEmpty());

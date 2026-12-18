@@ -919,12 +919,31 @@ bool Board::fromJson(const QJsonObject& json, QString* error) {
 	}
 
 	const bool wasRestoring = d->restoring;
+	QSet<QString> selectedIds;
+	for (const auto& item : d->items) {
+		if (item->selected()) {
+			selectedIds.insert(item->id());
+		}
+	}
+	const QString selectedConnection = d->selectedConnectionId;
 	d->restoring = true;
 	d->items = std::move(parsedItems);
 	d->connections = parsedConnections;
 	d->options = parsedOptions;
 	d->defaultConnectionRouting = parsedDefaultRouting;
-	d->selectedConnectionId.clear();
+	for (const auto& item : d->items) {
+		if (selectedIds.contains(item->id())) {
+			item->setSelected(true);
+		}
+	}
+	d->selectedConnectionId = selectedConnection;
+	if (!d->selectedConnectionId.isEmpty()
+		&& std::none_of(d->connections.begin(), d->connections.end(),
+			[&selectedConnection](const BoardConnection& connection) {
+				return connection.id == selectedConnection;
+			})) {
+		d->selectedConnectionId.clear();
+	}
 	d->nextItemNumber = 0;
 	for (const auto& item : d->items) {
 		d->nextItemNumber = qMax(d->nextItemNumber,

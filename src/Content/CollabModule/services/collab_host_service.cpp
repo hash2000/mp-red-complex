@@ -36,6 +36,25 @@
 namespace {
 
 constexpr ChannelId kControlChannel = 0;
+constexpr const char* kGuestChatService = "__guest-room__";
+
+QString disconnectReasonName(DisconnectReason reason) {
+	switch (reason) {
+	case DisconnectReason::LocalRequest:
+		return QStringLiteral("LocalRequest");
+	case DisconnectReason::RemoteRequest:
+		return QStringLiteral("RemoteRequest");
+	case DisconnectReason::Timeout:
+		return QStringLiteral("Timeout");
+	case DisconnectReason::HandshakeFailed:
+		return QStringLiteral("HandshakeFailed");
+	case DisconnectReason::TransportError:
+		return QStringLiteral("TransportError");
+	case DisconnectReason::ProtocolError:
+		return QStringLiteral("ProtocolError");
+	}
+	return QStringLiteral("Unknown");
+}
 
 } // namespace
 
@@ -1040,6 +1059,11 @@ public:
 		if (!message) {
 			return;
 		}
+		if (message->serviceId == QString::fromLatin1(kGuestChatService)) {
+			emit q->guestChatMessageReceived(peer, message->authorName,
+				message->text, message->timestampMs);
+			return;
+		}
 		const auto runtime = runtimeFor(message->serviceId);
 		if (!runtime) {
 			return;
@@ -1546,6 +1570,16 @@ CollabHostService::CollabHostService(CollabNetworkService* network, UsersService
 			&CollabHostService::onMessageReceived);
 		connect(network, &CollabNetworkService::statusChanged, this,
 			&CollabHostService::onNetworkStatusChanged);
+		connect(network, &CollabNetworkService::transportError, this,
+			[this](const QString& context, const QString& message) {
+				d->recordAudit(QString(), QStringLiteral("connection.error"),
+					context, message);
+			});
+		connect(network, &CollabNetworkService::connectionLog, this,
+			[this](const QString& message) {
+				d->recordAudit(QString(), QStringLiteral("connection.log"),
+					QString(), message);
+			});
 	}
 
 	ServiceCatalog next;
@@ -2577,6 +2611,7 @@ QVector<AuditEntry> CollabHostService::auditServer(int limit) const {
 	if (!d->storage || limit <= 0) {
 		return entries;
 	}
+	entries.append(audit(QString(), limit));
 	for (const auto& descriptor : d->localCatalog.services()) {
 		entries.append(audit(descriptor.id, limit));
 	}
@@ -2945,6 +2980,37 @@ bool CollabHostService::sendChat(const QString& serviceId, const QString& text,
 	}
 	return d->network && d->network->send(runtime->hostPeer, kControlChannel,
 		ChatMessages::encode(message), error);
+}
+
+bool CollabHostService::sendGuestChat(const PeerId& peer, const QString& text,
+	QString* error) {
+	const QString body = text.trimmed();
+	if (body.isEmpty() || body.size() > ChatMessages::kMaxTextLength) {
+		if (error) {
+			*error = QStringLiteral("Сообщение пустое или слишком длинное.");
+		}
+		return false;
+	}
+	if (!d->network || !d->network->isRunning()) {
+		if (error) {
+			*error = QStringLiteral("Сетевой режим выключен.");
+		}
+		return false;
+	}
+	ChatMessage message;
+	message.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+	message.serviceId = QString::fromLatin1(kGuestChatService);
+	message.author = d->localSubject();
+	message.authorName = d->users && d->users->identityCard()
+		? d->users->identityCard()->displayName : QString();
+	message.text = body;
+	message.timestampMs = QDateTime::currentMSecsSinceEpoch();
+	return d->network->send(peer, kControlChannel,
+		ChatMessages::encode(message), error);
+}
+
+bool CollabHostService::hasLocalServices() const {
+	return !d->localCatalog.services().isEmpty();
 }
 
 QVector<ChatMessage> CollabHostService::chatHistory(const QString& serviceId,
@@ -3514,6 +3580,11 @@ void CollabHostService::requestCatalog(const PeerId& peer) {
 }
 
 void CollabHostService::onPeerConnected(const PeerSessionInfo& session) {
+	d->recordAudit(QString(), QStringLiteral("connection.open"),
+		QString::fromLatin1(session.id),
+		QStringLiteral("name=%1; userHash=%2; features=%3")
+			.arg(session.displayName, session.identity.userHash,
+				session.features.join(QLatin1Char(','))));
 	if (!session.identity.userHash.isEmpty()) {
 		d->peerUsers.insert(session.id, session.identity.userHash);
 	}
@@ -3542,7 +3613,12 @@ void CollabHostService::onPeerConnected(const PeerSessionInfo& session) {
 	}
 }
 
-void CollabHostService::onPeerDisconnected(const PeerId& peer, DisconnectReason) {
+void CollabHostService::onPeerDisconnected(const PeerId& peer, DisconnectReason reason) {
+	d->recordAudit(QString(), QStringLiteral("connection.close"),
+		QString::fromLatin1(peer),
+		QStringLiteral("reason=%1 (%2)")
+			.arg(static_cast<int>(reason))
+			.arg(disconnectReasonName(reason)));
 	d->removePeer(peer);
 	d->removePeerPresence(peer);
 	d->removeLocksForHolder(QString::fromLatin1(peer.toHex()));

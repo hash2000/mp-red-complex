@@ -58,7 +58,7 @@ constexpr const char* kExplorerDeleteModePermanent = "permanent";
 /// Параметры совместной работы (CollabModule).
 constexpr const char* kCollabEnabled = "collab.enabled";
 constexpr const char* kCollabListenPort = "collab.listenPort";
-constexpr int kCollabListenPortDefault = 48620;
+constexpr int kCollabListenPortDefault = 0;
 constexpr const char* kCollabDiscovery = "collab.discovery";
 constexpr const char* kCollabMaxPeers = "collab.maxPeers";
 constexpr int kCollabMaxPeersDefault = 16;

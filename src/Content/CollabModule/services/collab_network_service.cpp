@@ -7,6 +7,7 @@
 
 #include <QHostAddress>
 #include <QDataStream>
+#include <QUdpSocket>
 
 #include <utility>
 
@@ -236,6 +237,27 @@ bool CollabNetworkService::Private::startTransport(QString* error) {
 	config.listenPort = static_cast<quint16>(qBound(0,
 		readInt(SystemOptions::kCollabListenPort, SystemOptions::kCollabListenPortDefault),
 		65535));
+	if (config.listenPort == 48620) {
+		// Старое значение по умолчанию: два экземпляра на одной машине
+		// получали один UDP-порт и могли подключаться сами к себе.
+		emit q->connectionLog(QStringLiteral(
+			"legacy-порт 48620 заменён на эфемерный"));
+		config.listenPort = 0;
+	}
+	if (config.listenPort != 0) {
+		QUdpSocket probe;
+		if (!probe.bind(QHostAddress::Any, config.listenPort,
+			QAbstractSocket::DontShareAddress)) {
+			qWarning() << "CollabNetworkService: port"
+				<< config.listenPort << "is busy, using ephemeral port";
+			emit q->connectionLog(QStringLiteral(
+				"порт %1 занят, выбран эфемерный").arg(config.listenPort));
+			config.listenPort = 0;
+		}
+		else {
+			probe.close();
+		}
+	}
 	config.lanDiscovery = readBool(SystemOptions::kCollabDiscovery, true);
 	config.roomPassword = roomPassword.toUtf8();
 	config.maxPeers = static_cast<quint32>(qBound(

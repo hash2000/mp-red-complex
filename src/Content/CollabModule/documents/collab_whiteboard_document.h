@@ -14,6 +14,7 @@ class CollabService;
 class CollabHostService;
 class CollabWhiteboardWidget;
 class DatabasesService;
+class QCloseEvent;
 
 /// Документ доски (xtype collab-whiteboard): холст, лента и сохранение в
 /// отдельную базу типа `board` или буфер контекста.
@@ -48,6 +49,7 @@ public:
 protected:
 	void onContextAttached() override;
 	void onContextVariableChanged(const QString& name, const QVariant& value) override;
+	void closeEvent(QCloseEvent* event) override;
 
 private:
 	QWidget* createActiveObjectEditor(QWidget* parent);

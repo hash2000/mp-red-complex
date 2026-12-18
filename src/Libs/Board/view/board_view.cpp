@@ -907,6 +907,10 @@ bool BoardView::rubberBandActive() const {
 	return d->interaction && d->interaction->rubberBandActive();
 }
 
+bool BoardView::isInteracting() const {
+	return d->interaction && d->interaction->isInteracting();
+}
+
 void BoardView::beginEditing(BoardCard* card) {
 	d->beginEditing(card);
 }

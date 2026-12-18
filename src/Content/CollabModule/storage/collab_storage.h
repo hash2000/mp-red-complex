@@ -2,6 +2,7 @@
 #include "Content/CollabModule/storage/i_collab_storage.h"
 
 #include <QString>
+#include <QPointer>
 
 class DatabasesService;
 class SQLiteConnection;
@@ -54,6 +55,6 @@ private:
 	void assignError(QString* error, const QString& message) const;
 	void migrateLegacyPlaintext();
 
-	DatabasesService* databases = nullptr;
+	QPointer<DatabasesService> databases;
 	mutable QString errorText;
 };

@@ -46,6 +46,9 @@ public:
 	bool locked() const;
 	/// Блокировка снимает выделение: заблокированный элемент нельзя выделить.
 	void setLocked(bool locked);
+	/// Временная блокировка чужим сетевым захватом; в JSON не пишется.
+	bool remoteLocked() const;
+	void setRemoteLocked(bool locked);
 
 	/// Геометрический прямоугольник элемента в координатах доски без подписи.
 	virtual QRectF rect() const = 0;
@@ -84,6 +87,7 @@ private:
 	QString _id;
 	bool _selected = false;
 	bool _locked = false;
+	bool _remoteLocked = false;
 	std::function<void()> _aboutToChange;
 	std::function<void()> _changed;
 };

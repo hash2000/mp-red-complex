@@ -14,6 +14,7 @@
 #include "Libs/Engine/scripting/command_context/context_buffer.h"
 #include "Libs/Board/board_theme.h"
 #include "Libs/Board/item/board_item.h"
+#include "Libs/Board/item/board_card.h"
 #include "Libs/Board/item/board_header_card.h"
 #include "Libs/Board/item/board_line.h"
 #include "Libs/Board/item/board_text_card.h"
@@ -26,6 +27,7 @@
 
 #include <QAction>
 #include <QCheckBox>
+#include <QCloseEvent>
 #include <QComboBox>
 #include <QDebug>
 #include <QDialog>
@@ -48,6 +50,7 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QRectF>
+#include <QSet>
 #include <QSignalBlocker>
 #include <QSizeF>
 #include <QStringList>
@@ -121,6 +124,13 @@ struct CollabWhiteboardDocument::Private {
 	QHash<QString, ContentEditor> contentEditors;
 	quint64 contentGeneration = 0;
 	QTimer propertiesRefreshTimer;
+	QTimer boardSendTimer;
+	QTimer lockRenewTimer;
+	QTimer autosaveTimer;
+	QSet<QString> localLockedItems;
+	bool syncingLocks = false;
+	bool localDirty = false;
+	bool sharedBoard = false;
 	QString path;
 	QString bufferName;
 	QString lastDirectory = QDir::currentPath();
@@ -153,10 +163,176 @@ struct CollabWhiteboardDocument::Private {
 	QByteArray serialize() const;
 	QString locationDescription() const;
 	bool confirmDiscard();
+	void scheduleBoardSend();
+	void applyRemoteBoard(const QString& serviceId, const QString& documentId);
+	void syncSelectionLocks();
+	void applyRemoteLocks();
+	void releaseLocalLocks();
+	void bindSharedStorage();
 };
 
 Board* CollabWhiteboardDocument::Private::board() const {
 	return view ? view->board() : nullptr;
+}
+
+void CollabWhiteboardDocument::Private::scheduleBoardSend() {
+	if (!collabHost || collabServiceId.isEmpty() || collabDocumentId.isEmpty()
+		|| restoring) {
+		return;
+	}
+	localDirty = true;
+	boardSendTimer.start();
+}
+
+void CollabWhiteboardDocument::Private::applyRemoteBoard(
+	const QString& serviceId, const QString& documentId) {
+	if (serviceId != collabServiceId || documentId != collabDocumentId
+		|| !collabHost || !view) {
+		return;
+	}
+	if (view->isInteracting() || localDirty) {
+		QTimer::singleShot(80, q, [this, serviceId, documentId] {
+			applyRemoteBoard(serviceId, documentId);
+		});
+		return;
+	}
+	const QJsonObject remote = collabHost->boardState(serviceId, documentId);
+	if (remote.isEmpty() || remote == view->board()->toJson()) {
+		applyRemoteLocks();
+		return;
+	}
+	restoring = true;
+	QString error;
+	if (!view->board()->fromJson(remote, &error)) {
+		qWarning() << "CollabWhiteboardDocument: не удалось применить доску:"
+			<< error;
+	}
+	restoring = false;
+	applyRemoteLocks();
+	updateEditButtons();
+}
+
+void CollabWhiteboardDocument::Private::syncSelectionLocks() {
+	if (syncingLocks || !collabHost || !view) {
+		return;
+	}
+	syncingLocks = true;
+	QSet<QString> selected;
+	for (const auto& item : view->board()->items()) {
+		if (item->selected() && item->kind() != BoardItem::Kind::Line) {
+			selected.insert(item->id());
+		}
+	}
+	for (auto it = localLockedItems.begin(); it != localLockedItems.end();) {
+		if (!selected.contains(*it)) {
+			collabHost->releaseLock(collabServiceId, collabDocumentId, *it,
+				nullptr);
+			it = localLockedItems.erase(it);
+		}
+		else {
+			it++;
+		}
+	}
+	for (const auto& item : view->board()->items()) {
+		if (!selected.contains(item->id())
+			|| localLockedItems.contains(item->id())) {
+			continue;
+		}
+		if (collabHost->isLockHeldByOther(collabServiceId, collabDocumentId,
+			item->id())) {
+			item->setRemoteLocked(true);
+			item->setSelected(false);
+			continue;
+		}
+		QString error;
+		if (!collabHost->acquireLock(collabServiceId, collabDocumentId,
+			item->id(), &error)) {
+			qWarning() << "CollabWhiteboardDocument: элемент занят:" << error;
+			item->setRemoteLocked(true);
+			item->setSelected(false);
+			continue;
+		}
+		localLockedItems.insert(item->id());
+	}
+	syncingLocks = false;
+}
+
+void CollabWhiteboardDocument::Private::applyRemoteLocks() {
+	if (!collabHost || !view) {
+		return;
+	}
+	for (const auto& item : view->board()->items()) {
+		if (item->kind() == BoardItem::Kind::Line) {
+			continue;
+		}
+		const bool other = collabHost->isLockHeldByOther(collabServiceId,
+			collabDocumentId, item->id());
+		item->setRemoteLocked(other);
+		if (other && item->selected()) {
+			item->setSelected(false);
+		}
+	}
+}
+
+void CollabWhiteboardDocument::Private::releaseLocalLocks() {
+	if (!collabHost) {
+		return;
+	}
+	for (const auto& itemId : localLockedItems) {
+		collabHost->releaseLock(collabServiceId, collabDocumentId, itemId,
+			nullptr);
+	}
+	localLockedItems.clear();
+}
+
+void CollabWhiteboardDocument::Private::bindSharedStorage() {
+	if (!collabHost || collabServiceId.isEmpty() || !databases) {
+		return;
+	}
+	const auto descriptor = collabHost->service(collabServiceId);
+	if (!descriptor || descriptor->document.storageRef.isEmpty()) {
+		return;
+	}
+	const auto& document = descriptor->document;
+	std::unique_ptr<IBoardStorage> candidate;
+	if (document.storageKind == QStringLiteral("buffer") && q->context()) {
+		candidate = std::make_unique<BoardBufferStorage>(q->context(),
+			document.storageRef);
+	}
+	else {
+		candidate = std::make_unique<BoardDatabaseStorage>(databases,
+			document.storageRef);
+	}
+	QString error;
+	const auto bytes = candidate->load(&error);
+	if (bytes && !bytes->isEmpty()) {
+		// Если сервер уже получил состояние от участников, оно новее файла.
+		if (!collabHost->boardState(collabServiceId, collabDocumentId).isEmpty()) {
+			storage = std::move(candidate);
+		}
+		else {
+			LoadState state;
+			if (applyBytes(*bytes, &state, &error)) {
+				storage = std::move(candidate);
+				if (state.hasView && view) {
+					view->setViewState(state.zoom, state.origin);
+				}
+			}
+			else {
+				qWarning() << "CollabWhiteboardDocument: не удалось загрузить "
+					"общую доску:" << error;
+			}
+		}
+	}
+	else {
+		storage = std::move(candidate);
+	}
+	path = document.storageRef;
+	bufferName.clear();
+	setPathVariable(path);
+	if (storage) {
+		markSaved();
+	}
 }
 
 bool CollabWhiteboardDocument::Private::applyBytes(const QByteArray& bytes,
@@ -464,6 +640,19 @@ void CollabWhiteboardDocument::Private::createRibbon() {
 	});
 	saveButton->mainButton()->setMenu(saveMenu);
 	saveButton->mainButton()->setPopupMode(QToolButton::MenuButtonPopup);
+	if (sharedBoard) {
+		const QString reason = CollabWhiteboardDocument::tr(
+			"Для общей доски файл задаётся сервисом. "
+			"Сохранение выполняется автоматически.");
+		newButton->setEnabled(false);
+		openButton->setEnabled(false);
+		reloadButton->setEnabled(false);
+		saveButton->setEnabled(false);
+		openButton->setToolTip(reason);
+		saveButton->setToolTip(reason);
+		openMenu->setEnabled(false);
+		saveMenu->setEnabled(false);
+	}
 
 	auto* cardsGroup = ribbon->addGroup(CollabWhiteboardDocument::tr("Карточки"));
 	auto* createButton = ribbon->addButton(cardsGroup, QStringLiteral("➕"),
@@ -789,6 +978,7 @@ CollabWhiteboardDocument::CollabWhiteboardDocument(CollabService* service,
 	d->collabHost = host;
 	d->collabServiceId = collabServiceId;
 	d->collabDocumentId = collabDocumentId;
+	d->sharedBoard = host && !collabServiceId.isEmpty();
 
 	d->widget = new CollabWhiteboardWidget(service, this);
 	d->widget->setObjectName(QStringLiteral("CollabWhiteboardWidget"));
@@ -806,19 +996,46 @@ CollabWhiteboardDocument::CollabWhiteboardDocument(CollabService* service,
 			}
 			emit propertiesChanged();
 		});
-	QObject::connect(d->view->board(), &Board::changed, this, [this] {
-		if (d->restoring) {
-			return;
-		}
-		if (d->collabHost && !d->collabServiceId.isEmpty()
-			&& !d->collabDocumentId.isEmpty()) {
+	d->boardSendTimer.setSingleShot(true);
+	d->boardSendTimer.setInterval(16);
+	QObject::connect(&d->boardSendTimer, &QTimer::timeout, this,
+		[this] {
+			if (!d->collabHost || d->collabServiceId.isEmpty()
+				|| d->collabDocumentId.isEmpty()) {
+				return;
+			}
 			QString error;
 			if (!d->collabHost->setBoardState(d->collabServiceId,
 				d->collabDocumentId, d->view->board()->toJson(), &error)) {
 				qWarning() << "CollabWhiteboardDocument: не удалось отправить доску:"
 					<< error;
+				d->boardSendTimer.start();
 			}
+			else {
+				d->localDirty = false;
+			}
+		});
+	d->lockRenewTimer.setInterval(5000);
+	QObject::connect(&d->lockRenewTimer, &QTimer::timeout, this, [this] {
+		if (!d->collabHost) {
+			return;
 		}
+		for (const auto& itemId : d->localLockedItems) {
+			d->collabHost->acquireLock(d->collabServiceId, d->collabDocumentId,
+				itemId, nullptr);
+		}
+	});
+	d->autosaveTimer.setInterval(60000);
+	QObject::connect(&d->autosaveTimer, &QTimer::timeout, this, [this] {
+		if (d->collabHost && d->storage && !d->restoring) {
+			d->saveCurrent();
+		}
+	});
+	QObject::connect(d->view->board(), &Board::changed, this, [this] {
+		if (d->restoring) {
+			return;
+		}
+		d->scheduleBoardSend();
 		if (d->view->board()->revision() != d->savedRevision) {
 			setModified(true);
 		}
@@ -827,6 +1044,10 @@ CollabWhiteboardDocument::CollabWhiteboardDocument(CollabService* service,
 	QObject::connect(d->view->board(), &Board::selectionChanged, this,
 		[this] {
 			d->updateEditButtons();
+			if (d->restoring) {
+				return;
+			}
+			d->syncSelectionLocks();
 			if (d->view && d->view->rubberBandActive()) {
 				d->propertiesRefreshTimer.start();
 				return;
@@ -854,24 +1075,33 @@ CollabWhiteboardDocument::CollabWhiteboardDocument(CollabService* service,
 		}
 		QObject::connect(d->collabHost, &CollabHostService::boardStateChanged,
 			this, [this](const QString& serviceId, const QString& documentId) {
+				d->applyRemoteBoard(serviceId, documentId);
+			});
+		QObject::connect(d->collabHost, &CollabHostService::locksChanged,
+			this, [this](const QString& serviceId, const QString& documentId) {
+				if (serviceId == d->collabServiceId
+					&& documentId == d->collabDocumentId) {
+					d->applyRemoteLocks();
+				}
+			});
+		QObject::connect(d->collabHost, &CollabHostService::lockDenied,
+			this, [this](const QString& serviceId, const QString& documentId,
+				const QString& itemId, const QString&, qint64, const QString&) {
 				if (serviceId != d->collabServiceId
 					|| documentId != d->collabDocumentId) {
 					return;
 				}
-				const QJsonObject remote = d->collabHost
-					? d->collabHost->boardState(serviceId, documentId) : QJsonObject();
-				if (remote.isEmpty() || remote == d->view->board()->toJson()) {
-					return;
+				for (const auto& item : d->view->board()->items()) {
+					if (item->id() == itemId) {
+						item->setRemoteLocked(true);
+						item->setSelected(false);
+					}
 				}
-				d->restoring = true;
-				QString error;
-				if (!d->view->board()->fromJson(remote, &error)) {
-					qWarning() << "CollabWhiteboardDocument: не удалось применить доску:"
-						<< error;
-				}
-				d->restoring = false;
-				d->updateEditButtons();
 			});
+		d->applyRemoteLocks();
+		d->lockRenewTimer.start();
+		d->bindSharedStorage();
+		d->autosaveTimer.start();
 	}
 
 	auto* layout = new QVBoxLayout(this);
@@ -883,7 +1113,23 @@ CollabWhiteboardDocument::CollabWhiteboardDocument(CollabService* service,
 	d->updateEditButtons();
 }
 
-CollabWhiteboardDocument::~CollabWhiteboardDocument() = default;
+CollabWhiteboardDocument::~CollabWhiteboardDocument() {
+	if (d) {
+		d->releaseLocalLocks();
+		d->lockRenewTimer.stop();
+		d->boardSendTimer.stop();
+	}
+}
+
+void CollabWhiteboardDocument::closeEvent(QCloseEvent* event) {
+	if (d->view) {
+		d->view->commitEditing();
+	}
+	if (d->collabHost && d->storage) {
+		d->saveCurrent();
+	}
+	DocumentWidget::closeEvent(event);
+}
 
 CollabWhiteboardWidget* CollabWhiteboardDocument::widget() const {
 	return d->widget;
@@ -1049,6 +1295,9 @@ bool CollabWhiteboardDocument::save() {
 	if (d->view) {
 		d->view->commitEditing();
 	}
+	if (d->sharedBoard) {
+		return d->storage ? d->saveCurrent() : true;
+	}
 	if (!d->storage) {
 		return saveAs();
 	}
@@ -1056,6 +1305,9 @@ bool CollabWhiteboardDocument::save() {
 }
 
 bool CollabWhiteboardDocument::saveAs() {
+	if (d->sharedBoard) {
+		return false;
+	}
 	if (d->view) {
 		d->view->commitEditing();
 	}
