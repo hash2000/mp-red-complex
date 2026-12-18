@@ -1,8 +1,10 @@
 #include "Content/UsersModule/widgets/register_widget.h"
 #include "Content/UsersModule/services/users_registry_service.h"
+#include "Content/UsersModule/widgets/encryption_params_dialog.h"
 
 #include <QCheckBox>
 #include <QCoreApplication>
+#include <QDialog>
 #include <QEventLoop>
 #include <QClipboard>
 #include <QFormLayout>
@@ -51,7 +53,10 @@ public:
 	QLineEdit* nicknameEdit = nullptr;
 	QPushButton* registerButton = nullptr;
 	QPushButton* cancelButton = nullptr;
+	QPushButton* kdfButton = nullptr;
+	QLabel* kdfLabel = nullptr;
 	QLabel* errorLabel = nullptr;
+	AuthKdfParams kdfParams;
 
 	QPlainTextEdit* seedView = nullptr;
 	QCheckBox* savedCheck = nullptr;
@@ -67,6 +72,12 @@ RegisterWidget::RegisterWidget(UsersRegistryService* usersRegistryService, QWidg
 	: QWidget(parent)
 	, d(std::make_unique<Private>(this)) {
 	d->usersRegistryService = usersRegistryService;
+	if (d->usersRegistryService) {
+		d->kdfParams = d->usersRegistryService->defaultKdfParams();
+		connect(d->usersRegistryService,
+			&UsersRegistryService::registrationFinished, this,
+			&RegisterWidget::onRegistrationFinished);
+	}
 	setObjectName(QStringLiteral("RegisterWidget"));
 	setupLayout();
 }
@@ -93,6 +104,10 @@ void RegisterWidget::resetForm() {
 	d->passwordEdit->clear();
 	d->confirmEdit->clear();
 	d->nicknameEdit->clear();
+	if (d->usersRegistryService) {
+		d->kdfParams = d->usersRegistryService->defaultKdfParams();
+		updateKdfLabel();
+	}
 	d->savedCheck->setChecked(false);
 	d->continueButton->setEnabled(false);
 	d->seedView->clear();
@@ -158,6 +173,16 @@ void RegisterWidget::setupLayout() {
 	d->confirmEdit->setPlaceholderText(QStringLiteral("Повторите пароль"));
 	d->confirmEdit->setEchoMode(QLineEdit::Password);
 	fields->addRow(QStringLiteral("Повтор:"), d->confirmEdit);
+
+	auto* kdfRow = new QHBoxLayout();
+	d->kdfLabel = new QLabel(d->formPage);
+	d->kdfLabel->setObjectName(QStringLiteral("AuthKdfSummary"));
+	d->kdfButton = new QPushButton(QStringLiteral("Параметры шифрования"),
+		d->formPage);
+	d->kdfButton->setObjectName(QStringLiteral("AuthSecondaryButton"));
+	kdfRow->addWidget(d->kdfLabel, 1);
+	kdfRow->addWidget(d->kdfButton);
+	fields->addRow(QStringLiteral("Шифрование:"), kdfRow);
 
 	formLayout->addLayout(fields);
 
@@ -239,6 +264,14 @@ void RegisterWidget::setupLayout() {
 		&RegisterWidget::onRegisterClicked);
 	connect(d->confirmEdit, &QLineEdit::returnPressed, this,
 		&RegisterWidget::onRegisterClicked);
+	connect(d->kdfButton, &QPushButton::clicked, this, [this] {
+		EncryptionParamsDialog dialog(d->kdfParams, this);
+		if (dialog.exec() == QDialog::Accepted) {
+			d->kdfParams = dialog.selectedParams();
+			updateKdfLabel();
+		}
+	});
+	updateKdfLabel();
 }
 
 void RegisterWidget::onRegisterClicked() {
@@ -273,19 +306,20 @@ void RegisterWidget::onRegisterClicked() {
 		return;
 	}
 
-	QStringList seedPhrase;
 	setBusy(true);
-	const bool success = d->usersRegistryService->registerUser(login, password, seedPhrase,
-		nickname);
-	setBusy(false);
+	d->usersRegistryService->registerUserAsync(login, password, nickname,
+		d->kdfParams);
+}
 
+void RegisterWidget::onRegistrationFinished(bool success, const QString& error,
+	const QStringList& seedPhrase) {
+	setBusy(false);
 	if (!success) {
-		showError(registrationErrorText(d->usersRegistryService->lastError()));
+		showError(registrationErrorText(error));
 		return;
 	}
-
-	d->resultLogin = login;
-	d->resultPassword = password;
+	d->resultLogin = d->loginEdit->text().trimmed();
+	d->resultPassword = d->passwordEdit->text();
 	d->resultSeedPhrase = seedPhrase;
 	d->errorLabel->hide();
 	showSeedPage();
@@ -349,4 +383,15 @@ void RegisterWidget::setBusy(bool busy) {
 	if (busy) {
 		QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
 	}
+}
+
+void RegisterWidget::updateKdfLabel() {
+	if (!d->kdfLabel) {
+		return;
+	}
+	const auto preset = authKdfPresetFor(d->kdfParams);
+	d->kdfLabel->setText(QStringLiteral("%1 · %2 МиБ · %3 прохода(ов)")
+		.arg(authKdfPresetTitle(preset))
+		.arg(d->kdfParams.memLimit / (1024 * 1024))
+		.arg(d->kdfParams.opsLimit));
 }

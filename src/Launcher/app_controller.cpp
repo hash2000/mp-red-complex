@@ -38,6 +38,7 @@
 #include "Content/TextEditorModule/commands/buffer_edit_command.h"
 #include "Content/TextEditorModule/commands/buffer_read_command.h"
 #include "Content/TextEditorModule/services/text_cache_service.h"
+#include "Content/UsersModule/services/users_options.h"
 
 #include <QTimer>
 #include <QUuid>
@@ -61,6 +62,7 @@ ApplicationController::ApplicationController(Resources* resources, QObject* pare
 	, d(std::make_unique<Private>(this)) {
 	if (auto* registry = systemOptions()) {
 		registerCollabSystemOptions(*registry);
+		UsersOptions::registerUsersSystemOptions(*registry);
 	}
 }
 

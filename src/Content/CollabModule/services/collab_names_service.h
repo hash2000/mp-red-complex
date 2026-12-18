@@ -29,13 +29,19 @@ public:
 	QString alias(const QString& subject) const;
 	QString displayName(const QString& subject,
 		const QString& fallback = {}) const;
+	/// Имя без локального псевдонима — только для исходящих сетевых данных.
+	QString canonicalName(const QString& subject,
+		const QString& fallback = {}) const;
 	QString displayNameForPeer(const QByteArray& peerId) const;
 	QString colorForSubject(const QString& subject) const;
 
 	bool setAlias(const QString& subject, const QString& alias,
 		QString* error = nullptr);
 	bool removeAlias(const QString& subject, QString* error = nullptr);
+	bool clearAliases(QString* error = nullptr);
 	QHash<QString, QString> aliases() const;
+	QVector<LocalAliasRecord> aliasRecords() const;
+	void reload();
 	QString lastError() const;
 
 signals:

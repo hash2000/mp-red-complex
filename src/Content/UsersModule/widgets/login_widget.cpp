@@ -149,12 +149,18 @@ void LoginWidget::setupLayout() {
 	d->registerButton->setObjectName(QStringLiteral("AuthSecondaryButton"));
 	buttons->addWidget(d->registerButton, 1);
 
+	auto* usersButton = new QPushButton(QStringLiteral("Пользователи"), this);
+	usersButton->setObjectName(QStringLiteral("AuthSecondaryButton"));
+	buttons->addWidget(usersButton, 1);
+
 	mainLayout->addLayout(buttons);
 	mainLayout->addStretch();
 
 	connect(d->loginButton, &QPushButton::clicked, this, &LoginWidget::onLoginClicked);
 	connect(d->registerButton, &QPushButton::clicked, this,
 		&LoginWidget::onRegisterClicked);
+	connect(usersButton, &QPushButton::clicked, this,
+		&LoginWidget::usersManagerRequested);
 	connect(d->loginEdit, &QLineEdit::returnPressed, this, [this] {
 		d->passwordEdit->setFocus();
 	});
@@ -162,6 +168,8 @@ void LoginWidget::setupLayout() {
 		&LoginWidget::onLoginClicked);
 
 	if (d->usersService) {
+		connect(d->usersService, &UsersService::loginFinished, this,
+			&LoginWidget::onLoginFinished);
 		const auto names = d->usersService->registeredUsernames();
 		if (!names.isEmpty()) {
 			auto* completer = new QCompleter(names, this);
@@ -192,16 +200,17 @@ void LoginWidget::onLoginClicked() {
 	}
 
 	setBusy(true);
-	const bool success = d->usersService->login(login, password);
-	setBusy(false);
+	d->usersService->loginAsync(login, password);
+}
 
+void LoginWidget::onLoginFinished(bool success, const QString& error) {
+	setBusy(false);
 	if (!success) {
-		showError(loginErrorText(d->usersService->lastError()));
+		showError(loginErrorText(error));
 		d->passwordEdit->selectAll();
 		d->passwordEdit->setFocus();
 		return;
 	}
-
 	clearError();
 	d->passwordEdit->clear();
 	emit loginSuccess();

@@ -110,6 +110,16 @@ public:
 		}
 		return true;
 	}
+	bool loadAliasRecords(QVector<LocalAliasRecord>* out, QString*) const override {
+		if (!out) {
+			return false;
+		}
+		out->clear();
+		for (auto it = aliases.constBegin(); it != aliases.constEnd(); ++it) {
+			out->append({ it.key(), it.value(), 0 });
+		}
+		return true;
+	}
 	bool saveAlias(const QString& subject, const QString& alias, QString*) override {
 		aliases.insert(subject, alias);
 		return true;
@@ -320,6 +330,7 @@ private slots:
 	void testHost_AccessRules();
 	void testPresence_JsonRoundTrip();
 	void testPresence_LatestWinsAoiAndNames();
+	void testNames_AliasRecordsAndCanonical();
 	void testLocks_RegistryAndMessages();
 	void testLocks_HostGrantDenyStealRelease();
 	void testAuthority_HeartbeatFailureFencing();
@@ -835,6 +846,45 @@ void TestCollabNetwork::testPresence_LatestWinsAoiAndNames() {
 		qPrintable(error));
 	QCOMPARE(bobNames->displayNameForPeer(alicePeer), QStringLiteral("Шеф"));
 	QVERIFY(aliceNames->alias(aliceSubject).isEmpty());
+
+	// Локальный alias не должен попадать в каталог или чат для других.
+	const QString bobSubject = aliceHost->subjectForPeer(bobPeer);
+	QVERIFY2(aliceNames->setAlias(bobSubject, QStringLiteral("Босс"), &error),
+		qPrintable(error));
+	bool foundRoom = false;
+	for (const auto& room : aliceHost->lobby()) {
+		if (room.descriptor.id == QStringLiteral("svc-1")) {
+			foundRoom = true;
+			QVERIFY(!room.descriptor.lobbyParticipants.contains(
+				QStringLiteral("Босс")));
+		}
+	}
+	QVERIFY(foundRoom);
+	QVERIFY2(bobHost->sendChat(QStringLiteral("svc-1"),
+		QStringLiteral("привет"), &error), qPrintable(error));
+	QTRY_VERIFY_WITH_TIMEOUT(!aliceHost->chatHistory(QStringLiteral("svc-1"), 10)
+		.isEmpty(), 3000);
+	for (const auto& message : aliceHost->chatHistory(QStringLiteral("svc-1"), 10)) {
+		QVERIFY(message.authorName != QStringLiteral("Босс"));
+	}
+}
+
+void TestCollabNetwork::testNames_AliasRecordsAndCanonical() {
+	auto storage = std::make_unique<MemoryStorage>();
+	CollabNamesService names(std::move(storage));
+	QString error;
+	const QString subject = QStringLiteral("user:abcdef");
+	QVERIFY2(names.setAlias(subject, QStringLiteral("Локальное"), &error),
+		qPrintable(error));
+	QCOMPARE(names.displayName(subject), QStringLiteral("Локальное"));
+	QCOMPARE(names.canonicalName(subject, QStringLiteral("Сеть")),
+		QStringLiteral("Сеть"));
+	const auto records = names.aliasRecords();
+	QCOMPARE(records.size(), 1);
+	QCOMPARE(records.first().alias, QStringLiteral("Локальное"));
+	QCOMPARE(records.first().kind, QStringLiteral("user"));
+	QVERIFY2(names.clearAliases(&error), qPrintable(error));
+	QVERIFY(names.aliasRecords().isEmpty());
 }
 
 void TestCollabNetwork::testLocks_RegistryAndMessages() {

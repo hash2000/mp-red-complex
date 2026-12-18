@@ -90,6 +90,9 @@ struct TransportConfig {
 	PeerRole role = PeerRole::Host;
 	quint16 listenPort = 0;         ///< 0 — выбрать свободный
 	bool lanDiscovery = true;
+	/// Объявлять себя в multicast-обнаружении. Клиенты без сервисов
+	/// прослушивают сеть, но не обязаны быть видимыми.
+	bool discoveryAnnounce = true;
 	QByteArray roomPassword;        ///< пусто — без пароля комнаты
 	QVector<ChannelSpec> channels;
 	QStringList features;           ///< "doc.text", "media.voice", ...

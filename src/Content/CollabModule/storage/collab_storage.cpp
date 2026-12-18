@@ -606,6 +606,40 @@ bool CollabStorage::loadAliases(QHash<QString, QString>* aliases,
 	return true;
 }
 
+bool CollabStorage::loadAliasRecords(QVector<LocalAliasRecord>* records,
+	QString* error) const {
+	errorText.clear();
+	if (error) {
+		error->clear();
+	}
+	if (!records) {
+		assignError(error, QStringLiteral("Не задан приёмник псевдонимов"));
+		return false;
+	}
+	records->clear();
+	auto* db = connection(error);
+	if (!db) {
+		return false;
+	}
+	auto reader = db->executeQuery(QStringLiteral(
+		"SELECT subject, alias, updated_at FROM collab_aliases"
+		" ORDER BY updated_at DESC, subject"));
+	if (!reader) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	while (reader->next()) {
+		LocalAliasRecord record;
+		record.subject = reader->value(QStringLiteral("subject")).toString();
+		record.alias = reader->value(QStringLiteral("alias")).toString();
+		record.updatedAt = reader->value(QStringLiteral("updated_at")).toLongLong();
+		if (!record.subject.isEmpty() && !record.alias.isEmpty()) {
+			records->append(record);
+		}
+	}
+	return true;
+}
+
 bool CollabStorage::saveAlias(const QString& subject, const QString& alias,
 	QString* error) {
 	errorText.clear();

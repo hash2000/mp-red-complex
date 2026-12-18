@@ -1,6 +1,8 @@
 #include "Content/UsersModule/extensions/crypto_extensions.h"
 
 #include <QCryptographicHash>
+#include <QDataStream>
+#include <QIODevice>
 
 #include <stdexcept>
 #include <sodium.h>
@@ -13,16 +15,21 @@ QString computeUserHash(const QByteArray& masterSeed) {
 	return hash.toHex();
 }
 
-QByteArray deriveEncryptionKey(const QString& password, const QByteArray& salt) {
+QByteArray deriveEncryptionKey(const QString& password, const QByteArray& salt,
+	const AuthKdfParams& params) {
 	std::vector<uint8_t> enc_key(crypto_box_SEEDBYTES);
 	QByteArray pwdUtf8 = password.toUtf8();
+	QString paramsError;
+	if (!params.isValid(&paramsError)) {
+		throw std::runtime_error(paramsError.toStdString());
+	}
 
 	if (crypto_pwhash(
 		enc_key.data(), enc_key.size(),
 		pwdUtf8.constData(), pwdUtf8.length(),
 		reinterpret_cast<const uint8_t*>(salt.constData()),
-		crypto_pwhash_OPSLIMIT_SENSITIVE,  // Максимальная защита для seed
-		crypto_pwhash_MEMLIMIT_SENSITIVE,
+		params.opsLimit,
+		params.memLimit,
 		crypto_pwhash_ALG_ARGON2ID13) != 0) {
 		throw std::runtime_error("Key derivation failed (out of memory?)");
 	}
@@ -112,5 +119,51 @@ QString decryptSeedPhrase(const QByteArray& encryptedData, const QByteArray& enc
 		static_cast<int>(plaintext_len));
 	sodium_memzero(plaintext.data(), plaintext.size());
 	return decrypted;
+}
+
+QByteArray encodeAuthFile(const QByteArray& salt, const QByteArray& encryptedSeed,
+	const AuthKdfParams& params) {
+	QByteArray result;
+	result.append(QByteArrayLiteral("RCA1"));
+	QDataStream stream(&result, QIODevice::Append);
+	stream.setByteOrder(QDataStream::BigEndian);
+	stream << quint8(1) << quint8(1) << params.opsLimit << params.memLimit;
+	result.append(salt);
+	result.append(encryptedSeed);
+	return result;
+}
+
+bool decodeAuthFile(const QByteArray& data, QByteArray* salt,
+	QByteArray* encryptedSeed, AuthKdfParams* params, QString* error) {
+	constexpr int kHeaderSize = 4 + 1 + 1 + 4 + 4;
+	constexpr int kSaltSize = crypto_pwhash_SALTBYTES;
+	constexpr int kMinPayload = crypto_aead_xchacha20poly1305_ietf_NPUBBYTES
+		+ crypto_aead_xchacha20poly1305_ietf_ABYTES;
+	if (!data.startsWith(QByteArrayLiteral("RCA1")) || data.size() < kHeaderSize
+		+ kSaltSize + kMinPayload) {
+		if (error) {
+			*error = QStringLiteral("Неподдерживаемый формат auth.enc.");
+		}
+		return false;
+	}
+	QDataStream stream(data.mid(4));
+	stream.setByteOrder(QDataStream::BigEndian);
+	quint8 version = 0;
+	quint8 kdf = 0;
+	AuthKdfParams parsed;
+	stream >> version >> kdf >> parsed.opsLimit >> parsed.memLimit;
+	if (version != 1 || kdf != 1) {
+		if (error) {
+			*error = QStringLiteral("Неподдерживаемая версия auth.enc.");
+		}
+		return false;
+	}
+	if (!parsed.isValid(error)) {
+		return false;
+	}
+	*salt = data.mid(kHeaderSize, kSaltSize);
+	*encryptedSeed = data.mid(kHeaderSize + kSaltSize);
+	*params = parsed;
+	return true;
 }
 }

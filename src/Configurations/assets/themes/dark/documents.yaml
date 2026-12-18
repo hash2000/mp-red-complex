@@ -86,6 +86,8 @@ tabs:
     user-register: "#d19a66"
     Content.Users.User: "#e5c07b"
     user-profile: "#e5c07b"
+    Content.Users.Manager: "#61afef"
+    users-manager: "#61afef"
 
     # Панели оболочки
     System.Panels.ConsolePanel: "#7f9f7f"
@@ -170,6 +172,8 @@ tabs:
     user-register: "📝"
     Content.Users.User: "👤"
     user-profile: "👤"
+    Content.Users.Manager: "👥"
+    users-manager: "👥"
 
     # Панели оболочки
     System.Panels.ConsolePanel: "🖥"

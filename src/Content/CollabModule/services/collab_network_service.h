@@ -54,6 +54,8 @@ public:
 	bool setEnabled(bool enabled, QString* error = nullptr);
 	bool setListenPort(quint16 port, QString* error = nullptr);
 	void setRoomPassword(const QString& password);
+	bool isForceDiscovery() const;
+	bool setForceDiscovery(bool enabled, QString* error = nullptr);
 	bool connectTo(const QHostAddress& address, quint16 port,
 		const QString& password = {}, QString* error = nullptr);
 	bool connectTo(const QString& address, const QString& password = {},

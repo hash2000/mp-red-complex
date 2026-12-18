@@ -22,6 +22,10 @@ static QString kSql_accountDelete = R"(
 static QString kSql_usersSelect = R"(
 	select username from accounts order by last_login desc
 )";
+static QString kSql_accountsSelect = R"(
+	select user_hash, username, created_at, last_login
+	from accounts order by last_login desc
+)";
 
 }
 
@@ -137,4 +141,22 @@ QStringList UsersRegistryDataProviderDb::listUsernames() const {
 	}
 
 	return usernames;
+}
+
+QVector<UserAccount> UsersRegistryDataProviderDb::listAccounts() const {
+	auto conn = d->databasesService->connection("accounts");
+	if (!conn) {
+		return {};
+	}
+	auto reader = conn->executeQuery(kSql_accountsSelect);
+	QVector<UserAccount> accounts;
+	while (reader && reader->next()) {
+		UserAccount account;
+		account.userHash = reader->value("user_hash").toString();
+		account.username = reader->value("username").toString();
+		account.createdAt = reader->value("created_at").toLongLong();
+		account.lastLogin = reader->value("last_login").toLongLong();
+		accounts.append(account);
+	}
+	return accounts;
 }

@@ -31,6 +31,8 @@ signals:
 
 private slots:
 	void onRegisterClicked();
+	void onRegistrationFinished(bool success, const QString& error,
+		const QStringList& seedPhrase);
 	void onContinueClicked();
 	void onCancelClicked();
 	void onCopySeedClicked();
@@ -40,6 +42,7 @@ private:
 	void showError(const QString& message);
 	void showSeedPage();
 	void setBusy(bool busy);
+	void updateKdfLabel();
 
 	class Private;
 	std::unique_ptr<Private> d;

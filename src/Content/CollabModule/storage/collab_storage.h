@@ -22,6 +22,8 @@ public:
 		QString* error = nullptr) override;
 	bool loadAliases(QHash<QString, QString>* aliases,
 		QString* error = nullptr) const override;
+	bool loadAliasRecords(QVector<LocalAliasRecord>* records,
+		QString* error = nullptr) const override;
 	bool saveAlias(const QString& subject, const QString& alias,
 		QString* error = nullptr) override;
 	bool removeAlias(const QString& subject, QString* error = nullptr) override;

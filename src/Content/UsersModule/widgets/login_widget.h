@@ -26,9 +26,11 @@ public:
 signals:
 	void loginSuccess();
 	void registerRequested();
+	void usersManagerRequested();
 
 private slots:
 	void onLoginClicked();
+	void onLoginFinished(bool success, const QString& error);
 	void onRegisterClicked();
 
 private:

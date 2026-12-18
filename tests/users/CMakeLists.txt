@@ -20,6 +20,7 @@ target_link_libraries(TestUsers PRIVATE
 	Qt6::Widgets
 	Qt6::Test
 	RedComplexUsersModule
+	RedComplexCollabModule
 	RedComplexDatabaseModule
 	RedComplexDocumentsUI
 	RedComplexEngine

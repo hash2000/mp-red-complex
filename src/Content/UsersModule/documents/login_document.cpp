@@ -3,6 +3,8 @@
 #include "Content/UsersModule/services/users_service.h"
 #include "Content/UsersModule/widgets/login_widget.h"
 #include "Content/UsersModule/widgets/register_widget.h"
+#include "Libs/Engine/scripting/command_context.h"
+#include "Libs/Engine/scripting/command_controller.h"
 
 #include <QStackedWidget>
 #include <QVBoxLayout>
@@ -41,6 +43,13 @@ LoginDocument::LoginDocument(UsersService* usersService,
 	});
 	connect(d->login, &LoginWidget::registerRequested, this,
 		&LoginDocument::showRegisterPage);
+	connect(d->login, &LoginWidget::usersManagerRequested, this, [this] {
+		auto* controller = context() ? context()->commandController() : nullptr;
+		if (controller) {
+			controller->execute(QStringLiteral(
+				"documents action=create, target=users-manager"));
+		}
+	});
 	connect(d->registerWidget, &RegisterWidget::cancelRequested, this, [this] {
 		const auto login = d->registerWidget->login();
 		showLoginPage();

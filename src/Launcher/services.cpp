@@ -137,7 +137,8 @@ public:
 		registerFactory<UsersRegistryService>([this] {
 			return std::make_unique<UsersRegistryService>(
 				resources,
-				usersRegistryDataProvider.get());
+				usersRegistryDataProvider.get(),
+				globalContext);
 		});
 
 		registerFactory<FetchApiService>([this]() {

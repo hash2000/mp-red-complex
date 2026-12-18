@@ -18,6 +18,7 @@ struct LanDiscoveryConfig {
 	QString displayName;
 	QString appVersion;
 	quint16 listenPort = 0;
+	bool announce = true;
 
 	QHostAddress group = QHostAddress(QStringLiteral("239.255.77.77"));
 	quint16 port = 48610;

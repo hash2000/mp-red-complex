@@ -1047,7 +1047,7 @@ public:
 		if (runtime->hosting) {
 			message->author = q->subjectForPeer(peer);
 			message->authorName = names
-				? names->displayName(message->author, QString()) : QString();
+				? names->canonicalName(message->author, QString()) : QString();
 			message->timestampMs = QDateTime::currentMSecsSinceEpoch();
 			message->storageId = chatStorageId(message->serviceId);
 			if (storage) {
@@ -1553,7 +1553,7 @@ CollabHostService::CollabHostService(CollabNetworkService* network, UsersService
 		ServiceDescriptor advertised = descriptor;
 		advertised.lobbyParticipants.clear();
 		const QString hostName = d->names
-			? d->names->displayName(d->localSubject(), QString()) : QString();
+			? d->names->canonicalName(d->localSubject(), QString()) : QString();
 		advertised.lobbyParticipants.append(
 			hostName.isEmpty() ? QStringLiteral("Вы") : hostName);
 		const auto runtime = d->runtimes.constFind(descriptor.id);
@@ -1561,7 +1561,7 @@ CollabHostService::CollabHostService(CollabNetworkService* network, UsersService
 			for (const auto& peer : runtime.value()->peers) {
 				const QString subject = subjectForPeer(peer);
 				QString name = d->names
-					? d->names->displayName(subject, QString()) : QString();
+					? d->names->canonicalName(subject, QString()) : QString();
 				if (name.isEmpty()) {
 					name = QStringLiteral("peer:%1")
 						.arg(QString::fromLatin1(peer.toHex().left(8)));
@@ -1622,8 +1622,8 @@ std::optional<ServiceDescriptor> CollabHostService::service(const QString& id) c
 
 QVector<LobbyService> CollabHostService::lobby() const {
 	QVector<LobbyService> result;
-	const QString hostName = d->names
-		? d->names->displayName(d->localSubject(), QString()) : QString();
+		const QString hostName = d->names
+			? d->names->canonicalName(d->localSubject(), QString()) : QString();
 	for (const auto& descriptor : d->localCatalog.services()) {
 		LobbyService entry;
 		entry.descriptor = descriptor;
@@ -1636,7 +1636,7 @@ QVector<LobbyService> CollabHostService::lobby() const {
 			for (const auto& peer : runtime.value()->peers) {
 				const QString subject = subjectForPeer(peer);
 				QString name = d->names
-					? d->names->displayName(subject, QString()) : QString();
+					? d->names->canonicalName(subject, QString()) : QString();
 				if (name.isEmpty()) {
 					name = QStringLiteral("peer:%1")
 						.arg(QString::fromLatin1(peer.toHex().left(8)));
@@ -3722,7 +3722,7 @@ void CollabHostService::rebuildAdvertisedCatalog() {
 		ServiceDescriptor advertised = descriptor;
 		advertised.lobbyParticipants.clear();
 		const QString hostName = d->names
-			? d->names->displayName(d->localSubject(), QString()) : QString();
+			? d->names->canonicalName(d->localSubject(), QString()) : QString();
 		advertised.lobbyParticipants.append(
 			hostName.isEmpty() ? QStringLiteral("Вы") : hostName);
 		const auto runtime = d->runtimes.constFind(descriptor.id);
@@ -3730,7 +3730,7 @@ void CollabHostService::rebuildAdvertisedCatalog() {
 			for (const auto& peer : runtime.value()->peers) {
 				const QString subject = subjectForPeer(peer);
 				QString name = d->names
-					? d->names->displayName(subject, QString()) : QString();
+					? d->names->canonicalName(subject, QString()) : QString();
 				if (name.isEmpty()) {
 					name = QStringLiteral("peer:%1")
 						.arg(QString::fromLatin1(peer.toHex().left(8)));

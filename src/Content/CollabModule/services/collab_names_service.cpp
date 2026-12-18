@@ -73,6 +73,12 @@ void CollabNamesService::registerPeer(const QByteArray& peerId,
 				if (!d->storage->saveAlias(newSubject, alias.value(), &error)) {
 					d->errorText = error;
 				}
+				else {
+					// Старая запись peer:… больше не нужна: иначе в менеджере
+					// остаётся дубль, а после перезапуска — два имени.
+					d->storage->removeAlias(oldSubject, nullptr);
+					d->aliasesMap.remove(oldSubject);
+				}
 			}
 		}
 	}
@@ -91,6 +97,18 @@ QString CollabNamesService::displayName(const QString& subject,
 	if (!local.isEmpty()) {
 		return local;
 	}
+	const QString known = d->knownNames.value(subject);
+	if (!known.isEmpty()) {
+		return known;
+	}
+	if (!fallback.isEmpty()) {
+		return fallback;
+	}
+	return QStringLiteral("Участник %1").arg(shortSubject(subject));
+}
+
+QString CollabNamesService::canonicalName(const QString& subject,
+	const QString& fallback) const {
 	const QString known = d->knownNames.value(subject);
 	if (!known.isEmpty()) {
 		return known;
@@ -153,8 +171,60 @@ bool CollabNamesService::removeAlias(const QString& subject, QString* error) {
 	return true;
 }
 
+bool CollabNamesService::clearAliases(QString* error) {
+	d->errorText.clear();
+	if (error) {
+		error->clear();
+	}
+	const auto subjects = d->aliasesMap.keys();
+	for (const auto& subject : subjects) {
+		if (!removeAlias(subject, error)) {
+			return false;
+		}
+	}
+	return true;
+}
+
 QHash<QString, QString> CollabNamesService::aliases() const {
 	return d->aliasesMap;
+}
+
+QVector<LocalAliasRecord> CollabNamesService::aliasRecords() const {
+	QVector<LocalAliasRecord> records;
+	if (d->storage) {
+		QString error;
+		if (!d->storage->loadAliasRecords(&records, &error)) {
+			d->errorText = error;
+		}
+	}
+	if (records.isEmpty() && !d->aliasesMap.isEmpty()) {
+		for (auto it = d->aliasesMap.constBegin(); it != d->aliasesMap.constEnd();
+			++it) {
+			records.append({ it.key(), it.value(), 0 });
+		}
+	}
+	for (auto& record : records) {
+		const int colon = record.subject.indexOf(QLatin1Char(':'));
+		record.kind = colon > 0 ? record.subject.left(colon) : QString();
+		record.target = colon >= 0 ? record.subject.mid(colon + 1) : record.subject;
+		record.canonicalName = canonicalName(record.subject);
+	}
+	return records;
+}
+
+void CollabNamesService::reload() {
+	if (!d->storage) {
+		return;
+	}
+	QHash<QString, QString> loaded;
+	QString error;
+	if (d->storage->loadAliases(&loaded, &error)) {
+		d->aliasesMap = loaded;
+		emit aliasesChanged();
+	}
+	else {
+		d->errorText = error;
+	}
 }
 
 QString CollabNamesService::lastError() const {

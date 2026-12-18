@@ -30,6 +30,8 @@ public:
 	bool login(
 		const QString& username,
 		const QString& password);
+	/// Асинхронный вход: KDF выполняется в фоновом потоке, UI не блокируется.
+	void loginAsync(const QString& username, const QString& password);
 
 	void logout();
 
@@ -66,6 +68,7 @@ public:
 
 signals:
 	void loginSuccess(const UserView& user);
+	void loginFinished(bool success, const QString& error);
 	void loggedOut();
 private:
 	class Private;

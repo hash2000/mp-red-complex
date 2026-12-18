@@ -133,7 +133,7 @@ void LanDiscovery::readPendingDatagrams() {
 }
 
 void LanDiscovery::announce() {
-	if (!running) {
+	if (!running || !config.announce) {
 		return;
 	}
 

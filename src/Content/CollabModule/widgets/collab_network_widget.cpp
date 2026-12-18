@@ -8,6 +8,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QListWidget>
+#include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSet>
@@ -45,6 +46,7 @@ public:
 	CollabNetworkService* service = nullptr;
 	CollabHostService* host = nullptr;
 	QCheckBox* enabledCheck = nullptr;
+	QCheckBox* forceDiscoveryCheck = nullptr;
 	QLabel* statusValue = nullptr;
 	QLabel* peerIdValue = nullptr;
 	QLabel* portValue = nullptr;
@@ -81,6 +83,12 @@ CollabNetworkWidget::CollabNetworkWidget(CollabNetworkService* service,
 	d->enabledCheck = new QCheckBox(QStringLiteral("Сетевой режим"), networkTab);
 	auto* networkHeader = new QHBoxLayout();
 	networkHeader->addWidget(d->enabledCheck);
+	d->forceDiscoveryCheck = new QCheckBox(
+		QStringLiteral("Принудительное обнаружение"), networkTab);
+	d->forceDiscoveryCheck->setToolTip(QStringLiteral(
+		"Объявлять узел в локальной сети, даже если у него нет сервисов. "
+		"Только для тестирования."));
+	networkHeader->addWidget(d->forceDiscoveryCheck);
 	networkHeader->addStretch(1);
 	auto* servicesButton = new QPushButton(QStringLiteral("🧩"), networkTab);
 	servicesButton->setToolTip(QStringLiteral("Перейти к сервисам"));
@@ -124,7 +132,9 @@ CollabNetworkWidget::CollabNetworkWidget(CollabNetworkService* service,
 	peersSplitter->setStretchFactor(0, 3);
 	peersSplitter->setStretchFactor(1, 1);
 	peersLayout->addWidget(peersSplitter, 1);
-	auto* refreshButton = new QPushButton(QStringLiteral("Обновить"), peersTab);
+	auto* refreshButton = new QPushButton(QStringLiteral("↻"), peersTab);
+	refreshButton->setToolTip(QStringLiteral("Обновить список соседей"));
+	refreshButton->setAccessibleName(QStringLiteral("Обновить"));
 	d->lobbyButton = new QPushButton(QStringLiteral("🏠"), peersTab);
 	d->lobbyButton->setToolTip(QStringLiteral("Открыть лобби узла"));
 	d->lobbyButton->setAccessibleName(QStringLiteral("В лобби"));
@@ -132,9 +142,13 @@ CollabNetworkWidget::CollabNetworkWidget(CollabNetworkService* service,
 	auto* clearLogButton = new QPushButton(QStringLiteral("🧹"), peersTab);
 	clearLogButton->setToolTip(QStringLiteral("Очистить журнал подключений"));
 	clearLogButton->setAccessibleName(QStringLiteral("Очистить журнал"));
+	auto* helpButton = new QPushButton(QStringLiteral("❔"), peersTab);
+	helpButton->setToolTip(QStringLiteral("Справка по причинам отключения"));
+	helpButton->setAccessibleName(QStringLiteral("Справка"));
 	auto* peerActions = new QHBoxLayout();
 	peerActions->addWidget(d->lobbyButton);
 	peerActions->addStretch(1);
+	peerActions->addWidget(helpButton);
 	peerActions->addWidget(clearLogButton);
 	peerActions->addWidget(refreshButton);
 	peersLayout->addLayout(peerActions);
@@ -159,12 +173,47 @@ CollabNetworkWidget::CollabNetworkWidget(CollabNetworkService* service,
 			: QStringLiteral("Сетевой режим выключен."), false);
 		refresh();
 	});
+	connect(d->forceDiscoveryCheck, &QCheckBox::toggled, this, [this](bool checked) {
+		if (d->updating || !d->service) {
+			return;
+		}
+		QString error;
+		if (!d->service->setForceDiscovery(checked, &error)) {
+			emit statusMessage(QStringLiteral("Обнаружение не изменено: %1").arg(error),
+				true);
+			refresh();
+			return;
+		}
+		emit statusMessage(checked
+			? QStringLiteral("Принудительное обнаружение включено.")
+			: QStringLiteral("Принудительное обнаружение выключено."), false);
+	});
 	connect(refreshButton, &QPushButton::clicked, this,
 		&CollabNetworkWidget::refresh);
 	connect(d->lobbyButton, &QPushButton::clicked, this,
 		&CollabNetworkWidget::openLobbyRequested);
 	connect(clearLogButton, &QPushButton::clicked, d->log,
 		&QPlainTextEdit::clear);
+	connect(helpButton, &QPushButton::clicked, this, [this] {
+		QMessageBox::information(this, QStringLiteral("Причины отключения"),
+			QStringLiteral(
+				"<b>1 — RemoteRequest</b><br>"
+				"Удалённая сторона закрыла соединение (Bye): выключила сеть, "
+				"выгнала участника или завершила приложение.<br><br>"
+				"<b>2 — Timeout</b><br>"
+				"Не пришли ping/pong за отведённое время.<br><br>"
+				"<b>3 — HandshakeFailed</b><br>"
+				"Не сошлись версия протокола, appId, подпись карточки или "
+				"параметр комнаты.<br><br>"
+				"<b>4 — TransportError</b><br>"
+				"Ошибка GNS/сети: адрес недоступен, соединение разорвано "
+				"транспортом.<br><br>"
+				"<b>5 — ProtocolError</b><br>"
+				"Нарушен протокол или закрыта лишняя встречная сессия "
+				"(glare).<br><br>"
+				"<b>0 — LocalRequest</b><br>"
+				"Локальный узел сам закрыл соединение."));
+	});
 	connect(d->peersList, &QListWidget::itemDoubleClicked, this,
 		[this](QListWidgetItem*) { connectSelectedPeer(); });
 	connect(d->peersList, &QListWidget::currentItemChanged, this,
@@ -254,6 +303,7 @@ void CollabNetworkWidget::refresh() {
 
 	d->updating = true;
 	d->enabledCheck->setChecked(d->service->isNetworkEnabled());
+	d->forceDiscoveryCheck->setChecked(d->service->isForceDiscovery());
 	d->updating = false;
 
 	const bool running = d->service->isRunning();

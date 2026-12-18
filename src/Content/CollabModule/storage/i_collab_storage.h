@@ -10,6 +10,15 @@
 #include <QString>
 #include <QVector>
 
+struct LocalAliasRecord {
+	QString subject;
+	QString alias;
+	qint64 updatedAt = 0;
+	QString canonicalName;
+	QString kind;
+	QString target;
+};
+
 /// Хранилище сервисов узла. Реализация по умолчанию — CollabStorage (база
 /// типа `collab`); тесты и будущие серверы могут подставить своё.
 class ICollabStorage {
@@ -27,6 +36,8 @@ public:
 	virtual bool saveAccessPolicy(const QString& serviceId,
 		const AccessPolicy& policy, QString* error = nullptr) = 0;
 	virtual bool loadAliases(QHash<QString, QString>* aliases,
+		QString* error = nullptr) const = 0;
+	virtual bool loadAliasRecords(QVector<LocalAliasRecord>* records,
 		QString* error = nullptr) const = 0;
 	virtual bool saveAlias(const QString& subject, const QString& alias,
 		QString* error = nullptr) = 0;

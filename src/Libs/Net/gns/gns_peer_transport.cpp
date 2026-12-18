@@ -187,6 +187,7 @@ void GnsPeerTransport::startDiscovery() {
 	discoveryConfig.displayName = config.displayName;
 	discoveryConfig.appVersion = config.appVersion;
 	discoveryConfig.listenPort = port;
+	discoveryConfig.announce = config.discoveryAnnounce;
 	discoveryConfig.group = config.discoveryGroup;
 	discoveryConfig.port = config.discoveryPort;
 	discoveryConfig.announceIntervalMs = config.discoveryIntervalMs;

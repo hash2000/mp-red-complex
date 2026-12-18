@@ -12,11 +12,34 @@
 #include <QByteArray>
 #include <QFile>
 #include <QJsonDocument>
+#include <QFutureWatcher>
+#include <QtConcurrent/QtConcurrent>
 
 #include <sodium.h>
 
 class UsersService::Private {
 public:
+	struct LoginSecrets {
+		bool ok = false;
+		QString error;
+		QString userHash;
+		QString username;
+		QString displayName;
+		QByteArray encryptedSeed;
+		QByteArray masterSeed;
+		QByteArray dbKey;
+		IdentityKeys identity;
+		QDir profilePath;
+	};
+
+	struct LoginInput {
+		QString userHash;
+		QDir profilePath;
+		QByteArray salt;
+		QByteArray encryptedSeed;
+		AuthKdfParams params;
+	};
+
 	Private(UsersService* parent) : q(parent) { }
 	UsersService* q;
 
@@ -31,13 +54,19 @@ public:
 	bool hasIdentity = false;
 	std::shared_ptr<UserView> currentUser;
 	QString lastError;
+	std::unique_ptr<QFutureWatcher<LoginSecrets>> loginWatcher;
+
+	bool readLoginInput(const QString& username, LoginInput* out, QString* error);
+	LoginSecrets deriveLogin(const LoginInput& input, const QString& password);
+	void applyLogin(LoginSecrets& secrets);
 
 	// Читаем зашифрованную seed-фразу из файла
 	static bool loadEncryptedSeed(
 		const QDir& profilePath,
 		const QString& userHash,
 		QByteArray& outSalt,
-		QByteArray& outEncryptedSeed);
+		QByteArray& outEncryptedSeed,
+		AuthKdfParams& outParams);
 };
 
 UsersService::UsersService(
@@ -54,138 +83,174 @@ UsersService::UsersService(
 
 UsersService::~UsersService() = default;
 
-bool UsersService::login(const QString& username, const QString& password) {
-	using namespace Extensions::Users::Crypto;
-
-	d->lastError.clear();
-	if (isAuthenticated()) {
-		logout();
+bool UsersService::Private::readLoginInput(const QString& username,
+	LoginInput* out, QString* error) {
+	const QString userHash = usersRegistryDataProvider
+		? usersRegistryDataProvider->getUserHashByUsername(username) : QString();
+	if (userHash.isEmpty()) {
+		*error = QStringLiteral("Пользователь не зарегистрирован.");
+		return false;
 	}
+	auto profilePath = resources->createProfilePath(userHash, true);
+	if (!profilePath) {
+		*error = QStringLiteral("Не удалось открыть каталог профиля.");
+		return false;
+	}
+	LoginInput input;
+	input.userHash = userHash;
+	input.profilePath = *profilePath;
+	if (!loadEncryptedSeed(*profilePath, userHash, input.salt,
+		input.encryptedSeed, input.params)) {
+		*error = QStringLiteral("Профиль не найден или auth.enc повреждён.");
+		return false;
+	}
+	*out = input;
+	return true;
+}
 
+UsersService::Private::LoginSecrets UsersService::Private::deriveLogin(
+	const LoginInput& input, const QString& password) {
+	using namespace Extensions::Users::Crypto;
+	LoginSecrets secrets;
+	secrets.userHash = input.userHash;
+	secrets.profilePath = input.profilePath;
+	secrets.encryptedSeed = input.encryptedSeed;
 	try {
-		const QString userHash = d->usersRegistryDataProvider->getUserHashByUsername(username);
-		if (userHash.isEmpty()) {
-			throw std::runtime_error("Username is not registered.");
-		}
-
-		auto profile_path = d->resources->createProfilePath(userHash, true);
-		if (!profile_path) {
-			throw std::runtime_error("Can't open user profile path.");
-		}
-
-		// 1. Читаем зашифрованную seed-фразу из файла
-		QByteArray salt, encryptedSeed;
-		if (!Private::loadEncryptedSeed(profile_path.value(), userHash, salt, encryptedSeed)) {
-			throw std::runtime_error("User not found or auth file corrupted");
-		}
-
-		// 2. Выводим ключ шифрования из пароля
-		QByteArray encKey = deriveEncryptionKey(password, salt);
-
-		// 3. Расшифровываем seed-фразу
+		QByteArray encKey = deriveEncryptionKey(password, input.salt,
+			input.params);
 		QString seedPhraseStr;
 		try {
-			seedPhraseStr = decryptSeedPhrase(encryptedSeed, encKey);
+			seedPhraseStr = decryptSeedPhrase(input.encryptedSeed, encKey);
 		}
-		catch (const std::exception& e) {
+		catch (const std::exception&) {
 			sodium_memzero(encKey.data(), encKey.size());
 			throw std::runtime_error("Invalid password");
 		}
-
-		// 4. Парсим seed-фразу
-		QStringList seedPhrase = seedPhraseStr.split(' ', Qt::SkipEmptyParts);
-
-		// 5. Получаем мастер-сид из seed-фразы
-		Bip39 bip39(d->resources);
+		const QStringList seedPhrase = seedPhraseStr.split(' ', Qt::SkipEmptyParts);
+		Bip39 bip39(resources);
 		QByteArray masterSeed = bip39.mnemonicToSeed(seedPhrase);
-
-		// 6. Проверяем, что user_hash совпадает
-		QString computedHash = computeUserHash(masterSeed);
-		if (computedHash != userHash) {
+		if (computeUserHash(masterSeed) != input.userHash) {
 			sodium_memzero(masterSeed.data(), masterSeed.size());
 			sodium_memzero(encKey.data(), encKey.size());
 			throw std::runtime_error("User hash mismatch (data corruption?)");
 		}
-
-		QByteArray dbKey;
-		try {
-			// 7. Выводим ключ для БД
-			dbKey = deriveDatabaseKey(masterSeed);
-		}
-		catch (const std::exception& e) {
-			sodium_memzero(masterSeed.data(), masterSeed.size());
-			sodium_memzero(encKey.data(), encKey.size());
-			throw std::runtime_error("Invalid master seed");
-		}
-
-		// 8. Выводим ключи идентичности: ими подписывается рукопожатие и
-		// шифруются сообщения. Ключи детерминированы seed-фразой и не
-		// передаются серверам.
+		secrets.dbKey = deriveDatabaseKey(masterSeed);
 		QString identityError;
 		auto identity = Identity::fromMasterSeed(masterSeed, &identityError);
-		if (!identity) {
-			sodium_memzero(masterSeed.data(), masterSeed.size());
-			sodium_memzero(encKey.data(), encKey.size());
-			sodium_memzero(dbKey.data(), dbKey.size());
-			throw std::runtime_error(identityError.toStdString());
-		}
-		if (identity->userHash != userHash) {
-			identity->wipe();
-			sodium_memzero(masterSeed.data(), masterSeed.size());
-			sodium_memzero(encKey.data(), encKey.size());
-			sodium_memzero(dbKey.data(), dbKey.size());
-			throw std::runtime_error("Identity hash mismatch (data corruption?)");
-		}
-
-		// 9. Устанавливаем контекст пользователя. Отображаемое имя берём из
-		// локальной карточки (никнейм), а не из логина.
-		QString displayName = username;
-		QFile cardFile(profile_path.value().filePath(QStringLiteral("identity.json")));
-		if (cardFile.open(QIODevice::ReadOnly)) {
-			const auto card = IdentityCard::fromJson(
-				QJsonDocument::fromJson(cardFile.readAll()).object());
-			QString cardError;
-			if (card && card->userHash == userHash
-				&& Identity::verifyCard(*card, &cardError)
-				&& !card->displayName.trimmed().isEmpty()) {
-				displayName = card->displayName.trimmed();
+		if (!identity || identity->userHash != input.userHash) {
+			if (identity) {
+				identity->wipe();
 			}
+			sodium_memzero(masterSeed.data(), masterSeed.size());
+			sodium_memzero(encKey.data(), encKey.size());
+			sodium_memzero(secrets.dbKey.data(), secrets.dbKey.size());
+			throw std::runtime_error(identityError.isEmpty()
+				? "Identity hash mismatch (data corruption?)"
+				: identityError.toStdString());
 		}
-		d->currentUserHash = userHash;
-		d->currentUserName = username;
-		d->currentDisplayName = displayName;
-		d->identity = *identity;
-		d->hasIdentity = true;
-		d->resources->loadProfile(userHash);
-		d->databasesService->setEncryptionKey(dbKey);
-		d->databasesService->reloadAliases();
-		d->encryptedSeed = encryptedSeed;
-
-		// 10. Отмечаем вход в локальном реестре (только на этой машине)
-		d->usersRegistryDataProvider->updateLastLogin(userHash);
-
-		auto view = std::make_shared<UserView>();
-		view->data = std::make_shared<UserData>();
-		view->data->loginHash = userHash;
-		view->data->displayName = displayName;
-		d->currentUser = view;
-
-		// 11. Очищаем чувствительные данные
+		secrets.identity = *identity;
 		identity->wipe();
+		secrets.ok = true;
 		sodium_memzero(masterSeed.data(), masterSeed.size());
 		sodium_memzero(encKey.data(), encKey.size());
-		sodium_memzero(dbKey.data(), dbKey.size());
-
-		qDebug() << "User logged in successfully. Hash:" << userHash;
-		emit loginSuccess(*view);
 	}
 	catch (const std::exception& e) {
-		d->lastError = QString::fromUtf8(e.what());
-		qCritical() << "Login failed:" << e.what();
+		secrets.ok = false;
+		secrets.error = QString::fromUtf8(e.what());
+	}
+	return secrets;
+}
+
+void UsersService::Private::applyLogin(LoginSecrets& secrets) {
+	QString displayName = secrets.username;
+	QFile cardFile(secrets.profilePath.filePath(QStringLiteral("identity.json")));
+	if (cardFile.open(QIODevice::ReadOnly)) {
+		const auto card = IdentityCard::fromJson(
+			QJsonDocument::fromJson(cardFile.readAll()).object());
+		QString cardError;
+		if (card && card->userHash == secrets.userHash
+			&& Identity::verifyCard(*card, &cardError)
+			&& !card->displayName.trimmed().isEmpty()) {
+			displayName = card->displayName.trimmed();
+		}
+	}
+	currentUserHash = secrets.userHash;
+	currentUserName = secrets.username;
+	currentDisplayName = displayName;
+	identity = secrets.identity;
+	hasIdentity = true;
+	resources->loadProfile(secrets.userHash);
+	databasesService->setEncryptionKey(secrets.dbKey);
+	databasesService->reloadAliases();
+	encryptedSeed = secrets.encryptedSeed;
+	usersRegistryDataProvider->updateLastLogin(secrets.userHash);
+
+	auto view = std::make_shared<UserView>();
+	view->data = std::make_shared<UserData>();
+	view->data->loginHash = secrets.userHash;
+	view->data->displayName = displayName;
+	currentUser = view;
+
+	secrets.identity.wipe();
+	sodium_memzero(secrets.dbKey.data(), secrets.dbKey.size());
+	qDebug() << "User logged in successfully. Hash:" << secrets.userHash;
+	emit q->loginSuccess(*view);
+}
+
+bool UsersService::login(const QString& username, const QString& password) {
+	d->lastError.clear();
+	if (isAuthenticated()) {
+		logout();
+	}
+	Private::LoginInput input;
+	QString error;
+	if (!d->readLoginInput(username, &input, &error)) {
+		d->lastError = error;
 		return false;
 	}
-
+	auto secrets = d->deriveLogin(input, password);
+	if (!secrets.ok) {
+		d->lastError = secrets.error;
+		return false;
+	}
+	secrets.username = username;
+	d->applyLogin(secrets);
 	return true;
+}
+
+void UsersService::loginAsync(const QString& username, const QString& password) {
+	if (d->loginWatcher) {
+		return;
+	}
+	d->lastError.clear();
+	if (isAuthenticated()) {
+		logout();
+	}
+	Private::LoginInput input;
+	QString error;
+	if (!d->readLoginInput(username, &input, &error)) {
+		d->lastError = error;
+		emit loginFinished(false, error);
+		return;
+	}
+	d->loginWatcher = std::make_unique<QFutureWatcher<Private::LoginSecrets>>();
+	connect(d->loginWatcher.get(), &QFutureWatcher<Private::LoginSecrets>::finished,
+		this, [this, username] {
+			auto secrets = d->loginWatcher->result();
+			if (auto* watcher = d->loginWatcher.release()) {
+				watcher->deleteLater();
+			}
+			if (!secrets.ok) {
+				d->lastError = secrets.error;
+				emit loginFinished(false, secrets.error);
+				return;
+			}
+			secrets.username = username;
+			d->applyLogin(secrets);
+			emit loginFinished(true, QString());
+		});
+	d->loginWatcher->setFuture(QtConcurrent::run(
+		[this, input, password] { return d->deriveLogin(input, password); }));
 }
 
 void UsersService::logout() {
@@ -295,7 +360,8 @@ bool UsersService::Private::loadEncryptedSeed(
 	const QDir& profilePath,
 	const QString& userHash,
 	QByteArray& outSalt,
-	QByteArray& outEncryptedSeed) {
+	QByteArray& outEncryptedSeed,
+	AuthKdfParams& outParams) {
 
 	const auto path = profilePath.filePath("auth.enc");
 	QFile file(path);
@@ -306,13 +372,12 @@ bool UsersService::Private::loadEncryptedSeed(
 	QByteArray fileData = file.readAll();
 	file.close();
 
-	int saltSize = crypto_pwhash_SALTBYTES;
-	if (fileData.size() < saltSize) {
+	QString error;
+	if (!Extensions::Users::Crypto::decodeAuthFile(fileData, &outSalt,
+		&outEncryptedSeed, &outParams, &error)) {
+		qWarning() << "auth.enc:" << error;
 		return false;
 	}
-
-	outSalt = fileData.left(saltSize);
-	outEncryptedSeed = fileData.mid(saltSize);
 
 	return true;
 }

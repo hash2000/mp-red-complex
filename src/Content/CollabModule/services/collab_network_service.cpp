@@ -364,6 +364,13 @@ CollabNetworkService::CollabNetworkService(UsersService* users,
 			config.capabilities.insert(QStringLiteral("collab.server"),
 				context ? context->variable(QStringLiteral("collab.server"), false)
 					.toBool() : false);
+			if (context) {
+				const bool server = context->variable(
+					QStringLiteral("collab.server"), false).toBool();
+				const bool force = context->variable(
+					QStringLiteral("collab.forceDiscovery"), false).toBool();
+				config.discoveryAnnounce = server || force;
+			}
 			return true;
 		},
 		std::make_shared<UsersCollabCrypto>(users), parent) {
@@ -545,6 +552,28 @@ bool CollabNetworkService::setListenPort(quint16 port, QString* error) {
 
 void CollabNetworkService::setRoomPassword(const QString& password) {
 	d->roomPassword = password;
+}
+
+bool CollabNetworkService::isForceDiscovery() const {
+	return d->globalContext
+		? d->globalContext->variable(QStringLiteral("collab.forceDiscovery"),
+			false).toBool()
+		: false;
+}
+
+bool CollabNetworkService::setForceDiscovery(bool enabled, QString* error) {
+	if (!d->globalContext) {
+		if (error) {
+			*error = QStringLiteral("Нет глобального контекста.");
+		}
+		return false;
+	}
+	d->globalContext->setVariable(QStringLiteral("collab.forceDiscovery"),
+		enabled);
+	if (isRunning()) {
+		return d->restartTransport(error);
+	}
+	return true;
 }
 
 bool CollabNetworkService::connectTo(const QHostAddress& address, quint16 port,

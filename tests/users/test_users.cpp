@@ -6,6 +6,8 @@
 #include "Content/UsersModule/widgets/login_widget.h"
 #include "Content/UsersModule/widgets/register_widget.h"
 #include "Content/UsersModule/widgets/user_widget.h"
+#include "Content/UsersModule/extensions/auth_kdf.h"
+#include "Content/UsersModule/extensions/crypto_extensions.h"
 #include "Libs/Resources/resources.h"
 
 #include <QDir>
@@ -27,7 +29,38 @@ private slots:
 	void testLoginDocument_SwitchesPages();
 	void testDocuments_ConstructWithoutServices();
 	void testResources_PreservesThemeOnProfileSwitch();
+	void testAuthKdf_AuthFileRoundTrip();
+	void testAuthKdf_RejectsCorruptHeader();
 };
+
+void TestUsers::testAuthKdf_AuthFileRoundTrip() {
+	const auto params = authKdfParams(AuthKdfPreset::Balanced);
+	const QByteArray salt(16, 's');
+	const QByteArray encrypted(64, 'e');
+	const QByteArray file = Extensions::Users::Crypto::encodeAuthFile(
+		salt, encrypted, params);
+	QByteArray decodedSalt;
+	QByteArray decodedEncrypted;
+	AuthKdfParams decodedParams;
+	QString error;
+	QVERIFY2(Extensions::Users::Crypto::decodeAuthFile(file, &decodedSalt,
+		&decodedEncrypted, &decodedParams, &error), qPrintable(error));
+	QCOMPARE(decodedSalt, salt);
+	QCOMPARE(decodedEncrypted, encrypted);
+	QCOMPARE(decodedParams.opsLimit, params.opsLimit);
+	QCOMPARE(decodedParams.memLimit, params.memLimit);
+}
+
+void TestUsers::testAuthKdf_RejectsCorruptHeader() {
+	QByteArray salt;
+	QByteArray encrypted;
+	AuthKdfParams params;
+	QString error;
+	QVERIFY(!Extensions::Users::Crypto::decodeAuthFile(
+		QByteArrayLiteral("not-an-auth-file"), &salt, &encrypted, &params,
+		&error));
+	QVERIFY(!error.isEmpty());
+}
 
 void TestUsers::testLoginWidget_Validation() {
 	LoginWidget widget(nullptr);

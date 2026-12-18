@@ -40,8 +40,10 @@
 #include "Content/UsersModule/documents/login_document.h"
 #include "Content/UsersModule/documents/register_document.h"
 #include "Content/UsersModule/documents/user_document.h"
+#include "Content/UsersModule/documents/users_manager_document.h"
 #include "Content/UsersModule/services/users_registry_service.h"
 #include "Content/UsersModule/services/users_service.h"
+#include "Content/CollabModule/services/collab_names_service.h"
 #include "Libs/Engine/services/services_registry.h"
 #include "Libs/Engine/scripting/command_controller.h"
 #include "Libs/Engine/scripting/command_context.h"
@@ -204,6 +206,19 @@ void WidgetsBuilder::Private::registerAll() {
 		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
 			auto* service = requiredService<UsersService>(servicesFor(type, handler), type, "UsersService");
 			return service ? new UserDocument(service, handler.parent) : nullptr;
+		});
+	registry->registerFactory({ "Content.Users.Manager", "users-manager", /*singletone*/ true,
+		QStringLiteral("Пользователи") },
+		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
+			auto* services = servicesFor(type, handler);
+			auto* registry = requiredService<UsersRegistryService>(
+				services, type, "UsersRegistryService");
+			auto* users = requiredService<UsersService>(
+				services, type, "UsersService");
+			auto* names = services ? services->get<CollabNamesService>() : nullptr;
+			return registry
+				? new UsersManagerDocument(registry, users, names, handler.parent)
+				: nullptr;
 		});
 
 	registry->registerFactory({ "Content.FetchApi.FetchApi", "fetch-api", /*singletone*/ false,
