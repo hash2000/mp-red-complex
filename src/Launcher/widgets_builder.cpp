@@ -216,8 +216,10 @@ void WidgetsBuilder::Private::registerAll() {
 			auto* users = requiredService<UsersService>(
 				services, type, "UsersService");
 			auto* names = services ? services->get<CollabNamesService>() : nullptr;
+			auto* host = services ? services->get<CollabHostService>() : nullptr;
 			return registry
-				? new UsersManagerDocument(registry, users, names, handler.parent)
+				? new UsersManagerDocument(registry, users, names, host,
+					handler.parent)
 				: nullptr;
 		});
 

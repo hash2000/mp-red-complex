@@ -9,6 +9,7 @@
 #include "Libs/Collab/collab_presence.h"
 #include "Libs/Collab/locks/lock_registry.h"
 #include "Libs/Net/net_types.h"
+#include "Libs/Replica/replica/replica_sync.h"
 
 #include <QByteArray>
 #include <QHash>
@@ -23,6 +24,8 @@
 
 class CollabNetworkService;
 class CollabNamesService;
+class ChatJournal;
+class DatabasesService;
 class TextReplica;
 class UsersService;
 class WhiteboardReplica;
@@ -61,7 +64,8 @@ class CollabHostService final : public QObject {
 public:
 	explicit CollabHostService(CollabNetworkService* network, UsersService* users,
 		std::unique_ptr<ICollabStorage> storage,
-		CollabNamesService* names = nullptr, QObject* parent = nullptr);
+		CollabNamesService* names = nullptr,
+		DatabasesService* databases = nullptr, QObject* parent = nullptr);
 	~CollabHostService() override;
 
 	CollabNetworkService* network() const;
@@ -77,8 +81,17 @@ public:
 		QString* error = nullptr);
 	bool isLobbyApproved(const PeerId& peer) const;
 	bool hasLocalServices() const;
+	QVector<PeerAccessRecord> peerAccessRecords() const;
+	bool setPeerAccessDecision(const QString& subject, const QString& decision,
+		QString* error = nullptr);
 	bool sendGuestChat(const PeerId& peer, const QString& text,
 		QString* error = nullptr);
+	bool sendReplicaOperation(const PeerId& peer, const ReplicaOp& op,
+		QString* error = nullptr);
+	bool sendReplicaSyncResponse(const PeerId& peer,
+		const ReplicaSyncResponse& response, QString* error = nullptr);
+	bool sendReplicaSyncRequest(const PeerId& peer,
+		const ReplicaSyncRequest& request, QString* error = nullptr);
 	std::optional<ServiceDescriptor> service(const QString& id) const;
 	ServiceCatalog catalog() const;
 	ServiceCatalog advertisedCatalog() const;
@@ -253,6 +266,12 @@ signals:
 	void lobbyAccessGranted(const PeerId& peer);
 	void guestChatMessageReceived(const PeerId& peer, const QString& author,
 		const QString& text, qint64 timestampMs);
+	void replicaOperationReceived(const PeerId& peer, const ReplicaOp& op);
+	void replicaSyncRequested(const PeerId& peer,
+		const ReplicaSyncRequest& request);
+	void replicaSyncResponseReceived(const PeerId& peer,
+		const ReplicaSyncResponse& response);
+	void peerAccessChanged();
 
 private:
 	void onPeerConnected(const PeerSessionInfo& session);

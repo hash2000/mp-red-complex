@@ -44,6 +44,9 @@ public:
 	QLineEdit* passwordEdit = nullptr;
 	QPushButton* loginButton = nullptr;
 	QPushButton* registerButton = nullptr;
+	QPushButton* usersButton = nullptr;
+	QPushButton* profileButton = nullptr;
+	QPushButton* logoutButton = nullptr;
 	QLabel* errorLabel = nullptr;
 };
 
@@ -140,18 +143,38 @@ void LoginWidget::setupLayout() {
 	auto* buttons = new QHBoxLayout();
 	buttons->setSpacing(12);
 
-	d->loginButton = new QPushButton(QStringLiteral("Войти"), this);
+	d->loginButton = new QPushButton(QStringLiteral("→ Войти"), this);
 	d->loginButton->setObjectName(QStringLiteral("AuthPrimaryButton"));
 	d->loginButton->setAutoDefault(true);
-	buttons->addWidget(d->loginButton, 1);
+	buttons->addWidget(d->loginButton, 0);
 
-	d->registerButton = new QPushButton(QStringLiteral("Регистрация"), this);
+	d->logoutButton = new QPushButton(QStringLiteral("⏻"), this);
+	d->logoutButton->setObjectName(QStringLiteral("AuthIconButton"));
+	d->logoutButton->setToolTip(QStringLiteral("Выйти из профиля"));
+	d->logoutButton->setAccessibleName(QStringLiteral("Выйти"));
+	d->logoutButton->setVisible(false);
+	buttons->addWidget(d->logoutButton, 0);
+
+	buttons->addStretch(1);
+
+	d->registerButton = new QPushButton(QStringLiteral("📝"), this);
 	d->registerButton->setObjectName(QStringLiteral("AuthSecondaryButton"));
-	buttons->addWidget(d->registerButton, 1);
+	d->registerButton->setToolTip(QStringLiteral("Регистрация"));
+	d->registerButton->setAccessibleName(QStringLiteral("Регистрация"));
+	buttons->addWidget(d->registerButton, 0);
 
-	auto* usersButton = new QPushButton(QStringLiteral("Пользователи"), this);
-	usersButton->setObjectName(QStringLiteral("AuthSecondaryButton"));
-	buttons->addWidget(usersButton, 1);
+	d->usersButton = new QPushButton(QStringLiteral("👥"), this);
+	d->usersButton->setObjectName(QStringLiteral("AuthIconButton"));
+	d->usersButton->setToolTip(QStringLiteral("Пользователи"));
+	d->usersButton->setAccessibleName(QStringLiteral("Пользователи"));
+	buttons->addWidget(d->usersButton, 0);
+
+	d->profileButton = new QPushButton(QStringLiteral("👤"), this);
+	d->profileButton->setObjectName(QStringLiteral("AuthIconButton"));
+	d->profileButton->setToolTip(QStringLiteral("Профиль"));
+	d->profileButton->setAccessibleName(QStringLiteral("Профиль"));
+	d->profileButton->setVisible(false);
+	buttons->addWidget(d->profileButton, 0);
 
 	mainLayout->addLayout(buttons);
 	mainLayout->addStretch();
@@ -159,8 +182,15 @@ void LoginWidget::setupLayout() {
 	connect(d->loginButton, &QPushButton::clicked, this, &LoginWidget::onLoginClicked);
 	connect(d->registerButton, &QPushButton::clicked, this,
 		&LoginWidget::onRegisterClicked);
-	connect(usersButton, &QPushButton::clicked, this,
+	connect(d->usersButton, &QPushButton::clicked, this,
 		&LoginWidget::usersManagerRequested);
+	connect(d->profileButton, &QPushButton::clicked, this,
+		&LoginWidget::profileRequested);
+	connect(d->logoutButton, &QPushButton::clicked, this, [this] {
+		if (d->usersService) {
+			d->usersService->logout();
+		}
+	});
 	connect(d->loginEdit, &QLineEdit::returnPressed, this, [this] {
 		d->passwordEdit->setFocus();
 	});
@@ -170,6 +200,8 @@ void LoginWidget::setupLayout() {
 	if (d->usersService) {
 		connect(d->usersService, &UsersService::loginFinished, this,
 			&LoginWidget::onLoginFinished);
+		connect(d->usersService, &UsersService::loggedOut, this,
+			&LoginWidget::updateAuthActions);
 		const auto names = d->usersService->registeredUsernames();
 		if (!names.isEmpty()) {
 			auto* completer = new QCompleter(names, this);
@@ -178,6 +210,7 @@ void LoginWidget::setupLayout() {
 			d->loginEdit->setCompleter(completer);
 		}
 	}
+	updateAuthActions();
 }
 
 void LoginWidget::onLoginClicked() {
@@ -213,6 +246,7 @@ void LoginWidget::onLoginFinished(bool success, const QString& error) {
 	}
 	clearError();
 	d->passwordEdit->clear();
+	updateAuthActions();
 	emit loginSuccess();
 }
 
@@ -229,12 +263,27 @@ void LoginWidget::showError(const QString& message) {
 void LoginWidget::setBusy(bool busy) {
 	d->loginButton->setEnabled(!busy);
 	d->registerButton->setEnabled(!busy);
-	d->loginButton->setText(busy ? QStringLiteral("Вход…") : QStringLiteral("Войти"));
+	d->loginButton->setText(busy ? QStringLiteral("Вход…")
+		: QStringLiteral("→ Войти"));
 	if (d->passwordEdit) {
 		d->passwordEdit->setEnabled(!busy);
 	}
 	if (busy) {
 		// KDF намеренно медленный: успеваем показать занятое состояние.
 		QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
+	}
+}
+
+void LoginWidget::updateAuthActions() {
+	const bool authenticated = d->usersService
+		&& d->usersService->isAuthenticated();
+	if (d->profileButton) {
+		d->profileButton->setVisible(authenticated);
+	}
+	if (d->logoutButton) {
+		d->logoutButton->setVisible(authenticated);
+	}
+	if (d->loginButton) {
+		d->loginButton->setEnabled(!authenticated);
 	}
 }

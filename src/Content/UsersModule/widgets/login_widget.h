@@ -27,6 +27,7 @@ signals:
 	void loginSuccess();
 	void registerRequested();
 	void usersManagerRequested();
+	void profileRequested();
 
 private slots:
 	void onLoginClicked();
@@ -37,6 +38,7 @@ private:
 	void setupLayout();
 	void showError(const QString& message);
 	void setBusy(bool busy);
+	void updateAuthActions();
 
 	class Private;
 	std::unique_ptr<Private> d;

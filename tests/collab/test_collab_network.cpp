@@ -104,6 +104,7 @@ public:
 		return true;
 	}
 	QHash<QString, QString> aliases;
+	QHash<QString, PeerAccessRecord> peerAccess;
 	bool loadAliases(QHash<QString, QString>* out, QString*) const override {
 		if (out) {
 			*out = aliases;
@@ -126,6 +127,20 @@ public:
 	}
 	bool removeAlias(const QString& subject, QString*) override {
 		aliases.remove(subject);
+		return true;
+	}
+	bool loadPeerAccess(QHash<QString, PeerAccessRecord>* out, QString*) const override {
+		if (out) {
+			*out = peerAccess;
+		}
+		return true;
+	}
+	bool savePeerAccess(const PeerAccessRecord& record, QString*) override {
+		peerAccess.insert(record.subject, record);
+		return true;
+	}
+	bool removePeerAccess(const QString& subject, QString*) override {
+		peerAccess.remove(subject);
 		return true;
 	}
 	bool loadRoles(const QString& serviceId,

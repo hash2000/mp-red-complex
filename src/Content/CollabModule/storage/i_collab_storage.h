@@ -10,6 +10,13 @@
 #include <QString>
 #include <QVector>
 
+struct PeerAccessRecord {
+	QString subject;
+	QString displayName;
+	QString decision;   ///< approved, revoked, banned
+	qint64 updatedAt = 0;
+};
+
 struct LocalAliasRecord {
 	QString subject;
 	QString alias;
@@ -42,6 +49,12 @@ public:
 	virtual bool saveAlias(const QString& subject, const QString& alias,
 		QString* error = nullptr) = 0;
 	virtual bool removeAlias(const QString& subject,
+		QString* error = nullptr) = 0;
+	virtual bool loadPeerAccess(QHash<QString, PeerAccessRecord>* records,
+		QString* error = nullptr) const = 0;
+	virtual bool savePeerAccess(const PeerAccessRecord& record,
+		QString* error = nullptr) = 0;
+	virtual bool removePeerAccess(const QString& subject,
 		QString* error = nullptr) = 0;
 	virtual bool loadRoles(const QString& serviceId,
 		QHash<QString, ServiceRole>* roles, QString* error = nullptr) const = 0;

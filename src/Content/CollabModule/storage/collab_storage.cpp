@@ -699,6 +699,91 @@ bool CollabStorage::removeAlias(const QString& subject, QString* error) {
 	return true;
 }
 
+bool CollabStorage::loadPeerAccess(QHash<QString, PeerAccessRecord>* records,
+	QString* error) const {
+	errorText.clear();
+	if (!records) {
+		assignError(error, QStringLiteral("Не задан приёмник доступа."));
+		return false;
+	}
+	records->clear();
+	auto* db = connection(error);
+	if (!db) {
+		return false;
+	}
+	auto reader = db->executeQuery(QStringLiteral(
+		"SELECT subject, display_name, decision, updated_at"
+		" FROM collab_peer_access ORDER BY updated_at DESC"));
+	if (!reader) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	while (reader->next()) {
+		PeerAccessRecord record;
+		record.subject = reader->value(QStringLiteral("subject")).toString();
+		record.displayName = reader->value(QStringLiteral("display_name")).toString();
+		record.decision = reader->value(QStringLiteral("decision")).toString();
+		record.updatedAt = reader->value(QStringLiteral("updated_at")).toLongLong();
+		if (!record.subject.isEmpty()) {
+			records->insert(record.subject, record);
+		}
+	}
+	return true;
+}
+
+bool CollabStorage::savePeerAccess(const PeerAccessRecord& record,
+	QString* error) {
+	errorText.clear();
+	auto* db = connection(error);
+	if (!db) {
+		return false;
+	}
+	auto statement = db->prepare(QStringLiteral(
+		"INSERT INTO collab_peer_access"
+		" (subject, display_name, decision, updated_at)"
+		" VALUES (:subject, :display_name, :decision, :updated_at)"
+		" ON CONFLICT(subject) DO UPDATE SET"
+		" display_name = excluded.display_name,"
+		" decision = excluded.decision, updated_at = excluded.updated_at"));
+	if (!statement) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	statement->bindValues({
+		{ QStringLiteral(":subject"), record.subject },
+		{ QStringLiteral(":display_name"), record.displayName },
+		{ QStringLiteral(":decision"), record.decision },
+		{ QStringLiteral(":updated_at"),
+			QVariant::fromValue<qint64>(record.updatedAt > 0
+				? record.updatedAt : QDateTime::currentMSecsSinceEpoch()) },
+	});
+	if (!statement->exec()) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	return true;
+}
+
+bool CollabStorage::removePeerAccess(const QString& subject, QString* error) {
+	errorText.clear();
+	auto* db = connection(error);
+	if (!db) {
+		return false;
+	}
+	auto statement = db->prepare(QStringLiteral(
+		"DELETE FROM collab_peer_access WHERE subject = :subject"));
+	if (!statement) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	statement->bindValue(QStringLiteral(":subject"), subject);
+	if (!statement->exec()) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	return true;
+}
+
 bool CollabStorage::loadRoles(const QString& serviceId,
 	QHash<QString, ServiceRole>* roles, QString* error) const {
 	errorText.clear();

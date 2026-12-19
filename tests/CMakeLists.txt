@@ -22,6 +22,7 @@ add_subdirectory(basewidgets)
 add_subdirectory(diag)
 add_subdirectory(identity)
 add_subdirectory(net)
+add_subdirectory(replica)
 add_subdirectory(collab)
 add_subdirectory(users)
 
@@ -40,12 +41,13 @@ add_test(NAME TestContextCommands COMMAND TestContextCommands)
 add_test(NAME TestDiagnostics COMMAND TestDiagnostics)
 add_test(NAME TestIdentity COMMAND TestIdentity)
 add_test(NAME TestNet COMMAND TestNet)
+add_test(NAME TestReplica COMMAND TestReplica)
 add_test(NAME TestCollab COMMAND TestCollab)
 add_test(NAME TestUsers COMMAND TestUsers)
 
 # Цель для запуска всех тестов
 add_custom_target(run_tests
     COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure
-    DEPENDS TestInteraction TestBoard TestCollabWhiteboard TestItemsService TestInventoriesService TestEngine TestDatabasesService TestDatabaseBackup TestUiZones TestDocumentTabs TestReadingLayout TestPropertiesPanel TestClassManager TestHighlighters TestPagedTextEditor TestLazyTreeView TestLazyTreeWidget TestLazyNodesDataProviderDb TestSystemRouter TestSystemRouterDb TestFetchApi TestDocumentsModule TestDirectoryExplorer TestBufferCommands TestContextCommands TestDiag TestDiagnostics TestIdentity TestNet TestCollab TestCollabNetwork TestUsers
+    DEPENDS TestInteraction TestBoard TestCollabWhiteboard TestItemsService TestInventoriesService TestEngine TestDatabasesService TestDatabaseBackup TestUiZones TestDocumentTabs TestReadingLayout TestPropertiesPanel TestClassManager TestHighlighters TestPagedTextEditor TestLazyTreeView TestLazyTreeWidget TestLazyNodesDataProviderDb TestSystemRouter TestSystemRouterDb TestFetchApi TestDocumentsModule TestDirectoryExplorer TestBufferCommands TestContextCommands TestDiag TestDiagnostics TestIdentity TestNet TestReplica TestCollab TestCollabNetwork TestUsers
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
 )

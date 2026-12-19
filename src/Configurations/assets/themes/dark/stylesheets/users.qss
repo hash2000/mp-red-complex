@@ -64,6 +64,16 @@ QPushButton#AuthSecondaryButton {
   font-weight: 600;
   font-size: 14px;
 }
+QPushButton#AuthIconButton {
+  background-color: #3b82f6;
+  color: #0f172a;
+  border: none;
+  border-radius: 6px;
+  font-weight: 600;
+  font-size: 14px;
+}
+QPushButton#AuthIconButton:hover { background-color: #2563eb; }
+QPushButton#AuthIconButton:pressed { background-color: #1d4ed8; }
 QPushButton#AuthSecondaryButton:hover { background-color: #2563eb; }
 QPushButton#AuthSecondaryButton:pressed { background-color: #1d4ed8; }
 

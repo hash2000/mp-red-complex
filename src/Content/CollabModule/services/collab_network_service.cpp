@@ -396,6 +396,14 @@ CollabNetworkService::CollabNetworkService(UsersService* users,
 			return true;
 		},
 		std::make_shared<UsersCollabCrypto>(users), parent) {
+	if (users) {
+		connect(users, &UsersService::loggedOut, this, [this] {
+			QString error;
+			if (isNetworkEnabled()) {
+				setEnabled(false, &error);
+			}
+		});
+	}
 }
 
 CollabNetworkService::CollabNetworkService(std::shared_ptr<CommandContext> globalContext,

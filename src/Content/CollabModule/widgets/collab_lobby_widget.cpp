@@ -6,19 +6,93 @@
 
 #include <QDialog>
 #include <QFrame>
-#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QLayout>
 #include <QListWidget>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QStyle>
 #include <QVBoxLayout>
+
+/// Поток карточек: слева направо, с переносом на новую строку.
+class FlowLayout final : public QLayout {
+public:
+	explicit FlowLayout(QWidget* parent = nullptr, int spacing = 12)
+		: QLayout(parent) {
+		setSpacing(spacing);
+	}
+	~FlowLayout() override {
+		while (auto* item = takeAt(0)) {
+			delete item;
+		}
+	}
+
+	void addItem(QLayoutItem* item) override {
+		items.append(item);
+	}
+	int count() const override {
+		return items.size();
+	}
+	QLayoutItem* itemAt(int index) const override {
+		return index >= 0 && index < items.size() ? items.at(index) : nullptr;
+	}
+	QLayoutItem* takeAt(int index) override {
+		return index >= 0 && index < items.size() ? items.takeAt(index) : nullptr;
+	}
+	Qt::Orientations expandingDirections() const override {
+		return {};
+	}
+	bool hasHeightForWidth() const override {
+		return true;
+	}
+	int heightForWidth(int width) const override {
+		return doLayout(QRect(0, 0, width, 0), true);
+	}
+	void setGeometry(const QRect& rect) override {
+		QLayout::setGeometry(rect);
+		doLayout(rect, false);
+	}
+	QSize sizeHint() const override {
+		return minimumSize();
+	}
+	QSize minimumSize() const override {
+		QSize size;
+		for (const auto* item : items) {
+			size = size.expandedTo(item->minimumSize());
+		}
+		return size;
+	}
+
+private:
+	int doLayout(const QRect& rect, bool testOnly) const {
+		int x = rect.x();
+		int y = rect.y();
+		int lineHeight = 0;
+		for (auto* item : items) {
+			const QSize hint = item->sizeHint();
+			if (x + hint.width() > rect.right() + 1 && lineHeight > 0) {
+				x = rect.x();
+				y += lineHeight + spacing();
+				lineHeight = 0;
+			}
+			if (!testOnly) {
+				item->setGeometry(QRect(QPoint(x, y), hint));
+			}
+			x += hint.width() + spacing();
+			lineHeight = qMax(lineHeight, hint.height());
+		}
+		return y + lineHeight - rect.y();
+	}
+
+	QList<QLayoutItem*> items;
+};
 
 class CollabLobbyWidget::Private {
 public:
 	CollabHostService* host = nullptr;
 	QWidget* gridContent = nullptr;
-	QGridLayout* grid = nullptr;
+	FlowLayout* grid = nullptr;
 	DocumentTabTheme theme;
 };
 
@@ -61,7 +135,7 @@ CollabLobbyWidget::CollabLobbyWidget(CollabHostService* host, QWidget* parent)
 	scroll->setFrameShape(QFrame::NoFrame);
 	d->gridContent = new QWidget(scroll);
 	d->gridContent->setObjectName(QStringLiteral("CollabLobbyGrid"));
-	d->grid = new QGridLayout(d->gridContent);
+	d->grid = new FlowLayout(d->gridContent);
 	d->grid->setSpacing(12);
 	d->grid->setContentsMargins(0, 8, 0, 8);
 	scroll->setWidget(d->gridContent);
@@ -94,8 +168,6 @@ void CollabLobbyWidget::refresh() {
 		delete item;
 	}
 
-	int row = 0;
-	int column = 0;
 	for (const auto& room : d->host->lobby()) {
 		if (!room.descriptor.visibleInLobby) {
 			continue;
@@ -163,14 +235,8 @@ void CollabLobbyWidget::refresh() {
 			enter(room.descriptor.id, room.descriptor.document.id,
 				room.descriptor.document.documentClass, room.hostPeer);
 		});
-		d->grid->addWidget(card, row, column);
-		column++;
-		if (column >= 3) {
-			column = 0;
-			row++;
-		}
+		d->grid->addWidget(card);
 	}
-	d->grid->setRowStretch(row + 1, 1);
 }
 
 void CollabLobbyWidget::showParticipants(const QStringList& names) {

@@ -70,6 +70,14 @@ QVector<RightDeclaration> textDeclarations() {
 }
 
 QVector<RightDeclaration> declarationsFor(const QString& documentClass) {
+	if (documentClass.contains(QStringLiteral("Chat"), Qt::CaseInsensitive)) {
+		return {
+			boolRight(QStringLiteral("chat.read"), true,
+				QStringLiteral("Чтение чата")),
+			boolRight(QStringLiteral("chat.send"), true,
+				QStringLiteral("Отправка сообщений в чат")),
+		};
+	}
 	if (documentClass == QStringLiteral("Content.Collab.CollabWhiteboardDocument")
 		|| documentClass == QStringLiteral("collab-whiteboard")) {
 		return whiteboardDeclarations();
@@ -87,6 +95,9 @@ QVector<RightDeclaration> declarationsFor(const QString& documentClass) {
 }
 
 QString viewKey(const QString& documentClass) {
+	if (documentClass.contains(QStringLiteral("Chat"), Qt::CaseInsensitive)) {
+		return QStringLiteral("chat.read");
+	}
 	if (documentClass == QStringLiteral("Content.Collab.CollabWhiteboardDocument")
 		|| documentClass == QStringLiteral("collab-whiteboard")) {
 		return QStringLiteral("board.view");
@@ -99,6 +110,9 @@ QString viewKey(const QString& documentClass) {
 }
 
 QString editKey(const QString& documentClass) {
+	if (documentClass.contains(QStringLiteral("Chat"), Qt::CaseInsensitive)) {
+		return QStringLiteral("chat.send");
+	}
 	if (documentClass == QStringLiteral("Content.Collab.CollabWhiteboardDocument")
 		|| documentClass == QStringLiteral("collab-whiteboard")) {
 		return QStringLiteral("board.card.content.edit");

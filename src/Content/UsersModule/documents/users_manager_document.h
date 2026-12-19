@@ -6,6 +6,7 @@
 class UsersRegistryService;
 class UsersService;
 class CollabNamesService;
+class CollabHostService;
 
 /// Документ «Пользователи»: локальные профили, регистрация и удаление.
 class UsersManagerDocument final : public DocumentWidget {
@@ -14,7 +15,7 @@ class UsersManagerDocument final : public DocumentWidget {
 public:
 	explicit UsersManagerDocument(UsersRegistryService* registry,
 		UsersService* users, CollabNamesService* names = nullptr,
-		QWidget* parent = nullptr);
+		CollabHostService* host = nullptr, QWidget* parent = nullptr);
 	~UsersManagerDocument() override;
 
 	void refresh() override;

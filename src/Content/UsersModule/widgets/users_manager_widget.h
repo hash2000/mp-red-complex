@@ -6,6 +6,7 @@
 class UsersRegistryService;
 class UsersService;
 class CollabNamesService;
+class CollabHostService;
 
 /// Список локальных учётных записей: регистрация, восстановление и удаление.
 class UsersManagerWidget final : public QWidget {
@@ -14,7 +15,7 @@ class UsersManagerWidget final : public QWidget {
 public:
 	explicit UsersManagerWidget(UsersRegistryService* registry,
 		UsersService* users, CollabNamesService* names = nullptr,
-		QWidget* parent = nullptr);
+		CollabHostService* host = nullptr, QWidget* parent = nullptr);
 	~UsersManagerWidget() override;
 
 public slots:
@@ -31,8 +32,11 @@ private:
 	void editAlias();
 	void removeAlias();
 	void clearAliases();
+	void refreshAccess();
+	void applyAccessDecision(const QString& decision);
 	QString selectedHash() const;
 	QString selectedAliasSubject() const;
+	QString selectedAccessSubject() const;
 
 	class Private;
 	std::unique_ptr<Private> d;

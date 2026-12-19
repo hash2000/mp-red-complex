@@ -4,6 +4,7 @@
 #include "Content/UsersModule/models/user_view.h"
 #include "Content/UsersModule/widgets/users_manager_widget.h"
 #include "Content/CollabModule/services/collab_names_service.h"
+#include "Content/CollabModule/services/collab_host_service.h"
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_controller.h"
 
@@ -13,17 +14,20 @@ struct UsersManagerDocument::Private {
 	UsersRegistryService* registry = nullptr;
 	UsersService* users = nullptr;
 	CollabNamesService* names = nullptr;
+	CollabHostService* host = nullptr;
 	UsersManagerWidget* widget = nullptr;
 };
 
 UsersManagerDocument::UsersManagerDocument(UsersRegistryService* registry,
-	UsersService* users, CollabNamesService* names, QWidget* parent)
+	UsersService* users, CollabNamesService* names, CollabHostService* host,
+	QWidget* parent)
 	: DocumentWidget(parent)
 	, d(std::make_unique<Private>()) {
 	d->registry = registry;
 	d->users = users;
 	d->names = names;
-	d->widget = new UsersManagerWidget(registry, users, names, this);
+	d->host = host;
+	d->widget = new UsersManagerWidget(registry, users, names, host, this);
 	auto* layout = new QVBoxLayout(this);
 	layout->setContentsMargins(0, 0, 0, 0);
 	layout->addWidget(d->widget);

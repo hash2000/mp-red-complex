@@ -50,6 +50,13 @@ LoginDocument::LoginDocument(UsersService* usersService,
 				"documents action=create, target=users-manager"));
 		}
 	});
+	connect(d->login, &LoginWidget::profileRequested, this, [this] {
+		auto* controller = context() ? context()->commandController() : nullptr;
+		if (controller) {
+			controller->execute(QStringLiteral(
+				"documents action=create, target=user-profile"));
+		}
+	});
 	connect(d->registerWidget, &RegisterWidget::cancelRequested, this, [this] {
 		const auto login = d->registerWidget->login();
 		showLoginPage();

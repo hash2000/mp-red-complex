@@ -126,7 +126,7 @@ public:
 			return std::make_unique<CollabHostService>(
 				get<CollabNetworkService>(), get<UsersService>(),
 				std::make_unique<CollabStorage>(databases()),
-				get<CollabNamesService>());
+				get<CollabNamesService>(), databases());
 		});
 
 		registerFactory<CollabNamesService>([this] {

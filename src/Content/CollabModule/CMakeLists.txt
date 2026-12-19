@@ -24,6 +24,7 @@ target_link_libraries(RedComplexCollabModule
 		RedComplexEngine
 		RedComplexDocumentsUI
 		RedComplexNet
+		RedComplexReplica
 		RedComplexCollab
 		RedComplexBoard
 		RedComplexDatabaseModule

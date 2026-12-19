@@ -3,6 +3,7 @@
 #include "Content/UsersModule/services/users_service.h"
 #include "Content/UsersModule/models/user_view.h"
 #include "Content/CollabModule/services/collab_names_service.h"
+#include "Content/CollabModule/services/collab_host_service.h"
 
 #include <QDateTime>
 #include <QDialog>
@@ -26,20 +27,26 @@ public:
 	UsersRegistryService* registry = nullptr;
 	UsersService* users = nullptr;
 	CollabNamesService* names = nullptr;
+	CollabHostService* host = nullptr;
 	QTableWidget* table = nullptr;
 	QTableWidget* aliases = nullptr;
+	QTableWidget* access = nullptr;
 	QWidget* aliasesBox = nullptr;
+	QWidget* accessPage = nullptr;
 	QTabWidget* tabs = nullptr;
 	QLabel* aliasesHint = nullptr;
+	QLabel* accessHint = nullptr;
 };
 
 UsersManagerWidget::UsersManagerWidget(UsersRegistryService* registry,
-	UsersService* users, CollabNamesService* names, QWidget* parent)
+	UsersService* users, CollabNamesService* names, CollabHostService* host,
+	QWidget* parent)
 	: QWidget(parent)
 	, d(std::make_unique<Private>()) {
 	d->registry = registry;
 	d->users = users;
 	d->names = names;
+	d->host = host;
 	auto* layout = new QVBoxLayout(this);
 	auto* hint = new QLabel(QStringLiteral(
 		"Локальные пользователи этой машины. Профиль можно удалить; "
@@ -130,6 +137,55 @@ UsersManagerWidget::UsersManagerWidget(UsersRegistryService* registry,
 	aliasLayout->addLayout(aliasActions);
 	d->tabs->addTab(aliasesPage, QStringLiteral("Локальные имена"));
 	layout->addWidget(d->tabs, 1);
+	auto* accessPage = new QWidget(d->tabs);
+	d->accessPage = accessPage;
+	auto* accessLayout = new QVBoxLayout(accessPage);
+	accessLayout->setContentsMargins(0, 0, 0, 0);
+	d->accessHint = new QLabel(accessPage);
+	d->accessHint->setWordWrap(true);
+	accessLayout->addWidget(d->accessHint);
+	d->access = new QTableWidget(accessPage);
+	d->access->setColumnCount(4);
+	d->access->setHorizontalHeaderLabels({ QStringLiteral("Имя"),
+		QStringLiteral("Subject"), QStringLiteral("Решение"),
+		QStringLiteral("Обновлено") });
+	d->access->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+	d->access->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+	d->access->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+	d->access->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+	d->access->setEditTriggers(QAbstractItemView::NoEditTriggers);
+	d->access->setSelectionBehavior(QAbstractItemView::SelectRows);
+	d->access->setSelectionMode(QAbstractItemView::SingleSelection);
+	d->access->verticalHeader()->setVisible(false);
+	accessLayout->addWidget(d->access, 1);
+	auto* accessActions = new QHBoxLayout();
+	auto* allow = new QPushButton(QStringLiteral("✓"), accessPage);
+	allow->setToolTip(QStringLiteral("Разрешить и пускать сразу в лобби"));
+	auto* revoke = new QPushButton(QStringLiteral("↩"), accessPage);
+	revoke->setToolTip(QStringLiteral("Отозвать доступ: снова через гостевую"));
+	auto* ban = new QPushButton(QStringLiteral("⛔"), accessPage);
+	ban->setToolTip(QStringLiteral("Забанить: запретить подключение"));
+	auto* accessRefresh = new QPushButton(QStringLiteral("↻"), accessPage);
+	accessRefresh->setToolTip(QStringLiteral("Обновить решения доступа"));
+	accessActions->addWidget(allow);
+	accessActions->addWidget(revoke);
+	accessActions->addWidget(ban);
+	accessActions->addStretch(1);
+	accessActions->addWidget(accessRefresh);
+	accessLayout->addLayout(accessActions);
+	d->tabs->addTab(accessPage, QStringLiteral("Доступ"));
+	connect(allow, &QPushButton::clicked, this,
+		[this] { applyAccessDecision(QStringLiteral("approved")); });
+	connect(revoke, &QPushButton::clicked, this,
+		[this] { applyAccessDecision(QStringLiteral("revoked")); });
+	connect(ban, &QPushButton::clicked, this,
+		[this] { applyAccessDecision(QStringLiteral("banned")); });
+	connect(accessRefresh, &QPushButton::clicked, this,
+		&UsersManagerWidget::refreshAccess);
+	if (d->host) {
+		connect(d->host, &CollabHostService::peerAccessChanged, this,
+			&UsersManagerWidget::refreshAccess);
+	}
 	connect(edit, &QPushButton::clicked, this, &UsersManagerWidget::editAlias);
 	connect(removeAliasButton, &QPushButton::clicked, this,
 		&UsersManagerWidget::removeAlias);
@@ -178,6 +234,7 @@ void UsersManagerWidget::refresh() {
 				.toString(QStringLiteral("yyyy-MM-dd HH:mm"))));
 	}
 	refreshAliases();
+	refreshAccess();
 }
 
 void UsersManagerWidget::refreshAliases() {
@@ -283,6 +340,67 @@ void UsersManagerWidget::clearAliases() {
 	}
 	emit statusMessage(QStringLiteral("Локальные имена очищены."), false);
 	refreshAliases();
+}
+
+void UsersManagerWidget::refreshAccess() {
+	if (!d->access || !d->accessHint) {
+		return;
+	}
+	const bool available = d->host && d->host->hasLocalServices();
+	d->access->setRowCount(0);
+	d->accessPage->setEnabled(available);
+	d->accessHint->setText(available
+		? QStringLiteral("Решения сервера: разрешён вход в лобби, отзыв "
+			"доступа или бан подключения.")
+		: QStringLiteral("Доступно на сервере, у которого есть комнаты."));
+	if (!available) {
+		return;
+	}
+	const auto records = d->host->peerAccessRecords();
+	d->access->setRowCount(records.size());
+	for (int row = 0; row < records.size(); row++) {
+		const auto& record = records.at(row);
+		auto* name = new QTableWidgetItem(record.displayName.isEmpty()
+			? record.subject : record.displayName);
+		name->setData(Qt::UserRole, record.subject);
+		d->access->setItem(row, 0, name);
+		d->access->setItem(row, 1, new QTableWidgetItem(record.subject));
+		const QString decision = record.decision == QStringLiteral("approved")
+			? QStringLiteral("разрешён")
+			: record.decision == QStringLiteral("banned")
+				? QStringLiteral("забанен") : QStringLiteral("отозван");
+		d->access->setItem(row, 2, new QTableWidgetItem(decision));
+		d->access->setItem(row, 3, new QTableWidgetItem(
+			QDateTime::fromMSecsSinceEpoch(record.updatedAt)
+				.toString(QStringLiteral("yyyy-MM-dd HH:mm"))));
+	}
+}
+
+QString UsersManagerWidget::selectedAccessSubject() const {
+	const int row = d->access ? d->access->currentRow() : -1;
+	if (row < 0 || !d->access->item(row, 0)) {
+		return {};
+	}
+	return d->access->item(row, 0)->data(Qt::UserRole).toString();
+}
+
+void UsersManagerWidget::applyAccessDecision(const QString& decision) {
+	if (!d->host) {
+		return;
+	}
+	const QString subject = selectedAccessSubject();
+	if (subject.isEmpty()) {
+		emit statusMessage(QStringLiteral("Выберите пользователя."), true);
+		return;
+	}
+	QString error;
+	if (!d->host->setPeerAccessDecision(subject, decision, &error)) {
+		emit statusMessage(QStringLiteral("Доступ не изменён: %1").arg(error),
+			true);
+		return;
+	}
+	emit statusMessage(QStringLiteral("Решение доступа сохранено."), false);
+	refreshAccess();
 }
 
 QString UsersManagerWidget::selectedHash() const {

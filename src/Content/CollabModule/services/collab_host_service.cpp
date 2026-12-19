@@ -1,4 +1,6 @@
 #include "Content/CollabModule/services/collab_host_service.h"
+#include "Content/CollabModule/services/chat_journal.h"
+#include "Content/CollabModule/storage/collab_replica_storage.h"
 #include "Content/CollabModule/services/collab_network_service.h"
 #include "Content/CollabModule/services/collab_names_service.h"
 #include "Content/UsersModule/services/users_service.h"
@@ -94,12 +96,14 @@ public:
 	};
 
 	Private(CollabHostService* q, CollabNetworkService* network, UsersService* users,
-		std::unique_ptr<ICollabStorage> storage, CollabNamesService* names)
+		std::unique_ptr<ICollabStorage> storage, CollabNamesService* names,
+		DatabasesService* databases)
 		: q(q)
 		, network(network)
 		, users(users)
 		, storage(std::move(storage))
-		, names(names) {
+		, names(names)
+		, databases(databases) {
 	}
 
 	CollabHostService* q = nullptr;
@@ -107,6 +111,8 @@ public:
 	QPointer<UsersService> users;
 	std::unique_ptr<ICollabStorage> storage;
 	QPointer<CollabNamesService> names;
+	DatabasesService* databases = nullptr;
+	mutable QHash<QString, std::shared_ptr<ChatJournal>> chatJournals;
 	ServiceCatalog localCatalog;
 	ServiceCatalog advertisedCatalog;
 	QHash<PeerId, ServiceCatalog> remoteCatalogs;
@@ -117,6 +123,7 @@ public:
 	QHash<PeerId, ServerGuest> serverGuestList;
 	QSet<PeerId> lobbyApproved;
 	QHash<PeerId, QString> peerUsers;
+	QHash<QString, PeerAccessRecord> peerAccess;
 	QHash<QString, EffectiveRights> guestRights;
 	QHash<QString, QHash<PeerId, PresenceEntry>> presences;
 	QHash<QString, quint64> localPresenceSeq;
@@ -147,6 +154,9 @@ public:
 				roles.insert(descriptor.id, loadedRoles);
 			}
 		}
+		if (!storage->loadPeerAccess(&peerAccess, &error)) {
+			qWarning() << "CollabHostService: peer access load failed:" << error;
+		}
 	}
 
 	void metricCounter(const char* name, qint64 delta = 1) {
@@ -157,7 +167,7 @@ public:
 
 	void recordAudit(const QString& serviceId, const QString& action,
 		const QString& target, const QString& details) {
-		if (!storage) {
+		if (!storage || shuttingDown) {
 			return;
 		}
 		AuditEntry entry;
@@ -982,6 +992,17 @@ public:
 			replica.state()));
 	}
 
+	void sendChatHistory(const PeerId& peer, const QString& serviceId) {
+		if (!q || serviceId.isEmpty()) {
+			return;
+		}
+		const auto history = q->chatHistory(serviceId, 500);
+		for (int i = history.size() - 1; i >= 0; i--) {
+			sendToChannel(peer, kControlChannel,
+				ChatMessages::encode(history.at(i)));
+		}
+	}
+
 	void handleBoardState(const PeerId& peer, const QJsonObject& body) {
 		QString error;
 		const auto message = BoardMessages::fromDecoded(
@@ -1064,9 +1085,24 @@ public:
 				message->text, message->timestampMs);
 			return;
 		}
+		if (auto* journal = chatJournalFor(message->serviceId)) {
+			journal->receive(*message, nullptr);
+		}
 		const auto runtime = runtimeFor(message->serviceId);
 		if (!runtime) {
 			return;
+		}
+		if (runtime->hosting) {
+			const auto descriptor = localCatalog.service(message->serviceId);
+			const auto rights = rightsForSubject(message->serviceId,
+				peerUsers.value(peer), descriptor ? descriptor->document.id : QString());
+			if (rights && !rights->allowed(QStringLiteral("chat.send"), true)) {
+				sendAccessDenied(peer, message->serviceId,
+					QStringLiteral("chat.send"),
+					descriptor ? descriptor->document.id : QString(),
+					QStringLiteral("Нет права писать в чат."));
+				return;
+			}
 		}
 		if (runtime->hosting) {
 			message->author = q->subjectForPeer(peer);
@@ -1096,6 +1132,29 @@ public:
 			return QStringLiteral("user:%1").arg(users->currentUserHash());
 		}
 		return QStringLiteral("peer:%1").arg(localHolder());
+	}
+
+	ChatJournal* chatJournalFor(const QString& serviceId) const {
+		const auto existing = chatJournals.constFind(serviceId);
+		if (existing != chatJournals.constEnd()) {
+			return existing.value().get();
+		}
+		std::unique_ptr<IOperationStore> operations;
+		std::unique_ptr<ISnapshotStore> snapshots;
+		if (databases) {
+			operations = std::make_unique<CollabReplicaStorage>(databases);
+			snapshots = std::make_unique<CollabReplicaStorage>(databases);
+		}
+		auto journal = std::make_shared<ChatJournal>(
+			QStringLiteral("chat:%1").arg(serviceId), localSubject(),
+			std::move(operations), std::move(snapshots));
+		QString error;
+		if (!journal->load(&error)) {
+			qWarning() << "CollabHostService: chat journal load failed:" << error;
+		}
+		auto* result = journal.get();
+		chatJournals.insert(serviceId, journal);
+		return result;
 	}
 
 	bool shouldPromote(const QString& serviceId) const {
@@ -1467,6 +1526,7 @@ public:
 				sendBoardState(peer, serviceId, it.key());
 			}
 			runtime->peers.insert(peer);
+			sendChatHistory(peer, serviceId);
 			q->rebuildAdvertisedCatalog();
 			sendAuthorityHeartbeat(serviceId, peer);
 			sendStandbyApply(peer, serviceId);
@@ -1545,9 +1605,11 @@ public:
 };
 
 CollabHostService::CollabHostService(CollabNetworkService* network, UsersService* users,
-	std::unique_ptr<ICollabStorage> storage, CollabNamesService* names, QObject* parent)
+	std::unique_ptr<ICollabStorage> storage, CollabNamesService* names,
+	DatabasesService* databases, QObject* parent)
 	: QObject(parent)
-	, d(std::make_unique<Private>(this, network, users, std::move(storage), names)) {
+	, d(std::make_unique<Private>(this, network, users, std::move(storage),
+		names, databases)) {
 	d->loadFromStorage();
 	d->loadPolicies();
 	d->syncLocalRuntimes();
@@ -1768,6 +1830,16 @@ bool CollabHostService::approveServerGuest(const PeerId& peer, QString* error) {
 		return false;
 	}
 	d->lobbyApproved.insert(peer);
+	PeerAccessRecord accessRecord;
+	accessRecord.subject = subjectForPeer(peer);
+	accessRecord.displayName = d->serverGuestList.value(peer).displayName;
+	accessRecord.decision = QStringLiteral("approved");
+	accessRecord.updatedAt = QDateTime::currentMSecsSinceEpoch();
+	d->peerAccess.insert(accessRecord.subject, accessRecord);
+	if (d->storage) {
+		d->storage->savePeerAccess(accessRecord, nullptr);
+	}
+	emit peerAccessChanged();
 	d->serverGuestList.remove(peer);
 	// Серверное одобрение — это допуск в лобби и во все hosted-комнаты.
 	// Иначе host не включает гостя в runtime->peers и его сообщения/доска
@@ -1796,6 +1868,7 @@ bool CollabHostService::approveServerGuest(const PeerId& peer, QString* error) {
 				it.key(), document.key()));
 			d->sendBoardState(peer, it.key(), document.key());
 		}
+		d->sendChatHistory(peer, it.key());
 	}
 	rebuildAdvertisedCatalog();
 	if (d->network) {
@@ -1836,6 +1909,67 @@ bool CollabHostService::denyServerGuest(const PeerId& peer,
 
 bool CollabHostService::isLobbyApproved(const PeerId& peer) const {
 	return d->lobbyApproved.contains(peer);
+}
+
+QVector<PeerAccessRecord> CollabHostService::peerAccessRecords() const {
+	QVector<PeerAccessRecord> result;
+	result.reserve(d->peerAccess.size());
+	for (const auto& record : d->peerAccess) {
+		result.append(record);
+	}
+	std::sort(result.begin(), result.end(),
+		[](const PeerAccessRecord& left, const PeerAccessRecord& right) {
+			return left.updatedAt > right.updatedAt;
+		});
+	return result;
+}
+
+bool CollabHostService::setPeerAccessDecision(const QString& subject,
+	const QString& decision, QString* error) {
+	if (subject.trimmed().isEmpty()
+		|| (decision != QStringLiteral("approved")
+			&& decision != QStringLiteral("revoked")
+			&& decision != QStringLiteral("banned"))) {
+		if (error) {
+			*error = QStringLiteral("Некорректное решение доступа.");
+		}
+		return false;
+	}
+	PeerAccessRecord record;
+	record.subject = subject;
+	record.decision = decision;
+	record.updatedAt = QDateTime::currentMSecsSinceEpoch();
+	const auto existing = d->peerAccess.constFind(subject);
+	if (existing != d->peerAccess.constEnd()) {
+		record.displayName = existing->displayName;
+	}
+	if (record.displayName.isEmpty() && d->names) {
+		record.displayName = d->names->displayName(subject);
+	}
+	d->peerAccess.insert(subject, record);
+	if (d->storage && !d->storage->savePeerAccess(record, error)) {
+		return false;
+	}
+	if (decision == QStringLiteral("revoked")
+		|| decision == QStringLiteral("banned")) {
+		for (const auto& session : d->network ? d->network->peers()
+			: QVector<PeerSessionInfo>()) {
+			if (subjectForPeer(session.id) != subject) {
+				continue;
+			}
+			d->lobbyApproved.remove(session.id);
+			d->serverGuestList.remove(session.id);
+			if (d->network) {
+				d->network->disconnectPeer(session.id,
+					DisconnectReason::RemoteRequest);
+			}
+		}
+	}
+	d->recordAudit(QString(), QStringLiteral("access.%1").arg(decision),
+		subject, QString());
+	emit peerAccessChanged();
+	emit serverGuestsChanged();
+	return true;
 }
 
 ServiceCatalog CollabHostService::catalog() const {
@@ -2953,6 +3087,13 @@ bool CollabHostService::sendChat(const QString& serviceId, const QString& text,
 		}
 		return false;
 	}
+	const auto rights = effectiveRights(serviceId);
+	if (rights && !rights->allowed(QStringLiteral("chat.send"), true)) {
+		if (error) {
+			*error = QStringLiteral("Нет права писать в чат этой комнаты.");
+		}
+		return false;
+	}
 	ChatMessage message;
 	message.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
 	message.serviceId = serviceId;
@@ -2963,6 +3104,9 @@ bool CollabHostService::sendChat(const QString& serviceId, const QString& text,
 	message.text = body;
 	message.timestampMs = QDateTime::currentMSecsSinceEpoch();
 	if (runtime->hosting) {
+		if (auto* journal = d->chatJournalFor(serviceId)) {
+			journal->append(message, nullptr);
+		}
 		if (d->storage) {
 			d->storage->saveChatMessage(message, nullptr);
 		}
@@ -3009,12 +3153,63 @@ bool CollabHostService::sendGuestChat(const PeerId& peer, const QString& text,
 		ChatMessages::encode(message), error);
 }
 
+bool CollabHostService::sendReplicaOperation(const PeerId& peer,
+	const ReplicaOp& op, QString* error) {
+	if (!d->network || !d->network->isRunning()) {
+		if (error) {
+			*error = QStringLiteral("Сетевой режим выключен.");
+		}
+		return false;
+	}
+	QJsonObject object = op.toJson();
+	object.insert(QStringLiteral("v"), 1);
+	object.insert(QStringLiteral("type"), QStringLiteral("replica-op"));
+	return d->network->send(peer, kControlChannel,
+		QJsonDocument(object).toJson(QJsonDocument::Compact), error);
+}
+
+bool CollabHostService::sendReplicaSyncResponse(const PeerId& peer,
+	const ReplicaSyncResponse& response, QString* error) {
+	if (!d->network || !d->network->isRunning()) {
+		if (error) {
+			*error = QStringLiteral("Сетевой режим выключен.");
+		}
+		return false;
+	}
+	QJsonObject object = response.toJson();
+	object.insert(QStringLiteral("v"), 1);
+	object.insert(QStringLiteral("type"), QStringLiteral("replica-sync-response"));
+	return d->network->send(peer, kControlChannel,
+		QJsonDocument(object).toJson(QJsonDocument::Compact), error);
+}
+
+bool CollabHostService::sendReplicaSyncRequest(const PeerId& peer,
+	const ReplicaSyncRequest& request, QString* error) {
+	if (!d->network || !d->network->isRunning()) {
+		if (error) {
+			*error = QStringLiteral("Сетевой режим выключен.");
+		}
+		return false;
+	}
+	QJsonObject object = request.toJson();
+	object.insert(QStringLiteral("v"), 1);
+	object.insert(QStringLiteral("type"), QStringLiteral("replica-sync-request"));
+	return d->network->send(peer, kControlChannel,
+		QJsonDocument(object).toJson(QJsonDocument::Compact), error);
+}
+
 bool CollabHostService::hasLocalServices() const {
 	return !d->localCatalog.services().isEmpty();
 }
 
 QVector<ChatMessage> CollabHostService::chatHistory(const QString& serviceId,
 	int limit) const {
+	if (auto* journal = d->chatJournalFor(serviceId)) {
+		const auto journalHistory = journal->history(limit);
+		if (!journalHistory.isEmpty()) {
+			return journalHistory;
+		}
+	}
 	QVector<ChatMessage> messages;
 	if (d->storage) {
 		d->storage->loadChatMessages(d->chatStorageId(serviceId), limit,
@@ -3025,6 +3220,12 @@ QVector<ChatMessage> CollabHostService::chatHistory(const QString& serviceId,
 
 QVector<ChatMessage> CollabHostService::localChatHistory(const QString& chatId,
 	int limit) const {
+	if (auto* journal = d->chatJournalFor(chatId)) {
+		const auto journalHistory = journal->history(limit);
+		if (!journalHistory.isEmpty()) {
+			return journalHistory;
+		}
+	}
 	QVector<ChatMessage> messages;
 	if (d->storage) {
 		d->storage->loadChatMessages(chatId, limit, &messages, nullptr);
@@ -3050,6 +3251,9 @@ bool CollabHostService::appendLocalChat(const QString& chatId,
 		? d->users->identityCard()->displayName : QString();
 	message.text = body;
 	message.timestampMs = QDateTime::currentMSecsSinceEpoch();
+	if (auto* journal = d->chatJournalFor(chatId)) {
+		journal->append(message, nullptr);
+	}
 	if (d->storage && !d->storage->saveChatMessage(message, error)) {
 		return false;
 	}
@@ -3595,9 +3799,41 @@ void CollabHostService::onPeerConnected(const PeerSessionInfo& session) {
 		d->names->registerPeer(session.id, session.identity.userHash,
 			session.identity.displayName);
 	}
+	const QString peerSubject = subjectForPeer(session.id);
+	const auto access = d->peerAccess.constFind(peerSubject);
+	if (access != d->peerAccess.constEnd()) {
+		if (access->decision == QStringLiteral("banned")) {
+			if (d->network) {
+				d->network->disconnectPeer(session.id,
+					DisconnectReason::RemoteRequest);
+			}
+			d->recordAudit(QString(), QStringLiteral("connection.banned"),
+				QString::fromLatin1(session.id), peerSubject);
+			return;
+		}
+		if (access->decision == QStringLiteral("approved")) {
+			d->lobbyApproved.insert(session.id);
+			if (d->network) {
+				QJsonObject approved;
+				approved.insert(QStringLiteral("v"), 1);
+				approved.insert(QStringLiteral("type"),
+					QStringLiteral("lobby-approved"));
+				d->network->send(session.id, kControlChannel,
+					QJsonDocument(approved).toJson(QJsonDocument::Compact),
+					nullptr);
+			}
+			d->recordAudit(QString(), QStringLiteral("connection.auto-approved"),
+				QString::fromLatin1(session.id), peerSubject);
+		}
+	}
 	// Гостевая комната — серверная: клиент без hosted-сервисов не должен
 	// показывать у себя подключения и «принимать» их.
 	if (!d->localCatalog.services().isEmpty()) {
+		if (d->lobbyApproved.contains(session.id)) {
+			requestCatalog(session.id);
+			rebuildAdvertisedCatalog();
+			return;
+		}
 		ServerGuest guest;
 		guest.peer = session.id;
 		guest.subject = subjectForPeer(session.id);
@@ -3686,6 +3922,21 @@ void CollabHostService::onMessageReceived(const PeerId& peer, ChannelId channel,
 
 	if (message->type.startsWith(QStringLiteral("invite-"))) {
 		d->handleInviteMessage(peer, message->type, message->body);
+		return;
+	}
+	if (message->type == QStringLiteral("replica-op")) {
+		emit replicaOperationReceived(peer,
+			ReplicaOp::fromJson(message->body));
+		return;
+	}
+	if (message->type == QStringLiteral("replica-sync-request")) {
+		emit replicaSyncRequested(peer,
+			ReplicaSyncRequest::fromJson(message->body));
+		return;
+	}
+	if (message->type == QStringLiteral("replica-sync-response")) {
+		emit replicaSyncResponseReceived(peer,
+			ReplicaSyncResponse::fromJson(message->body));
 		return;
 	}
 	if (message->type == QStringLiteral("chat-message")) {

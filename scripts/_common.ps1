@@ -67,6 +67,11 @@ function Get-RedComplexTestSuites {
 			Tests       = @('TestNet')
 		},
 		[pscustomobject]@{
+			Name        = 'replica'
+			Description = 'Replica: журнал операций, CRDT-стратегия и синхронизация'
+			Tests       = @('TestReplica')
+		},
+		[pscustomobject]@{
 			Name        = 'collab'
 			Description = 'Совместная работа: CRDT, доска, сетевой режим'
 			Tests       = @('TestCollab', 'TestCollabNetwork', 'TestCollabWhiteboard')
