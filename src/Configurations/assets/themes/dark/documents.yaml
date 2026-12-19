@@ -38,6 +38,8 @@ tabs:
     # DatabaseModule
     Content.Database.DatabaseBackup: "#4ec9b0"
     database-backup: "#4ec9b0"
+    Content.Database.DatabaseQuery: "#61afef"
+    database-query: "#61afef"
 
     # DocumentsModule
     Content.Documents.DocumentTags: "#d19a66"
@@ -124,6 +126,8 @@ tabs:
     # DatabaseModule
     Content.Database.DatabaseBackup: "💾"
     database-backup: "💾"
+    Content.Database.DatabaseQuery: "🔎"
+    database-query: "🔎"
 
     # DocumentsModule
     Content.Documents.DocumentTags: "🏷"

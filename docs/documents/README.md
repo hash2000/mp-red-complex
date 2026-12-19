@@ -752,3 +752,4 @@ controller->systemOptions()->registerOption(option);
 - [Команды консоли](../console/commands.md)
 - [SystemRouter](../system-router/README.md)
 - [Резервное копирование БД](../database-backup/README.md)
+- [Просмотр баз данных](../database-query/README.md)

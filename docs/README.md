@@ -20,6 +20,7 @@
 | [Консоль](console/README.md) | синтаксис команд, контекст команды, `ICommand`, регистрация и вывод |
 | [Команды консоли](console/commands.md) | встроенные команды, параметры и примеры |
 | [Резервное копирование БД](database-backup/README.md) | копии файлов баз из реестра `DatabasesService`, восстановление, страховочные копии |
+| [Просмотр баз данных](database-query/README.md) | документ `database-query`: SQL-редактор, открытые базы, таблица результата со схемой из `SQLiteSchemaReader` |
 | [Типы баз данных](database-types/README.md) | типы (схема, шифрование, WAL) и реестр баз: путь, создание, копирование, удаление |
 | [Профили](profiles/README.md) | каталог настроек пользователя, профиль `default`, инициализация из `bootstrap.yaml`, доступ к базам |
 | [Метрики](metrics/README.md) | OTLP-экспорт из `Libs/Diag`, коллектор OpenTelemetry и Prometheus |
@@ -75,7 +76,7 @@ system-router-routes
 - `src/Libs/BaseWidgets/tree_view/` — общие классы узлов дерева, ленивое дерево (`lazy_load/`) и пошаговое дерево уровня (`drill_down/`).
 - `src/Libs/Board/` — оффлайн-доска: модель карточек/заголовков/линий/связей, вид с панорамой, зумом и редактированием, JSON-сериализация; управление объектами идёт через `Libs/Interaction`.
 - `src/Content/CollabModule/` — сетевой режим узла (`CollabNetworkService`), сервисы и каталог (`CollabHostService`, база `collab`), документы «Сеть», «Сервисы», «Сервис» и `collab-whiteboard`: лента, диалог создания карточек, контент карточки-заголовка, сохранение в отдельную базу типа `board` или буфер контекста, список недавних досок.
-- `src/Content/DatabaseModule/` — доступ к SQLite/SQLCipher и резервное копирование.
+- `src/Content/DatabaseModule/` — доступ к SQLite/SQLCipher, резервное копирование и документ просмотра запросов `database-query`.
 - `src/Content/DirectoryExplorerModule/` — двухпанельный проводник: адреса `file`/`lan`/`zip`/`http`, источники, `DrillDownTree`, `BreadCrumbsTree`, документ и команда.
 - `src/Content/FetchApiModule/` — REST-запросы: модель, сервис, документ и команда.
 - `src/Content/SystemRouter/` — маршрутизатор, узлы, команды и блоки.

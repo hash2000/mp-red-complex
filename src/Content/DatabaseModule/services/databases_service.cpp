@@ -490,7 +490,9 @@ public:
 			positiveSetting(context, QStringLiteral("wal.checkInterval"), kDefaultWalInterval),
 			positiveSetting(context, QStringLiteral("wal.maxSizeMb"), kDefaultWalMaxSizeMb));
 		auto inserted = entries.emplace(key, std::move(entry));
-		return inserted.first->second.connection.get();
+		auto* connection = inserted.first->second.connection.get();
+		emit q->openDatabasesChanged();
+		return connection;
 	}
 
 	bool closeConnection(const QString& type, const QString& absolutePath) {
@@ -508,6 +510,7 @@ public:
 		}
 		// WAL-менеджер уничтожается раньше соединения (порядок полей).
 		entries.erase(entry);
+		emit q->openDatabasesChanged();
 		return true;
 	}
 
@@ -550,11 +553,11 @@ DatabasesService::DatabasesService(Resources* resources,
 }
 
 DatabasesService::~DatabasesService() {
-	shutdown();
+	shutdown(false);
 }
 
 void DatabasesService::onApplicationShutdown() {
-	shutdown();
+	shutdown(false);
 }
 
 void DatabasesService::reloadAliases() {
@@ -638,6 +641,41 @@ std::optional<DatabaseInfo> DatabasesService::database(const QString& name) cons
 		d->updateFileInfo(*info);
 	}
 	return info;
+}
+
+QList<OpenDatabaseInfo> DatabasesService::openDatabases() const {
+	d->ensureLoaded();
+
+	QList<OpenDatabaseInfo> result;
+	result.reserve(static_cast<qsizetype>(d->entries.size()));
+	for (const auto& [key, entry] : d->entries) {
+		OpenDatabaseInfo info;
+		info.key = key;
+		info.type = entry.type;
+		info.path = entry.path;
+		for (const auto& [aliasName, cached] : d->aliases) {
+			Q_UNUSED(aliasName);
+			if (cached.type != entry.type) {
+				continue;
+			}
+			const auto resolved = d->resolvePath(cached.name, cached.path);
+			if (resolved.compare(entry.path, Qt::CaseInsensitive) == 0) {
+				info.name = cached.name;
+				break;
+			}
+		}
+		result.append(info);
+	}
+	return result;
+}
+
+SQLiteConnection* DatabasesService::openedConnection(const QString& key) const {
+	const auto it = d->entries.find(key);
+	if (it == d->entries.end()) {
+		return nullptr;
+	}
+
+	return it->second.connection.get();
 }
 
 SQLiteConnection* DatabasesService::connection(const QString& name) {
@@ -981,7 +1019,8 @@ bool DatabasesService::removeDatabase(const QString& name, bool removeFile, QStr
 
 	return true;
 }
-void DatabasesService::shutdown() {
+void DatabasesService::shutdown(bool notify) {
+	const bool hadEntries = !d->entries.empty();
 	for (auto& [key, entry] : d->entries) {
 		Q_UNUSED(key);
 		if (entry.walManager) {
@@ -994,6 +1033,9 @@ void DatabasesService::shutdown() {
 	}
 	// WAL-менеджер должен уничтожаться раньше соединения.
 	d->entries.clear();
+	if (hadEntries && notify) {
+		emit openDatabasesChanged();
+	}
 }
 
 void DatabasesService::setEncryptionKey(const QByteArray& data) {

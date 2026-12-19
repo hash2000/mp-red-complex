@@ -32,7 +32,7 @@ function Get-RedComplexTestSuites {
 		[pscustomobject]@{
 			Name        = 'database'
 			Description = 'База данных: SQLite, миграции, ленивые узлы'
-			Tests       = @('TestDatabasesService', 'TestLazyNodesDataProviderDb')
+			Tests       = @('TestDatabasesService', 'TestLazyNodesDataProviderDb', 'TestDatabaseQuery')
 		},
 		[pscustomobject]@{
 			Name        = 'system-router'
