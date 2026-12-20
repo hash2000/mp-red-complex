@@ -10,43 +10,7 @@ wal:
   maxSizeMb: 20
 
 migrations:
-  - version: 20261215100000
-    description: Initialize collab database
-    up: database_types/migrations/collab/20261215100000-up-Initialize-database.sql
-    down: database_types/migrations/collab/20261215100000-down.sql
-  - version: 20261216120000
-    description: Initialize collab roles
-    up: database_types/migrations/collab/20261216120000-up-Initialize-roles.sql
-    down: database_types/migrations/collab/20261216120000-down.sql
-  - version: 20261216130000
-    description: Add service max participants
-    up: database_types/migrations/collab/20261216130000-up-Add-service-max-participants.sql
-    down: database_types/migrations/collab/20261216130000-down.sql
-  - version: 20261216140000
-    description: Add access audit
-    up: database_types/migrations/collab/20261216140000-up-Add-audit.sql
-    down: database_types/migrations/collab/20261216140000-down.sql
-  - version: 20261216150000
-    description: Add invites
-    up: database_types/migrations/collab/20261216150000-up-Add-invites.sql
-    down: database_types/migrations/collab/20261216150000-down.sql
-  - version: 20261216160000
-    description: Add service trust mode
-    up: database_types/migrations/collab/20261216160000-up-Add-service-trust-mode.sql
-    down: database_types/migrations/collab/20261216160000-down.sql
-  - version: 20261216170000
-    description: Add chat history
-    up: database_types/migrations/collab/20261216170000-up-Add-chat.sql
-    down: database_types/migrations/collab/20261216170000-down.sql
-  - version: 20261216180000
-    description: Add service lobby visibility
-    up: database_types/migrations/collab/20261216180000-up-Add-service-lobby-visibility.sql
-    down: database_types/migrations/collab/20261216180000-down.sql
-  - version: 20261218190000
-    description: Add replica operation journal and snapshots
-    up: database_types/migrations/collab/20261218190000-up-Add-replica-operations.sql
-    down: database_types/migrations/collab/20261218190000-down.sql
   - version: 20261218200000
-    description: Add peer access decisions
-    up: database_types/migrations/collab/20261218200000-up-Add-peer-access.sql
+    description: Initialize collab database
+    up: database_types/migrations/collab/20261218200000-up-Initialize-collab.sql
     down: database_types/migrations/collab/20261218200000-down.sql

@@ -131,9 +131,10 @@ void CollabChatWidget::sendMessage() {
 void CollabChatWidget::shareChat() {
 	QString serviceId;
 	QString error;
+	const QString path = d->host->chatDatabasePath(d->chatId);
 	if (!d->host->shareDocument(QStringLiteral("collab-chat"), d->chatId,
-		QStringLiteral("Чат"), QStringLiteral("Чат"), QStringLiteral("buffer"),
-		d->chatId, &serviceId, &error)) {
+		QStringLiteral("Чат"), QStringLiteral("Чат"), QStringLiteral("file"),
+		path, &serviceId, &error)) {
 		emit statusMessage(QStringLiteral("Чат не опубликован: %1").arg(error), true);
 		return;
 	}

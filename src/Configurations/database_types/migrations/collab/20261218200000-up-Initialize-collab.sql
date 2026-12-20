@@ -1,5 +1,6 @@
--- Сетевой режим узла и известные пиры. Значения по умолчанию также хранятся
--- в системных параметрах профиля; таблица — задел для сохранения состояния.
+-- Единая схема кооперативного режима. Релиз с Collab ещё не выходил,
+-- поэтому история миграций сведена к одной начальной миграции.
+
 CREATE TABLE IF NOT EXISTS "collab_network" (
 	"id" INTEGER PRIMARY KEY CHECK ("id" = 1),
 	"enabled" INTEGER NOT NULL DEFAULT 0,
@@ -9,7 +10,6 @@ CREATE TABLE IF NOT EXISTS "collab_network" (
 	"instance_id" TEXT NOT NULL DEFAULT ''
 );
 
--- Сервисы узла: описание, владелец, ревизии и полномочия.
 CREATE TABLE IF NOT EXISTS "collab_services" (
 	"id" TEXT PRIMARY KEY,
 	"name" TEXT NOT NULL DEFAULT '',
@@ -18,6 +18,9 @@ CREATE TABLE IF NOT EXISTS "collab_services" (
 	"port_mode" TEXT NOT NULL DEFAULT 'inherit',
 	"port" INTEGER NOT NULL DEFAULT 0,
 	"visibility" TEXT NOT NULL DEFAULT 'listed',
+	"visible_in_lobby" INTEGER NOT NULL DEFAULT 1,
+	"trust_mode" TEXT NOT NULL DEFAULT 'guest-room',
+	"max_participants" INTEGER NOT NULL DEFAULT 16,
 	"owner" TEXT NOT NULL DEFAULT '',
 	"policy_revision" INTEGER NOT NULL DEFAULT 0,
 	"authority_epoch" INTEGER NOT NULL DEFAULT 0,
@@ -26,7 +29,6 @@ CREATE TABLE IF NOT EXISTS "collab_services" (
 	"updated_at" INTEGER NOT NULL DEFAULT 0
 );
 
--- Документы, опубликованные сервисом.
 CREATE TABLE IF NOT EXISTS "collab_service_documents" (
 	"service_id" TEXT NOT NULL,
 	"document_id" TEXT NOT NULL,
@@ -38,7 +40,6 @@ CREATE TABLE IF NOT EXISTS "collab_service_documents" (
 	FOREIGN KEY ("service_id") REFERENCES "collab_services" ("id") ON DELETE CASCADE
 );
 
--- Заместители сервиса в порядке приоритета.
 CREATE TABLE IF NOT EXISTS "collab_deputies" (
 	"service_id" TEXT NOT NULL,
 	"user_hash" TEXT NOT NULL,
@@ -50,7 +51,6 @@ CREATE TABLE IF NOT EXISTS "collab_deputies" (
 	FOREIGN KEY ("service_id") REFERENCES "collab_services" ("id") ON DELETE CASCADE
 );
 
--- Политика доступа: субъект, область, ключ и значение JSON.
 CREATE TABLE IF NOT EXISTS "collab_access" (
 	"service_id" TEXT NOT NULL,
 	"subject" TEXT NOT NULL,
@@ -62,7 +62,6 @@ CREATE TABLE IF NOT EXISTS "collab_access" (
 	FOREIGN KEY ("service_id") REFERENCES "collab_services" ("id") ON DELETE CASCADE
 );
 
--- Известные узлы и их последние адреса.
 CREATE TABLE IF NOT EXISTS "collab_peers" (
 	"peer_id" TEXT NOT NULL,
 	"instance_id" TEXT NOT NULL DEFAULT '',
@@ -75,9 +74,55 @@ CREATE TABLE IF NOT EXISTS "collab_peers" (
 	PRIMARY KEY ("peer_id", "instance_id")
 );
 
--- Локальные псевдонимы пользователей (только этот профиль).
 CREATE TABLE IF NOT EXISTS "collab_aliases" (
 	"subject" TEXT PRIMARY KEY,
 	"alias" TEXT NOT NULL,
+	"updated_at" INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS "collab_roles" (
+	"service_id" TEXT NOT NULL,
+	"subject" TEXT NOT NULL,
+	"role" TEXT NOT NULL,
+	"granted_by" TEXT NOT NULL DEFAULT '',
+	"granted_at" INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY ("service_id", "subject")
+);
+
+CREATE INDEX IF NOT EXISTS idx_collab_roles_service
+	ON collab_roles(service_id);
+
+CREATE TABLE IF NOT EXISTS "collab_audit" (
+	"id" INTEGER PRIMARY KEY AUTOINCREMENT,
+	"service_id" TEXT NOT NULL,
+	"actor" TEXT NOT NULL DEFAULT '',
+	"action" TEXT NOT NULL,
+	"target" TEXT NOT NULL DEFAULT '',
+	"details" TEXT NOT NULL DEFAULT '',
+	"created_at" INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_collab_audit_service
+	ON collab_audit(service_id, id);
+
+CREATE TABLE IF NOT EXISTS "collab_invites" (
+	"jti" TEXT PRIMARY KEY,
+	"service_id" TEXT NOT NULL,
+	"role" TEXT NOT NULL,
+	"issuer" TEXT NOT NULL DEFAULT '',
+	"issued_at" INTEGER NOT NULL DEFAULT 0,
+	"expires_at" INTEGER NOT NULL DEFAULT 0,
+	"max_uses" INTEGER NOT NULL DEFAULT 1,
+	"uses" INTEGER NOT NULL DEFAULT 0,
+	"revoked" INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_collab_invites_service
+	ON collab_invites(service_id);
+
+CREATE TABLE IF NOT EXISTS "collab_peer_access" (
+	"subject" TEXT PRIMARY KEY,
+	"display_name" TEXT NOT NULL DEFAULT '',
+	"decision" TEXT NOT NULL,
 	"updated_at" INTEGER NOT NULL DEFAULT 0
 );

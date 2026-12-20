@@ -111,23 +111,23 @@ bool ReplicaEngine::appendLocal(ReplicaOp op, QString* error) {
 
 bool ReplicaEngine::receive(const ReplicaOp& op, QString* error) {
 	if (!operations->contains(op.id)) {
-		if (!strategy->validate(op, true, error)) {
-			return false;
-		}
 		ReplicaOp applied = op;
 		applied.streamId = stream;
 		if (authoritative) {
 			// Авторитетный узел не доверяет serverSeq клиента.
 			applied.serverSeq = ++localServerSeq;
 		}
-		else if (applied.serverSeq == 0
-			|| applied.serverSeq <= localServerSeq) {
+		if (!strategy->validate(applied, true, error)) {
+			return false;
+		}
+		if (!authoritative && (applied.serverSeq == 0
+			|| applied.serverSeq <= localServerSeq)) {
 			if (error) {
 				*error = QStringLiteral("Некорректный serverSeq операции.");
 			}
 			return false;
 		}
-		else if (strategy->kind() == IReplicaStrategy::Kind::Journal
+		if (!authoritative && strategy->kind() == IReplicaStrategy::Kind::Journal
 			&& applied.serverSeq != localServerSeq + 1) {
 			if (error) {
 				*error = QStringLiteral(
@@ -170,7 +170,10 @@ bool ReplicaEngine::load(QString* error) {
 		}
 	}
 	QVector<ReplicaOp> tail;
-	if (!operations->loadSince(stream, revision, &tail, error)) {
+	const bool loaded = revision == 0
+		? operations->loadAll(stream, &tail, error)
+		: operations->loadSince(stream, revision, &tail, error);
+	if (!loaded) {
 		return false;
 	}
 	for (const auto& op : tail) {

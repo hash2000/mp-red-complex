@@ -169,11 +169,10 @@
   `guestRequested`/`guestChanged`; команды
   `collab-access action=trust|guests|approve|deny`. Неизвестный гость в
   `guest-room`/`approval` не получает снимки до решения.
-- Чат v1: `Libs/Collab/chat/chat_message.*`, таблица `collab_chat` в
-  зашифрованной `collab.db`, `CollabHostService::sendChat/chatHistory`.
-  Хост проверяет автора, сохраняет сообщение и рассылает участникам; гость
-  отправляет хосту, получает эхо и историю. UI — панель чата в
-  `CollabServiceWidget`.
+- Чат: `Libs/Collab/chat/chat_message.*`, `ChatJournal` поверх
+  `ReplicaEngine`/`JournalStrategy`; каждый чат хранится в отдельной
+  зашифрованной базе типа `collab_chat`. `collab.db` больше не содержит
+  сообщений чата.
 - `CollabServiceDocument` — настройки сервиса: участники и полный список прав
   выбранного участника через `PropertiesListWidget`, описание права и
   глиф-кнопки сохранения/отмены справа от области «Участники / права»

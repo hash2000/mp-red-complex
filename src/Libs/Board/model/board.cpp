@@ -733,6 +733,8 @@ quint64 Board::revision() const {
 QJsonObject Board::toJson() const {
 	QJsonObject root;
 	root.insert(QStringLiteral("version"), kBoardFormatVersion);
+	root.insert(QStringLiteral("revision"),
+		static_cast<qint64>(d->revision));
 
 	QJsonObject options;
 	options.insert(QStringLiteral("showGrid"), d->options.showGrid);
@@ -782,6 +784,8 @@ bool Board::fromJson(const QJsonObject& json, QString* error) {
 			.arg(version));
 		return false;
 	}
+	const quint64 parsedRevision = static_cast<quint64>(
+		json.value(QStringLiteral("revision")).toInteger());
 
 	const QJsonValue itemsValue = json.value(QStringLiteral("items"));
 	if (!itemsValue.isArray()) {
@@ -954,7 +958,7 @@ bool Board::fromJson(const QJsonObject& json, QString* error) {
 		d->nextConnectionNumber = qMax(d->nextConnectionNumber,
 			counterAfterId(connection.id, QStringLiteral("connection-")));
 	}
-	d->revision++;
+	d->revision = qMax(d->revision + 1, parsedRevision);
 	d->undoStack.clear();
 	d->redoStack.clear();
 	d->restoring = wasRestoring;

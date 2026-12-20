@@ -16,7 +16,9 @@
 #include "Libs/Collab/text_replica.h"
 #include "Libs/Collab/whiteboard_replica.h"
 #include "Libs/Engine/scripting/command_context.h"
+#include "Libs/Engine/scripting/command_controller.h"
 #include "Libs/Engine/scripting/system_options/system_option.h"
+#include "Libs/Resources/resources.h"
 #include "Libs/Net/i_peer_channel.h"
 #include "Libs/Diag/metrics/metrics_service.h"
 
@@ -28,10 +30,14 @@
 
 #include <QDateTime>
 #include <QDebug>
+#include <QDir>
+#include <QFileInfo>
 #include <QEventLoop>
 #include <QSet>
+#include <QStandardPaths>
 #include <QTimer>
 #include <QUuid>
+#include <QRegularExpression>
 
 #include <utility>
 
@@ -1110,9 +1116,6 @@ public:
 				? names->canonicalName(message->author, QString()) : QString();
 			message->timestampMs = QDateTime::currentMSecsSinceEpoch();
 			message->storageId = chatStorageId(message->serviceId);
-			if (storage) {
-				storage->saveChatMessage(*message, nullptr);
-			}
 			for (const auto& target : runtime->peers) {
 				sendToChannel(target, kControlChannel,
 					ChatMessages::encode(*message));
@@ -1120,9 +1123,6 @@ public:
 		}
 		else {
 			message->storageId = chatStorageId(message->serviceId);
-			if (storage) {
-				storage->saveChatMessage(*message, nullptr);
-			}
 		}
 		emit q->chatMessageReceived(message->serviceId, *message);
 	}
@@ -1141,9 +1141,12 @@ public:
 		}
 		std::unique_ptr<IOperationStore> operations;
 		std::unique_ptr<ISnapshotStore> snapshots;
-		if (databases) {
-			operations = std::make_unique<CollabReplicaStorage>(databases);
-			snapshots = std::make_unique<CollabReplicaStorage>(databases);
+		const QString path = q->chatDatabasePath(serviceId);
+		if (databases && !path.isEmpty()) {
+			operations = std::make_unique<CollabReplicaStorage>(databases,
+				QStringLiteral("collab_chat"), path);
+			snapshots = std::make_unique<CollabReplicaStorage>(databases,
+				QStringLiteral("collab_chat"), path);
 		}
 		auto journal = std::make_shared<ChatJournal>(
 			QStringLiteral("chat:%1").arg(serviceId), localSubject(),
@@ -3107,9 +3110,6 @@ bool CollabHostService::sendChat(const QString& serviceId, const QString& text,
 		if (auto* journal = d->chatJournalFor(serviceId)) {
 			journal->append(message, nullptr);
 		}
-		if (d->storage) {
-			d->storage->saveChatMessage(message, nullptr);
-		}
 		for (const auto& peer : runtime->peers) {
 			d->sendToChannel(peer, kControlChannel, ChatMessages::encode(message));
 		}
@@ -3202,6 +3202,42 @@ bool CollabHostService::hasLocalServices() const {
 	return !d->localCatalog.services().isEmpty();
 }
 
+QString CollabHostService::chatDatabasePath(const QString& chatId) const {
+	if (const auto descriptor = d->localCatalog.service(chatId)) {
+		if (descriptor->document.storageKind == QStringLiteral("file")
+			&& !descriptor->document.storageRef.isEmpty()) {
+			return QFileInfo(descriptor->document.storageRef).absoluteFilePath();
+		}
+	}
+	QString base;
+	if (d->network && d->network->globalContext()) {
+		auto* controller = d->network->globalContext()->commandController();
+		if (controller && controller->resources()) {
+			const auto directory = controller->resources()->Directories.get(
+				QStringLiteral("path.databases"));
+			if (directory) {
+				base = directory->absolutePath();
+			}
+		}
+	}
+	if (base.isEmpty()) {
+		base = QDir(QStandardPaths::writableLocation(
+			QStandardPaths::AppLocalDataLocation)).filePath(
+				QStringLiteral("data"));
+	}
+	QDir directory(QDir(base).filePath(QStringLiteral("chats")));
+	if (!directory.exists() && !directory.mkpath(QStringLiteral("."))) {
+		return {};
+	}
+	QString name = chatId;
+	name.replace(QRegularExpression(QStringLiteral("[^A-Za-z0-9_.-]")),
+		QStringLiteral("_"));
+	if (name.isEmpty()) {
+		name = QStringLiteral("chat");
+	}
+	return directory.filePath(name + QStringLiteral(".db"));
+}
+
 QVector<ChatMessage> CollabHostService::chatHistory(const QString& serviceId,
 	int limit) const {
 	if (auto* journal = d->chatJournalFor(serviceId)) {
@@ -3210,12 +3246,7 @@ QVector<ChatMessage> CollabHostService::chatHistory(const QString& serviceId,
 			return journalHistory;
 		}
 	}
-	QVector<ChatMessage> messages;
-	if (d->storage) {
-		d->storage->loadChatMessages(d->chatStorageId(serviceId), limit,
-			&messages, nullptr);
-	}
-	return messages;
+	return {};
 }
 
 QVector<ChatMessage> CollabHostService::localChatHistory(const QString& chatId,
@@ -3226,11 +3257,7 @@ QVector<ChatMessage> CollabHostService::localChatHistory(const QString& chatId,
 			return journalHistory;
 		}
 	}
-	QVector<ChatMessage> messages;
-	if (d->storage) {
-		d->storage->loadChatMessages(chatId, limit, &messages, nullptr);
-	}
-	return messages;
+	return {};
 }
 
 bool CollabHostService::appendLocalChat(const QString& chatId,
@@ -3253,9 +3280,6 @@ bool CollabHostService::appendLocalChat(const QString& chatId,
 	message.timestampMs = QDateTime::currentMSecsSinceEpoch();
 	if (auto* journal = d->chatJournalFor(chatId)) {
 		journal->append(message, nullptr);
-	}
-	if (d->storage && !d->storage->saveChatMessage(message, error)) {
-		return false;
 	}
 	emit chatMessageReceived(chatId, message);
 	return true;
@@ -3745,6 +3769,19 @@ QJsonObject CollabHostService::boardState(const QString& serviceId,
 		return {};
 	}
 	return document.value()->boardState->state();
+}
+
+quint64 CollabHostService::boardStateRevision(const QString& serviceId,
+	const QString& documentId) const {
+	const auto* runtime = d->runtimeFor(serviceId);
+	if (!runtime) {
+		return 0;
+	}
+	const auto document = runtime->documents.constFind(documentId);
+	if (document == runtime->documents.constEnd()) {
+		return 0;
+	}
+	return document.value()->boardState->revision();
 }
 
 quint64 CollabHostService::boardRevision(const QString& serviceId,

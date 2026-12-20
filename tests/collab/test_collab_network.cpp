@@ -5,6 +5,8 @@
 #include "Content/CollabModule/services/collab_e2e.h"
 #include "Content/CollabModule/services/collab_names_service.h"
 #include "Content/CollabModule/services/collab_service.h"
+#include "Content/CollabModule/services/chat_journal.h"
+#include "Content/CollabModule/storage/collab_replica_storage.h"
 #include "Content/CollabModule/storage/i_collab_storage.h"
 #include "Content/CollabModule/storage/collab_storage.h"
 #include "Content/DatabaseModule/services/databases_service.h"
@@ -17,6 +19,7 @@
 #include "Libs/Collab/collab_presence.h"
 #include "Libs/Collab/invite/invite_token.h"
 #include "Libs/Resources/db/sqlite/sqlite_connection.h"
+#include "Libs/Resources/db/sqlite/sqlite_reader.h"
 #include "Libs/Collab/locks/lock_messages.h"
 #include "Libs/Collab/locks/lock_registry.h"
 #include "Libs/Engine/scripting/command_context.h"
@@ -72,7 +75,6 @@ public:
 	QHash<QString, QHash<QString, ServiceRole>> roles;
 	QVector<AuditEntry> auditLog;
 	QHash<QString, InviteRecord> invites;
-	QVector<ChatMessage> chat;
 
 	bool loadServices(QVector<ServiceDescriptor>* out, QString*) const override {
 		if (out) {
@@ -215,26 +217,6 @@ public:
 		it.value().uses++;
 		return true;
 	}
-	bool saveChatMessage(const ChatMessage& message, QString*) override {
-		chat.append(message);
-		return true;
-	}
-	bool loadChatMessages(const QString& serviceId, int limit,
-		QVector<ChatMessage>* out, QString*) const override {
-		if (!out) {
-			return false;
-		}
-		out->clear();
-		for (const auto& message : chat) {
-			if (message.serviceId == serviceId) {
-				out->prepend(message);
-			}
-		}
-		if (out->size() > limit) {
-			out->resize(limit);
-		}
-		return true;
-	}
 };
 
 ServiceDescriptor makeServiceDescriptor(const QString& id, const QString& owner,
@@ -370,6 +352,7 @@ private slots:
 	void testGroup_CodecAndRotation();
 	void testStorage_RoundTrip();
 	void testStorage_PlaintextMigration();
+	void testChatStorage_ReloadsAllMessages();
 };
 
 void TestCollabNetwork::testNetwork_DisabledByDefault() {
@@ -1778,6 +1761,88 @@ void TestCollabNetwork::testChat_RelayAndHistory() {
 		QStringLiteral("from alice"));
 }
 
+void TestCollabNetwork::testChatStorage_ReloadsAllMessages() {
+	QTemporaryDir directory;
+	QVERIFY(directory.isValid());
+
+	Resources resources;
+	resources.Directories.set(QStringLiteral("path.databases"), QDir(directory.path()));
+	TestController controller;
+	const auto global = controller.globalContext();
+	auto database = global->createScopedContext(QStringLiteral("database"));
+	auto types = database->createScopedContext(QStringLiteral("types"));
+	auto chatType = types->createScopedContext(QStringLiteral("collab_chat"));
+	chatType->setVariable(QStringLiteral("description"), QStringLiteral("test"));
+	chatType->setVariable(QStringLiteral("encrypted"), false);
+	chatType->setVariable(QStringLiteral("wal.checkInterval"), 60000);
+	chatType->setVariable(QStringLiteral("wal.maxSizeMb"), 20);
+
+	QFile migrationFile(QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR)
+		+ QStringLiteral("/database_types/migrations/collab_chat/"
+			"20261220100000-up-Initialize-chat.sql"));
+	QVERIFY2(migrationFile.open(QIODevice::ReadOnly | QIODevice::Text),
+		qPrintable(migrationFile.fileName()));
+	QVariantMap migration;
+	migration.insert(QStringLiteral("version"),
+		QVariant::fromValue<qint64>(20261220100000));
+	migration.insert(QStringLiteral("description"), QStringLiteral("chat"));
+	migration.insert(QStringLiteral("up"),
+		QString::fromUtf8(migrationFile.readAll()));
+	migration.insert(QStringLiteral("down"),
+		QStringLiteral("DROP TABLE IF EXISTS chat_messages;"));
+	chatType->setVariable(QStringLiteral("migrations"), QVariantList{ migration });
+
+	DatabasesService databases(&resources, global);
+	const QString path = directory.filePath(QStringLiteral("chat.db"));
+	ChatMessage first;
+	first.id = QStringLiteral("chat-msg-1");
+	first.serviceId = QStringLiteral("chat-1");
+	first.author = QStringLiteral("user:alice");
+	first.text = QStringLiteral("first");
+	first.timestampMs = 1000;
+	ChatMessage second = first;
+	second.id = QStringLiteral("chat-msg-2");
+	second.text = QStringLiteral("second");
+	second.timestampMs = 2000;
+	ChatMessage third = first;
+	third.id = QStringLiteral("chat-msg-3");
+	third.text = QStringLiteral("third");
+	third.timestampMs = 3000;
+
+	{
+		ChatJournal journal(QStringLiteral("chat:chat-1"),
+			QStringLiteral("user:alice"),
+			std::make_unique<CollabReplicaStorage>(&databases,
+				QStringLiteral("collab_chat"), path),
+			std::make_unique<CollabReplicaStorage>(&databases,
+				QStringLiteral("collab_chat"), path));
+		QString error;
+		QVERIFY2(journal.append(first, &error), qPrintable(error));
+		QVERIFY2(journal.append(second, &error), qPrintable(error));
+		QVERIFY2(journal.append(third, &error), qPrintable(error));
+		QCOMPARE(journal.history(10).size(), 3);
+	}
+
+	ChatJournal restored(QStringLiteral("chat:chat-1"),
+		QStringLiteral("user:alice"),
+		std::make_unique<CollabReplicaStorage>(&databases,
+			QStringLiteral("collab_chat"), path),
+		std::make_unique<CollabReplicaStorage>(&databases,
+			QStringLiteral("collab_chat"), path));
+	QString error;
+	QVERIFY2(restored.load(&error), qPrintable(error));
+	const auto history = restored.history(10);
+	QCOMPARE(history.size(), 3);
+	QCOMPARE(history.first().text, QStringLiteral("third"));
+	QCOMPARE(history.last().text, QStringLiteral("first"));
+	auto* db = databases.connection(QStringLiteral("collab_chat"), path);
+	QVERIFY(db);
+	auto reader = db->executeQuery(QStringLiteral(
+		"SELECT COUNT(*) FROM chat_messages"));
+	QVERIFY(reader && reader->next());
+	QCOMPARE(reader->value(0).toInt(), 3);
+}
+
 void TestCollabNetwork::testLifecycle_NetworkDestroyedBeforeService() {
 	// В ServicesRegistry порядок разрушения не определён: сеть может уйти
 	// раньше CollabService. Деструктор не должен обращаться к network.
@@ -1943,7 +2008,7 @@ void TestCollabNetwork::testStorage_RoundTrip() {
 
 	QFile migrationFile(QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR)
 		+ QStringLiteral("/database_types/migrations/collab/"
-			"20261215100000-up-Initialize-database.sql"));
+			"20261218200000-up-Initialize-collab.sql"));
 	QVERIFY2(migrationFile.open(QIODevice::ReadOnly | QIODevice::Text),
 		qPrintable(migrationFile.fileName()));
 	const QString upSql = QString::fromUtf8(migrationFile.readAll());
@@ -1956,7 +2021,7 @@ void TestCollabNetwork::testStorage_RoundTrip() {
 		QStringLiteral("DROP TABLE IF EXISTS collab_services;"));
 	QFile rolesMigrationFile(QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR)
 		+ QStringLiteral("/database_types/migrations/collab/"
-			"20261216120000-up-Initialize-roles.sql"));
+			"20261218200000-up-Initialize-collab.sql"));
 	QVERIFY2(rolesMigrationFile.open(QIODevice::ReadOnly | QIODevice::Text),
 		qPrintable(rolesMigrationFile.fileName()));
 	QVariantMap roleMigration;
@@ -1969,7 +2034,7 @@ void TestCollabNetwork::testStorage_RoundTrip() {
 		QStringLiteral("DROP TABLE IF EXISTS collab_roles;"));
 	QFile participantsMigrationFile(QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR)
 		+ QStringLiteral("/database_types/migrations/collab/"
-			"20261216130000-up-Add-service-max-participants.sql"));
+			"20261218200000-up-Initialize-collab.sql"));
 	QVERIFY2(participantsMigrationFile.open(QIODevice::ReadOnly | QIODevice::Text),
 		qPrintable(participantsMigrationFile.fileName()));
 	QVariantMap participantsMigration;
@@ -1983,7 +2048,7 @@ void TestCollabNetwork::testStorage_RoundTrip() {
 		QStringLiteral("ALTER TABLE collab_services DROP COLUMN max_participants;"));
 	QFile auditMigrationFile(QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR)
 		+ QStringLiteral("/database_types/migrations/collab/"
-			"20261216140000-up-Add-audit.sql"));
+			"20261218200000-up-Initialize-collab.sql"));
 	QVERIFY2(auditMigrationFile.open(QIODevice::ReadOnly | QIODevice::Text),
 		qPrintable(auditMigrationFile.fileName()));
 	QVariantMap auditMigration;
@@ -1996,7 +2061,7 @@ void TestCollabNetwork::testStorage_RoundTrip() {
 		QStringLiteral("DROP TABLE IF EXISTS collab_audit;"));
 	QFile invitesMigrationFile(QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR)
 		+ QStringLiteral("/database_types/migrations/collab/"
-			"20261216150000-up-Add-invites.sql"));
+			"20261218200000-up-Initialize-collab.sql"));
 	QVERIFY2(invitesMigrationFile.open(QIODevice::ReadOnly | QIODevice::Text),
 		qPrintable(invitesMigrationFile.fileName()));
 	QVariantMap invitesMigration;
@@ -2009,7 +2074,7 @@ void TestCollabNetwork::testStorage_RoundTrip() {
 		QStringLiteral("DROP TABLE IF EXISTS collab_invites;"));
 	QFile trustMigrationFile(QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR)
 		+ QStringLiteral("/database_types/migrations/collab/"
-			"20261216160000-up-Add-service-trust-mode.sql"));
+			"20261218200000-up-Initialize-collab.sql"));
 	QVERIFY2(trustMigrationFile.open(QIODevice::ReadOnly | QIODevice::Text),
 		qPrintable(trustMigrationFile.fileName()));
 	QVariantMap trustMigration;
@@ -2022,7 +2087,7 @@ void TestCollabNetwork::testStorage_RoundTrip() {
 		QStringLiteral("ALTER TABLE collab_services DROP COLUMN trust_mode;"));
 	QFile chatMigrationFile(QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR)
 		+ QStringLiteral("/database_types/migrations/collab/"
-			"20261216170000-up-Add-chat.sql"));
+			"20261218200000-up-Initialize-collab.sql"));
 	QVERIFY2(chatMigrationFile.open(QIODevice::ReadOnly | QIODevice::Text),
 		qPrintable(chatMigrationFile.fileName()));
 	QVariantMap chatMigration;
@@ -2035,7 +2100,7 @@ void TestCollabNetwork::testStorage_RoundTrip() {
 		QStringLiteral("DROP TABLE IF EXISTS collab_chat;"));
 	QFile lobbyMigrationFile(QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR)
 		+ QStringLiteral("/database_types/migrations/collab/"
-			"20261216180000-up-Add-service-lobby-visibility.sql"));
+			"20261218200000-up-Initialize-collab.sql"));
 	QVERIFY2(lobbyMigrationFile.open(QIODevice::ReadOnly | QIODevice::Text),
 		qPrintable(lobbyMigrationFile.fileName()));
 	QVariantMap lobbyMigration;
@@ -2140,19 +2205,6 @@ void TestCollabNetwork::testStorage_RoundTrip() {
 	QVERIFY2(storage.loadInvites(QStringLiteral("svc-1"), &invites, &error),
 		qPrintable(error));
 	QVERIFY(invites.first().revoked);
-
-	ChatMessage chatMessage;
-	chatMessage.id = QStringLiteral("chat-1");
-	chatMessage.serviceId = QStringLiteral("svc-1");
-	chatMessage.author = QStringLiteral("alice");
-	chatMessage.text = QStringLiteral("привет");
-	chatMessage.timestampMs = 1000;
-	QVERIFY2(storage.saveChatMessage(chatMessage, &error), qPrintable(error));
-	QVector<ChatMessage> chat;
-	QVERIFY2(storage.loadChatMessages(QStringLiteral("svc-1"), 10, &chat, &error),
-		qPrintable(error));
-	QCOMPARE(chat.size(), 1);
-	QCOMPARE(chat.first().text, QStringLiteral("привет"));
 
 	QVERIFY2(storage.removeService(QStringLiteral("svc-1"), &error), qPrintable(error));
 	QVERIFY2(storage.loadServices(&loaded, &error), qPrintable(error));

@@ -7,9 +7,9 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 
-namespace {
+#include <utility>
 
-constexpr auto kDatabaseAlias = "collab";
+namespace {
 
 void setError(QString* error, QString* text, const QString& message) {
 	*text = message;
@@ -18,10 +18,56 @@ void setError(QString* error, QString* text, const QString& message) {
 	}
 }
 
+void saveChatProjection(SQLiteConnection* db, const ReplicaOp& op) {
+	if (!db || op.type != QStringLiteral("message")) {
+		return;
+	}
+	const QJsonObject payload = op.payload;
+	auto projection = db->prepare(QStringLiteral(
+		"INSERT OR REPLACE INTO chat_messages"
+		" (id, service_id, author, author_name, text, created_at)"
+		" VALUES (:id, :service_id, :author, :author_name, :text, :created_at)"));
+	if (!projection) {
+		return;
+	}
+	projection->bindValues({
+		{ QStringLiteral(":id"), op.id },
+		{ QStringLiteral(":service_id"),
+			payload.value(QStringLiteral("service")).toString() },
+		{ QStringLiteral(":author"),
+			payload.value(QStringLiteral("author")).toString() },
+		{ QStringLiteral(":author_name"),
+			payload.value(QStringLiteral("authorName")).toString() },
+		{ QStringLiteral(":text"),
+			payload.value(QStringLiteral("text")).toString() },
+		{ QStringLiteral(":created_at"),
+			payload.value(QStringLiteral("timestampMs")).toInteger() },
+	});
+	projection->exec();
+}
+
 } // namespace
 
-CollabReplicaStorage::CollabReplicaStorage(DatabasesService* databases)
-	: databases(databases) {
+CollabReplicaStorage::CollabReplicaStorage(DatabasesService* databases,
+	QString databaseType, QString path)
+	: databases(databases)
+	, databaseType(std::move(databaseType))
+	, databasePath(std::move(path)) {
+}
+
+SQLiteConnection* CollabReplicaStorage::connection(QString* error) const {
+	if (!databases) {
+		setError(error, &errorText, QStringLiteral("Служба баз данных недоступна."));
+		return nullptr;
+	}
+	auto* db = databasePath.isEmpty()
+		? databases->connection(databaseType)
+		: databases->connection(databaseType, databasePath);
+	if (!db) {
+		setError(error, &errorText, QStringLiteral("База %1 недоступна.")
+			.arg(databaseType));
+	}
+	return db;
 }
 
 bool CollabReplicaStorage::append(const ReplicaOp& op, QString* error) {
@@ -30,7 +76,7 @@ bool CollabReplicaStorage::append(const ReplicaOp& op, QString* error) {
 		setError(error, &errorText, QStringLiteral("База collab недоступна."));
 		return false;
 	}
-	auto* db = databases->connection(QString::fromLatin1(kDatabaseAlias));
+	auto* db = connection(error);
 	if (!db) {
 		setError(error, &errorText, QStringLiteral("База collab недоступна."));
 		return false;
@@ -66,6 +112,10 @@ bool CollabReplicaStorage::append(const ReplicaOp& op, QString* error) {
 		setError(error, &errorText, db->lastError());
 		return false;
 	}
+	if (databaseType == QStringLiteral("collab_chat")
+		&& op.type == QStringLiteral("message")) {
+		saveChatProjection(db, op);
+	}
 	return true;
 }
 
@@ -73,7 +123,7 @@ bool CollabReplicaStorage::contains(const QString& opId) const {
 	if (!databases) {
 		return false;
 	}
-	auto* db = databases->connection(QString::fromLatin1(kDatabaseAlias));
+	auto* db = connection(nullptr);
 	if (!db) {
 		return false;
 	}
@@ -83,14 +133,13 @@ bool CollabReplicaStorage::contains(const QString& opId) const {
 		return false;
 	}
 	statement->bindValue(QStringLiteral(":op_id"), opId);
-	return statement->exec() && statement->next();
+	return statement->execQuesry() && statement->next();
 }
 
 bool CollabReplicaStorage::setServerSeq(const QString& opId,
 	quint64 serverSeq, QString* error) {
 	errorText.clear();
-	auto* db = databases
-		? databases->connection(QString::fromLatin1(kDatabaseAlias)) : nullptr;
+	auto* db = connection(error);
 	if (!db) {
 		setError(error, &errorText, QStringLiteral("База collab недоступна."));
 		return false;
@@ -122,8 +171,7 @@ bool CollabReplicaStorage::loadSince(const QString& streamId,
 		return false;
 	}
 	out->clear();
-	auto* db = databases
-		? databases->connection(QString::fromLatin1(kDatabaseAlias)) : nullptr;
+	auto* db = connection(error);
 	if (!db) {
 		setError(error, &errorText, QStringLiteral("База collab недоступна."));
 		return false;
@@ -142,7 +190,7 @@ bool CollabReplicaStorage::loadSince(const QString& streamId,
 		{ QStringLiteral(":after"),
 			QVariant::fromValue<qint64>(static_cast<qint64>(afterServerSeq)) },
 	});
-	if (!statement->exec()) {
+	if (!statement->execQuesry()) {
 		setError(error, &errorText, db->lastError());
 		return false;
 	}
@@ -163,6 +211,9 @@ bool CollabReplicaStorage::loadSince(const QString& streamId,
 			.object();
 		op.createdAtMs = statement->value(QStringLiteral("created_at")).toLongLong();
 		out->append(op);
+		if (databaseType == QStringLiteral("collab_chat")) {
+			saveChatProjection(db, op);
+		}
 	}
 	return true;
 }
@@ -174,8 +225,7 @@ bool CollabReplicaStorage::loadAll(const QString& streamId,
 		return false;
 	}
 	out->clear();
-	auto* db = databases
-		? databases->connection(QString::fromLatin1(kDatabaseAlias)) : nullptr;
+	auto* db = connection(error);
 	if (!db) {
 		setError(error, &errorText, QStringLiteral("База collab недоступна."));
 		return false;
@@ -188,8 +238,10 @@ bool CollabReplicaStorage::loadAll(const QString& streamId,
 		setError(error, &errorText, db->lastError());
 		return false;
 	}
-	statement->bindValue(QStringLiteral(":stream_id"), streamId);
-	if (!statement->exec()) {
+	statement->bindValues({
+		{ QStringLiteral(":stream_id"), streamId },
+	});
+	if (!statement->execQuesry()) {
 		setError(error, &errorText, db->lastError());
 		return false;
 	}
@@ -210,14 +262,16 @@ bool CollabReplicaStorage::loadAll(const QString& streamId,
 			.object();
 		op.createdAtMs = statement->value(QStringLiteral("created_at")).toLongLong();
 		out->append(op);
+		if (databaseType == QStringLiteral("collab_chat")) {
+			saveChatProjection(db, op);
+		}
 	}
 	return true;
 }
 
 bool CollabReplicaStorage::clearBefore(const QString& streamId,
 	quint64 serverSeq, QString* error) {
-	auto* db = databases
-		? databases->connection(QString::fromLatin1(kDatabaseAlias)) : nullptr;
+	auto* db = connection(error);
 	if (!db) {
 		setError(error, &errorText, QStringLiteral("База collab недоступна."));
 		return false;
@@ -245,7 +299,7 @@ quint64 CollabReplicaStorage::lastServerSeq(const QString& streamId) const {
 	if (!databases) {
 		return 0;
 	}
-	auto* db = databases->connection(QString::fromLatin1(kDatabaseAlias));
+	auto* db = connection(nullptr);
 	if (!db) {
 		return 0;
 	}
@@ -256,7 +310,7 @@ quint64 CollabReplicaStorage::lastServerSeq(const QString& streamId) const {
 		return 0;
 	}
 	statement->bindValue(QStringLiteral(":stream_id"), streamId);
-	if (!statement->exec() || !statement->next()) {
+	if (!statement->execQuesry() || !statement->next()) {
 		return 0;
 	}
 	return static_cast<quint64>(statement->value(QStringLiteral("seq")).toLongLong());
@@ -264,8 +318,7 @@ quint64 CollabReplicaStorage::lastServerSeq(const QString& streamId) const {
 
 bool CollabReplicaStorage::save(const ReplicaSnapshot& snapshot,
 	QString* error) {
-	auto* db = databases
-		? databases->connection(QString::fromLatin1(kDatabaseAlias)) : nullptr;
+	auto* db = connection(error);
 	if (!db) {
 		setError(error, &errorText, QStringLiteral("База collab недоступна."));
 		return false;
@@ -299,8 +352,7 @@ bool CollabReplicaStorage::save(const ReplicaSnapshot& snapshot,
 
 std::optional<ReplicaSnapshot> CollabReplicaStorage::load(
 	const QString& streamId, QString* error) const {
-	auto* db = databases
-		? databases->connection(QString::fromLatin1(kDatabaseAlias)) : nullptr;
+	auto* db = connection(error);
 	if (!db) {
 		setError(error, &errorText, QStringLiteral("База collab недоступна."));
 		return std::nullopt;
@@ -313,7 +365,7 @@ std::optional<ReplicaSnapshot> CollabReplicaStorage::load(
 		return std::nullopt;
 	}
 	statement->bindValue(QStringLiteral(":stream_id"), streamId);
-	if (!statement->exec() || !statement->next()) {
+	if (!statement->execQuesry() || !statement->next()) {
 		return std::nullopt;
 	}
 	ReplicaSnapshot snapshot;
@@ -327,8 +379,7 @@ std::optional<ReplicaSnapshot> CollabReplicaStorage::load(
 }
 
 bool CollabReplicaStorage::remove(const QString& streamId, QString* error) {
-	auto* db = databases
-		? databases->connection(QString::fromLatin1(kDatabaseAlias)) : nullptr;
+	auto* db = connection(error);
 	if (!db) {
 		setError(error, &errorText, QStringLiteral("База collab недоступна."));
 		return false;

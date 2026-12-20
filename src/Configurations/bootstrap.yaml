@@ -28,3 +28,4 @@ database-types:
     - accounts
     - game
     - collab
+    - collab_chat

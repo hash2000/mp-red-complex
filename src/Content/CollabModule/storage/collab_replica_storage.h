@@ -5,12 +5,15 @@
 #include <QPointer>
 
 class DatabasesService;
+class SQLiteConnection;
 
 /// SQLite-хранилище общего журнала операций и снапшотов Collab.
 class CollabReplicaStorage final : public IOperationStore,
 	public ISnapshotStore {
 public:
-	explicit CollabReplicaStorage(DatabasesService* databases);
+	explicit CollabReplicaStorage(DatabasesService* databases,
+		QString databaseType = QStringLiteral("collab"),
+		QString path = {});
 
 	bool append(const ReplicaOp& op, QString* error = nullptr) override;
 	bool contains(const QString& opId) const override;
@@ -30,7 +33,9 @@ public:
 	bool remove(const QString& streamId, QString* error = nullptr) override;
 
 private:
-	class Connection;
+	SQLiteConnection* connection(QString* error) const;
 	QPointer<DatabasesService> databases;
+	QString databaseType;
+	QString databasePath;
 	mutable QString errorText;
 };

@@ -56,6 +56,8 @@
 #include <QStringList>
 #include <QTimer>
 #include <QToolButton>
+#include <QUuid>
+#include <QStandardPaths>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -169,6 +171,8 @@ struct CollabWhiteboardDocument::Private {
 	void applyRemoteLocks();
 	void releaseLocalLocks();
 	void bindSharedStorage();
+	void ensureDefaultStorage();
+	void unlockOfflineBoard();
 };
 
 Board* CollabWhiteboardDocument::Private::board() const {
@@ -213,7 +217,7 @@ void CollabWhiteboardDocument::Private::applyRemoteBoard(
 }
 
 void CollabWhiteboardDocument::Private::syncSelectionLocks() {
-	if (syncingLocks || !collabHost || !view) {
+	if (syncingLocks || !collabHost || collabServiceId.isEmpty() || !view) {
 		return;
 	}
 	syncingLocks = true;
@@ -261,6 +265,10 @@ void CollabWhiteboardDocument::Private::applyRemoteLocks() {
 	if (!collabHost || !view) {
 		return;
 	}
+	if (collabServiceId.isEmpty()) {
+		unlockOfflineBoard();
+		return;
+	}
 	for (const auto& item : view->board()->items()) {
 		if (item->kind() == BoardItem::Kind::Line) {
 			continue;
@@ -306,11 +314,13 @@ void CollabWhiteboardDocument::Private::bindSharedStorage() {
 	QString error;
 	const auto bytes = candidate->load(&error);
 	if (bytes && !bytes->isEmpty()) {
-		// Если сервер уже получил состояние от участников, оно новее файла.
-		if (!collabHost->boardState(collabServiceId, collabDocumentId).isEmpty()) {
-			storage = std::move(candidate);
-		}
-		else {
+		const QJsonObject fileState = QJsonDocument::fromJson(*bytes).object();
+		const quint64 fileRevision = static_cast<quint64>(
+			fileState.value(QStringLiteral("revision")).toInteger());
+		const quint64 hostRevision = collabHost->boardStateRevision(
+			collabServiceId, collabDocumentId);
+		if (collabHost->boardState(collabServiceId, collabDocumentId).isEmpty()
+			|| fileRevision > hostRevision) {
 			LoadState state;
 			if (applyBytes(*bytes, &state, &error)) {
 				storage = std::move(candidate);
@@ -323,6 +333,9 @@ void CollabWhiteboardDocument::Private::bindSharedStorage() {
 					"общую доску:" << error;
 			}
 		}
+		else {
+			storage = std::move(candidate);
+		}
 	}
 	else {
 		storage = std::move(candidate);
@@ -332,6 +345,50 @@ void CollabWhiteboardDocument::Private::bindSharedStorage() {
 	setPathVariable(path);
 	if (storage) {
 		markSaved();
+	}
+}
+
+void CollabWhiteboardDocument::Private::ensureDefaultStorage() {
+	if (sharedBoard || storage || !databases || !q->context()) {
+		return;
+	}
+	QString base = q->context()->variable(
+		QStringLiteral("path.databases")).toString();
+	if (base.isEmpty()) {
+		if (auto* controller = q->context()->commandController()) {
+			if (auto* resources = controller->resources()) {
+				const auto directory = resources->Directories.get(
+					QStringLiteral("path.databases"));
+				if (directory) {
+					base = directory->absolutePath();
+				}
+			}
+		}
+	}
+	if (base.isEmpty()) {
+		base = QDir(QStandardPaths::writableLocation(
+			QStandardPaths::AppLocalDataLocation)).filePath(
+				QStringLiteral("data"));
+	}
+	QDir directory(QDir(base).filePath(QStringLiteral("boards")));
+	if (!directory.exists() && !directory.mkpath(QStringLiteral("."))) {
+		return;
+	}
+	path = directory.filePath(QStringLiteral("board-%1.db")
+		.arg(QUuid::createUuid().toString(QUuid::WithoutBraces)));
+	storage = std::make_unique<BoardDatabaseStorage>(databases, path);
+	setPathVariable(path);
+	q->setTitle(QFileInfo(path).fileName());
+	autosaveTimer.start();
+}
+
+void CollabWhiteboardDocument::Private::unlockOfflineBoard() {
+	if (sharedBoard || !view) {
+		return;
+	}
+	for (const auto& item : view->board()->items()) {
+		item->setLocked(false);
+		item->setRemoteLocked(false);
 	}
 }
 
@@ -491,6 +548,9 @@ void CollabWhiteboardDocument::Private::updateEditButtons() {
 
 void CollabWhiteboardDocument::Private::applyRights() {
 	if (!collabHost || collabServiceId.isEmpty()) {
+		readOnly = false;
+		unlockOfflineBoard();
+		updateEditButtons();
 		return;
 	}
 	const auto rights = collabHost->effectiveRights(collabServiceId);
@@ -1152,9 +1212,16 @@ void CollabWhiteboardDocument::newBoard() {
 	board()->clear();
 	board()->clearUndoStack();
 	d->restoring = false;
+	d->unlockOfflineBoard();
+	d->ensureDefaultStorage();
+	if (d->storage) {
+		d->saveCurrent();
+	}
 
-	d->setPathVariable(QString());
-	setTitle(tr("Без имени"));
+	if (!d->storage) {
+		d->setPathVariable(QString());
+		setTitle(tr("Без имени"));
+	}
 	if (d->view) {
 		d->view->resetView();
 	}
@@ -1203,6 +1270,7 @@ bool CollabWhiteboardDocument::openFile(const QString& path) {
 	d->storage = std::move(storage);
 	d->path = absolute;
 	d->bufferName.clear();
+	d->unlockOfflineBoard();
 	d->lastDirectory = info.absolutePath();
 	d->setPathVariable(absolute);
 	setTitle(state.title.isEmpty() ? info.fileName() : state.title);

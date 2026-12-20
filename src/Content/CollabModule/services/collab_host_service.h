@@ -81,6 +81,7 @@ public:
 		QString* error = nullptr);
 	bool isLobbyApproved(const PeerId& peer) const;
 	bool hasLocalServices() const;
+	QString chatDatabasePath(const QString& chatId) const;
 	QVector<PeerAccessRecord> peerAccessRecords() const;
 	bool setPeerAccessDecision(const QString& subject, const QString& decision,
 		QString* error = nullptr);
@@ -231,6 +232,8 @@ public:
 	bool setBoardState(const QString& serviceId, const QString& documentId,
 		const QJsonObject& state, QString* error = nullptr);
 	QJsonObject boardState(const QString& serviceId,
+		const QString& documentId) const;
+	quint64 boardStateRevision(const QString& serviceId,
 		const QString& documentId) const;
 	quint64 boardRevision(const QString& serviceId,
 		const QString& documentId) const;

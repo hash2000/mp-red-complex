@@ -3,6 +3,7 @@
 #include "Libs/Replica/journal/journal_strategy.h"
 
 #include <QDateTime>
+#include <QSet>
 
 ChatJournal::ChatJournal(QString streamId, QString actor,
 	std::unique_ptr<IOperationStore> operations,
@@ -70,8 +71,14 @@ QVector<ChatMessage> ChatJournal::history(int limit) const {
 	}
 	const auto entries = journal->entries();
 	const int start = qMax(0, entries.size() - qMax(1, limit));
+	QSet<QString> seen;
 	for (int i = entries.size() - 1; i >= start; i--) {
-		result.append(toMessage(entries.at(i)));
+		const ReplicaOp& op = entries.at(i);
+		if (seen.contains(op.id)) {
+			continue;
+		}
+		seen.insert(op.id);
+		result.append(toMessage(op));
 	}
 	return result;
 }

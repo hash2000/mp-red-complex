@@ -1170,10 +1170,10 @@ wal:
   maxSizeMb: 20
 
 migrations:
-  - version: 20261215100000
+  - version: 20261218200000
     description: Initialize collab database
-    up: database_types/migrations/collab/20261215100000-up-Initialize-database.sql
-    down: database_types/migrations/collab/20261215100000-down.sql
+    up: database_types/migrations/collab/20261218200000-up-Initialize-collab.sql
+    down: database_types/migrations/collab/20261218200000-down.sql
 ```
 
 Схема:

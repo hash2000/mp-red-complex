@@ -74,8 +74,4 @@ public:
 		QString* error = nullptr) = 0;
 	virtual bool consumeInvite(const QString& jti, qint64 nowMs,
 		QString* error = nullptr) = 0;
-	virtual bool saveChatMessage(const ChatMessage& message,
-		QString* error = nullptr) = 0;
-	virtual bool loadChatMessages(const QString& serviceId, int limit,
-		QVector<ChatMessage>* messages, QString* error = nullptr) const = 0;
 };
