@@ -86,6 +86,8 @@ BoardTheme BoardTheme::loadFromFile(const QString& filePath) {
 			filePath, "mutedText");
 		theme.selection = readColor(section["selection"], theme.selection,
 			filePath, "selection");
+		theme.remoteLock = readColor(section["remoteLock"], theme.remoteLock,
+			filePath, "remoteLock");
 		theme.handleFill = readColor(section["handleFill"], theme.handleFill,
 			filePath, "handleFill");
 		theme.handleBorder = readColor(section["handleBorder"], theme.handleBorder,

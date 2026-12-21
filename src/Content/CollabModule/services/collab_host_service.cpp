@@ -763,6 +763,9 @@ public:
 					sendLockDenied(peer, message->service, message->document,
 						message->item, outcome.lease.holder, outcome.remainingMs,
 						QStringLiteral("Объект уже редактируется."));
+					// Клиент мог считать элемент свободным — сообщаем, что его
+					// представление об аренде устарело.
+					q->notifyLocksChanged(message->service, message->document);
 				}
 				return;
 			}
@@ -798,6 +801,7 @@ public:
 					sendLockDenied(peer, message->service, message->document,
 						message->item, outcome.lease.holder, outcome.remainingMs,
 						QStringLiteral("Блокировка принадлежит другому."));
+					q->notifyLocksChanged(message->service, message->document);
 				}
 				return;
 			}
@@ -814,6 +818,7 @@ public:
 					sendLockDenied(peer, message->service, message->document,
 						message->item, outcome.lease.holder, outcome.remainingMs,
 						QStringLiteral("Аренда блокировки не подтверждена."));
+					q->notifyLocksChanged(message->service, message->document);
 				}
 				return;
 			}

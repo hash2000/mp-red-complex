@@ -53,9 +53,7 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QPointF>
-#include <QPointer>
 #include <QRegularExpression>
-#include <QSet>
 #include <QPushButton>
 #include <QRectF>
 #include <QSet>
@@ -79,9 +77,6 @@ QString displayTitleForBuffer(const QString& name) {
 }
 
 } // namespace
-
-class IDocumentMetadata;
-class QWidget;
 
 namespace {
 
@@ -240,6 +235,7 @@ void CollabWhiteboardDocument::Private::syncSelectionLocks() {
 		return;
 	}
 	syncingLocks = true;
+	bool locksDirty = false;
 	QSet<QString> selected;
 	for (const auto& item : view->board()->items()) {
 		if (item->selected() && item->kind() != BoardItem::Kind::Line) {
@@ -250,6 +246,14 @@ void CollabWhiteboardDocument::Private::syncSelectionLocks() {
 		if (!selected.contains(*it)) {
 			collabHost->releaseLock(collabServiceId, collabDocumentId, *it,
 				nullptr);
+			// Свою аренду только что отпустили: чужого захвата на элементе
+			// быть не может, поэтому снимаем возможный устаревший флаг.
+			if (BoardItem* released = view->board()->itemById(*it)) {
+				if (released->remoteLocked()) {
+					released->setRemoteLocked(false);
+					locksDirty = true;
+				}
+			}
 			it = localLockedItems.erase(it);
 		}
 		else {
@@ -265,6 +269,7 @@ void CollabWhiteboardDocument::Private::syncSelectionLocks() {
 			item->id())) {
 			item->setRemoteLocked(true);
 			item->setSelected(false);
+			locksDirty = true;
 			continue;
 		}
 		QString error;
@@ -273,9 +278,15 @@ void CollabWhiteboardDocument::Private::syncSelectionLocks() {
 			qWarning() << "CollabWhiteboardDocument: элемент занят:" << error;
 			item->setRemoteLocked(true);
 			item->setSelected(false);
+			locksDirty = true;
 			continue;
 		}
 		localLockedItems.insert(item->id());
+	}
+	if (locksDirty) {
+		// Сеттеры блокировок не зовут колбэки модели, поэтому перерисовку
+		// (серую рамку чужого захвата) запрашиваем явно.
+		view->update();
 	}
 	syncingLocks = false;
 }
@@ -288,16 +299,24 @@ void CollabWhiteboardDocument::Private::applyRemoteLocks() {
 		unlockOfflineBoard();
 		return;
 	}
+	bool locksDirty = false;
 	for (const auto& item : view->board()->items()) {
 		if (item->kind() == BoardItem::Kind::Line) {
 			continue;
 		}
 		const bool other = collabHost->isLockHeldByOther(collabServiceId,
 			collabDocumentId, item->id());
-		item->setRemoteLocked(other);
+		if (item->remoteLocked() != other) {
+			item->setRemoteLocked(other);
+			locksDirty = true;
+		}
 		if (other && item->selected()) {
 			item->setSelected(false);
+			locksDirty = true;
 		}
+	}
+	if (locksDirty) {
+		view->update();
 	}
 }
 
@@ -1330,6 +1349,11 @@ CollabWhiteboardDocument::CollabWhiteboardDocument(CollabService* service,
 			d->collabHost->acquireLock(d->collabServiceId, d->collabDocumentId,
 				itemId, nullptr);
 		}
+		// Раз в 5 секунд сверяем флаги чужого захвата с реестром аренды. Так
+		// «залипший» remote-лок снимается сам: отказ, истёкшая аренда или
+		// потерянное уведомление больше не держат элемент заблокированным
+		// навсегда.
+		d->applyRemoteLocks();
 	});
 	d->autosaveTimer.setInterval(60000);
 	QObject::connect(&d->autosaveTimer, &QTimer::timeout, this, [this] {
@@ -1405,17 +1429,21 @@ CollabWhiteboardDocument::CollabWhiteboardDocument(CollabService* service,
 			});
 		QObject::connect(d->collabHost, &CollabHostService::lockDenied,
 			this, [this](const QString& serviceId, const QString& documentId,
-				const QString& itemId, const QString&, qint64, const QString&) {
+				const QString& itemId, const QString&, qint64,
+				const QString& reason) {
 				if (serviceId != d->collabServiceId
 					|| documentId != d->collabDocumentId) {
 					return;
 				}
-				for (const auto& item : d->view->board()->items()) {
-					if (item->id() == itemId) {
-						item->setRemoteLocked(true);
-						item->setSelected(false);
-					}
-				}
+				// Отказ не доказывает, что элемент занят: он приходит и на
+				// release/renew, и при нехватке прав. Свою аренду забываем, а
+				// флаг чужого захвата выставляем только по факту из реестра,
+				// иначе элемент навсегда остаётся «залоченным» и не
+				// выделяется, хотя лок давно снят.
+				d->localLockedItems.remove(itemId);
+				qWarning() << "CollabWhiteboardDocument: лок отклонён:"
+					<< itemId << reason;
+				d->applyRemoteLocks();
 			});
 		d->applyRemoteLocks();
 		d->applyRights();

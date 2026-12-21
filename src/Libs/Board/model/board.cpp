@@ -6,6 +6,7 @@
 #include "Libs/Board/item/board_line.h"
 #include "Libs/Board/item/board_text_card.h"
 #include "Libs/Board/model/board_connection_path.h"
+#include "Libs/Board/model/board/board_selection.h"
 
 #include <QHash>
 #include <QJsonArray>
@@ -319,52 +320,23 @@ BoardCard* Board::cardById(const QString& id) const {
 }
 
 BoardItem* Board::itemAt(const QPointF& point, qreal tolerance) const {
-	for (auto iterator = d->items.rbegin(); iterator != d->items.rend(); iterator++) {
-		if ((*iterator)->hitTest(point, tolerance)) {
-			return iterator->get();
-		}
-	}
-	return nullptr;
+	const BoardSelection selection(d->items);
+	return selection.itemAt(point, tolerance);
 }
 
 BoardItem* Board::selectableItemAt(const QPointF& point, qreal tolerance) const {
-	for (auto iterator = d->items.rbegin(); iterator != d->items.rend(); iterator++) {
-		BoardItem* item = iterator->get();
-		if (!item->locked() && item->hitTest(point, tolerance)) {
-			return item;
-		}
-	}
-	return nullptr;
+	const BoardSelection selection(d->items);
+	return selection.selectableItemAt(point, tolerance);
 }
 
 QList<BoardItem*> Board::itemsInRect(const QRectF& rect) const {
-	QList<BoardItem*> result;
-	const QRectF normalized = rect.normalized();
-	for (const auto& item : d->items) {
-		if (item->locked()) {
-			continue;
-		}
-		if (normalized.contains(item->visualBounds())) {
-			result.append(item.get());
-		}
-	}
-	return result;
+	const BoardSelection selection(d->items);
+	return selection.itemsInRect(rect);
 }
 
 QRectF Board::contentBounds() const {
-	QRectF bounds;
-	bool hasBounds = false;
-	for (const auto& item : d->items) {
-		const QRectF itemBounds = item->visualBounds();
-		if (!hasBounds) {
-			bounds = itemBounds;
-			hasBounds = true;
-		}
-		else {
-			bounds = bounds.united(itemBounds);
-		}
-	}
-	return bounds;
+	const BoardSelection selection(d->items);
+	return selection.contentBounds();
 }
 
 void Board::selectItem(BoardItem* item, bool additive) {
@@ -464,23 +436,13 @@ bool Board::isSelected(const BoardItem* item) const {
 }
 
 QList<BoardItem*> Board::selectedItems() const {
-	QList<BoardItem*> selected;
-	for (const auto& item : d->items) {
-		if (item->selected()) {
-			selected.append(item.get());
-		}
-	}
-	return selected;
+	const BoardSelection selection(d->items);
+	return selection.selectedItems();
 }
 
 int Board::selectedCount() const {
-	int count = 0;
-	for (const auto& item : d->items) {
-		if (item->selected()) {
-			count++;
-		}
-	}
-	return count;
+	const BoardSelection selection(d->items);
+	return selection.selectedCount();
 }
 
 QString Board::selectedConnectionId() const {
@@ -591,6 +553,9 @@ void Board::sendBackward(BoardItem* item) {
 }
 
 void Board::setLocked(BoardItem* item, bool locked) {
+	// locked() составной: у элемента с чужим сетевым захватом он тоже true.
+	// Поэтому снятие лока проходит и тогда, когда собственный флаг уже снят, —
+	// элемент всё равно освобождается (см. BoardItem::setLocked).
 	if (!item || d->indexOf(item) < 0 || item->locked() == locked) {
 		return;
 	}

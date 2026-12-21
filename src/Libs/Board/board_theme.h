@@ -15,6 +15,9 @@ struct BoardTheme {
 	QColor text{215, 218, 224};
 	QColor mutedText{139, 148, 158};
 	QColor selection{97, 175, 239};
+	/// Рамка элемента, заблокированного чужим сетевым захватом: элемент
+	/// редактирует другой участник, поэтому он не выделяется и не двигается.
+	QColor remoteLock{138, 143, 152};
 	QColor handleFill{255, 255, 255};
 	QColor handleBorder{27, 31, 36};
 	QColor shadow{0, 0, 0, 90};

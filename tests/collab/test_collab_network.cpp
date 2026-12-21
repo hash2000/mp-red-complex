@@ -1017,9 +1017,13 @@ void TestCollabNetwork::testLocks_HostGrantDenyStealRelease() {
 
 	// Второй участник получает отказ с держателем и остатком аренды.
 	QSignalSpy deniedSpy(bobHost.get(), &CollabHostService::lockDenied);
+	// Отказ хоста обязан сопровождаться уведомлением locksChanged: по нему гость
+	// сверяет флаги remote-лока с реестром аренды и не оставляет «залипших» элементов.
+	QSignalSpy bobLocksSpy(bobHost.get(), &CollabHostService::locksChanged);
 	QVERIFY2(bobHost->acquireLock(QStringLiteral("svc-1"),
 		QStringLiteral("board-1"), QStringLiteral("card-1"), &error), qPrintable(error));
 	QTRY_VERIFY_WITH_TIMEOUT(deniedSpy.count() >= 1, 3000);
+	QTRY_VERIFY_WITH_TIMEOUT(bobLocksSpy.count() >= 1, 3000);
 	QVERIFY(bobHost->isLockHeldByOther(QStringLiteral("svc-1"),
 		QStringLiteral("board-1"), QStringLiteral("card-1")));
 	QCOMPARE(bobHost->lock(QStringLiteral("svc-1"), QStringLiteral("board-1"),

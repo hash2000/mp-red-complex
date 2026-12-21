@@ -71,6 +71,8 @@ private slots:
 	void boardOptions();
 	void selectionRules();
 	void lockRemovesSelection();
+	void unlockClearsRemoteLock();
+	void remoteLockClearsSelection();
 	void rubberBandModelOnlyFullyEnclosed();
 	void copyPastePreservesSelectionAndConnections();
 	void undoRedoRestoresContent();
@@ -108,7 +110,8 @@ private slots:
 	void viewEditingCommitsText();
 	void viewEditingCancelRestoresText();
 	void viewEditingShrinksAutoFont();
-			void viewPaintsWithoutCrash();
+	void viewPaintsRemoteLockFrame();
+	void viewPaintsWithoutCrash();
 };
 
 void TestBoard::textCardDefaults() {
@@ -509,6 +512,41 @@ void TestBoard::lockRemovesSelection() {
 	QCOMPARE(board.selectedCount(), 1);
 }
 
+void TestBoard::unlockClearsRemoteLock() {
+	Board board;
+	BoardTextCard* card = addTextCard(board, QRectF(0.0, 0.0, 100.0, 100.0));
+	card->setRemoteLocked(true);
+	QVERIFY(card->remoteLocked());
+	QVERIFY(card->locked());
+
+	board.selectItem(card);
+	QCOMPARE(board.selectedCount(), 0);
+	QVERIFY(board.selectableItemAt(QPointF(50.0, 50.0)) == nullptr);
+
+	// «Разблокировать» в меню и unlockOfflineBoard зовут именно Board::setLocked.
+	// Сетевой флаг снимается вместе с собственным, иначе элемент остаётся
+	// залоченным навсегда: коллаборационный слой вернёт флаг, если захват жив.
+	board.setLocked(card, false);
+	QVERIFY(!card->remoteLocked());
+	QVERIFY(!card->locked());
+
+	board.selectItem(card);
+	QCOMPARE(board.selectedCount(), 1);
+	QVERIFY(card->selected());
+}
+
+void TestBoard::remoteLockClearsSelection() {
+	Board board;
+	BoardTextCard* card = addTextCard(board, QRectF(0.0, 0.0, 100.0, 100.0));
+	board.selectItem(card);
+	QVERIFY(card->selected());
+
+	card->setRemoteLocked(true);
+	QVERIFY(card->remoteLocked());
+	QVERIFY(!card->selected());
+	QCOMPARE(board.selectedCount(), 0);
+}
+
 void TestBoard::rubberBandModelOnlyFullyEnclosed() {
 	Board board;
 	BoardTextCard* inside = addTextCard(board,
@@ -842,6 +880,7 @@ void TestBoard::themeLoadsFromFile() {
   background: "#010203"
   grid: "#040506"
   selection: "#070809"
+  remoteLock: "#0d0e0f"
   cardBackground: "#0a0b0c"
   shadow: "#000000"
   shadowAlpha: 12
@@ -854,6 +893,7 @@ void TestBoard::themeLoadsFromFile() {
 	QCOMPARE(theme.background, QColor(1, 2, 3));
 	QCOMPARE(theme.grid, QColor(4, 5, 6));
 	QCOMPARE(theme.selection, QColor(7, 8, 9));
+	QCOMPARE(theme.remoteLock, QColor(13, 14, 15));
 	QCOMPARE(theme.cardBackground, QColor(10, 11, 12));
 	QCOMPARE(theme.shadow.alpha(), 12);
 	QCOMPARE(theme.rubberBandFill, QColor(17, 34, 51, 34));
@@ -1279,6 +1319,42 @@ void TestBoard::viewEditingShrinksAutoFont() {
 	view.commitEditing();
 	QVERIFY(!view.isEditing());
 	QCOMPARE(card->text(), longText());
+}
+
+void TestBoard::viewPaintsRemoteLockFrame() {
+	BoardView view;
+	view.resize(400, 300);
+	view.setGridVisible(false);
+
+	// Яркий цвет вместо серого: пиксели рамки легко отличить от оформления.
+	BoardTheme theme;
+	theme.remoteLock = QColor(255, 0, 255);
+	view.setTheme(theme);
+
+	BoardTextCard* card = view.board()->addTextCard(
+		QRectF(40.0, 40.0, 160.0, 90.0), QStringLiteral("x"));
+
+	const auto remoteLockPixels = [&view]() {
+		const QImage image = view.grab().toImage();
+		int count = 0;
+		for (int y = 0; y < image.height(); y++) {
+			for (int x = 0; x < image.width(); x++) {
+				const QColor color = image.pixelColor(x, y);
+				if (color.red() > 150 && color.blue() > 150
+					&& color.green() < 120) {
+					count++;
+				}
+			}
+		}
+		return count;
+	};
+
+	QCOMPARE(remoteLockPixels(), 0);
+	card->setRemoteLocked(true);
+	QVERIFY(remoteLockPixels() > 0);
+	// Рамка рисуется только для чужого захвата: элемент не выделен и не
+	// подсвечен синим, поэтому серая обводка не перекрыта.
+	QVERIFY(!card->selected());
 }
 
 void TestBoard::viewPaintsWithoutCrash() {

@@ -68,11 +68,16 @@ bool BoardItem::locked() const {
 }
 
 void BoardItem::setLocked(bool locked) {
-	if (_locked == locked) {
-		return;
-	}
 	_locked = locked;
-	if (_locked) {
+	if (!locked) {
+		// Явное снятие лока освобождает и чужой сетевой захват. Иначе
+		// «Разблокировать» молча ничего не делает: у элемента с залипшим
+		// remote-флагом locked() остаётся true, и он не выделяется.
+		// Коллаборационный слой перепроверит аренду и вернёт флаг, если
+		// захват действительно ещё жив.
+		_remoteLocked = false;
+	}
+	if (locked) {
 		_selected = false;
 	}
 }
@@ -82,11 +87,8 @@ bool BoardItem::remoteLocked() const {
 }
 
 void BoardItem::setRemoteLocked(bool locked) {
-	if (_remoteLocked == locked) {
-		return;
-	}
 	_remoteLocked = locked;
-	if (_remoteLocked) {
+	if (locked) {
 		_selected = false;
 	}
 }
