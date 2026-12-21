@@ -61,10 +61,14 @@
 - `documents/collab_text_document.*` — документ `collab-text`; внутри
   `CollabTextWidget` превращает непрерывный diff в CRDT-операции.
 - `documents/collab_whiteboard_document.*` — документ `collab-whiteboard`.
-  Содержит ленту, сохранение в отдельную базу типа `board` или буфер,
-  `CollabWhiteboardWidget` с `BoardView`. Карточки, заголовки, связи,
-  undo/redo и контент карточек реализованы в `Libs/Board` и этом модуле.
-  Для сервисной доски автоматически используется `storageRef` сервиса:
+Содержит ленту, сохранение в отдельную базу типа `board` или буфер,
+`CollabWhiteboardWidget` с `BoardView`. Карточки, заголовки, связи,
+undo/redo и контент карточек реализованы в `Libs/Board` и этом модуле.
+Изменения доски передаются как операции `add`/`move`/`remove` через
+`ReplicaEngine` + `BoardCrdtState`/`CrdtStrategy`; связи — как
+`connection-add`/`connection-remove`. Полный JSON доски остаётся только
+локальным состоянием и снапшотом, а не сетевым сообщением.
+Для сервисной доски автоматически используется `storageRef` сервиса:
   файл загружается при открытии из лобби, сохраняется раз в минуту и при
   закрытии документа.
 - `widgets/collab_whiteboard_widget.*` — виджет доски: `BoardView` плюс

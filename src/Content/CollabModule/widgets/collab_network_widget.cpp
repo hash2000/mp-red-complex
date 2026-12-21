@@ -18,6 +18,7 @@
 #include <QSplitter>
 #include <QTabWidget>
 #include <QTimer>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -94,22 +95,20 @@ CollabNetworkWidget::CollabNetworkWidget(CollabNetworkService* service,
 		"Только для тестирования."));
 	networkHeader->addWidget(d->forceDiscoveryCheck);
 	networkHeader->addStretch(1);
-	auto* servicesButton = new QPushButton(QStringLiteral("🧩"), networkTab);
+	auto* servicesButton = new QPushButton(
+		QStringLiteral("🧩  Сервисы"), networkTab);
 	servicesButton->setToolTip(QStringLiteral("Перейти к сервисам"));
 	servicesButton->setAccessibleName(QStringLiteral("Сервисы"));
-	networkHeader->addWidget(servicesButton);
-	auto* lobbyButton = new QPushButton(QStringLiteral("🏠"), networkTab);
+	auto* lobbyButton = new QPushButton(QStringLiteral("🏠  Лобби"), networkTab);
 	lobbyButton->setToolTip(QStringLiteral("Открыть лобби"));
 	lobbyButton->setAccessibleName(QStringLiteral("Лобби"));
-	networkHeader->addWidget(lobbyButton);
-	auto* guestButton = new QPushButton(QStringLiteral("👥"), networkTab);
+	auto* guestButton = new QPushButton(
+		QStringLiteral("👥  Гостевая комната"), networkTab);
 	guestButton->setToolTip(QStringLiteral("Гостевая комната"));
 	guestButton->setAccessibleName(QStringLiteral("Гостевая комната"));
-	networkHeader->addWidget(guestButton);
-	auto* auditButton = new QPushButton(QStringLiteral("🧾"), networkTab);
+	auto* auditButton = new QPushButton(QStringLiteral("🧾  Аудит"), networkTab);
 	auditButton->setToolTip(QStringLiteral("Аудит сервера"));
 	auditButton->setAccessibleName(QStringLiteral("Аудит"));
-	networkHeader->addWidget(auditButton);
 	networkLayout->addLayout(networkHeader);
 
 	auto* form = new QFormLayout();
@@ -121,6 +120,19 @@ CollabNetworkWidget::CollabNetworkWidget(CollabNetworkService* service,
 	form->addRow(QStringLiteral("peerId"), d->peerIdValue);
 	form->addRow(QStringLiteral("Порт"), d->portValue);
 	networkLayout->addLayout(form);
+	auto* actionColumn = new QVBoxLayout();
+	for (auto* button : { servicesButton, lobbyButton, guestButton, auditButton }) {
+		button->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+		actionColumn->addWidget(button);
+	}
+	networkLayout->addLayout(actionColumn);
+	auto* devToolsButton = new QToolButton(networkTab);
+	devToolsButton->setObjectName(QStringLiteral("CollabNetworkDevTools"));
+	devToolsButton->setText(QStringLiteral("🧪  DevTools"));
+	devToolsButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+	devToolsButton->setToolTip(QStringLiteral("Открыть отладку сетевых событий Collab"));
+	devToolsButton->setAccessibleName(QStringLiteral("DevTools"));
+	networkLayout->addWidget(devToolsButton, 0, Qt::AlignLeft);
 	networkLayout->addStretch(1);
 	tabs->addTab(networkTab, QStringLiteral("Сеть"));
 
@@ -199,6 +211,8 @@ CollabNetworkWidget::CollabNetworkWidget(CollabNetworkService* service,
 	});
 	connect(refreshButton, &QPushButton::clicked, this,
 		&CollabNetworkWidget::refresh);
+	connect(devToolsButton, &QToolButton::clicked, this,
+		&CollabNetworkWidget::openDevToolsRequested);
 	connect(d->lobbyButton, &QPushButton::clicked, this,
 		&CollabNetworkWidget::openLobbyRequested);
 	connect(d->chatButton, &QPushButton::clicked, this, [this] {

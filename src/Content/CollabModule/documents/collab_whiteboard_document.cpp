@@ -1,4 +1,5 @@
 #include "Content/CollabModule/documents/collab_whiteboard_document.h"
+#include "Content/CollabModule/services/board_crdt_state.h"
 #include "Content/CollabModule/services/board_recent_files_service.h"
 #include "Content/CollabModule/services/collab_host_service.h"
 #include "Content/CollabModule/storage/board_buffer_storage.h"
@@ -20,11 +21,15 @@
 #include "Libs/Board/item/board_text_card.h"
 #include "Libs/Board/model/board.h"
 #include "Libs/Board/view/board_view.h"
+#include "Libs/Net/net_types.h"
+#include "Libs/Replica/crdt/crdt_strategy.h"
+#include "Libs/Replica/in_memory/in_memory_stores.h"
+#include "Libs/Replica/replica/replica_engine.h"
 #include "Libs/Engine/scripting/command_context.h"
-#include <QPointer>
 #include "Libs/Engine/scripting/command_controller.h"
 #include "Libs/Resources/resources.h"
 
+#include <QPointer>
 #include <QAction>
 #include <QCheckBox>
 #include <QCloseEvent>
@@ -40,6 +45,7 @@
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QJsonDocument>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QJsonParseError>
 #include <QLabel>
@@ -48,6 +54,8 @@
 #include <QMessageBox>
 #include <QPointF>
 #include <QPointer>
+#include <QRegularExpression>
+#include <QSet>
 #include <QPushButton>
 #include <QRectF>
 #include <QSet>
@@ -129,6 +137,9 @@ struct CollabWhiteboardDocument::Private {
 	QTimer boardSendTimer;
 	QTimer lockRenewTimer;
 	QTimer autosaveTimer;
+	std::unique_ptr<ReplicaEngine> boardReplica;
+	BoardCrdtState* boardCrdt = nullptr;
+	QJsonObject lastBoardState;
 	QSet<QString> localLockedItems;
 	bool syncingLocks = false;
 	bool localDirty = false;
@@ -173,6 +184,11 @@ struct CollabWhiteboardDocument::Private {
 	void bindSharedStorage();
 	void ensureDefaultStorage();
 	void unlockOfflineBoard();
+	QString boardStreamId() const;
+	void initBoardReplica();
+	void flushBoardOperations();
+	void applyBoardOperation(const PeerId& peer, const ReplicaOp& op);
+	void registerBoardDatabase(const QString& path);
 };
 
 Board* CollabWhiteboardDocument::Private::board() const {
@@ -180,8 +196,7 @@ Board* CollabWhiteboardDocument::Private::board() const {
 }
 
 void CollabWhiteboardDocument::Private::scheduleBoardSend() {
-	if (!collabHost || collabServiceId.isEmpty() || collabDocumentId.isEmpty()
-		|| restoring) {
+	if (!boardReplica || restoring) {
 		return;
 	}
 	localDirty = true;
@@ -211,6 +226,10 @@ void CollabWhiteboardDocument::Private::applyRemoteBoard(
 		qWarning() << "CollabWhiteboardDocument: не удалось применить доску:"
 			<< error;
 	}
+	if (boardCrdt) {
+		boardCrdt->restore(remote, nullptr);
+	}
+	lastBoardState = remote;
 	restoring = false;
 	applyRemoteLocks();
 	updateEditButtons();
@@ -303,13 +322,30 @@ void CollabWhiteboardDocument::Private::bindSharedStorage() {
 	}
 	const auto& document = descriptor->document;
 	std::unique_ptr<IBoardStorage> candidate;
+	QString storageRef = document.storageRef;
+	if (document.storageKind == QStringLiteral("file")
+		&& QFileInfo(storageRef).isRelative()) {
+		QString base;
+		if (auto* controller = q->context()
+			? q->context()->commandController() : nullptr) {
+			if (auto* resources = controller->resources()) {
+				if (const auto directory = resources->Directories.get(
+					QStringLiteral("path.databases"))) {
+					base = directory->absolutePath();
+				}
+			}
+		}
+		if (!base.isEmpty()) {
+			storageRef = QDir(base).filePath(storageRef);
+		}
+	}
 	if (document.storageKind == QStringLiteral("buffer") && q->context()) {
 		candidate = std::make_unique<BoardBufferStorage>(q->context(),
 			document.storageRef);
 	}
 	else {
 		candidate = std::make_unique<BoardDatabaseStorage>(databases,
-			document.storageRef);
+			storageRef);
 	}
 	QString error;
 	const auto bytes = candidate->load(&error);
@@ -340,11 +376,46 @@ void CollabWhiteboardDocument::Private::bindSharedStorage() {
 	else {
 		storage = std::move(candidate);
 	}
-	path = document.storageRef;
+	path = storageRef;
 	bufferName.clear();
 	setPathVariable(path);
 	if (storage) {
 		markSaved();
+		registerBoardDatabase(path);
+	}
+}
+
+void CollabWhiteboardDocument::Private::registerBoardDatabase(
+	const QString& boardPath) {
+	if (!databases || boardPath.isEmpty()) {
+		return;
+	}
+	const QFileInfo info(boardPath);
+	const QString absolute = info.absoluteFilePath();
+	const auto existing = databases->databases(QStringLiteral("board"));
+	for (const auto& entry : existing) {
+		if (QFileInfo(entry.resolvedPath).absoluteFilePath() == absolute) {
+			return;
+		}
+	}
+	QString name = info.completeBaseName();
+	name.replace(QRegularExpression(QStringLiteral("[^A-Za-z0-9_.-]")),
+		QStringLiteral("_"));
+	if (name.isEmpty()) {
+		name = QStringLiteral("board");
+	}
+	for (const auto& entry : databases->databases()) {
+		if (entry.name == name) {
+			name += QStringLiteral("-") + QUuid::createUuid().toString(
+				QUuid::WithoutBraces).left(8);
+			break;
+		}
+	}
+	QString error;
+	if (!databases->createDatabase(name, QStringLiteral("board"), absolute,
+		&error)) {
+		qWarning() << "CollabWhiteboardDocument: cannot register board database"
+			<< absolute << error;
 	}
 }
 
@@ -377,6 +448,7 @@ void CollabWhiteboardDocument::Private::ensureDefaultStorage() {
 	path = directory.filePath(QStringLiteral("board-%1.db")
 		.arg(QUuid::createUuid().toString(QUuid::WithoutBraces)));
 	storage = std::make_unique<BoardDatabaseStorage>(databases, path);
+	registerBoardDatabase(path);
 	setPathVariable(path);
 	q->setTitle(QFileInfo(path).fileName());
 	autosaveTimer.start();
@@ -390,6 +462,190 @@ void CollabWhiteboardDocument::Private::unlockOfflineBoard() {
 		item->setLocked(false);
 		item->setRemoteLocked(false);
 	}
+}
+
+QString CollabWhiteboardDocument::Private::boardStreamId() const {
+	if (!collabServiceId.isEmpty()) {
+		// У сервиса одна доска: идентификатор документа может быть пустым
+		// у одной из сторон, поэтому поток привязан только к сервису.
+		return QStringLiteral("board:%1").arg(collabServiceId);
+	}
+	if (!path.isEmpty()) {
+		return QStringLiteral("board:%1").arg(path);
+	}
+	return QStringLiteral("board:local");
+}
+
+void CollabWhiteboardDocument::Private::initBoardReplica() {
+	boardReplica.reset();
+	boardCrdt = nullptr;
+	if (!view) {
+		return;
+	}
+	auto state = std::make_unique<BoardCrdtState>(view->board()->toJson());
+	boardCrdt = state.get();
+	boardReplica = std::make_unique<ReplicaEngine>(boardStreamId(),
+		QStringLiteral("board"), std::make_unique<InMemoryOperationStore>(),
+		std::make_unique<InMemorySnapshotStore>(),
+		std::make_unique<CrdtStrategy>(std::move(state)), true);
+	lastBoardState = view->board()->toJson();
+	if (collabHost && !collabServiceId.isEmpty()) {
+		collabHost->storeBoardSnapshot(collabServiceId, collabDocumentId,
+			lastBoardState, nullptr);
+	}
+}
+
+void CollabWhiteboardDocument::Private::flushBoardOperations() {
+	if (!boardReplica || !boardCrdt || !view || restoring) {
+		return;
+	}
+	Board* target = view->board();
+	const QJsonObject current = target->toJson();
+	if (current == lastBoardState) {
+		localDirty = false;
+		return;
+	}
+	const QJsonArray oldItems = lastBoardState.value(
+		QStringLiteral("items")).toArray();
+	const QJsonArray newItems = current.value(QStringLiteral("items")).toArray();
+	QHash<QString, QJsonObject> oldById;
+	for (const auto& value : oldItems) {
+		const QJsonObject item = value.toObject();
+		oldById.insert(item.value(QStringLiteral("id")).toString(), item);
+	}
+	QHash<QString, QJsonObject> newById;
+	for (const auto& value : newItems) {
+		const QJsonObject item = value.toObject();
+		newById.insert(item.value(QStringLiteral("id")).toString(), item);
+	}
+
+	auto append = [this](const QString& type, const QJsonObject& payload) {
+		ReplicaOp op;
+		op.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+		op.streamId = boardStreamId();
+		op.actor = QStringLiteral("board");
+		op.actorSeq = 0;
+		op.clock = QDateTime::currentMSecsSinceEpoch();
+		op.type = type;
+		op.payload = payload;
+		op.createdAtMs = QDateTime::currentMSecsSinceEpoch();
+		QString error;
+		if (!boardReplica->appendLocal(op, &error)) {
+			qWarning() << "CollabWhiteboardDocument: операция доски не применена:"
+				<< error;
+			return;
+		}
+		if (collabHost && !collabServiceId.isEmpty()) {
+			QString sendError;
+			if (!collabHost->broadcastReplicaOperation(collabServiceId, op, {},
+				&sendError)) {
+				qWarning() << "CollabWhiteboardDocument: операция не отправлена:"
+					<< sendError;
+			}
+		}
+	};
+
+	QSet<QString> handled;
+	for (auto it = newById.constBegin(); it != newById.constEnd(); it++) {
+		const QString id = it.key();
+		handled.insert(id);
+		if (!oldById.contains(id)) {
+			append(QStringLiteral("add"), { { QStringLiteral("id"), id },
+				{ QStringLiteral("item"), it.value() } });
+			continue;
+		}
+		const QJsonObject previous = oldById.value(id);
+		if (previous == it.value()) {
+			continue;
+		}
+		const QJsonObject oldRect = previous.value(
+			QStringLiteral("rect")).toObject();
+		const QJsonObject newRect = it.value().value(
+			QStringLiteral("rect")).toObject();
+		if (!oldRect.isEmpty() && !newRect.isEmpty() && oldRect != newRect) {
+			append(QStringLiteral("move"), { { QStringLiteral("id"), id },
+				{ QStringLiteral("rect"), newRect } });
+		}
+		else {
+			append(QStringLiteral("add"), { { QStringLiteral("id"), id },
+				{ QStringLiteral("item"), it.value() } });
+		}
+	}
+	for (auto it = oldById.constBegin(); it != oldById.constEnd(); it++) {
+		if (!handled.contains(it.key())) {
+			append(QStringLiteral("remove"),
+				{ { QStringLiteral("id"), it.key() } });
+		}
+	}
+
+	const QJsonArray oldConnections = lastBoardState.value(
+		QStringLiteral("connections")).toArray();
+	const QJsonArray newConnections = current.value(
+		QStringLiteral("connections")).toArray();
+	QHash<QString, QJsonObject> oldConnectionsById;
+	for (const auto& value : oldConnections) {
+		const QJsonObject connection = value.toObject();
+		oldConnectionsById.insert(
+			connection.value(QStringLiteral("id")).toString(), connection);
+	}
+	QSet<QString> newConnectionIds;
+	for (const auto& value : newConnections) {
+		const QJsonObject connection = value.toObject();
+		const QString id = connection.value(QStringLiteral("id")).toString();
+		newConnectionIds.insert(id);
+		if (oldConnectionsById.value(id) != connection) {
+			append(QStringLiteral("connection-add"),
+				{ { QStringLiteral("id"), id },
+					{ QStringLiteral("connection"), connection } });
+		}
+	}
+	for (auto it = oldConnectionsById.constBegin();
+		it != oldConnectionsById.constEnd(); it++) {
+		if (!newConnectionIds.contains(it.key())) {
+			append(QStringLiteral("connection-remove"),
+				{ { QStringLiteral("id"), it.key() } });
+		}
+	}
+
+	lastBoardState = current;
+	localDirty = false;
+	if (collabHost && !collabServiceId.isEmpty()) {
+		collabHost->storeBoardSnapshot(collabServiceId, collabDocumentId,
+			current, nullptr);
+	}
+}
+
+void CollabWhiteboardDocument::Private::applyBoardOperation(const PeerId& peer,
+	const ReplicaOp& op) {
+	if (!boardReplica || !boardCrdt) {
+		return;
+	}
+	if (op.streamId != boardStreamId()
+		&& (collabServiceId.isEmpty()
+			|| !op.streamId.contains(collabServiceId))) {
+		return;
+	}
+	QString error;
+	if (!boardReplica->receive(op, &error)) {
+		qWarning() << "CollabWhiteboardDocument: операция доски отклонена:"
+			<< error;
+		return;
+	}
+	if (collabHost && collabHost->isServiceHostedLocally(collabServiceId)) {
+		collabHost->broadcastReplicaOperation(collabServiceId, op, peer, nullptr);
+	}
+	restoring = true;
+	if (!view->board()->fromJson(boardCrdt->snapshot(), &error)) {
+		qWarning() << "CollabWhiteboardDocument: состояние операции не применено:"
+			<< error;
+	}
+	restoring = false;
+	lastBoardState = view->board()->toJson();
+	if (collabHost && !collabServiceId.isEmpty()) {
+		collabHost->storeBoardSnapshot(collabServiceId, collabDocumentId,
+			lastBoardState, nullptr);
+	}
+	updateEditButtons();
 }
 
 bool CollabWhiteboardDocument::Private::applyBytes(const QByteArray& bytes,
@@ -624,6 +880,9 @@ void CollabWhiteboardDocument::Private::loadTheme() {
 }
 
 bool CollabWhiteboardDocument::Private::confirmDiscard() {
+	if (sharedBoard) {
+		return true;
+	}
 	if (!q->isModified()) {
 		return true;
 	}
@@ -1060,20 +1319,7 @@ CollabWhiteboardDocument::CollabWhiteboardDocument(CollabService* service,
 	d->boardSendTimer.setInterval(16);
 	QObject::connect(&d->boardSendTimer, &QTimer::timeout, this,
 		[this] {
-			if (!d->collabHost || d->collabServiceId.isEmpty()
-				|| d->collabDocumentId.isEmpty()) {
-				return;
-			}
-			QString error;
-			if (!d->collabHost->setBoardState(d->collabServiceId,
-				d->collabDocumentId, d->view->board()->toJson(), &error)) {
-				qWarning() << "CollabWhiteboardDocument: не удалось отправить доску:"
-					<< error;
-				d->boardSendTimer.start();
-			}
-			else {
-				d->localDirty = false;
-			}
+			d->flushBoardOperations();
 		});
 	d->lockRenewTimer.setInterval(5000);
 	QObject::connect(&d->lockRenewTimer, &QTimer::timeout, this, [this] {
@@ -1096,7 +1342,10 @@ CollabWhiteboardDocument::CollabWhiteboardDocument(CollabService* service,
 			return;
 		}
 		d->scheduleBoardSend();
-		if (d->view->board()->revision() != d->savedRevision) {
+		if (d->sharedBoard) {
+			setModified(false);
+		}
+		else if (d->view->board()->revision() != d->savedRevision) {
 			setModified(true);
 		}
 		d->updateEditButtons();
@@ -1120,8 +1369,7 @@ CollabWhiteboardDocument::CollabWhiteboardDocument(CollabService* service,
 		d->updateEditButtons();
 	});
 
-	if (d->collabHost && !d->collabServiceId.isEmpty()
-		&& !d->collabDocumentId.isEmpty()) {
+	if (d->collabHost && !d->collabServiceId.isEmpty()) {
 		const QJsonObject state = d->collabHost->boardState(d->collabServiceId,
 			d->collabDocumentId);
 		if (!state.isEmpty()) {
@@ -1137,11 +1385,22 @@ CollabWhiteboardDocument::CollabWhiteboardDocument(CollabService* service,
 			this, [this](const QString& serviceId, const QString& documentId) {
 				d->applyRemoteBoard(serviceId, documentId);
 			});
+		QObject::connect(d->collabHost,
+			&CollabHostService::replicaOperationReceived, this,
+			[this](const PeerId& peer, const ReplicaOp& op) {
+				d->applyBoardOperation(peer, op);
+			});
 		QObject::connect(d->collabHost, &CollabHostService::locksChanged,
 			this, [this](const QString& serviceId, const QString& documentId) {
 				if (serviceId == d->collabServiceId
 					&& documentId == d->collabDocumentId) {
 					d->applyRemoteLocks();
+				}
+			});
+		QObject::connect(d->collabHost, &CollabHostService::accessChanged,
+			this, [this](const QString& serviceId) {
+				if (serviceId == d->collabServiceId) {
+					d->applyRights();
 				}
 			});
 		QObject::connect(d->collabHost, &CollabHostService::lockDenied,
@@ -1159,6 +1418,7 @@ CollabWhiteboardDocument::CollabWhiteboardDocument(CollabService* service,
 				}
 			});
 		d->applyRemoteLocks();
+		d->applyRights();
 		d->lockRenewTimer.start();
 		d->bindSharedStorage();
 		d->autosaveTimer.start();
@@ -1175,6 +1435,10 @@ CollabWhiteboardDocument::CollabWhiteboardDocument(CollabService* service,
 
 CollabWhiteboardDocument::~CollabWhiteboardDocument() {
 	if (d) {
+		if (d->collabHost && !d->collabServiceId.isEmpty()
+			&& !d->collabHost->isServiceHostedLocally(d->collabServiceId)) {
+			d->collabHost->leaveService(d->collabServiceId);
+		}
 		d->releaseLocalLocks();
 		d->lockRenewTimer.stop();
 		d->boardSendTimer.stop();
@@ -1189,6 +1453,22 @@ void CollabWhiteboardDocument::closeEvent(QCloseEvent* event) {
 		d->saveCurrent();
 	}
 	DocumentWidget::closeEvent(event);
+	if (event->isAccepted() && d->collabHost
+		&& !d->collabServiceId.isEmpty()
+		&& !d->collabHost->isServiceHostedLocally(d->collabServiceId)) {
+		d->collabHost->leaveService(d->collabServiceId);
+	}
+}
+
+bool CollabWhiteboardDocument::maybeClose() {
+	if (d->sharedBoard) {
+		if (d->collabHost && d->storage) {
+			d->saveCurrent();
+		}
+		setModified(false);
+		return true;
+	}
+	return DocumentWidget::maybeClose();
 }
 
 CollabWhiteboardWidget* CollabWhiteboardDocument::widget() const {
@@ -1204,6 +1484,13 @@ BoardView* CollabWhiteboardDocument::boardView() const {
 }
 
 void CollabWhiteboardDocument::newBoard() {
+	if (d->sharedBoard) {
+		// Общая доска получает содержимое из storageRef сервиса; создание
+		// новой локальной доски не должно затирать её состояние.
+		d->bindSharedStorage();
+		d->initBoardReplica();
+		return;
+	}
 	d->storage.reset();
 	d->path.clear();
 	d->bufferName.clear();
@@ -1225,6 +1512,7 @@ void CollabWhiteboardDocument::newBoard() {
 	if (d->view) {
 		d->view->resetView();
 	}
+	d->initBoardReplica();
 	d->markSaved();
 	emit propertiesChanged();
 	if (d->view) {
@@ -1271,12 +1559,14 @@ bool CollabWhiteboardDocument::openFile(const QString& path) {
 	d->path = absolute;
 	d->bufferName.clear();
 	d->unlockOfflineBoard();
+	d->registerBoardDatabase(absolute);
 	d->lastDirectory = info.absolutePath();
 	d->setPathVariable(absolute);
 	setTitle(state.title.isEmpty() ? info.fileName() : state.title);
 	if (state.hasView && d->view) {
 		d->view->setViewState(state.zoom, state.origin);
 	}
+	d->initBoardReplica();
 	d->markSaved();
 	d->recordRecent();
 	emit propertiesChanged();
@@ -1317,6 +1607,7 @@ bool CollabWhiteboardDocument::openBuffer(const QString& name) {
 	if (state.hasView && d->view) {
 		d->view->setViewState(state.zoom, state.origin);
 	}
+	d->initBoardReplica();
 	d->markSaved();
 	emit propertiesChanged();
 	if (d->view) {
@@ -1718,8 +2009,15 @@ void CollabWhiteboardDocument::onContextAttached() {
 		}
 	}
 	else {
-		newBoard();
+		if (d->sharedBoard) {
+			d->bindSharedStorage();
+		}
+		else {
+			newBoard();
+		}
 	}
+	d->initBoardReplica();
+	d->applyRights();
 	d->initialized = true;
 }
 

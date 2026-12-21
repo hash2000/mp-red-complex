@@ -49,6 +49,7 @@ public:
 protected:
 	void onContextAttached() override;
 	void onContextVariableChanged(const QString& name, const QVariant& value) override;
+	bool maybeClose() override;
 	void closeEvent(QCloseEvent* event) override;
 
 private:

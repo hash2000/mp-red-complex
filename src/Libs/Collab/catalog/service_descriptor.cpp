@@ -222,6 +222,7 @@ QJsonObject ServiceDescriptor::toJson() const {
 	object.insert(QStringLiteral("name"), name);
 	object.insert(QStringLiteral("enabled"), enabled);
 	object.insert(QStringLiteral("owner"), owner);
+	object.insert(QStringLiteral("serverName"), serverName);
 	object.insert(QStringLiteral("portMode"), servicePortModeName(portMode));
 	object.insert(QStringLiteral("port"), static_cast<int>(port));
 	object.insert(QStringLiteral("visibility"), serviceVisibilityName(visibility));
@@ -248,6 +249,7 @@ std::optional<ServiceDescriptor> ServiceDescriptor::fromJson(const QJsonObject& 
 	descriptor.name = object.value(QStringLiteral("name")).toString();
 	descriptor.enabled = object.value(QStringLiteral("enabled")).toBool(false);
 	descriptor.owner = object.value(QStringLiteral("owner")).toString();
+	descriptor.serverName = object.value(QStringLiteral("serverName")).toString();
 
 	const QJsonValue portModeValue = object.value(QStringLiteral("portMode"));
 	if (!portModeValue.isUndefined()) {

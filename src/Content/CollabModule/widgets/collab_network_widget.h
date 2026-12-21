@@ -27,6 +27,7 @@ signals:
 	void openLobbyRequested();
 	void openGuestRoomRequested();
 	void openAuditRequested();
+	void openDevToolsRequested();
 
 private:
 	void refreshPeers();

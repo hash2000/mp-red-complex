@@ -8,15 +8,19 @@
 #include <QColor>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QLabel>
+#include <QLineEdit>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QTableWidget>
 #include <QVBoxLayout>
+#include <QSignalBlocker>
 
 class CollabServicesWidget::Private {
 public:
 	CollabHostService* host = nullptr;
 	QTableWidget* table = nullptr;
+	QLineEdit* serverNameEdit = nullptr;
 	DocumentTabTheme theme;
 };
 
@@ -36,6 +40,13 @@ CollabServicesWidget::CollabServicesWidget(CollabHostService* host, QWidget* par
 	}
 
 	d->table = new QTableWidget(this);
+	d->serverNameEdit = new QLineEdit(this);
+	d->serverNameEdit->setObjectName(QStringLiteral("CollabServerName"));
+	d->serverNameEdit->setPlaceholderText(QStringLiteral("Имя сервера"));
+	auto* serverRow = new QHBoxLayout();
+	auto* serverLabel = new QLabel(QStringLiteral("Сервер:"), this);
+	serverRow->addWidget(serverLabel);
+	serverRow->addWidget(d->serverNameEdit, 1);
 	d->table->setColumnCount(4);
 	d->table->setHorizontalHeaderLabels({ QStringLiteral("●"),
 		QStringLiteral("Сервис"), QStringLiteral("Документ"),
@@ -70,6 +81,7 @@ CollabServicesWidget::CollabServicesWidget(CollabHostService* host, QWidget* par
 
 	auto* layout = new QVBoxLayout(this);
 	layout->setContentsMargins(0, 0, 0, 0);
+	layout->addLayout(serverRow);
 	layout->addWidget(d->table);
 	layout->addLayout(buttons);
 
@@ -79,6 +91,11 @@ CollabServicesWidget::CollabServicesWidget(CollabHostService* host, QWidget* par
 		connect(host, &CollabHostService::servicesChanged, this,
 			&CollabServicesWidget::refresh);
 	}
+	connect(d->serverNameEdit, &QLineEdit::editingFinished, this, [this] {
+		if (d->host) {
+			d->host->setServerName(d->serverNameEdit->text());
+		}
+	});
 	refresh();
 }
 
@@ -102,6 +119,13 @@ void CollabServicesWidget::refresh() {
 		return;
 	}
 	const QString previous = selectedId();
+	if (d->host) {
+		const QString serverName = d->host->serverName();
+		if (d->serverNameEdit->text() != serverName) {
+			QSignalBlocker blocker(d->serverNameEdit);
+			d->serverNameEdit->setText(serverName);
+		}
+	}
 	d->table->setRowCount(0);
 	int row = 0;
 	for (const auto& descriptor : d->host->services()) {

@@ -4,96 +4,24 @@
 #include "Libs/DocumentsUI/themes/document_tab_theme.h"
 #include "Libs/Engine/scripting/command_context.h"
 
-#include <QDialog>
 #include <QFrame>
 #include <QHBoxLayout>
+#include <QHeaderView>
 #include <QLabel>
-#include <QLayout>
-#include <QListWidget>
 #include <QPushButton>
-#include <QScrollArea>
-#include <QStyle>
+#include <QSet>
+#include <QToolButton>
+#include <QTreeWidget>
+#include <QTreeWidgetItem>
 #include <QVBoxLayout>
-
-/// Поток карточек: слева направо, с переносом на новую строку.
-class FlowLayout final : public QLayout {
-public:
-	explicit FlowLayout(QWidget* parent = nullptr, int spacing = 12)
-		: QLayout(parent) {
-		setSpacing(spacing);
-	}
-	~FlowLayout() override {
-		while (auto* item = takeAt(0)) {
-			delete item;
-		}
-	}
-
-	void addItem(QLayoutItem* item) override {
-		items.append(item);
-	}
-	int count() const override {
-		return items.size();
-	}
-	QLayoutItem* itemAt(int index) const override {
-		return index >= 0 && index < items.size() ? items.at(index) : nullptr;
-	}
-	QLayoutItem* takeAt(int index) override {
-		return index >= 0 && index < items.size() ? items.takeAt(index) : nullptr;
-	}
-	Qt::Orientations expandingDirections() const override {
-		return {};
-	}
-	bool hasHeightForWidth() const override {
-		return true;
-	}
-	int heightForWidth(int width) const override {
-		return doLayout(QRect(0, 0, width, 0), true);
-	}
-	void setGeometry(const QRect& rect) override {
-		QLayout::setGeometry(rect);
-		doLayout(rect, false);
-	}
-	QSize sizeHint() const override {
-		return minimumSize();
-	}
-	QSize minimumSize() const override {
-		QSize size;
-		for (const auto* item : items) {
-			size = size.expandedTo(item->minimumSize());
-		}
-		return size;
-	}
-
-private:
-	int doLayout(const QRect& rect, bool testOnly) const {
-		int x = rect.x();
-		int y = rect.y();
-		int lineHeight = 0;
-		for (auto* item : items) {
-			const QSize hint = item->sizeHint();
-			if (x + hint.width() > rect.right() + 1 && lineHeight > 0) {
-				x = rect.x();
-				y += lineHeight + spacing();
-				lineHeight = 0;
-			}
-			if (!testOnly) {
-				item->setGeometry(QRect(QPoint(x, y), hint));
-			}
-			x += hint.width() + spacing();
-			lineHeight = qMax(lineHeight, hint.height());
-		}
-		return y + lineHeight - rect.y();
-	}
-
-	QList<QLayoutItem*> items;
-};
 
 class CollabLobbyWidget::Private {
 public:
 	CollabHostService* host = nullptr;
-	QWidget* gridContent = nullptr;
-	FlowLayout* grid = nullptr;
+	QTreeWidget* tree = nullptr;
+	QLabel* serverLabel = nullptr;
 	DocumentTabTheme theme;
+	QString serverName;
 };
 
 CollabLobbyWidget::CollabLobbyWidget(CollabHostService* host, QWidget* parent)
@@ -124,22 +52,30 @@ CollabLobbyWidget::CollabLobbyWidget(CollabHostService* host, QWidget* parent)
 	refreshButton->setObjectName(QStringLiteral("CollabLobbyRefresh"));
 	header->addWidget(refreshButton);
 	layout->addLayout(header);
+
+	d->serverLabel = new QLabel(this);
+	d->serverLabel->setObjectName(QStringLiteral("CollabLobbyServer"));
+	layout->addWidget(d->serverLabel);
+
 	auto* hint = new QLabel(QStringLiteral(
-		"Комнаты сервера. Войдите в комнату, чтобы открыть её документ."), this);
+		"Сервисы сервера. Двойной щелчок входит в комнату, "
+		"одинарный — сворачивает или разворачивает участников."), this);
 	hint->setObjectName(QStringLiteral("CollabLobbyHint"));
+	hint->setWordWrap(true);
 	layout->addWidget(hint);
 
-	auto* scroll = new QScrollArea(this);
-	scroll->setObjectName(QStringLiteral("CollabLobbyScroll"));
-	scroll->setWidgetResizable(true);
-	scroll->setFrameShape(QFrame::NoFrame);
-	d->gridContent = new QWidget(scroll);
-	d->gridContent->setObjectName(QStringLiteral("CollabLobbyGrid"));
-	d->grid = new FlowLayout(d->gridContent);
-	d->grid->setSpacing(12);
-	d->grid->setContentsMargins(0, 8, 0, 8);
-	scroll->setWidget(d->gridContent);
-	layout->addWidget(scroll, 1);
+	d->tree = new QTreeWidget(this);
+	d->tree->setObjectName(QStringLiteral("CollabLobbyTree"));
+	d->tree->setHeaderHidden(true);
+	d->tree->setColumnCount(2);
+	d->tree->setRootIsDecorated(true);
+	d->tree->setItemsExpandable(true);
+	d->tree->setUniformRowHeights(true);
+	d->tree->setFrameShape(QFrame::NoFrame);
+	d->tree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+	d->tree->header()->setSectionResizeMode(1, QHeaderView::Fixed);
+	d->tree->setColumnWidth(1, 32);
+	layout->addWidget(d->tree, 1);
 
 	connect(refreshButton, &QPushButton::clicked, this,
 		&CollabLobbyWidget::refresh);
@@ -157,101 +93,95 @@ CollabLobbyWidget::CollabLobbyWidget(CollabHostService* host, QWidget* parent)
 CollabLobbyWidget::~CollabLobbyWidget() = default;
 
 void CollabLobbyWidget::refresh() {
-	if (!d->host || !d->grid) {
+	if (!d->host || !d->tree) {
 		return;
 	}
-	while (d->grid->count() > 0) {
-		auto* item = d->grid->takeAt(0);
-		if (item->widget()) {
-			item->widget()->deleteLater();
+	QSet<QString> expanded;
+	for (int i = 0; i < d->tree->topLevelItemCount(); i++) {
+		auto* item = d->tree->topLevelItem(i);
+		if (item && item->isExpanded()) {
+			expanded.insert(item->data(0, Qt::UserRole).toString());
 		}
-		delete item;
+	}
+	d->tree->clear();
+	QString serverName = d->host->serverName();
+	for (const auto& room : d->host->lobby()) {
+		if (!room.descriptor.serverName.isEmpty()) {
+			serverName = room.descriptor.serverName;
+			break;
+		}
+	}
+	if (d->serverName != serverName) {
+		d->serverName = serverName;
+		emit serverNameChanged(serverName);
+	}
+	if (d->serverLabel) {
+		d->serverLabel->setText(QStringLiteral("Сервер: %1")
+			.arg(serverName));
 	}
 
 	for (const auto& room : d->host->lobby()) {
 		if (!room.descriptor.visibleInLobby) {
 			continue;
 		}
-		auto* card = new QFrame(d->gridContent);
-		card->setObjectName(QStringLiteral("CollabLobbyCard"));
-		card->setMinimumSize(270, 156);
-		auto* cardLayout = new QVBoxLayout(card);
-		cardLayout->setContentsMargins(14, 12, 14, 12);
-		auto* top = new QHBoxLayout();
 		const auto& document = room.descriptor.document;
 		QString glyph = d->theme.glyphFor(document.documentClass,
 			document.documentClass);
 		if (glyph.isEmpty()) {
 			glyph = QStringLiteral("📄");
 		}
-		auto* icon = new QLabel(glyph, card);
-		icon->setObjectName(QStringLiteral("CollabLobbyGlyph"));
+		auto* serviceItem = new QTreeWidgetItem(d->tree);
+		serviceItem->setText(0, QStringLiteral("%1  %2")
+			.arg(glyph, room.descriptor.name));
+		serviceItem->setData(0, Qt::UserRole, room.descriptor.id);
+		serviceItem->setData(0, Qt::UserRole + 1, document.id);
+		serviceItem->setData(0, Qt::UserRole + 2, document.documentClass);
+		serviceItem->setData(0, Qt::UserRole + 3, room.hostPeer);
 		const QColor color = d->theme.colorFor(document.documentClass,
 			document.documentClass);
 		if (color.isValid()) {
-			QPalette palette = icon->palette();
-			palette.setColor(QPalette::WindowText, color);
-			icon->setPalette(palette);
+			serviceItem->setForeground(0, color);
 		}
-		top->addWidget(icon);
-		auto* names = new QVBoxLayout();
-		auto* name = new QLabel(room.descriptor.name, card);
-		name->setObjectName(QStringLiteral("CollabLobbyRoomName"));
-		auto* status = new QLabel(room.descriptor.enabled
-			? QStringLiteral("● Доступна") : QStringLiteral("○ Недоступна"), card);
-		status->setObjectName(QStringLiteral("CollabLobbyStatus"));
-		status->setProperty("offline", !room.descriptor.enabled);
-		names->addWidget(name);
-		names->addWidget(status);
-		top->addLayout(names, 1);
-		cardLayout->addLayout(top);
-
-		const int count = room.descriptor.lobbyParticipants.size();
-		auto* participants = new QLabel(
-			count == 0 ? QStringLiteral("Никого нет")
-				: QStringLiteral("Участников: %1").arg(count), card);
-		participants->setObjectName(QStringLiteral("CollabLobbyMeta"));
-		cardLayout->addWidget(participants);
-		cardLayout->addStretch(1);
-
-		auto* actions = new QHBoxLayout();
-		actions->addStretch(1);
-		auto* who = new QPushButton(QStringLiteral("👥"), card);
-		who->setObjectName(QStringLiteral("CollabLobbyIconButton"));
-		who->setToolTip(QStringLiteral("Кто здесь"));
-		who->setAccessibleName(QStringLiteral("Кто здесь"));
-		auto* enterButton = new QPushButton(QStringLiteral("↪"), card);
-		enterButton->setObjectName(QStringLiteral("CollabLobbyIconButton"));
+		serviceItem->setToolTip(0, room.descriptor.id);
+		if (!room.descriptor.enabled) {
+			serviceItem->setFlags(serviceItem->flags() & ~Qt::ItemIsEnabled);
+			serviceItem->setForeground(0, palette().color(
+				QPalette::Disabled, QPalette::WindowText));
+			serviceItem->setText(0, QStringLiteral("%1  %2 (недоступен)")
+				.arg(glyph, room.descriptor.name));
+		}
+		auto* enterButton = new QToolButton(d->tree);
+		enterButton->setObjectName(QStringLiteral("CollabLobbyEnter"));
+		enterButton->setText(QStringLiteral("→"));
+		enterButton->setAutoRaise(true);
+		enterButton->setFixedWidth(28);
 		enterButton->setToolTip(QStringLiteral("Войти в комнату"));
 		enterButton->setAccessibleName(QStringLiteral("Войти"));
 		enterButton->setEnabled(room.descriptor.enabled);
-		actions->addWidget(who);
-		actions->addWidget(enterButton);
-		cardLayout->addLayout(actions);
-		const QStringList participantNames = room.descriptor.lobbyParticipants;
-		connect(who, &QPushButton::clicked, this,
-			[this, participantNames] { showParticipants(participantNames); });
-		connect(enterButton, &QPushButton::clicked, this, [this, room] {
-			enter(room.descriptor.id, room.descriptor.document.id,
-				room.descriptor.document.documentClass, room.hostPeer);
-		});
-		d->grid->addWidget(card);
+		const QString serviceId = room.descriptor.id;
+		const QString documentId = document.id;
+		const QString documentClass = document.documentClass;
+		const PeerId hostPeer = room.hostPeer;
+		connect(enterButton, &QToolButton::clicked, this,
+			[this, serviceId, documentId, documentClass, hostPeer] {
+				enter(serviceId, documentId, documentClass, hostPeer);
+			});
+		d->tree->setItemWidget(serviceItem, 1, enterButton);
+		const QStringList participants = room.descriptor.lobbyParticipants;
+		if (participants.isEmpty()) {
+			auto* empty = new QTreeWidgetItem(serviceItem);
+			empty->setText(0, QStringLiteral("Участников нет"));
+			empty->setForeground(0, palette().color(
+				QPalette::Disabled, QPalette::WindowText));
+		}
+		else {
+			for (const auto& name : participants) {
+				auto* participant = new QTreeWidgetItem(serviceItem);
+				participant->setText(0, QStringLiteral("👤  %1").arg(name));
+			}
+		}
+		serviceItem->setExpanded(expanded.contains(room.descriptor.id));
 	}
-}
-
-void CollabLobbyWidget::showParticipants(const QStringList& names) {
-	QDialog dialog(this);
-	dialog.setWindowTitle(QStringLiteral("Кто в комнате"));
-	auto* layout = new QVBoxLayout(&dialog);
-	auto* list = new QListWidget(&dialog);
-	list->addItems(names.isEmpty()
-		? QStringList{ QStringLiteral("Пока никого нет") } : names);
-	layout->addWidget(list);
-	auto* close = new QPushButton(QStringLiteral("Закрыть"), &dialog);
-	layout->addWidget(close);
-	connect(close, &QPushButton::clicked, &dialog, &QDialog::accept);
-	dialog.resize(320, 260);
-	dialog.exec();
 }
 
 void CollabLobbyWidget::enter(const QString& serviceId,

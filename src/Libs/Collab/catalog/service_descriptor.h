@@ -58,6 +58,8 @@ struct ServiceDescriptor {
 	QString name;
 	bool enabled = false;
 	QString owner;
+	/// Имя сервера (узла), к которому относится сервис.
+	QString serverName;
 	ServicePortMode portMode = ServicePortMode::Inherit;
 	quint16 port = 0;
 	ServiceVisibility visibility = ServiceVisibility::Listed;

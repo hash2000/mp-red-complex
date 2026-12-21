@@ -1,5 +1,6 @@
 #pragma once
 #include "Content/CollabModule/storage/i_collab_storage.h"
+#include "Content/CollabModule/services/collab_debug_event.h"
 #include "Libs/Collab/access/access_policy.h"
 #include "Libs/Collab/access/i_access_rules.h"
 #include "Libs/Collab/access/service_role.h"
@@ -81,6 +82,8 @@ public:
 		QString* error = nullptr);
 	bool isLobbyApproved(const PeerId& peer) const;
 	bool hasLocalServices() const;
+	QString serverName() const;
+	void setServerName(const QString& name);
 	QString chatDatabasePath(const QString& chatId) const;
 	QVector<PeerAccessRecord> peerAccessRecords() const;
 	bool setPeerAccessDecision(const QString& subject, const QString& decision,
@@ -88,6 +91,9 @@ public:
 	bool sendGuestChat(const PeerId& peer, const QString& text,
 		QString* error = nullptr);
 	bool sendReplicaOperation(const PeerId& peer, const ReplicaOp& op,
+		QString* error = nullptr);
+	bool broadcastReplicaOperation(const QString& serviceId,
+		const ReplicaOp& op, const PeerId& exclude = {},
 		QString* error = nullptr);
 	bool sendReplicaSyncResponse(const PeerId& peer,
 		const ReplicaSyncResponse& response, QString* error = nullptr);
@@ -231,6 +237,9 @@ public:
 	/// Состояние доски сервисного документа (полный JSON, LWW-ревизия).
 	bool setBoardState(const QString& serviceId, const QString& documentId,
 		const QJsonObject& state, QString* error = nullptr);
+	bool storeBoardSnapshot(const QString& serviceId,
+		const QString& documentId, const QJsonObject& state,
+		QString* error = nullptr);
 	QJsonObject boardState(const QString& serviceId,
 		const QString& documentId) const;
 	quint64 boardStateRevision(const QString& serviceId,
@@ -275,6 +284,8 @@ signals:
 	void replicaSyncResponseReceived(const PeerId& peer,
 		const ReplicaSyncResponse& response);
 	void peerAccessChanged();
+	/// Сетевое событие для collab-devtools.
+	void debugEvent(const CollabDebugEvent& event);
 
 private:
 	void onPeerConnected(const PeerSessionInfo& session);

@@ -21,6 +21,7 @@
 #include "Content/CollabModule/documents/collab_chat_document.h"
 #include "Content/CollabModule/documents/collab_audit_document.h"
 #include "Content/CollabModule/documents/collab_lobby_document.h"
+#include "Content/CollabModule/documents/collab_devtools_document.h"
 #include "Content/CollabModule/services/collab_service.h"
 #include "Content/CollabModule/services/collab_network_service.h"
 #include "Content/CollabModule/services/collab_host_service.h"
@@ -444,6 +445,23 @@ void WidgetsBuilder::Private::registerAll() {
 			auto* host = requiredService<CollabHostService>(
 				servicesFor(type, handler), type, "CollabHostService");
 			return host ? new CollabLobbyDocument(host, handler.parent) : nullptr;
+		});
+
+	// Отладка Collab: сетевые события сервера и клиента.
+	registry->registerFactory({ "Content.Collab.CollabDevToolsDocument",
+		"collab-devtools", /*singletone*/ true, QStringLiteral("Отладка Collab") },
+		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
+			auto* services = servicesFor(type, handler);
+			auto* host = services ? services->get<CollabHostService>() : nullptr;
+			auto* network = services
+				? services->get<CollabNetworkService>() : nullptr;
+			auto* languages = services
+				? services->get<LanguageService>() : nullptr;
+			auto* formatters = services
+				? services->get<FormatterPluginManager>() : nullptr;
+			return host
+				? new CollabDevToolsDocument(host, network, languages,
+					formatters, handler.parent) : nullptr;
 		});
 
 	// Диагностика: журнал, отчёты о падениях, сборка архива и отправка.

@@ -12,6 +12,7 @@
 #include <QJsonObject>
 #include <QJsonValue>
 #include <QSet>
+#include <QUuid>
 
 #include <algorithm>
 #include <utility>
@@ -63,7 +64,7 @@ struct Board::Private {
 	QColor defaultCardBackground{47, 54, 64};
 	QString selectedConnectionId;
 	BoardConnectionRouting defaultConnectionRouting =
-		BoardConnectionRouting::Straight;
+		BoardConnectionRouting::Curved;
 
 	int batchDepth = 0;
 	bool batchCaptured = false;
@@ -79,11 +80,17 @@ struct Board::Private {
 	int pasteCount = 0;
 
 	QString nextItemId() {
-		return QStringLiteral("item-%1").arg(nextItemNumber++);
+		// id должны быть уникальны между узлами: локальный счётчик у двух
+		// участников совпадает и приводил к замене чужой карточки.
+		Q_UNUSED(nextItemNumber);
+		return QStringLiteral("item-%1").arg(
+			QUuid::createUuid().toString(QUuid::WithoutBraces));
 	}
 
 	QString nextConnectionId() {
-		return QStringLiteral("connection-%1").arg(nextConnectionNumber++);
+		Q_UNUSED(nextConnectionNumber);
+		return QStringLiteral("connection-%1").arg(
+			QUuid::createUuid().toString(QUuid::WithoutBraces));
 	}
 
 	int indexOf(const BoardItem* item) const {

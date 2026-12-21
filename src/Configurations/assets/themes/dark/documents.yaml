@@ -68,6 +68,8 @@ tabs:
     collab-audit: "#d19a66"
     Content.Collab.CollabLobbyDocument: "#56b6c2"
     collab-lobby: "#56b6c2"
+    Content.Collab.CollabDevToolsDocument: "#e5c07b"
+    collab-devtools: "#e5c07b"
 
     # DirectoryExplorerModule
     Content.DirectoryExplorer.DualExplorer: "#e5c07b"
@@ -156,6 +158,8 @@ tabs:
     collab-audit: "🧾"
     Content.Collab.CollabLobbyDocument: "🏠"
     collab-lobby: "🏠"
+    Content.Collab.CollabDevToolsDocument: "🧪"
+    collab-devtools: "🧪"
 
     # DirectoryExplorerModule
     Content.DirectoryExplorer.DualExplorer: "🗂"

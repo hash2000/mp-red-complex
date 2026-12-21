@@ -6,6 +6,7 @@
 #include "Content/CollabModule/services/collab_names_service.h"
 #include "Content/CollabModule/services/collab_service.h"
 #include "Content/CollabModule/services/chat_journal.h"
+#include "Content/CollabModule/services/board_crdt_state.h"
 #include "Content/CollabModule/storage/collab_replica_storage.h"
 #include "Content/CollabModule/storage/i_collab_storage.h"
 #include "Content/CollabModule/storage/collab_storage.h"
@@ -35,6 +36,7 @@
 #include <QDir>
 #include <QFile>
 #include <QHostAddress>
+#include <QJsonArray>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 
@@ -346,6 +348,7 @@ private slots:
 	void testInvite_NetworkRedeem();
 	void testTofu_GuestRoomApprove();
 	void testChat_RelayAndHistory();
+	void testBoardReplica_OperationTransport();
 	void testLifecycle_NetworkDestroyedBeforeService();
 	void testE2E_CodecReplayAndTamper();
 	void testE2E_NetworkEncryptsAndDropsPlaintext();
@@ -353,6 +356,7 @@ private slots:
 	void testStorage_RoundTrip();
 	void testStorage_PlaintextMigration();
 	void testChatStorage_ReloadsAllMessages();
+	void testBoardCrdt_AppliesOperations();
 };
 
 void TestCollabNetwork::testNetwork_DisabledByDefault() {
@@ -1761,6 +1765,97 @@ void TestCollabNetwork::testChat_RelayAndHistory() {
 		QStringLiteral("from alice"));
 }
 
+void TestCollabNetwork::testBoardReplica_OperationTransport() {
+	LoopbackNetwork network;
+	TestController aliceController;
+	TestController bobController;
+	auto aliceNetwork = makeService(aliceController, network, 91,
+		QStringLiteral("Alice"));
+	auto bobNetwork = makeService(bobController, network, 92,
+		QStringLiteral("Bob"));
+	QVERIFY(aliceNetwork && bobNetwork);
+	auto aliceHost = std::make_unique<CollabHostService>(aliceNetwork.get(),
+		nullptr, std::make_unique<MemoryStorage>());
+	auto bobHost = std::make_unique<CollabHostService>(bobNetwork.get(),
+		nullptr, std::make_unique<MemoryStorage>());
+	QString error;
+	QVERIFY2(aliceHost->createService(makeServiceDescriptor(
+		QStringLiteral("svc-1"), QStringLiteral("alice")), &error),
+		qPrintable(error));
+	QVERIFY2(aliceNetwork->setEnabled(true, &error), qPrintable(error));
+	QVERIFY2(bobNetwork->setEnabled(true, &error), qPrintable(error));
+	QTRY_VERIFY_WITH_TIMEOUT(!bobNetwork->discoveredPeers().isEmpty(), 3000);
+	QVERIFY2(bobNetwork->connectTo(QHostAddress::LocalHost,
+		aliceNetwork->localPort(), QString(), &error), qPrintable(error));
+	QTRY_COMPARE_WITH_TIMEOUT(aliceNetwork->peers().size(), 1, 3000);
+	const PeerId alicePeer = aliceNetwork->localPeerId();
+	QTRY_VERIFY_WITH_TIMEOUT(bobHost->remoteCatalog(alicePeer).has_value()
+		&& bobHost->remoteCatalog(alicePeer)->service(
+			QStringLiteral("svc-1")).has_value(), 3000);
+	QVERIFY2(bobHost->joinService(alicePeer,
+		QStringLiteral("svc-1"), QStringLiteral("board-1"), &error),
+		qPrintable(error));
+	QTest::qWait(300);
+	const auto advertised = aliceHost->advertisedCatalog().service(
+		QStringLiteral("svc-1"));
+	QVERIFY(advertised.has_value());
+	QVERIFY(advertised->lobbyParticipants.size() >= 2);
+
+	ReplicaOp received;
+	bool gotOperation = false;
+	QObject::connect(bobHost.get(), &CollabHostService::replicaOperationReceived,
+		[&](const PeerId&, const ReplicaOp& op) {
+			received = op;
+			gotOperation = true;
+		});
+
+	ReplicaOp operation;
+	operation.id = QStringLiteral("op-1");
+	operation.streamId = QStringLiteral("board:svc-1:board-1");
+	operation.type = QStringLiteral("add");
+	operation.payload = {
+		{ QStringLiteral("id"), QStringLiteral("card-1") },
+		{ QStringLiteral("secret"), QStringLiteral("top-secret") },
+		{ QStringLiteral("item"), QJsonObject{
+			{ QStringLiteral("id"), QStringLiteral("card-1") } } },
+	};
+	int debugEvents = 0;
+	QByteArray debugPayload;
+	QObject::connect(aliceHost.get(), &CollabHostService::debugEvent,
+		[&](const CollabDebugEvent& event) {
+			if (event.direction == QStringLiteral("out")) {
+				debugEvents++;
+				debugPayload = event.payload;
+			}
+		});
+	QVERIFY2(aliceHost->broadcastReplicaOperation(QStringLiteral("svc-1"),
+		operation, {}, &error), qPrintable(error));
+	QTRY_VERIFY_WITH_TIMEOUT(gotOperation, 3000);
+	QVERIFY(debugEvents > 0);
+	QVERIFY(debugPayload.contains("[secret]"));
+	QCOMPARE(received.type, QStringLiteral("add"));
+	QCOMPARE(received.streamId, QStringLiteral("board:svc-1:board-1"));
+	QCOMPARE(received.payload.value(QStringLiteral("id")).toString(),
+		QStringLiteral("card-1"));
+
+	ReplicaOp guestReceived;
+	bool gotGuestOperation = false;
+	QObject::connect(aliceHost.get(),
+		&CollabHostService::replicaOperationReceived,
+		[&](const PeerId&, const ReplicaOp& op) {
+			guestReceived = op;
+			gotGuestOperation = true;
+		});
+	ReplicaOp guestOperation = operation;
+	guestOperation.id = QStringLiteral("op-2");
+	guestOperation.type = QStringLiteral("move");
+	QVERIFY2(bobHost->broadcastReplicaOperation(QStringLiteral("svc-1"),
+		guestOperation, {}, &error), qPrintable(error));
+	QTRY_VERIFY_WITH_TIMEOUT(gotGuestOperation, 3000);
+	QCOMPARE(guestReceived.type, QStringLiteral("move"));
+	QCOMPARE(guestReceived.id, QStringLiteral("op-2"));
+}
+
 void TestCollabNetwork::testChatStorage_ReloadsAllMessages() {
 	QTemporaryDir directory;
 	QVERIFY(directory.isValid());
@@ -1841,6 +1936,50 @@ void TestCollabNetwork::testChatStorage_ReloadsAllMessages() {
 		"SELECT COUNT(*) FROM chat_messages"));
 	QVERIFY(reader && reader->next());
 	QCOMPARE(reader->value(0).toInt(), 3);
+}
+
+void TestCollabNetwork::testBoardCrdt_AppliesOperations() {
+	QJsonObject initial;
+	initial.insert(QStringLiteral("items"), QJsonArray());
+	initial.insert(QStringLiteral("connections"), QJsonArray());
+	BoardCrdtState state(initial);
+
+	ReplicaOp add;
+	add.type = QStringLiteral("add");
+	add.payload = {
+		{ QStringLiteral("id"), QStringLiteral("card-1") },
+		{ QStringLiteral("item"), QJsonObject{
+			{ QStringLiteral("id"), QStringLiteral("card-1") },
+			{ QStringLiteral("rect"), QJsonObject{
+				{ QStringLiteral("x"), 10 }, { QStringLiteral("y"), 20 },
+				{ QStringLiteral("width"), 100 },
+				{ QStringLiteral("height"), 50 } } },
+		} },
+	};
+	QString error;
+	QVERIFY2(state.validate(add, false, &error), qPrintable(error));
+	QVERIFY2(state.apply(add, &error), qPrintable(error));
+	QCOMPARE(state.snapshot().value(QStringLiteral("items")).toArray().size(), 1);
+
+	ReplicaOp move;
+	move.type = QStringLiteral("move");
+	move.payload = {
+		{ QStringLiteral("id"), QStringLiteral("card-1") },
+		{ QStringLiteral("rect"), QJsonObject{
+			{ QStringLiteral("x"), 40 }, { QStringLiteral("y"), 60 },
+			{ QStringLiteral("width"), 100 },
+			{ QStringLiteral("height"), 50 } } },
+	};
+	QVERIFY2(state.apply(move, &error), qPrintable(error));
+	QCOMPARE(state.snapshot().value(QStringLiteral("items")).toArray()
+		.first().toObject().value(QStringLiteral("rect"))
+		.toObject().value(QStringLiteral("x")).toDouble(), 40.0);
+
+	ReplicaOp remove;
+	remove.type = QStringLiteral("remove");
+	remove.payload = { { QStringLiteral("id"), QStringLiteral("card-1") } };
+	QVERIFY2(state.apply(remove, &error), qPrintable(error));
+	QVERIFY(state.snapshot().value(QStringLiteral("items")).toArray().isEmpty());
 }
 
 void TestCollabNetwork::testLifecycle_NetworkDestroyedBeforeService() {

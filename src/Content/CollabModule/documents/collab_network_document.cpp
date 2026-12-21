@@ -68,6 +68,14 @@ CollabNetworkDocument::CollabNetworkDocument(CollabNetworkService* service,
 				"documents action=create, target=collab-audit"));
 		}
 	});
+	connect(d->widget, &CollabNetworkWidget::openDevToolsRequested, this,
+		[this] {
+			auto* controller = context() ? context()->commandController() : nullptr;
+			if (controller) {
+				controller->execute(QStringLiteral(
+					"documents action=create, target=collab-devtools"));
+			}
+		});
 
 	if (service) {
 		connect(service, &CollabNetworkService::statusChanged, this,

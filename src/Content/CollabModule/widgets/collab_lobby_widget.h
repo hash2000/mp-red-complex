@@ -24,9 +24,9 @@ signals:
 	void enterServiceRequested(const QString& serviceId,
 		const QString& documentId, const QString& documentClass,
 		const PeerId& hostPeer);
+	void serverNameChanged(const QString& name);
 
 private:
-	void showParticipants(const QStringList& names);
 	void enter(const QString& serviceId, const QString& documentId,
 		const QString& documentClass, const PeerId& hostPeer);
 

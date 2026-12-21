@@ -1,5 +1,6 @@
 #include "Content/CollabModule/services/collab_host_service.h"
 #include "Content/CollabModule/services/chat_journal.h"
+#include "Content/CollabModule/storage/board_database_storage.h"
 #include "Content/CollabModule/storage/collab_replica_storage.h"
 #include "Content/CollabModule/services/collab_network_service.h"
 #include "Content/CollabModule/services/collab_names_service.h"
@@ -991,6 +992,43 @@ public:
 		}
 		const auto& replica = *document.value()->boardState;
 		if (replica.isEmpty()) {
+			// Документ доски мог быть открыт до привязки к сервису. Тогда
+			// отдаём сохранённый файл сервиса как начальный снимок.
+			const auto descriptor = q->service(serviceId);
+			if (descriptor && descriptor->document.storageKind
+				== QStringLiteral("file")
+				&& !descriptor->document.storageRef.isEmpty() && databases) {
+				QString path = descriptor->document.storageRef;
+				if (QFileInfo(path).isRelative()) {
+					QString base;
+					if (network && network->globalContext()
+						&& network->globalContext()->commandController()) {
+						if (auto* resources = network->globalContext()
+							->commandController()->resources()) {
+							if (const auto directory =
+								resources->Directories.get(
+									QStringLiteral("path.databases"))) {
+								base = directory->absolutePath();
+							}
+						}
+					}
+					if (!base.isEmpty()) {
+						path = QDir(base).filePath(path);
+					}
+				}
+				BoardDatabaseStorage storage(databases, path);
+				const auto bytes = storage.load();
+				if (bytes && !bytes->isEmpty()) {
+					const QJsonObject state = QJsonDocument::fromJson(
+						*bytes).object();
+					if (!state.isEmpty()) {
+						sendToChannel(peer, kCollabDocumentChannel,
+							BoardMessages::encodeState(serviceId, documentId, 1,
+								QStringLiteral("storage"), state));
+						return;
+					}
+				}
+			}
 			return;
 		}
 		sendToChannel(peer, kCollabDocumentChannel, BoardMessages::encodeState(
@@ -1132,6 +1170,18 @@ public:
 			return QStringLiteral("user:%1").arg(users->currentUserHash());
 		}
 		return QStringLiteral("peer:%1").arg(localHolder());
+	}
+
+	QString serverNameForCatalog() const {
+		if (network && network->globalContext()) {
+			const QString configured = network->globalContext()->variable(
+				QStringLiteral("collab.server.name")).toString().trimmed();
+			if (!configured.isEmpty()) {
+				return configured;
+			}
+		}
+		const QString own = localSubject();
+		return own.isEmpty() ? QStringLiteral("Сервер") : own;
 	}
 
 	ChatJournal* chatJournalFor(const QString& serviceId) const {
@@ -1379,11 +1429,90 @@ public:
 		if (!network) {
 			return;
 		}
+		recordDebugEvent(peer, payload, QStringLiteral("out"));
 		QString error;
 		if (!network->send(peer, channel, payload, &error)) {
 			qWarning() << "CollabHostService: cannot send to" << peer
 				<< "on channel" << channel << error;
 		}
+	}
+
+	void recordDebugEvent(const PeerId& peer, const QByteArray& payload,
+		const QString& direction, const QString& serviceOverride = {}) {
+		if (!q) {
+			return;
+		}
+		const auto document = QJsonDocument::fromJson(payload);
+		QJsonObject object = document.isObject()
+			? document.object() : QJsonObject();
+		QString serviceId = serviceOverride.isEmpty()
+			? object.value(QStringLiteral("service")).toString()
+			: serviceOverride;
+		if (serviceId.isEmpty() && object.value(QStringLiteral("op")).isObject()) {
+			const QString stream = object.value(QStringLiteral("op"))
+				.toObject().value(QStringLiteral("stream")).toString();
+			if (stream.startsWith(QStringLiteral("board:"))) {
+				serviceId = stream.mid(QStringLiteral("board:").size());
+			}
+		}
+		QString serviceName;
+		if (const auto descriptor = localCatalog.service(serviceId)) {
+			serviceName = descriptor->name;
+		}
+		else {
+			for (const auto& catalog : remoteCatalogs) {
+				if (const auto descriptor = catalog.service(serviceId)) {
+					serviceName = descriptor->name;
+					break;
+				}
+			}
+		}
+		const QString user = direction == QStringLiteral("out")
+			? localSubject() : q->subjectForPeer(peer);
+		const QJsonObject redacted = redactDebugObject(object);
+		CollabDebugEvent event;
+		event.timestampMs = QDateTime::currentMSecsSinceEpoch();
+		event.direction = direction;
+		event.serviceId = serviceId;
+		event.serviceName = serviceName;
+		event.user = user;
+		event.payload = redacted.isEmpty()
+			? payload : QJsonDocument(redacted).toJson(QJsonDocument::Compact);
+		emit q->debugEvent(event);
+	}
+
+	QJsonObject redactDebugObject(const QJsonObject& object) const {
+		QJsonObject result;
+		for (auto it = object.constBegin(); it != object.constEnd(); it++) {
+			const QString key = it.key();
+			const QString lower = key.toLower();
+			if (lower.contains(QStringLiteral("secret"))
+				|| lower.contains(QStringLiteral("token"))
+				|| lower.contains(QStringLiteral("password"))
+				|| lower.contains(QStringLiteral("privatekey"))
+				|| lower.contains(QStringLiteral("sessionkey"))) {
+				result.insert(key, QStringLiteral("[secret]"));
+			}
+			else if (it.value().isObject()) {
+				result.insert(key, redactDebugObject(it.value().toObject()));
+			}
+			else if (it.value().isArray()) {
+				QJsonArray array;
+				for (const auto& value : it.value().toArray()) {
+					if (value.isObject()) {
+						array.append(redactDebugObject(value.toObject()));
+					}
+					else {
+						array.append(value);
+					}
+				}
+				result.insert(key, array);
+			}
+			else {
+				result.insert(key, it.value());
+			}
+		}
+		return result;
 	}
 
 	void sendServicePayload(const PeerId& peer, const QByteArray& payload) {
@@ -1481,7 +1610,8 @@ public:
 				return;
 			}
 			const QString guestSubject = q->subjectForPeer(peer);
-			if (!isTrustedSubject(serviceId, guestSubject)) {
+			if (!isTrustedSubject(serviceId, guestSubject)
+				&& !lobbyApproved.contains(peer)) {
 				if (serviceDescriptor
 					&& serviceDescriptor->trustMode == ServiceTrustMode::Open) {
 					roles[serviceId].insert(guestSubject, ServiceRole::Guest);
@@ -1650,6 +1780,7 @@ CollabHostService::CollabHostService(CollabNetworkService* network, UsersService
 	ServiceCatalog next;
 	for (const auto& descriptor : d->localCatalog.services()) {
 		ServiceDescriptor advertised = descriptor;
+		advertised.serverName = d->serverNameForCatalog();
 		advertised.lobbyParticipants.clear();
 		const QString hostName = d->names
 			? d->names->canonicalName(d->localSubject(), QString()) : QString();
@@ -1670,7 +1801,8 @@ CollabHostService::CollabHostService(CollabNetworkService* network, UsersService
 		}
 		next.addOrUpdate(advertised);
 	}
-	next.setRevision(d->localCatalog.revision());
+	next.setRevision(qMax(d->localCatalog.revision(),
+		d->advertisedCatalog.revision() + 1));
 	d->advertisedCatalog = next;
 
 	auto* presenceTimer = new QTimer(this);
@@ -1727,6 +1859,7 @@ QVector<LobbyService> CollabHostService::lobby() const {
 		LobbyService entry;
 		entry.descriptor = descriptor;
 		entry.local = true;
+		entry.descriptor.serverName = serverName();
 		entry.descriptor.lobbyParticipants.clear();
 		entry.descriptor.lobbyParticipants.append(
 			hostName.isEmpty() ? QStringLiteral("Вы") : hostName);
@@ -2267,6 +2400,15 @@ bool CollabHostService::leaveService(const QString& serviceId) {
 	const auto* runtime = d->runtimeFor(serviceId);
 	if (!runtime || runtime->hosting) {
 		return false;
+	}
+	if (d->network && d->network->isRunning()
+		&& !runtime->hostPeer.isEmpty()) {
+		QJsonObject leave;
+		leave.insert(QStringLiteral("v"), 1);
+		leave.insert(QStringLiteral("type"), QStringLiteral("service-leave"));
+		leave.insert(QStringLiteral("service"), serviceId);
+		d->network->send(runtime->hostPeer, kControlChannel,
+			QJsonDocument(leave).toJson(QJsonDocument::Compact), nullptr);
 	}
 	d->runtimes.remove(serviceId);
 	d->guestRights.remove(serviceId);
@@ -3163,9 +3305,45 @@ bool CollabHostService::sendReplicaOperation(const PeerId& peer,
 	}
 	QJsonObject object = op.toJson();
 	object.insert(QStringLiteral("v"), 1);
-	object.insert(QStringLiteral("type"), QStringLiteral("replica-op"));
+	QString serviceId;
+	if (op.streamId.startsWith(QStringLiteral("board:"))) {
+		serviceId = op.streamId.mid(QStringLiteral("board:").size());
+	}
+	QJsonObject envelope;
+	envelope.insert(QStringLiteral("v"), 1);
+	envelope.insert(QStringLiteral("type"), QStringLiteral("replica-op"));
+	envelope.insert(QStringLiteral("op"), object);
+	d->recordDebugEvent(peer, QJsonDocument(envelope).toJson(
+		QJsonDocument::Compact), QStringLiteral("out"), serviceId);
 	return d->network->send(peer, kControlChannel,
-		QJsonDocument(object).toJson(QJsonDocument::Compact), error);
+		QJsonDocument(envelope).toJson(QJsonDocument::Compact), error);
+}
+
+bool CollabHostService::broadcastReplicaOperation(const QString& serviceId,
+	const ReplicaOp& op, const PeerId& exclude, QString* error) {
+	const auto* runtime = d->runtimeFor(serviceId);
+	if (!runtime) {
+		if (error) {
+			*error = QStringLiteral("Сервис не найден.");
+		}
+		return false;
+	}
+	bool sent = false;
+	if (!runtime->hosting && !runtime->hostPeer.isEmpty()) {
+		return sendReplicaOperation(runtime->hostPeer, op, error);
+	}
+	if (runtime->peers.isEmpty()) {
+		return true;
+	}
+	for (const auto& peer : runtime->peers) {
+		if (peer == exclude) {
+			continue;
+		}
+		if (sendReplicaOperation(peer, op, error)) {
+			sent = true;
+		}
+	}
+	return sent;
 }
 
 bool CollabHostService::sendReplicaSyncResponse(const PeerId& peer,
@@ -3200,6 +3378,29 @@ bool CollabHostService::sendReplicaSyncRequest(const PeerId& peer,
 
 bool CollabHostService::hasLocalServices() const {
 	return !d->localCatalog.services().isEmpty();
+}
+
+QString CollabHostService::serverName() const {
+	if (d->network && d->network->globalContext()) {
+		const QString configured = d->network->globalContext()->variable(
+			QStringLiteral("collab.server.name")).toString().trimmed();
+		if (!configured.isEmpty()) {
+			return configured;
+		}
+	}
+	const QString own = d->localSubject();
+	return own.isEmpty() ? QStringLiteral("Сервер") : own;
+}
+
+void CollabHostService::setServerName(const QString& name) {
+	if (!d->network || !d->network->globalContext()) {
+		return;
+	}
+	const QString value = name.trimmed();
+	d->network->globalContext()->setVariable(
+		QStringLiteral("collab.server.name"), value);
+	rebuildAdvertisedCatalog();
+	emit servicesChanged();
 }
 
 QString CollabHostService::chatDatabasePath(const QString& chatId) const {
@@ -3758,6 +3959,36 @@ bool CollabHostService::setBoardState(const QString& serviceId,
 	return true;
 }
 
+bool CollabHostService::storeBoardSnapshot(const QString& serviceId,
+	const QString& documentId, const QJsonObject& state, QString* error) {
+	if (error) {
+		error->clear();
+	}
+	auto* runtime = d->runtimeFor(serviceId);
+	if (!runtime) {
+		if (error) {
+			*error = QStringLiteral("Сервис не найден.");
+		}
+		return false;
+	}
+	const auto document = runtime->documents.find(documentId);
+	if (document == runtime->documents.end()) {
+		if (error) {
+			*error = QStringLiteral("Документ сервиса не найден.");
+		}
+		return false;
+	}
+	auto* replica = document.value()->boardState.get();
+	const quint64 revision = replica->revision() + 1;
+	if (!replica->applyLocal(state, revision, d->localHolder())) {
+		if (error) {
+			*error = QStringLiteral("Не удалось сохранить снимок доски.");
+		}
+		return false;
+	}
+	return true;
+}
+
 QJsonObject CollabHostService::boardState(const QString& serviceId,
 	const QString& documentId) const {
 	const auto* runtime = d->runtimeFor(serviceId);
@@ -3910,6 +4141,7 @@ void CollabHostService::onPeerDisconnected(const PeerId& peer, DisconnectReason 
 
 void CollabHostService::onMessageReceived(const PeerId& peer, ChannelId channel,
 	const QByteArray& payload) {
+	d->recordDebugEvent(peer, payload, QStringLiteral("in"));
 	if (channel == kCollabDocumentChannel) {
 		onServiceMessage(peer, payload);
 		return;
@@ -3924,6 +4156,17 @@ void CollabHostService::onMessageReceived(const PeerId& peer, ChannelId channel,
 	QString error;
 	const auto message = CollabMessages::decode(payload, &error);
 	if (!message) {
+		return;
+	}
+	if (message->type == QStringLiteral("service-leave")) {
+		const QString serviceId = message->body.value(
+			QStringLiteral("service")).toString();
+		if (auto* runtime = d->runtimeFor(serviceId);
+			runtime && runtime->hosting) {
+			runtime->peers.remove(peer);
+			rebuildAdvertisedCatalog();
+			emit serverGuestsChanged();
+		}
 		return;
 	}
 
@@ -3963,7 +4206,8 @@ void CollabHostService::onMessageReceived(const PeerId& peer, ChannelId channel,
 	}
 	if (message->type == QStringLiteral("replica-op")) {
 		emit replicaOperationReceived(peer,
-			ReplicaOp::fromJson(message->body));
+			ReplicaOp::fromJson(message->body.value(
+				QStringLiteral("op")).toObject()));
 		return;
 	}
 	if (message->type == QStringLiteral("replica-sync-request")) {
@@ -4084,6 +4328,7 @@ void CollabHostService::rebuildAdvertisedCatalog() {
 	ServiceCatalog next;
 	for (const auto& descriptor : d->localCatalog.services()) {
 		ServiceDescriptor advertised = descriptor;
+		advertised.serverName = d->serverNameForCatalog();
 		advertised.lobbyParticipants.clear();
 		const QString hostName = d->names
 			? d->names->canonicalName(d->localSubject(), QString()) : QString();
@@ -4104,7 +4349,8 @@ void CollabHostService::rebuildAdvertisedCatalog() {
 		}
 		next.addOrUpdate(advertised);
 	}
-	next.setRevision(d->localCatalog.revision());
+	next.setRevision(qMax(d->localCatalog.revision(),
+		d->advertisedCatalog.revision() + 1));
 	d->advertisedCatalog = next;
 
 	if (!d->network || !d->network->isRunning()) {

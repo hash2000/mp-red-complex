@@ -38,6 +38,20 @@ CollabLobbyDocument::CollabLobbyDocument(CollabHostService* host, QWidget* paren
 			openRoom(serviceId, documentId, documentClass,
 				QString::fromLatin1(hostPeer.toHex()));
 		});
+	if (host) {
+		connect(host, &CollabHostService::servicesChanged, this, [this] {
+			if (d->host) {
+				setVariable(QStringLiteral("title"), QStringLiteral("Лобби — %1")
+					.arg(d->host->serverName()));
+			}
+		});
+	}
+	connect(d->widget, &CollabLobbyWidget::serverNameChanged, this,
+		[this](const QString& name) {
+			setVariable(QStringLiteral("title"),
+				QStringLiteral("Лобби — %1").arg(name));
+		});
+	d->widget->refresh();
 }
 
 CollabLobbyDocument::~CollabLobbyDocument() = default;
@@ -50,7 +64,9 @@ void CollabLobbyDocument::refresh() {
 
 void CollabLobbyDocument::onContextAttached() {
 	setVariable(QStringLiteral("location"), QStringLiteral("Лобби"));
-	setVariable(QStringLiteral("title"), QStringLiteral("Лобби"));
+	setVariable(QStringLiteral("title"), d->host
+		? QStringLiteral("Лобби — %1").arg(d->host->serverName())
+		: QStringLiteral("Лобби"));
 }
 
 void CollabLobbyDocument::openRoom(const QString& serviceId,
