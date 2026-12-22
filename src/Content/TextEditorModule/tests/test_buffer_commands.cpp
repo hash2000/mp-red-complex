@@ -89,6 +89,7 @@ private slots:
 	void testPagedDocument_DynamicDataBuffer();
 	void testPagedDocument_OpenAndSaveBuffer();
 	void testPagedDocument_SaveIntoBufferAndFile();
+	void testPagedDocument_SaveIntoFileKeepsHistory();
 	void testPagedDocument_SaveIntoBufferOnly();
 	void testPagedDocument_RibbonMenus();
 	void testBufferCommands_RespectWriterAccess();
@@ -604,6 +605,41 @@ void TestBufferCommands::testPagedDocument_SaveIntoBufferAndFile() {
 	QCOMPARE(parent->buffer(QStringLiteral("data"))->text(),
 		QStringLiteral("one\ntwo!"));
 	QVERIFY(!parent->buffer(QStringLiteral("data"))->hasChanges());
+}
+
+void TestBufferCommands::testPagedDocument_SaveIntoFileKeepsHistory() {
+	// Given: буфер загружен из файла и подключён к документу
+	QTemporaryDir dir;
+	QVERIFY(dir.isValid());
+	const QString filePath = dir.filePath(QStringLiteral("history.txt"));
+	QVERIFY(writeTestFile(filePath, "one\ntwo"));
+
+	BufferCommandsTestController controller;
+	auto parent = controller.globalContext()->createScopedContext(
+		QStringLiteral("docs"));
+	auto shared = std::make_shared<ContextBuffer>();
+	QString error;
+	QVERIFY2(shared->loadFile(filePath, QStringLiteral("UTF-8"), &error),
+		qPrintable(error));
+	QVERIFY(parent->setBuffer(QStringLiteral("data"), shared));
+	auto context = parent->createScopedContext(QStringLiteral("editor"));
+	PagedTextDocument document;
+	document.setContext(context);
+
+	// When: правим и сохраняем в файл
+	document.editor()->setCursorPosition(1, 3);
+	QVERIFY(document.editor()->insertText(QStringLiteral("!")));
+	QVERIFY(document.editor()->canUndo());
+	QVERIFY(document.save());
+	QTRY_VERIFY_WITH_TIMEOUT(!document.editor()->isIndexing(), 10000);
+
+	// Then: после перехода на собственный буфер отмена всё ещё работает
+	QVERIFY(!document.editor()->hasAttachedBuffer());
+	QVERIFY(document.editor()->canUndo());
+	QVERIFY(document.editor()->undo());
+	QCOMPARE(document.editor()->lineText(1), QStringLiteral("two"));
+	QVERIFY(document.editor()->redo());
+	QCOMPARE(document.editor()->lineText(1), QStringLiteral("two!"));
 }
 
 void TestBufferCommands::testPagedDocument_SaveIntoBufferOnly() {

@@ -40,11 +40,9 @@ add_test(NAME TestDirectoryExplorer COMMAND TestDirectoryExplorer)
 add_test(NAME TestBufferCommands COMMAND TestBufferCommands)
 add_test(NAME TestContextCommands COMMAND TestContextCommands)
 add_test(NAME TestDiagnostics COMMAND TestDiagnostics)
-add_test(NAME TestIdentity COMMAND TestIdentity)
-add_test(NAME TestNet COMMAND TestNet)
-add_test(NAME TestReplica COMMAND TestReplica)
-add_test(NAME TestCollab COMMAND TestCollab)
-add_test(NAME TestUsers COMMAND TestUsers)
+# TestIdentity, TestNet, TestReplica, TestCollab и TestUsers регистрируются
+# в своих подкаталогах (tests/identity и др.); повторная регистрация здесь
+# давала в ctest по два теста с одним именем.
 
 # Цель для запуска всех тестов
 add_custom_target(run_tests

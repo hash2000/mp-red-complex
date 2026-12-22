@@ -88,6 +88,14 @@ public:
 	/// Восстановить состояние страницы (отмена и повтор правки).
 	void restorePage(int page, const PagedPageSnapshot& snapshot);
 
+	/// Снимок исходного (файлового) содержимого страницы.
+	///
+	/// Нужен истории правок перед сохранением: чистая страница в снимке
+	/// означает «читать из файла», и после записи файла это вернуло бы уже
+	/// сохранённый текст. Читается именно файл, а не текущее состояние
+	/// страницы: изменённая страница в памяти содержит текст после правки.
+	PagedPageSnapshot originalPageSnapshot(int page) const;
+
 	/// Сколько страниц изменено в памяти (ещё не записано в файл).
 	int dirtyPageCount() const;
 	bool hasChanges() const;
@@ -176,6 +184,10 @@ private:
 	bool locate(int line, int& page, int& index) const;
 	void ensureLoaded(int page) const;
 	void loadPage(int page) const;
+	/// Прочитать строки страницы из файла-источника (без учёта правок).
+	/// Возвращает false, если файла или его части нет.
+	bool readOriginalLines(const Page& page, QStringList& lines,
+		QString& newline) const;
 	void trimLoadedPages() const;
 	void markDirty(int page);
 	void refreshPageMemory(int page) const;

@@ -298,6 +298,25 @@ struct PagedTextEditor::Private {
 	/// куда выгружено текущее содержимое (inMemory = true).
 	bool prepareFormatSource(QString& source, bool& inMemory, QString& error);
 	void resetEditState();
+	/// Снять флаги отмены/повтора, не трогая саму историю.
+	void resetHistoryFlags();
+	/// Зафиксировать текст чистых страниц в истории перед записью файла.
+	///
+	/// Снимок чистой страницы означает «читать из файла»; после записи это
+	/// вернуло бы уже сохранённое содержимое. Вызывать до `saveTo()`.
+	void materializeHistory();
+	/// Число строк до переиндексации для `openFile(..., keepHistory)`;
+	/// -1 — история не сохраняется.
+	///
+	/// Номера страниц в снимках истории привязаны к раскладке страниц, а
+	/// раскладка — к числу исходных строк. Если после записи строк стало
+	/// другое число, восстановление снимка сдвинуло бы границы страниц
+	/// (лишняя пустая строка или потерянная хвостовая) — такую историю
+	/// лучше выбросить, чем применить наполовину.
+	int historyLinesBefore = -1;
+	/// Раскладка страниц, которую `openFile()` должен принять за исходную;
+	/// -1 — взять текущую (нужно `detachBufferToFile()`).
+	int pendingHistoryLines = -1;
 	bool replaceRange(int startLine, int startColumn, int endLine, int endColumn,
 		const QString& text, int mergeKind);
 	void syncModel();
@@ -1162,6 +1181,10 @@ void PagedTextEditor::Private::resetEditState() {
 		modified = false;
 		emit q->modifiedChanged(false);
 	}
+	resetHistoryFlags();
+}
+
+void PagedTextEditor::Private::resetHistoryFlags() {
 	if (undoAvailable) {
 		undoAvailable = false;
 		emit q->undoAvailableChanged(false);
@@ -1170,6 +1193,17 @@ void PagedTextEditor::Private::resetEditState() {
 		redoAvailable = false;
 		emit q->redoAvailableChanged(false);
 	}
+}
+
+void PagedTextEditor::Private::materializeHistory() {
+	PagedDocumentBuffer* model = buffer;
+	if (!model) {
+		return;
+	}
+
+	history.materializeSnapshots([model](int page, const PagedPageSnapshot&) {
+		return model->originalPageSnapshot(page);
+	});
 }
 
 void PagedTextEditor::Private::syncSpillState() {
@@ -3272,7 +3306,7 @@ bool PagedTextEditor::attachBuffer(const std::shared_ptr<IPagedTextBuffer>& buff
 	return true;
 }
 
-void PagedTextEditor::detachBuffer() {
+void PagedTextEditor::detachBuffer(bool keepHistory) {
 	if (!d->source) {
 		return;
 	}
@@ -3293,7 +3327,9 @@ void PagedTextEditor::detachBuffer() {
 	d->maxLineLength = 0;
 	d->fileSize = 0;
 	d->chunks.clear();
-	d->history.clear();
+	if (!keepHistory) {
+		d->history.clear();
+	}
 	d->highlighter.setLineCount(d->lines);
 	d->highlighter.invalidateAll();
 	d->cursorLine = 0;
@@ -3311,6 +3347,17 @@ void PagedTextEditor::detachBuffer() {
 	emit lineCountChanged(d->lines);
 	emit cursorPositionChanged(0, 0);
 	emit bufferWriteAccessChanged(true);
+}
+
+void PagedTextEditor::detachBufferToFile(const QString& path,
+	const QString& encoding) {
+	// Раскладка страниц и история относятся к записанному файлу: открытие
+	// файла собственным буфером должно принять её за исходную.
+	if (d->source && d->buffer) {
+		d->pendingHistoryLines = d->buffer->lineCount();
+	}
+	detachBuffer(/*keepHistory*/ true);
+	openFile(path, encoding, /*keepHistory*/ true);
 }
 
 bool PagedTextEditor::hasAttachedBuffer() const {
@@ -3581,6 +3628,21 @@ PagedTextEditor::PagedTextEditor(QWidget* parent)
 		d->highlighter.invalidateAll();
 		d->buffer->reset(d->path, d->encodingName.toLatin1(),
 			d->lineStarts, d->fileSize, d->maxLineLength);
+
+		// Раскладка страниц изменилась — номера страниц в истории правок
+		// теперь означают другое. Такая история отменяла бы чужой текст,
+		// поэтому она выбрасывается целиком.
+		if (d->historyLinesBefore >= 0
+			&& d->lines != d->historyLinesBefore) {
+			d->history.clear();
+		}
+		else if (d->historyLinesBefore >= 0) {
+			// Сохранённый файл совпадает с концом истории: «после» верхней
+			// записи снова читается из файла.
+			d->history.markCurrentClean();
+		}
+		d->historyLinesBefore = -1;
+
 		d->ready = true;
 		d->error.clear();
 		d->chunks.clear();
@@ -3738,6 +3800,13 @@ PagedTextEditor::~PagedTextEditor() {
 }
 
 void PagedTextEditor::openFile(const QString& path, const QString& encoding) {
+	openFile(path, encoding, false);
+}
+
+void PagedTextEditor::openFile(const QString& path, const QString& encoding,
+	bool keepHistory) {
+	// Раскладка страниц нужна до detachBuffer(): он подменяет модель.
+	const int linesBefore = d->buffer ? d->buffer->lineCount() : -1;
 	// Открытие файла снова переводит редактор на собственный буфер.
 	detachBuffer();
 	d->contentSaved = false;
@@ -3748,7 +3817,20 @@ void PagedTextEditor::openFile(const QString& path, const QString& encoding) {
 	d->generation++;
 	d->clearPages();
 	d->chunks.clear();
-	d->history.clear();
+	// Сохранение переиндексирует тот же файл: история правок остаётся, но
+	// снимки чистых страниц уже зафиксированы текстом до записи файла.
+	if (!keepHistory) {
+		d->history.clear();
+		// Без истории сохранённый файл неотменяем: флаги снимаются сразу.
+		d->resetHistoryFlags();
+	}
+	else {
+		// Для перехода с общего буфера (detachBufferToFile()) раскладка
+		// известна точнее, чем по пустому собственному буферу.
+		d->historyLinesBefore = d->pendingHistoryLines >= 0
+			? d->pendingHistoryLines : linesBefore;
+		d->pendingHistoryLines = -1;
+	}
 	d->foldGeneration++;
 	if (d->foldRefreshTimer) {
 		d->foldRefreshTimer->stop();
@@ -3784,8 +3866,13 @@ void PagedTextEditor::openFile(const QString& path, const QString& encoding) {
 		setHighlightingLanguage(d->languageService->languageForFile(path));
 	}
 	d->resetEditState();
+	// История пережила сохранение: флаги отмены/повтора остаются в силе,
+	// хотя сама модель сейчас пуста — страницы приедут индексацией.
+	if (keepHistory) {
+		d->undoAvailable = d->history.canUndo();
+		d->redoAvailable = d->history.canRedo();
+	}
 	d->syncSpillState();
-
 	d->searchGeneration++;
 	if (d->searchCancel) {
 		d->searchCancel->store(true);
@@ -4457,6 +4544,11 @@ bool PagedTextEditor::saveAs(const QString& path) {
 	if (d->source) {
 		// Общий буфер записывает и переиндексирует его реализация: редактор
 		// не владеет моделью и не должен подменять её своей.
+		//
+		// История правок перед записью фиксирует снимки чистых страниц:
+		// после записи «читать из файла» вернуло бы уже сохранённый текст.
+		d->materializeHistory();
+		const int linesBeforeSave = d->buffer ? d->buffer->lineCount() : -1;
 		if (!d->source->saveTo(path, &error, lineTransform)) {
 			emit saved(path, false, error);
 			return false;
@@ -4471,7 +4563,17 @@ bool PagedTextEditor::saveAs(const QString& path) {
 		d->chunks.clear();
 		d->highlighter.setLineCount(d->lines);
 		d->highlighter.invalidateAll();
-		d->history.clear();
+		// Записанное состояние — точка сохранения: «после» верхней записи
+		// снова читается из файла, а сама история сохраняется.
+		if (linesBeforeSave >= 0 && d->lines != linesBeforeSave) {
+			// Запись изменила число строк (замена табов, дописанный перевод
+			// строки): раскладка страниц другая, снимки истории не ложатся.
+			d->history.clear();
+			d->resetHistoryFlags();
+		}
+		else {
+			d->history.markCurrentClean();
+		}
 		d->applyCursorSet(d->allCursors());
 		d->updateScrollBars();
 		d->syncSpillState();
@@ -4480,34 +4582,29 @@ bool PagedTextEditor::saveAs(const QString& path) {
 			d->modified = false;
 			emit modifiedChanged(false);
 		}
-		if (d->undoAvailable) {
-			d->undoAvailable = false;
-			emit undoAvailableChanged(false);
-		}
-		if (d->redoAvailable) {
-			d->redoAvailable = false;
-			emit redoAvailableChanged(false);
-		}
 
 		viewport()->update();
 		emit saved(path, true, QString());
 		return true;
 	}
 
+	d->materializeHistory();
 	if (!d->buffer->saveTo(path, &error, lineTransform)) {
 		emit saved(path, false, error);
 		return false;
 	}
 
 	// После записи файл переиндексируется: индекс строк и страницы строятся
-	// заново, а курсор и прокрутка сохраняются.
+	// заново, а курсор и прокрутка сохраняются. История правок при этом
+	// сохраняется: openFile() её не трогает, а снимки чистых страниц уже
+	// зафиксированы текстом до записи файла.
 	const int oldLine = verticalScrollBar()->value();
 	const int oldCursorLine = d->cursorLine;
 	const int oldCursorColumn = d->cursorColumn;
 	if (d->searchRefreshTimer) {
 		d->searchRefreshTimer->stop();
 	}
-	openFile(path, d->encodingName);
+	openFile(path, d->encodingName, /*keepHistory*/ true);
 	d->restoreLine = oldLine;
 	d->restoreCursorLine = oldCursorLine;
 	d->restoreCursorColumn = oldCursorColumn;
@@ -5857,6 +5954,14 @@ void PagedTextEditor::keyPressEvent(QKeyEvent* event) {
 	const int lineLength = d->lineAt(d->cursorLine).size();
 	const int pageStep = qMax(1,
 		viewport()->height() / qMax(1, d->lineHeight()) - 1);
+
+	if (event->matches(QKeySequence::Find)) {
+		// Панель поиска принадлежит документу: редактор только сообщает
+		// о нажатии, чтобы Ctrl+F работал и без фокуса на ленте.
+		emit findRequested();
+		event->accept();
+		return;
+	}
 
 	if (event->matches(QKeySequence::Undo)) {
 		undo();

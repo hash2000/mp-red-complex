@@ -929,12 +929,16 @@ bool PagedTextDocument::Private::saveToPath(const QString& targetPath) {
 	}
 
 	if (wasShared) {
-		detachSharedBuffer();
 		path = targetPath;
 		q->setVariable(QStringLiteral("path"), targetPath);
 		q->setTitle(QFileInfo(targetPath).fileName());
-		editor->openFile(targetPath, encoding);
+		// Переход на собственный буфер сохраняет историю правок: отмена
+		// после сохранения должна работать так же, как без общего буфера.
+		editor->detachBufferToFile(targetPath, encoding);
+		sharedBuffer.reset();
+		sharedBufferName.clear();
 		q->setModified(false);
+		updateBufferAccess();
 	}
 	else {
 		path = targetPath;
@@ -1765,6 +1769,12 @@ PagedTextDocument::PagedTextDocument(const LanguageService* languages,
 	// открытии и выглядит одинаково во всех документах.
 	d->searchBar = d->createSearchBar();
 	layout->addWidget(d->searchBar, 0);
+
+	// Ctrl+F из редактора (в т.ч. при фокусе в тексте) показывает панель
+	// поиска: редактор не знает о ней и только сообщает о нажатии.
+	connect(d->editor, &PagedTextEditor::findRequested, this, [this] {
+		d->setSearchVisible(true);
+	});
 
 	connect(d->editor, &PagedTextEditor::lineCountChanged, this, [this](int lines) {
 		if (d->linesLabel) {

@@ -32,7 +32,23 @@ function Get-RedComplexTestSuites {
 		[pscustomobject]@{
 			Name        = 'database'
 			Description = 'База данных: SQLite, миграции, ленивые узлы'
-			Tests       = @('TestDatabasesService', 'TestLazyNodesDataProviderDb', 'TestDatabaseQuery')
+			Tests       = @(
+				'TestDatabasesService',
+				'TestLazyNodesDataProviderDb',
+				'TestDatabaseBackup',
+				'TestDatabaseQuery'
+			)
+		},
+		[pscustomobject]@{
+			Name        = 'modules'
+			Description = 'Прикладные модули: documents, fetch-api, проводник, команды буферов'
+			Tests       = @(
+				'TestDocumentsModule',
+				'TestFetchApi',
+				'TestDirectoryExplorer',
+				'TestBufferCommands',
+				'TestContextCommands'
+			)
 		},
 		[pscustomobject]@{
 			Name        = 'system-router'
@@ -45,16 +61,17 @@ function Get-RedComplexTestSuites {
 			Tests       = @(
 				'TestUiZones',
 				'TestDocumentTabs',
+				'TestReadingLayout',
 				'TestPropertiesPanel',
 				'TestClassManager',
 				'TestHighlighters',
-				'TestCodeEditorSearch'
+				'TestPagedTextEditor'
 			)
 		},
 		[pscustomobject]@{
 			Name        = 'basewidgets'
-			Description = 'Базовые виджеты: ленивое дерево'
-			Tests       = @('TestLazyTreeView', 'TestLazyTreeWidget')
+			Description = 'Базовые виджеты: ленивое дерево, сокращённый путь'
+			Tests       = @('TestLazyTreeView', 'TestLazyTreeWidget', 'TestElidedPathField')
 		},
 		[pscustomobject]@{
 			Name        = 'identity'

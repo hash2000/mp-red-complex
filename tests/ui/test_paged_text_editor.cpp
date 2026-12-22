@@ -10,6 +10,7 @@
 #include "Libs/BaseWidgets/editor/navigation/text_navigation.h"
 #include "Libs/BaseWidgets/editor/widgets/paged_text_editor.h"
 #include "Libs/BaseWidgets/editor/widgets/replace_dialog.h"
+#include "Libs/BaseWidgets/editor/widgets/search_bar.h"
 #include "Libs/BaseWidgets/editor/widgets/paged_text_editor/paged_text_highlighter.h"
 #include "Libs/BaseWidgets/editor/widgets/fold_theme.h"
 #include "Libs/BaseWidgets/editor/widgets/paged_text_editor/paged_text_renderer.h"
@@ -75,6 +76,7 @@ private slots:
 	void highlightingSpansByRules();
 	void searchReportsBackgroundProgress();
 	void documentRegistersTasksInControllerRegistry();
+	void ctrlFShowsSearchBar();
 	void switchFileUpdatesTitle();
 	void reopensInAnotherEncoding();
 	void reportsUnsupportedEncoding();
@@ -87,9 +89,11 @@ private slots:
 	void typingMergesIntoOneUndoStep();
 	void modifiedPagesMap();
 	void saveWritesModifications();
+	void saveKeepsHistory();
 	void saveKeepsCrlf();
 	void saveKeepsBom();
 	void saveAsCreatesFile();
+	void saveAsKeepsHistoryOfNewDocument();
 	void undoRestoresAcrossPageBoundary();
 	void deleteAllPagesAndUndo();
 	void selectAllKeepsScrollPosition();
@@ -954,6 +958,32 @@ void TestPagedTextEditor::documentRegistersTasksInControllerRegistry() {
 	QTRY_COMPARE_WITH_TIMEOUT(controller.backgroundTasks()->taskCount(), 0, 15000);
 }
 
+void TestPagedTextEditor::ctrlFShowsSearchBar() {
+	QTemporaryDir dir;
+	QVERIFY(dir.isValid());
+	const auto path = writeTextFile(dir.path(), QStringLiteral("find.txt"),
+			QByteArray("alpha\nbeta\n"));
+	QVERIFY(!path.isEmpty());
+
+	PagedTextDocument document;
+	document.resize(700, 400);
+	document.openFile(path);
+	QTRY_VERIFY_WITH_TIMEOUT(!document.editor()->isIndexing(), 10000);
+
+	auto* searchBar = document.findChild<SearchBar*>();
+	QVERIFY(searchBar);
+	QVERIFY(searchBar->isHidden());
+
+	// Ctrl+F из текста открывает панель поиска и ставит фокус в поле запроса.
+	document.show();
+	document.activateWindow();
+	document.editor()->setFocus();
+	QTRY_COMPARE(QApplication::focusWidget(), document.editor());
+	QTest::keyClick(document.editor(), Qt::Key_F, Qt::ControlModifier);
+	QVERIFY(!searchBar->isHidden());
+	QTRY_COMPARE(QApplication::focusWidget(), searchBar->input());
+}
+
 void TestPagedTextEditor::switchFileUpdatesTitle() {
 	QTemporaryDir dir;
 	QVERIFY(dir.isValid());
@@ -1303,6 +1333,58 @@ void TestPagedTextEditor::modifiedPagesMap() {
 	QVERIFY(!editor.isModified());
 }
 
+void TestPagedTextEditor::saveKeepsHistory() {
+	QTemporaryDir dir;
+	QVERIFY(dir.isValid());
+	const QStringList lines = makeLines(600);
+	const auto path = writeTextFile(dir.path(), QStringLiteral("undo.txt"),
+		lines.join(QLatin1Char('\n')).toUtf8());
+	QVERIFY(!path.isEmpty());
+
+	PagedTextEditor editor;
+	editor.resize(600, 400);
+	editor.openFile(path);
+	QTRY_VERIFY_WITH_TIMEOUT(!editor.isIndexing(), 10000);
+
+	editor.setCursorPosition(100, 0);
+	QVERIFY(editor.insertText(QStringLiteral("FIRST ")));
+	editor.setCursorPosition(300, 0);
+	QVERIFY(editor.insertText(QStringLiteral("EDIT ")));
+	QVERIFY(editor.canUndo());
+
+	// Сохранение не должно терять историю правок: снимки чистых страниц
+	// фиксируются текстом до записи файла.
+	QVERIFY(editor.save());
+	QTRY_VERIFY_WITH_TIMEOUT(!editor.isIndexing(), 15000);
+	QVERIFY(!editor.isModified());
+	QVERIFY(editor.canUndo());
+	QVERIFY(!editor.canRedo());
+
+	// Отмена после сохранения возвращает текст до правки, а не сохранённый.
+	QVERIFY(editor.undo());
+	QCOMPARE(editor.lineText(300), lines.at(300));
+	QVERIFY(editor.isModified());
+	QVERIFY(editor.canUndo());
+	QVERIFY(editor.canRedo());
+
+	// Вторая отмена снимает и первую правку: снимок «до» прочитан из файла
+	// до записи, после записи он уже не совпадает с тем, что на диске.
+	QVERIFY(editor.undo());
+	QCOMPARE(editor.lineText(100), lines.at(100));
+	QCOMPARE(editor.lineText(300), lines.at(300));
+
+	QVERIFY(editor.redo());
+	QCOMPARE(editor.lineText(100), QStringLiteral("FIRST ") + lines.at(100));
+	QVERIFY(editor.redo());
+	QCOMPARE(editor.lineText(300), QStringLiteral("EDIT ") + lines.at(300));
+	QVERIFY(!editor.isModified());
+
+	// Файл на диске остаётся сохранённым даже после отмены в редакторе.
+	const QStringList saved = QString::fromUtf8(readAllBytes(path)).split('\n');
+	QCOMPARE(saved.value(100), QStringLiteral("FIRST ") + lines.at(100));
+	QCOMPARE(saved.value(300), QStringLiteral("EDIT ") + lines.at(300));
+}
+
 void TestPagedTextEditor::saveWritesModifications() {
 	QTemporaryDir dir;
 	QVERIFY(dir.isValid());
@@ -1414,6 +1496,35 @@ void TestPagedTextEditor::saveAsCreatesFile() {
 #else
 	QCOMPARE(readAllBytes(path), QByteArray("hello\nworld"));
 #endif
+	QCOMPARE(editor.lineText(0), QStringLiteral("hello"));
+	QCOMPARE(editor.lineText(1), QStringLiteral("world"));
+}
+
+void TestPagedTextEditor::saveAsKeepsHistoryOfNewDocument() {
+	QTemporaryDir dir;
+	QVERIFY(dir.isValid());
+
+	PagedTextEditor editor;
+	editor.resize(600, 400);
+	editor.newDocument();
+
+	// Первая правка нового документа: откатывается к пустой строке.
+	QVERIFY(editor.insertText(QStringLiteral("hello\nworld")));
+	QVERIFY(editor.canUndo());
+
+	const auto path = dir.filePath(QStringLiteral("newhistory.txt"));
+	QVERIFY(editor.saveAs(path));
+	QTRY_VERIFY_WITH_TIMEOUT(!editor.isIndexing(), 10000);
+	QVERIFY(!editor.isModified());
+	QVERIFY(editor.canUndo());
+
+	// У файла не было прежнего содержимого: снимок «до» — пустая строка.
+	QVERIFY(editor.undo());
+	QCOMPARE(editor.lineCount(), 1);
+	QCOMPARE(editor.lineText(0), QString());
+	QVERIFY(editor.isModified());
+
+	QVERIFY(editor.redo());
 	QCOMPARE(editor.lineText(0), QStringLiteral("hello"));
 	QCOMPARE(editor.lineText(1), QStringLiteral("world"));
 }

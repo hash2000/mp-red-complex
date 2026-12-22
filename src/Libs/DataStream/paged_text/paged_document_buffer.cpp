@@ -265,6 +265,48 @@ void PagedDocumentBuffer::ensureLoaded(int page) const {
 	pages[page].access = ++accessCounter;
 }
 
+bool PagedDocumentBuffer::readOriginalLines(const Page& page,
+	QStringList& lines, QString& newline) const {
+	if (filePath.isEmpty() || page.originalCount <= 0) {
+		return false;
+	}
+
+	QFile file(filePath);
+	if (!file.open(QIODevice::ReadOnly)) {
+		return false;
+	}
+
+	const qint64 begin = lineStarts.value(page.originalFirst, 0);
+	const int afterLast = page.originalFirst + page.originalCount;
+	const qint64 end = afterLast < lineStarts.size()
+		? lineStarts.at(afterLast) : fileSize;
+	if (!file.seek(begin)) {
+		return false;
+	}
+
+	const QByteArray bytes = file.read(qMax<qint64>(0, end - begin));
+	QTextCodec* codec = codecForName(codecName);
+	QString text = codec ? codec->toUnicode(bytes) : QString::fromUtf8(bytes);
+	if (page.originalFirst == 0 && text.startsWith(QChar(0xFEFF))) {
+		text.remove(0, 1);
+	}
+
+	lines = text.split(QLatin1Char('\n'));
+	for (QString& line : lines) {
+		if (line.endsWith(QLatin1Char('\r'))) {
+			line.chop(1);
+		}
+	}
+
+	if (bytes.contains("\r\n")) {
+		newline = QStringLiteral("\r\n");
+	}
+	else if (bytes.contains('\n')) {
+		newline = QStringLiteral("\n");
+	}
+	return true;
+}
+
 void PagedDocumentBuffer::loadPage(int pageIndex) const {
 	Page& page = pages[pageIndex];
 	QStringList lines;
@@ -277,36 +319,8 @@ void PagedDocumentBuffer::loadPage(int pageIndex) const {
 		static_cast<void>(spillStore->read(page.spillToken, lines));
 		newline = page.newline;
 	}
-	else if (!filePath.isEmpty() && page.originalCount > 0) {
-		QFile file(filePath);
-		if (file.open(QIODevice::ReadOnly)) {
-			const qint64 begin = lineStarts.value(page.originalFirst, 0);
-			const int afterLast = page.originalFirst + page.originalCount;
-			const qint64 end = afterLast < lineStarts.size()
-				? lineStarts.at(afterLast) : fileSize;
-			if (file.seek(begin)) {
-				const QByteArray bytes = file.read(qMax<qint64>(0, end - begin));
-				QTextCodec* codec = codecForName(codecName);
-				QString text = codec ? codec->toUnicode(bytes) : QString::fromUtf8(bytes);
-				if (page.originalFirst == 0 && text.startsWith(QChar(0xFEFF))) {
-					text.remove(0, 1);
-				}
-
-				lines = text.split(QLatin1Char('\n'));
-				for (QString& line : lines) {
-					if (line.endsWith(QLatin1Char('\r'))) {
-						line.chop(1);
-					}
-				}
-
-				if (bytes.contains("\r\n")) {
-					newline = QStringLiteral("\r\n");
-				}
-				else if (bytes.contains('\n')) {
-					newline = QStringLiteral("\n");
-				}
-			}
-		}
+	else {
+		static_cast<void>(readOriginalLines(page, lines, newline));
 	}
 
 	// Файл мог исчезнуть или укоротиться: страница всё равно обязана
@@ -570,6 +584,43 @@ PagedPageSnapshot PagedDocumentBuffer::pageSnapshot(int page) const {
 
 	snapshot.lines = lines;
 	snapshot.newline = source.newline;
+	snapshot.loaded = true;
+	snapshot.dirty = true;
+	return snapshot;
+}
+
+PagedPageSnapshot PagedDocumentBuffer::originalPageSnapshot(int page) const {
+	if (page < 0 || page >= pages.size()) {
+		return PagedPageSnapshot();
+	}
+
+	// Файл ещё не перезаписан: история получает текст в том виде, в каком
+	// он лежит на диске. Страница в памяти может содержать правку, поэтому
+	// читаем именно файл, а не `lines`.
+	PagedPageSnapshot snapshot;
+	QStringList lines;
+	QString newline;
+	if (!filePath.isEmpty()) {
+		if (!readOriginalLines(pages.at(page), lines, newline)) {
+			// Файл пропал между правками и сохранением:
+			// зафиксировать нечего, снимок остаётся чистым.
+			return snapshot;
+		}
+	}
+
+	const int expected = pages.at(page).originalCount;
+	if (lines.size() > expected) {
+		lines = lines.mid(0, expected);
+	}
+	// Документ без файла стартовал с пустых строк: это и есть его
+	// «исходное содержимое» для истории.
+	while (lines.size() < expected) {
+		lines.append(QString());
+	}
+
+	snapshot.lines = lines;
+	snapshot.newline = newline.isEmpty()
+		? defaultNewline : newline;
 	snapshot.loaded = true;
 	snapshot.dirty = true;
 	return snapshot;
