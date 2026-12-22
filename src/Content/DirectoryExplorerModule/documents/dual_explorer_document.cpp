@@ -545,7 +545,7 @@ void DualExplorerDocument::createRibbon() {
 		tr("Удалить — удалить выбранные элементы (F8)"),
 		[this] { removeSelection(); });
 	addAction(actionsGroup, QStringLiteral("⧉"),
-		tr("Копировать — скопировать в буфер обмена (F5)"),
+		tr("Копировать — скопировать в буфер обмена (Shift+F5)"),
 		[this] { copyToSystemClipboard(); });
 	addAction(actionsGroup, QStringLiteral("✂"),
 		tr("Вырезать — вырезать выбранные файлы в буфер обмена (Ctrl+X)"),
@@ -587,7 +587,7 @@ void DualExplorerDocument::createRibbon() {
 			tr("Переместить в другую панель (F6)"),
 			[this] { moveSelection(); });
 		addAction(panelsGroup, QStringLiteral("⇉"),
-			tr("Копировать в другую панель (Shift+F5)"),
+			tr("Копировать в другую панель (F5)"),
 			[this] { copySelection(); });
 		addAction(panelsGroup, QStringLiteral("⇢"),
 			tr("Копировать адрес в другую панель — открыть адрес активной "
@@ -615,9 +615,10 @@ void DualExplorerDocument::createShortcuts() {
 	// правка файла остаётся на F3.
 	add(QStringLiteral("F4"), [this] { focusAddress(); });
 	add(QStringLiteral("Ctrl+F"), [this] { showSearch(); });
-	add(QStringLiteral("F5"), [this] { copyToSystemClipboard(); });
+	add(QStringLiteral("Shift+F5"), [this] { copyToSystemClipboard(); });
 	add(QStringLiteral("Ctrl+X"), [this] { cutToSystemClipboard(); });
-	add(QStringLiteral("Shift+F5"), [this] { copySelection(); });
+	// F5 — копирование в другую панель: так же поступает Total Commander.
+	add(QStringLiteral("F5"), [this] { copySelection(); });
 	add(QStringLiteral("F6"), [this] { moveSelection(); });
 	add(QStringLiteral("F7"), [this] { makeDirectory(); });
 	add(QStringLiteral("F8"), [this] { removeSelection(); });
@@ -1929,7 +1930,7 @@ void DualExplorerDocument::showNodeContextMenu(const TreeNodePtr& node,
 	};
 
 	auto* editAction = addAction(tr("Редактировать (F4)"), singleFile);
-	auto* copyAction = addAction(tr("Копировать в другую панель (Shift+F5)"),
+	auto* copyAction = addAction(tr("Копировать в другую панель (F5)"),
 		hasNodes && hasOtherPanel);
 	auto* moveAction = addAction(tr("Переместить в другую панель (F6)"),
 		hasNodes && hasOtherPanel);
@@ -1940,7 +1941,7 @@ void DualExplorerDocument::showNodeContextMenu(const TreeNodePtr& node,
 	menu.addSeparator();
 	auto* copyPathAction = addAction(tr("Копировать путь"), hasNodes);
 	auto* copyNameAction = addAction(tr("Копировать имя файла"), singleFile);
-	auto* clipboardCopyAction = addAction(tr("Копировать в буфер обмена (F5)"), hasLocalNodes);
+	auto* clipboardCopyAction = addAction(tr("Копировать в буфер обмена (Shift+F5)"), hasLocalNodes);
 	auto* clipboardCutAction = addAction(tr("Вырезать (Ctrl+X)"), hasLocalNodes);
 	auto* pasteAction = addAction(tr("Вставить из буфера обмена"), hasClipboardFiles);
 

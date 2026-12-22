@@ -866,9 +866,13 @@ void DrillDownTree::keyPressEvent(QKeyEvent* event) {
 void DrillDownTree::mousePressEvent(QMouseEvent* event) {
 	if (event->button() == Qt::LeftButton && !indexAt(event->pos()).isValid()) {
 		setFocus(Qt::MouseFocusReason);
-		// Выбор не сбрасывается: в панели всегда есть текущий элемент, иначе
-		// после щелчка по пустому месту теряется курсор.
+		// Щелчок по пустому месту снимает выделение: так же ведут себя
+		// проводник Windows и файловые менеджеры. Текущий элемент исчезает
+		// вместе с выделением, поэтому операции без выбора сообщают об ошибке.
+		setCurrentIndex(QModelIndex());
+		clearSelection();
 		emit emptyAreaClicked();
+		emit currentNodeChanged(TreeNodePtr());
 		return;
 	}
 
