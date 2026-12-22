@@ -259,7 +259,7 @@ void TestDiagnostics::testCommand_UnknownActionFails() {
 
 void TestDiagnostics::testTheme_HasColorAndGlyphForDocument() {
 	// Новый класс документа обязан быть оформлен в теме: цвет и глиф вкладки
-	// задаются и по классу, и по xtype (см. AGENTS.md, «Виджеты и документы»).
+	// задаются и по классу, и по xtype (см. docs/development/style.md, «Виджеты и документы модулей»).
 	const auto themeDirectory = QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR)
 		+ QStringLiteral("/assets/themes/dark");
 

@@ -899,7 +899,7 @@ documents action=create, target=collab-chat, id=team
 
 Для каждого нового класса документа обязательны записи в
 `src/Configurations/assets/themes/<тема>/documents.yaml` — по полному имени
-класса и по `xtype` (правило в `AGENTS.md`), иначе вкладка потеряется среди
+класса и по `xtype` (см. [соглашения о коде](../development/style.md)), иначе вкладка потеряется среди
 остальных.
 
 Теги документов Collab в базе `documents`: `collab` — весь модуль,
