@@ -7,6 +7,7 @@
 
 class Board;
 class BoardCard;
+class BoardItem;
 class QPainter;
 
 /// Подсказки взаимодействия, которые рисуются поверх содержимого доски:
@@ -48,5 +49,9 @@ public:
 	void paintOverlay(QPainter& painter, const BoardOverlayHints& hints) const;
 
 private:
+	/// Глиф локальной блокировки: пользователь закрыл элемент сам, и без знака
+	/// это не отличается от просто невыделяемого объекта.
+	void paintLockGlyph(QPainter& painter, const BoardItem& item) const;
+
 	Context _context;
 };

@@ -1016,9 +1016,11 @@ collab action=status
     карточки, линии, связи, выделение, undo/redo. При переменных
     `collab.service`/`collab.document` она подключается к `CollabHostService`:
     локальные правки уходят операциями CRDT (`add`, `move`, `remove`,
-    `connection-add`, `connection-remove`) через `broadcastReplicaOperation`,
-    входящие применяются к `BoardCrdtState`; полный снимок
-    `boardStateChanged` остаётся резервом для первой загрузки. Захват
+    `order`, `connection-add`, `connection-remove`) через
+    `broadcastReplicaOperation`, входящие применяются к `BoardCrdtState`;
+    полный снимок `boardStateChanged` остаётся резервом для первой загрузки.
+    Z-порядок в состоянии — порядок массива `items`, поэтому перестановка
+    из контекстного меню уходит отдельной операцией `order`. Захват
     выделения передаётся арендой `lock` и виден визуально, права карточек
     проверяются API `canBoardCard`;
   - документы регистрируются в `WidgetsBuilder`, цвета и глифы — в

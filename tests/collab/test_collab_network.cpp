@@ -358,6 +358,7 @@ private slots:
 	void testChatStorage_ReloadsAllMessages();
 	void testBoardCrdt_AppliesOperations();
 	void testBoardCrdt_ConnectionAddIsIdempotent();
+	void testBoardCrdt_OrderChangesZOrder();
 };
 
 void TestCollabNetwork::testNetwork_DisabledByDefault() {
@@ -2015,6 +2016,57 @@ void TestCollabNetwork::testBoardCrdt_ConnectionAddIsIdempotent() {
 	QCOMPARE(connections.size(), 1);
 	QCOMPARE(connections.first().toObject().value(QStringLiteral("id"))
 		.toString(), QStringLiteral("connection-1"));
+}
+
+void TestCollabNetwork::testBoardCrdt_OrderChangesZOrder() {
+	QJsonObject initial;
+	initial.insert(QStringLiteral("items"), QJsonArray());
+	initial.insert(QStringLiteral("connections"), QJsonArray());
+	BoardCrdtState state(initial);
+
+	QString error;
+	for (const QString& id : { QStringLiteral("card-1"),
+		QStringLiteral("card-2"), QStringLiteral("card-3") }) {
+		ReplicaOp add;
+		add.type = QStringLiteral("add");
+		add.payload = { { QStringLiteral("id"), id },
+			{ QStringLiteral("item"), QJsonObject{ { QStringLiteral("id"), id } } } };
+		QVERIFY2(state.apply(add, &error), qPrintable(error));
+	}
+
+	const auto order = [&state]() {
+		QStringList ids;
+		for (const auto& value : state.snapshot()
+			.value(QStringLiteral("items")).toArray()) {
+			ids.append(value.toObject().value(QStringLiteral("id")).toString());
+		}
+		return ids;
+	};
+	const QStringList initialOrder{ QStringLiteral("card-1"),
+		QStringLiteral("card-2"), QStringLiteral("card-3") };
+	QCOMPARE(order(), initialOrder);
+
+	// Перестановка по z не видна в сравнении элементов по id, поэтому
+	// доходит отдельной операцией order, а не пересборкой add.
+	ReplicaOp reorder;
+	reorder.type = QStringLiteral("order");
+	reorder.payload = { { QStringLiteral("ids"), QJsonArray{ QStringLiteral("card-3"),
+		QStringLiteral("card-1") } } };
+	QVERIFY2(state.validate(reorder, false, &error), qPrintable(error));
+	QVERIFY2(state.apply(reorder, &error), qPrintable(error));
+	const QStringList reorderedOrder{ QStringLiteral("card-3"),
+		QStringLiteral("card-1"), QStringLiteral("card-2") };
+	QCOMPARE(order(), reorderedOrder);
+
+	// Пустой список не должен стереть доску.
+	reorder.payload = { { QStringLiteral("ids"), QJsonArray{ QStringLiteral("unknown") } } };
+	QVERIFY2(state.apply(reorder, &error), qPrintable(error));
+	QCOMPARE(order(), reorderedOrder);
+
+	// Операция без списка id не проходит валидацию.
+	ReplicaOp broken;
+	broken.type = QStringLiteral("order");
+	QVERIFY(!state.validate(broken, false, &error));
 }
 
 void TestCollabNetwork::testLifecycle_NetworkDestroyedBeforeService() {

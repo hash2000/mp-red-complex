@@ -24,6 +24,7 @@ bool BoardCrdtState::validate(const ReplicaOp& op, bool remote,
 	if (op.type != QStringLiteral("add")
 		&& op.type != QStringLiteral("remove")
 		&& op.type != QStringLiteral("move")
+		&& op.type != QStringLiteral("order")
 		&& op.type != QStringLiteral("connection-add")
 		&& op.type != QStringLiteral("connection-remove")) {
 		if (error) {
@@ -38,9 +39,17 @@ bool BoardCrdtState::validate(const ReplicaOp& op, bool remote,
 		return false;
 	}
 	const QString id = op.payload.value(QStringLiteral("id")).toString();
-	if (id.isEmpty() && op.type != QStringLiteral("connection-add")) {
+	if (id.isEmpty() && op.type != QStringLiteral("connection-add")
+		&& op.type != QStringLiteral("order")) {
 		if (error) {
 			*error = QStringLiteral("Операция доски без id.");
+		}
+		return false;
+	}
+	if (op.type == QStringLiteral("order")
+		&& !op.payload.value(QStringLiteral("ids")).isArray()) {
+		if (error) {
+			*error = QStringLiteral("Операция порядка без списка id.");
 		}
 		return false;
 	}
@@ -86,6 +95,36 @@ bool BoardCrdtState::apply(const ReplicaOp& op, QString*) {
 				op.payload.value(QStringLiteral("rect")).toObject());
 			items.replace(index, item);
 		}
+	}
+	else if (op.type == QStringLiteral("order")) {
+		// Z-порядок — это порядок массива items, отдельного поля у элемента
+		// нет. Видимые границы, части элементов и связи от перестановки не
+		// меняются, поэтому набор остальных операций её не публикует: без
+		// этой операции перестановка остаётся только на своей доске.
+		const QJsonArray ids = op.payload.value(QStringLiteral("ids")).toArray();
+		QJsonArray ordered;
+		QSet<QString> placed;
+		for (const auto& value : ids) {
+			const QString itemId = value.toString();
+			if (itemId.isEmpty() || placed.contains(itemId)) {
+				continue;
+			}
+			const int index = itemIndex(items, itemId);
+			if (index >= 0) {
+				ordered.append(items.at(index));
+				placed.insert(itemId);
+			}
+		}
+		// Элементы, о которых операция не знает, остаются на месте: порядок
+		// после прихода запоздавших add не должен ломаться.
+		for (const auto& value : items) {
+			const QString itemId =
+				value.toObject().value(QStringLiteral("id")).toString();
+			if (!placed.contains(itemId)) {
+				ordered.append(value);
+			}
+		}
+		items = ordered;
 	}
 	else if (op.type == QStringLiteral("connection-add")) {
 		const QJsonObject connection =

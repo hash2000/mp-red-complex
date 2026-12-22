@@ -14,6 +14,18 @@ namespace {
 constexpr qreal kHandleRadius = 5.0;
 constexpr qreal kLineEndHandleRadius = 8.0;
 constexpr qreal kLineCenterHandleRadius = 6.0;
+/// Глиф блокировки рисуется поверх элемента и не меняет его размеры:
+/// он только сообщает, что элемент закрыт самим пользователем.
+constexpr qreal kLockGlyphPadding = 3.0;
+constexpr qreal kLockGlyphPointSize = 10.0;
+
+/// Шрифт глифа блокировки: не масштабируется вместе с доской, поэтому при
+/// мелком масштабе остаётся читаемым.
+QFont lockGlyphFont() {
+	QFont font;
+	font.setPointSizeF(kLockGlyphPointSize);
+	return font;
+}
 
 } // namespace
 
@@ -96,6 +108,38 @@ void BoardRenderer::paintConnections(QPainter& painter) const {
 	}
 }
 
+void BoardRenderer::paintLockGlyph(QPainter& painter, const BoardItem& item) const {
+	const QFont font = lockGlyphFont();
+	const QFontMetricsF metrics(font);
+	const QString glyph = QStringLiteral("🔑");
+	const qreal glyphWidth = metrics.horizontalAdvance(glyph);
+	const qreal glyphHeight = metrics.height();
+	const qreal width = glyphWidth + 2.0 * kLockGlyphPadding;
+
+	QPointF anchor = toScreen(item.visualBounds().topRight());
+	if (const auto* line = dynamic_cast<const BoardLine*>(&item)) {
+		// У линии видимые границы — весь bounding box, и его угол может
+		// оказаться далеко от самой линии. Глиф ставится у конечной точки.
+		anchor = toScreen(line->end());
+	}
+	anchor += QPointF(-kLockGlyphPadding, kLockGlyphPadding);
+
+	const QRectF box(anchor.x() - width, anchor.y(), width, glyphHeight);
+	if (box.width() < 4.0 || box.height() < 4.0) {
+		return;
+	}
+
+	painter.save();
+	painter.setRenderHint(QPainter::Antialiasing, true);
+	painter.setPen(QPen(_context.theme.itemBorder, 1.0));
+	painter.setBrush(_context.theme.lockGlyphBackground);
+	painter.drawRoundedRect(box, 4.0, 4.0);
+	painter.setFont(font);
+	painter.setPen(_context.theme.lockGlyph);
+	painter.drawText(box, Qt::AlignCenter, glyph);
+	painter.restore();
+}
+
 void BoardRenderer::paintOverlay(QPainter& painter,
 	const BoardOverlayHints& hints) const {
 	// Элемент, захваченный другим участником, нельзя ни выделить, ни сдвинуть,
@@ -110,6 +154,13 @@ void BoardRenderer::paintOverlay(QPainter& painter,
 		painter.setPen(QPen(_context.theme.remoteLock, 1.5, Qt::DashLine));
 		painter.setBrush(Qt::NoBrush);
 		painter.drawRect(mapRect(item->visualBounds()));
+	}
+
+	for (const auto& item : _context.board.items()) {
+		if (!item || !item->locallyLocked()) {
+			continue;
+		}
+		paintLockGlyph(painter, *item);
 	}
 
 	for (BoardItem* item : _context.board.selectedItems()) {

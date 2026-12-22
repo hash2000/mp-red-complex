@@ -18,6 +18,8 @@ board:
   handleBorder: "#1b1f24"
   shadow: "#000000"
   shadowAlpha: 90
+  lockGlyph: "#e6e9ee"
+  lockGlyphBackground: "#1b1f24"
   connection: "#969eaa"
   connectionPreview: "#61afef"
   rubberBandFill: "#61afef"

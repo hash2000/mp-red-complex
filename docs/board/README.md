@@ -177,9 +177,13 @@ board.removeConnection(id);
 
 * **Поэлементные операции.** `Board::changed` в документе превращается в дифф
   `lastBoardState` → `Board::toJson()` и уходит операциями CRDT
-  (`add`, `move`, `remove`, `connection-add`, `connection-remove`) через
-  `ReplicaEngine` и `broadcastReplicaOperation`. Входящая операция применяется
-  к `BoardCrdtState`, чей снимок пересобирает `Board`.
+  (`add`, `move`, `remove`, `order`, `connection-add`, `connection-remove`)
+  через `ReplicaEngine` и `broadcastReplicaOperation`. Входящая операция
+  применяется к `BoardCrdtState`, чей снимок пересобирает `Board`.
+  Z-порядок — это порядок массива `items` (у элемента нет поля `z`), и
+  сравнение элементов по `id` его не видит: после перестановки `add` не
+  собирается, поэтому порядок уходит отдельной операцией `order` со списком
+  `ids`, присланные незнакомые элементы сохраняются на своих местах.
 * **Снимок.** `storeBoardSnapshot`/`boardStateChanged` рассылают полное
   состояние доски; `applyRemoteBoard` применяет его, если локальная доска не
   в работе.
@@ -199,6 +203,13 @@ board.removeConnection(id);
 * Блокировки выделения (`remoteLocked`) — только визуальный признак и запрет
   захвата; они не заменяют права и не отменяют приходящие операции.
 
+Локальная блокировка — свой флаг элемента (`BoardItem::locallyLocked()`,
+пишется в JSON как `locked`). Пока элемент закрыт, он не выделяется и не
+принимает правок, а в его правом верхнем углу рисуется ключик с фоном
+`lockGlyphBackground`; цвет значка — `lockGlyph` в `board.yaml`. Чужой
+сетевой захват (`remoteLocked`) глиф не рисует: там достаточно серой
+рамки `remoteLock`.
+
 ## Тема
 
 Оформление доски — `BoardTheme`, файл:
@@ -216,7 +227,8 @@ view.setTheme(theme);
 ```
 
 Любой ключ необязателен; отсутствующее значение берётся из тёмной темы по
-умолчанию. `cardBackground` задаёт фон новых карточек. Если профиль создан до
+умолчанию. `cardBackground` задаёт фон новых карточек, `lockGlyph` и
+`lockGlyphBackground` — значок локальной блокировки. Если профиль создан до
 появления `board.yaml`, документ берёт одноимённую тему из эталонной
 конфигурации.
 
@@ -246,4 +258,6 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\run-tests.ps1 -Sui
 `TestCollabWhiteboard` — буфер, жизненный цикл документа, отдельную базу,
 заголовок/зум/смещение и свойства активного объекта.
 `TestCollabNetwork::testBoardCrdt_ConnectionAddIsIdempotent` держит требование
-идемпотентности операций CRDT.
+идемпотентности операций CRDT, `testBoardCrdt_OrderChangesZOrder` —
+синхронизацию z-порядка, `TestBoard::localLockGlyphAppearsOnItem` — значок
+локальной блокировки (пиксельная проверка кадра доски).

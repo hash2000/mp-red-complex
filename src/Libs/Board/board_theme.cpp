@@ -88,6 +88,10 @@ BoardTheme BoardTheme::loadFromFile(const QString& filePath) {
 			filePath, "selection");
 		theme.remoteLock = readColor(section["remoteLock"], theme.remoteLock,
 			filePath, "remoteLock");
+		theme.lockGlyph = readColor(section["lockGlyph"], theme.lockGlyph,
+			filePath, "lockGlyph");
+		theme.lockGlyphBackground = readColor(section["lockGlyphBackground"],
+			theme.lockGlyphBackground, filePath, "lockGlyphBackground");
 		theme.handleFill = readColor(section["handleFill"], theme.handleFill,
 			filePath, "handleFill");
 		theme.handleBorder = readColor(section["handleBorder"], theme.handleBorder,

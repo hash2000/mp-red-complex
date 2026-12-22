@@ -68,6 +68,7 @@ private slots:
 	void captionPlacements();
 	void textAutoFitAccountsForInsideCaption();
 	void zOrderOperations();
+	void localLockGlyphAppearsOnItem();
 	void boardOptions();
 	void selectionRules();
 	void lockRemovesSelection();
@@ -420,6 +421,52 @@ void TestBoard::textAutoFitAccountsForInsideCaption() {
 	// Внутренняя подпись уменьшает область, поэтому кэш авто-размера должен
 	// пересчитаться, а не остаться равным 12.
 	QVERIFY(card->effectiveFontSize() < 12.0);
+}
+
+void TestBoard::localLockGlyphAppearsOnItem() {
+	BoardView view;
+	view.resize(400, 300);
+	view.setGridVisible(false);
+
+	// Яркий цвет вместо светлого: пиксели глифа легко отделить от карточки.
+	BoardTheme theme;
+	theme.lockGlyph = QColor(255, 0, 255);
+	theme.lockGlyphBackground = QColor(255, 0, 255);
+	view.setTheme(theme);
+
+	BoardTextCard* card = view.board()->addTextCard(
+		QRectF(40.0, 40.0, 160.0, 90.0), QStringLiteral("x"));
+
+	const auto glyphPixels = [&view]() {
+		const QImage image = view.grab().toImage();
+		int count = 0;
+		for (int y = 0; y < image.height(); y++) {
+			for (int x = 0; x < image.width(); x++) {
+				const QColor color = image.pixelColor(x, y);
+				if (color.red() > 150 && color.blue() > 150
+					&& color.green() < 120) {
+					count++;
+				}
+			}
+		}
+		return count;
+	};
+
+	QCOMPARE(glyphPixels(), 0);
+	view.board()->setLocked(card, true);
+	QVERIFY(card->locked());
+	QVERIFY2(glyphPixels() > 0, "локальная блокировка не отметила элемент");
+	// Чужой захват не даёт собственной блокировки и не рисует глиф.
+	QVERIFY(card->locallyLocked());
+
+	view.board()->setLocked(card, false);
+	QVERIFY(!card->locked());
+	QCOMPARE(glyphPixels(), 0);
+
+	// Глиф — признак собственного лока, а не чужого захвата.
+	card->setRemoteLocked(true);
+	QCOMPARE(glyphPixels(), 0);
+	card->setRemoteLocked(false);
 }
 
 void TestBoard::zOrderOperations() {

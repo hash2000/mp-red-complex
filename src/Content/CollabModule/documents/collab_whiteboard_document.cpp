@@ -539,9 +539,15 @@ void CollabWhiteboardDocument::Private::flushBoardOperations() {
 		oldById.insert(item.value(QStringLiteral("id")).toString(), item);
 	}
 	QHash<QString, QJsonObject> newById;
+	QJsonArray orderIds;
 	for (const auto& value : newItems) {
 		const QJsonObject item = value.toObject();
 		newById.insert(item.value(QStringLiteral("id")).toString(), item);
+		orderIds.append(item.value(QStringLiteral("id")));
+	}
+	QJsonArray oldOrderIds;
+	for (const auto& value : oldItems) {
+		oldOrderIds.append(value.toObject().value(QStringLiteral("id")));
 	}
 
 	auto append = [this](const QString& type, const QJsonObject& payload) {
@@ -601,6 +607,17 @@ void CollabWhiteboardDocument::Private::flushBoardOperations() {
 			append(QStringLiteral("remove"),
 				{ { QStringLiteral("id"), it.key() } });
 		}
+	}
+
+	// Порядок элементов — это z-порядок доски, и по id он не виден: у каждого
+	// элемента сравнение выше ничего не замечает. Поэтому перестановка
+	// дополнительно уходит операцией order со списком id в новом порядке.
+	// Только чистая перестановка: при add/remove набор уже передан этими
+	// операциями, а лишний полный список задел бы элементы, добавленные
+	// одновременно на другой стороне.
+	if (orderIds.size() == oldOrderIds.size() && orderIds != oldOrderIds) {
+		append(QStringLiteral("order"),
+			{ { QStringLiteral("ids"), orderIds } });
 	}
 
 	const QJsonArray oldConnections = lastBoardState.value(

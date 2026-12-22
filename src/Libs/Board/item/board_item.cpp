@@ -67,6 +67,10 @@ bool BoardItem::locked() const {
 	return _locked || _remoteLocked;
 }
 
+bool BoardItem::locallyLocked() const {
+	return _locked;
+}
+
 void BoardItem::setLocked(bool locked) {
 	_locked = locked;
 	if (!locked) {
