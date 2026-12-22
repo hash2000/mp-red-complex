@@ -1,4 +1,7 @@
 #include "Launcher/widgets_builder.h"
+#include "Libs/DocumentsUI/documents_ui_controller.h"
+#include "Content/CollabModule/services/board_recent_files_service.h"
+#include "Content/DatabaseModule/services/databases_service.h"
 #include "Content/TextEditorModule/documents/highlighting_rules_document.h"
 #include "Content/TextEditorModule/documents/paged_text_document.h"
 #include "Content/TextEditorModule/documents/recent_files_document.h"
@@ -6,7 +9,24 @@
 #include "Libs/BaseWidgets/editor/languages/language_service.h"
 #include "Content/DatabaseModule/documents/database_backup_document.h"
 #include "Content/DatabaseModule/documents/database_backup_document_metadata.h"
+#include "Content/DatabaseModule/documents/database_query_document.h"
+#include "Content/DocumentsModule/documents/document_tags_document.h"
 #include "Content/DatabaseModule/services/database_backup_service.h"
+#include "Content/CollabModule/documents/collab_text_document.h"
+#include "Content/CollabModule/documents/collab_whiteboard_document.h"
+#include "Content/CollabModule/documents/collab_network_document.h"
+#include "Content/CollabModule/documents/collab_services_document.h"
+#include "Content/CollabModule/documents/collab_service_document.h"
+#include "Content/CollabModule/documents/collab_guest_room_document.h"
+#include "Content/CollabModule/documents/collab_chat_document.h"
+#include "Content/CollabModule/documents/collab_audit_document.h"
+#include "Content/CollabModule/documents/collab_lobby_document.h"
+#include "Content/CollabModule/documents/collab_devtools_document.h"
+#include "Content/CollabModule/services/collab_service.h"
+#include "Content/CollabModule/services/collab_network_service.h"
+#include "Content/CollabModule/services/collab_host_service.h"
+#include "Content/DiagnosticsModule/documents/diagnostics_document.h"
+#include "Content/DiagnosticsModule/services/diagnostics_service.h"
 #include "Content/DirectoryExplorerModule/documents/dual_explorer_document.h"
 #include "Content/DirectoryExplorerModule/documents/dual_explorer_document_metadata.h"
 #include "Content/DirectoryExplorerModule/documents/single_explorer_document.h"
@@ -22,23 +42,22 @@
 #include "Content/UsersModule/documents/login_document.h"
 #include "Content/UsersModule/documents/register_document.h"
 #include "Content/UsersModule/documents/user_document.h"
+#include "Content/UsersModule/documents/users_manager_document.h"
 #include "Content/UsersModule/services/users_registry_service.h"
 #include "Content/UsersModule/services/users_service.h"
+#include "Content/CollabModule/services/collab_names_service.h"
 #include "Libs/Engine/services/services_registry.h"
 #include "Libs/Engine/scripting/command_controller.h"
 #include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/ui/command_console.h"
-#include "Libs/Engine/ui/doc_area.h"
-#include "Libs/Engine/ui/main_window.h"
-#include "Libs/Engine/ui/main_window/system_options_document.h"
-#include "Libs/Engine/ui/properties_panel.h"
-#include "Libs/Engine/scripting/widgets/widget_registry.h"
+#include "Libs/DocumentsUI/ui/command_console.h"
+#include "Libs/DocumentsUI/ui/doc_area.h"
+#include "Libs/DocumentsUI/ui/main_window.h"
+#include "Libs/DocumentsUI/ui/main_window/system_options_document.h"
+#include "Libs/DocumentsUI/ui/properties_panel.h"
+#include "Libs/DocumentsUI/scripting/widgets/widget_registry.h"
 
 #include <QDebug>
-#include <QDir>
-#include <QFileSystemModel>
 #include <QLabel>
-#include <QTreeView>
 
 namespace {
 
@@ -87,18 +106,18 @@ QWidget* makePlaceholderPanel(const WidgetBuildHandler& handler) {
 
 class WidgetsBuilder::Private {
 public:
-	Private(WidgetsBuilder* parent, CommandController* commandController)
+	Private(WidgetsBuilder* parent, DocumentsUiController* commandController)
 		: q(parent)
 		, commandController(commandController) {
 	}
 
 	WidgetsBuilder* q;
-	CommandController* commandController;
+	DocumentsUiController* commandController;
 
 	void registerAll();
 };
 
-WidgetsBuilder::WidgetsBuilder(CommandController* commandController)
+WidgetsBuilder::WidgetsBuilder(DocumentsUiController* commandController)
 	: d(std::make_unique<Private>(this, commandController)) {
 	d->registerAll();
 }
@@ -166,41 +185,15 @@ void WidgetsBuilder::Private::registerAll() {
 			return properties;
 		});
 
-	// Проводник по файловой системе; двойной клик открывает документ в окне.
-	// Документ-синглтон: второй проводник не создаётся, а активируется первый.
-	registry->registerFactory({ "System.Panels.Explorer", "explorer", /*singletone*/ true,
-		QStringLiteral("Проводник") },
-		[](const QString&, const WidgetBuildHandler& handler) -> QWidget* {
-			auto* tree = new QTreeView(handler.parent);
-			auto* model = new QFileSystemModel(tree);
-			model->setRootPath(QDir::currentPath());
-
-			tree->setModel(model);
-			tree->setRootIndex(model->index(QDir::currentPath()));
-			tree->setHeaderHidden(true);
-
-			for (int column = 1; column < model->columnCount(); column++) {
-				tree->hideColumn(column);
-			}
-
-			QObject::connect(tree, &QTreeView::doubleClicked, tree,
-				[tree, model](const QModelIndex& index) {
-					if (!index.isValid() || model->isDir(index)) {
-						return;
-					}
-					if (auto* window = findMainWindow(tree)) {
-						window->openFile(model->filePath(index));
-					}
-				});
-
-			return tree;
-		});
-
 	registry->registerFactory({ "Content.Users.Login", "user-login", /*singletone*/ true,
 		QStringLiteral("Вход") },
 		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
-			auto* service = requiredService<UsersService>(servicesFor(type, handler), type, "UsersService");
-			return service ? new LoginDocument(service, handler.parent) : nullptr;
+			auto* services = servicesFor(type, handler);
+			auto* users = requiredService<UsersService>(services, type, "UsersService");
+			auto* registry = requiredService<UsersRegistryService>(
+				services, type, "UsersRegistryService");
+			return users && registry
+				? new LoginDocument(users, registry, handler.parent) : nullptr;
 		});
 
 	registry->registerFactory({ "Content.Users.Register", "user-register", /*singletone*/ true,
@@ -215,6 +208,21 @@ void WidgetsBuilder::Private::registerAll() {
 		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
 			auto* service = requiredService<UsersService>(servicesFor(type, handler), type, "UsersService");
 			return service ? new UserDocument(service, handler.parent) : nullptr;
+		});
+	registry->registerFactory({ "Content.Users.Manager", "users-manager", /*singletone*/ true,
+		QStringLiteral("Пользователи") },
+		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
+			auto* services = servicesFor(type, handler);
+			auto* registry = requiredService<UsersRegistryService>(
+				services, type, "UsersRegistryService");
+			auto* users = requiredService<UsersService>(
+				services, type, "UsersService");
+			auto* names = services ? services->get<CollabNamesService>() : nullptr;
+			auto* host = services ? services->get<CollabHostService>() : nullptr;
+			return registry
+				? new UsersManagerDocument(registry, users, names, host,
+					handler.parent)
+				: nullptr;
 		});
 
 	registry->registerFactory({ "Content.FetchApi.FetchApi", "fetch-api", /*singletone*/ false,
@@ -309,6 +317,163 @@ void WidgetsBuilder::Private::registerAll() {
 	registry->registerDocumentMetadata(QStringLiteral("Content.Database.DatabaseBackup"),
 		std::make_unique<DatabaseBackupDocumentMetadata>());
 
+	// Просмотр и отладка баз данных: SQL-редактор и таблица результата.
+	// Документ не синглтон: одновременно можно открыть несколько запросов к
+	// разным базам. Базы для комбо — открытые соединения `DatabasesService`.
+	registry->registerFactory({ "Content.Database.DatabaseQuery", "database-query",
+		/*singletone*/ false, QStringLiteral("Запрос к базе данных") },
+		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
+			auto* services = servicesFor(type, handler);
+			auto* databases = requiredService<DatabasesService>(services, type,
+				"DatabasesService");
+			auto* languages = requiredService<LanguageService>(services, type,
+				"LanguageService");
+			auto* formatter = requiredService<FormatterPluginManager>(services, type,
+				"FormatterPluginManager");
+			return databases && languages && formatter
+				? new DatabaseQueryDocument(databases, languages, formatter,
+					handler.parent) : nullptr;
+		});
+	registry->registerDocumentMetadata(QStringLiteral("Content.Database.DatabaseQuery"),
+		std::make_unique<DatabaseQueryDocumentMetadata>());
+
+	// Совместная работа: текст и доска поверх CollabService.
+	registry->registerFactory({ "Content.Collab.CollabTextDocument", "collab-text",
+		/*singletone*/ false, QStringLiteral("Совместный текст") },
+		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
+			auto* service = requiredService<CollabService>(servicesFor(type, handler),
+				type, "CollabService");
+			return service ? new CollabTextDocument(service, handler.parent) : nullptr;
+		});
+	registry->registerFactory({ "Content.Collab.CollabWhiteboardDocument",
+		"collab-whiteboard", /*singletone*/ false, QStringLiteral("Доска") },
+		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
+			auto* services = servicesFor(type, handler);
+			auto* service = requiredService<CollabService>(services, type,
+				"CollabService");
+			auto* databases = requiredService<DatabasesService>(services, type,
+				"DatabasesService");
+			auto* recent = services ? services->get<BoardRecentFilesService>() : nullptr;
+			auto* host = services ? services->get<CollabHostService>() : nullptr;
+			QString collabServiceId;
+			QString collabDocumentId;
+			if (handler.context) {
+				collabServiceId = handler.context->variable(
+					QStringLiteral("collab.service")).toString();
+				collabDocumentId = handler.context->variable(
+					QStringLiteral("collab.document")).toString();
+			}
+			return service && databases
+				? new CollabWhiteboardDocument(service, databases, recent,
+					handler.parent, host, collabServiceId, collabDocumentId) : nullptr;
+		});
+	registry->registerDocumentMetadata(
+		QStringLiteral("Content.Collab.CollabWhiteboardDocument"),
+		std::make_unique<CollabWhiteboardDocumentMetadata>());
+
+	// «Сеть»: выключатель сетевого режима узла, соседи и подключения.
+	registry->registerFactory({ "Content.Collab.CollabNetworkDocument",
+		"collab-network", /*singletone*/ true, QStringLiteral("Сеть") },
+		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
+			auto* service = requiredService<CollabNetworkService>(
+				servicesFor(type, handler), type, "CollabNetworkService");
+			auto* host = servicesFor(type, handler)
+				? servicesFor(type, handler)->get<CollabHostService>() : nullptr;
+			return service
+				? new CollabNetworkDocument(service, host, handler.parent) : nullptr;
+		});
+
+	// «Сервисы»: список сервисов узла; «Сервис» — редактор одного сервиса.
+	registry->registerFactory({ "Content.Collab.CollabServicesDocument",
+		"collab-services", /*singletone*/ true, QStringLiteral("Сервисы") },
+		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
+			auto* host = requiredService<CollabHostService>(
+				servicesFor(type, handler), type, "CollabHostService");
+			return host
+				? new CollabServicesDocument(host, handler.parent) : nullptr;
+		});
+	registry->registerFactory({ "Content.Collab.CollabServiceDocument",
+		"collab-service", /*singletone*/ false, QStringLiteral("Сервис") },
+		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
+			auto* host = requiredService<CollabHostService>(
+				servicesFor(type, handler), type, "CollabHostService");
+			return host
+				? new CollabServiceDocument(host, handler.name, handler.parent)
+				: nullptr;
+		});
+	registry->registerFactory({ "Content.Collab.CollabGuestRoomDocument",
+		"collab-guest-room", /*singletone*/ true,
+		QStringLiteral("Гостевая комната") },
+		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
+			auto* host = requiredService<CollabHostService>(
+				servicesFor(type, handler), type, "CollabHostService");
+			return host
+				? new CollabGuestRoomDocument(host, handler.parent)
+				: nullptr;
+		});
+	registry->registerFactory({ "Content.Collab.CollabChatDocument",
+		"collab-chat", /*singletone*/ false, QStringLiteral("Чат") },
+		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
+			auto* host = requiredService<CollabHostService>(
+				servicesFor(type, handler), type, "CollabHostService");
+			const QString serviceId = handler.context
+				? handler.context->variable(QStringLiteral("collab.service")).toString()
+				: handler.name;
+			const QString chatId = handler.context
+				? handler.context->variable(QStringLiteral("chat.id"),
+					handler.name).toString()
+				: handler.name;
+			return host
+				? new CollabChatDocument(host, chatId, serviceId, handler.parent)
+				: nullptr;
+		});
+	registry->registerFactory({ "Content.Collab.CollabAuditDocument",
+		"collab-audit", /*singletone*/ false, QStringLiteral("Аудит") },
+		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
+			auto* host = requiredService<CollabHostService>(
+				servicesFor(type, handler), type, "CollabHostService");
+			const QString serviceId = handler.context
+				? handler.context->variable(QStringLiteral("collab.service")).toString()
+				: handler.name;
+			return host
+				? new CollabAuditDocument(host, serviceId, handler.parent)
+				: nullptr;
+		});
+	registry->registerFactory({ "Content.Collab.CollabLobbyDocument",
+		"collab-lobby", /*singletone*/ true, QStringLiteral("Лобби") },
+		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
+			auto* host = requiredService<CollabHostService>(
+				servicesFor(type, handler), type, "CollabHostService");
+			return host ? new CollabLobbyDocument(host, handler.parent) : nullptr;
+		});
+
+	// Отладка Collab: сетевые события сервера и клиента.
+	registry->registerFactory({ "Content.Collab.CollabDevToolsDocument",
+		"collab-devtools", /*singletone*/ true, QStringLiteral("Отладка Collab") },
+		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
+			auto* services = servicesFor(type, handler);
+			auto* host = services ? services->get<CollabHostService>() : nullptr;
+			auto* network = services
+				? services->get<CollabNetworkService>() : nullptr;
+			auto* languages = services
+				? services->get<LanguageService>() : nullptr;
+			auto* formatters = services
+				? services->get<FormatterPluginManager>() : nullptr;
+			return host
+				? new CollabDevToolsDocument(host, network, languages,
+					formatters, handler.parent) : nullptr;
+		});
+
+	// Диагностика: журнал, отчёты о падениях, сборка архива и отправка.
+	// Документ-синглтон: состояние одно на приложение.
+	registry->registerFactory({ "Content.Diagnostics.Diagnostics", "diagnostics",
+		/*singletone*/ true, QStringLiteral("Диагностика") },
+		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
+			auto* service = requiredService<DiagnosticsService>(servicesFor(type, handler),
+				type, "DiagnosticsService");
+			return service ? new DiagnosticsDocument(service, handler.parent) : nullptr;
+		});
+
 	// Текстовый редактор (text-editor): виртуальный редактор для больших
 	// файлов, страницы читаются с диска, в памяти только индекс строк и кэш.
 	registry->registerFactory({ "Content.TextEditor.PagedText", "text-editor",
@@ -359,6 +524,14 @@ void WidgetsBuilder::Private::registerAll() {
 		DocumentRule::SystemOptions },
 		[](const QString&, const WidgetBuildHandler& handler) -> QWidget* {
 			return new SystemOptionsDocument(handler.parent);
+		});
+
+	// Редактор тегов классов документов: теги хранятся в базе documents.
+	registry->registerFactory({ DocumentTagsDocument::className(),
+		DocumentTagsDocument::xtype(), /*singletone*/ false,
+		QStringLiteral("Теги документов") },
+		[](const QString&, const WidgetBuildHandler& handler) -> QWidget* {
+			return new DocumentTagsDocument(handler.parent);
 		});
 
 	// Универсальная панель-заглушка (вывод, ошибки, поиск, git и т.п.).

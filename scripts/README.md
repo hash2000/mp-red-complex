@@ -23,6 +23,11 @@
 
 ## Быстрый старт
 
+Скрипты `run-tests.ps1` и `run-test.ps1` сами выставляют `QT_PLUGIN_PATH` через
+`Initialize-RedComplexTestEnvironment`, поэтому Qt-тесты не падают с
+`Could not find the Qt platform plugin "windows"`. При ручном запуске `ctest`
+переменную нужно задать самостоятельно.
+
 Из корня репозитория:
 
 ```powershell
@@ -38,6 +43,9 @@
 # Только UI-тесты
 .\scripts\run-tests.ps1 -Suite ui
 
+# Только тесты Interaction
+.\scripts\run-tests.ps1 -Suite interaction
+
 # Параллельный запуск и JUnit-отчёт
 .\scripts\run-tests.ps1 -Parallel 8 -JUnit build\test-results.xml
 
@@ -46,6 +54,9 @@
 
 # Одна тестовая функция
 .\scripts\run-test.ps1 -Name TestEngine -TestFunction testContext_VariablesLazyMode
+
+# Проверка отчёта о падении: запуск diag action=crash-test и валидация дампа
+.\scripts\run-crash-test.ps1
 
 # Список наборов и тестов
 .\scripts\list-tests.ps1
@@ -173,6 +184,11 @@ cmake --build build\x64-Clang-Debug --target Launcher
 | `system-router` | `TestSystemRouter`, `TestSystemRouterDb` |
 | `ui` | `TestUiZones`, `TestDocumentTabs`, `TestPropertiesPanel`, `TestClassManager`, `TestHighlighters`, `TestCodeEditorSearch` |
 | `basewidgets` | `TestLazyTreeView`, `TestLazyTreeWidget` |
+| `identity` | `TestIdentity` |
+| `net` | `TestNet` |
+| `collab` | `TestCollab` |
+| `users` | `TestUsers` |
+| `diag` | `TestDiag`, `TestDiagnostics` |
 | `all` | Объединение всех наборов (по умолчанию) |
 
 ## run-tests.ps1
@@ -208,6 +224,78 @@ cmake --build build\x64-Clang-Debug --target Launcher
 | `-BuildDirectory` | `build\x64-Clang-Debug` | Каталог сборки. |
 | `-Platform` | не задан | Значение `QT_QPA_PLATFORM`. |
 | `-NoVsEnvironment` | выключен | Не инициализировать окружение Visual Studio. |
+
+## run-crash-test.ps1
+
+Регрессия на весь диагностический пайплайн. Скрипт проверяет три сценария:
+
+| Сценарий | Что запускается | Ожидаемый тип отчёта |
+|---|---|---|
+| `seh` | `Launcher --command "diag action=crash-test"` | `unhandled-exception`, `0xC0000005` |
+| `fast-fail` | `TestCrashHelper <dir> fast-fail` | `fast-fail`, `0xC0000602` |
+| `stack-overflow` | `TestCrashHelper <dir> stack-overflow` | `stack-overflow`, `0xC00000FD` |
+
+Для каждого проверяются код завершения, JSON-отчёт (тип, код исключения, pid,
+`hasDump`), minidump (сигнатура `MDMP`, каталог потоков, `ExceptionStream`,
+`ModuleListStream`, имя модуля) и журнал приложения. Отчёты и дампы копируются
+в `<build>\crash-test-artifacts\<сценарий>`.
+
+Сценарии `fast-fail` и `stack-overflow` требуют `TestCrashHelper.exe` в каталоге
+сборки (собирается вместе с `TestDiag`); без него они пропускаются с
+предупреждением — отключить их можно `-NoHelperScenarios`.
+
+Запуск изолирован: временный рабочий каталог с копией `Configurations` и профиль
+через `REDCOMPLEX_PROFILE_DIR`, поэтому профиль пользователя не затрагивается.
+Эталонная конфигурация копируется в профиль заранее — первый запуск не должен
+показывать модальный диалог обновления конфигурации.
+
+| Параметр | По умолчанию | Назначение |
+|----------|--------------|------------|
+| `-BuildDirectory` | `build\x64-Clang-Debug` | Каталог сборки с `Launcher.exe`. |
+| `-TimeoutSeconds` | `180` | Сколько ждать завершения процесса. |
+| `-Platform` | не задан | `QT_QPA_PLATFORM`, например `offscreen` для headless-агента. |
+| `-NoHelperScenarios` | выключен | Только сценарий приложения, без fast-fail и stack-overflow. |
+| `-KeepArtifacts` | выключен | Оставить временный рабочий каталог и профиль. |
+| `-NoVsEnvironment` | выключен | Не инициализировать окружение Visual Studio. |
+
+```powershell
+# Все три сценария
+.\scripts\run-crash-test.ps1
+
+# Headless-агент CI: сборка уже готова, Qt работает без экрана
+.\scripts\run-crash-test.ps1 -Platform offscreen
+
+# Оставить каталог запуска для разбора
+.\scripts\run-crash-test.ps1 -KeepArtifacts
+```
+
+Скрипт не собирает приложение: в CI сначала выполните
+`cmake --build <build> --target Launcher` (обработчик падений собирается вместе
+с ним) и `cmake --build <build> --target TestCrashHelper`, затем запускайте
+проверку. Код возврата `0` — пайплайн исправен, `1` — отчёт или дамп не
+соответствуют ожиданиям (сообщение указывает, какая проверка не прошла).
+
+## enable-wer-dumps.ps1
+
+Включает локальные дампы Windows Error Reporting для `Launcher.exe` — вторую
+линию после внешнего обработчика. Нужны права администратора: настройка
+хранится в `HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps`.
+
+```powershell
+# Полный дамп в %LOCALAPPDATA%\CrashDumps, хранить 10 штук
+.\scripts\enable-wer-dumps.ps1
+
+# Только mini-дампы, 5 штук
+.\scripts\enable-wer-dumps.ps1 -DumpType 1 -DumpCount 5
+
+# Убрать настройку
+.\scripts\enable-wer-dumps.ps1 -Remove
+```
+
+WER пишет дамп сам, в том числе при fast-fail и переполнении стека. Приложение
+при следующем запуске импортирует найденные дампы в каталог отчётов профиля и
+показывает их в `diag status` и диагностическом архиве. Полный дамп занимает
+сотни мегабайт — на CI обычно достаточно `-DumpType 1`.
 
 ## build-tests.ps1
 

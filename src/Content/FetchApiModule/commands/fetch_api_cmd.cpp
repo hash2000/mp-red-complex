@@ -6,7 +6,8 @@
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_controller.h"
 #include "Libs/Engine/services/services_registry.h"
-#include "Libs/Engine/ui/main_window.h"
+#include "Libs/DocumentsUI/documents_ui_controller.h"
+#include "Libs/DocumentsUI/ui/main_window.h"
 
 #include <QJsonDocument>
 #include <QMap>
@@ -62,7 +63,10 @@ QString FetchApiCommand::help() const {
 		"    [, method=get|post|put|delete|patch|head]\n"
 		"    [, params=\"a=1; b=2\"]        query-параметры\n"
 		"    [, headers=\"Name: value; Name2: value2\"]\n"
-		"    [, body=<<json>>{\"x\":1}<</json>>]\n"
+		"    [, body-mode=none|json|urlencoded|multipart]\n"
+		"    [, body=<<json>>{\"x\":1}<</json>>]          JSON-тело\n"
+		"    [, body-form=\"a=1; b=2\"]                  x-www-form-urlencoded\n"
+		"    [, body-multipart=\"a=1; b=2\"]             multipart/form-data\n"
 		"    [, ssl-policy=strict|trust-custom-ca|ignore-errors]\n"
 		"    [, ssl-ca-file=<path>][, handler=rest][, show-editor=true]\n"
 		"    [, timeout-ms=<мс>][, connection-timeout-ms=<мс>]\n"
@@ -151,9 +155,11 @@ bool FetchApiCommand::Private::openResponseInEditor(
 
 	// Исходные байты тела сохраняем в контекст документа: редактор сможет
 	// переоткрыть данные в любой кодировке без сохранения в файл.
-	if (auto* window = controller->mainWindow()) {
-		if (auto documentContext = window->documentContext(documentId)) {
-			documentContext->setVariable(QStringLiteral("data-bytes"), result.data);
+	if (auto* ui = DocumentsUiController::from(controller)) {
+		if (auto* window = ui->mainWindow()) {
+			if (auto documentContext = window->documentContext(documentId)) {
+				documentContext->setVariable(QStringLiteral("data-bytes"), result.data);
+			}
 		}
 	}
 
@@ -330,8 +336,18 @@ bool FetchApiCommand::execute(std::shared_ptr<CommandContext> context) {
 		options.addHeader(QStringLiteral("Content-Type"), contentType);
 	}
 
+	// Режим тела и данные всех режимов: переменные независимы, переключение
+	// режима не стирает остальные.
+	const auto bodyModeText = context->variable(
+		QString::fromLatin1(FetchApiVariables::kBodyMode)).toString();
+	const auto bodyMode = From<FetchApiBodyMode>::from(bodyModeText);
+	options.setBodyMode(bodyMode.value_or(FetchApiBodyMode::Json));
 	options.setBody(Private::bodyFromVariable(context->variable(
 		QString::fromLatin1(FetchApiVariables::kBody))));
+	options.setFormParametersFormatted(context->variable(
+		QString::fromLatin1(FetchApiVariables::kBodyForm)).toString());
+	options.setMultipartParametersFormatted(context->variable(
+		QString::fromLatin1(FetchApiVariables::kBodyMultipart)).toString());
 
 	const auto sslPolicyText = context->variable(
 		QString::fromLatin1(FetchApiVariables::kSslPolicy)).toString();

@@ -9,8 +9,9 @@
 #include "Libs/BaseWidgets/tree_view/tree_node_glyph.h"
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_controller.h"
-#include "Libs/Engine/scripting/widgets/i_document_metadata.h"
-#include "Libs/Engine/scripting/widgets/widget_registry.h"
+#include "Libs/DocumentsUI/documents_ui_controller.h"
+#include "Libs/DocumentsUI/scripting/widgets/i_document_metadata.h"
+#include "Libs/DocumentsUI/scripting/widgets/widget_registry.h"
 
 #include <QComboBox>
 #include <QDialogButtonBox>
@@ -362,7 +363,7 @@ void SystemRouterSaveNodeDialog::Private::setupUi() {
 	// Параметры восстановления объявляет метаданные типа документа: у
 	// fetch-api это только параметры запроса, у редактора — путь/данные.
 	if (documentContext) {
-		const auto* controller = documentContext->commandController();
+		const auto* controller = DocumentsUiController::from(documentContext);
 		const auto* registry = controller ? controller->widgets() : nullptr;
 		const auto* metadata = registry
 			? registry->documentMetadata(targetClass())

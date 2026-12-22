@@ -127,6 +127,8 @@ public:
 	/// `application/json; charset=utf-8`). false — язык не распознан или
 	/// сервис подсветки не подключён.
 	bool setContentType(const QString& contentType);
+	/// Mime-тип текущего языка подсветки; пустой — редактор не может его отдать.
+	QString contentType() const;
 
 	/// Позиция курсора: строка и колонка (в символах, с нуля).
 	int cursorLine() const;

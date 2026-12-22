@@ -32,7 +32,7 @@ function Get-RedComplexTestSuites {
 		[pscustomobject]@{
 			Name        = 'database'
 			Description = 'База данных: SQLite, миграции, ленивые узлы'
-			Tests       = @('TestDatabasesService', 'TestLazyNodesDataProviderDb')
+			Tests       = @('TestDatabasesService', 'TestLazyNodesDataProviderDb', 'TestDatabaseQuery')
 		},
 		[pscustomobject]@{
 			Name        = 'system-router'
@@ -55,6 +55,46 @@ function Get-RedComplexTestSuites {
 			Name        = 'basewidgets'
 			Description = 'Базовые виджеты: ленивое дерево'
 			Tests       = @('TestLazyTreeView', 'TestLazyTreeWidget')
+		},
+		[pscustomobject]@{
+			Name        = 'identity'
+			Description = 'Идентичность: ключи из seed, карточка, подпись и сообщения'
+			Tests       = @('TestIdentity')
+		},
+		[pscustomobject]@{
+			Name        = 'net'
+			Description = 'Сеть: контракт транспорта, рукопожатие, loopback-каналы'
+			Tests       = @('TestNet')
+		},
+		[pscustomobject]@{
+			Name        = 'replica'
+			Description = 'Replica: журнал операций, CRDT-стратегия и синхронизация'
+			Tests       = @('TestReplica')
+		},
+		[pscustomobject]@{
+			Name        = 'collab'
+			Description = 'Совместная работа: CRDT, доска, сетевой режим'
+			Tests       = @('TestCollab', 'TestCollabNetwork', 'TestCollabWhiteboard')
+		},
+		[pscustomobject]@{
+			Name        = 'users'
+			Description = 'Пользователи: формы входа/регистрации и карточка профиля'
+			Tests       = @('TestUsers')
+		},
+		[pscustomobject]@{
+			Name        = 'interaction'
+			Description = 'Interaction: инструменты, цепочки, drag/жесты, DnD, пикинг'
+			Tests       = @('TestInteraction')
+		},
+		[pscustomobject]@{
+			Name        = 'board'
+			Description = 'Board: карточки, подписи, связи, undo/redo и взаимодействие'
+			Tests       = @('TestBoard')
+		},
+		[pscustomobject]@{
+			Name        = 'diag'
+			Description = 'Диагностика: журнал, отчёты о падениях, метрики'
+			Tests       = @('TestDiag', 'TestDiagnostics')
 		}
 	)
 }
@@ -457,7 +497,17 @@ function Initialize-RedComplexTestEnvironment {
 	}
 
 	if ($env:QT_PLUGIN_PATH -and -not $Force) {
-		return
+		# Уже заданный путь принимаем, только если в нём есть platform plugins.
+		# Иначе (например, после смены конфигурации) ищем каталог заново.
+		foreach ($existingPath in ($env:QT_PLUGIN_PATH -split ';')) {
+			if (-not $existingPath -or -not (Test-Path -LiteralPath $existingPath)) {
+				continue
+			}
+			$platformsPath = [IO.Path]::Combine($existingPath, 'platforms')
+			if (Test-Path -LiteralPath $platformsPath) {
+				return
+			}
+		}
 	}
 
 	$triplet = Get-RedComplexCMakeCacheValue -BuildDirectory $BuildDirectory -Name 'VCPKG_TARGET_TRIPLET'

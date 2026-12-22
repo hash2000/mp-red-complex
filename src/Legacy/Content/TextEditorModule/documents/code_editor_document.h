@@ -1,5 +1,5 @@
 #pragma once
-#include "Libs/Engine/ui/doc_widget.h"
+#include "Libs/DocumentsUI/ui/doc_widget.h"
 #include <memory>
 
 class CodeEditorWidget;

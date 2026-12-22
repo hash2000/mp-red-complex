@@ -1,17 +1,18 @@
 #include "Libs/BaseWidgets/properties/properties_list_widget.h"
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/DocumentsUI/documents_ui_controller.h"
 #include "Libs/Engine/scripting/command_processor.h"
 #include "Libs/Engine/scripting/system_options/system_option.h"
 #include "Libs/Engine/scripting/system_options/system_options_registry.h"
-#include "Libs/Engine/scripting/widgets/widget_registry.h"
+#include "Libs/DocumentsUI/scripting/widgets/widget_registry.h"
 #include "Libs/Engine/services/services_registry.h"
-#include "Libs/Engine/themes/document_tab_theme.h"
-#include "Libs/Engine/ui/doc_tab_panel.h"
-#include "Libs/Engine/ui/doc_tab_panel/document_tabs_order.h"
-#include "Libs/Engine/ui/doc_widget.h"
-#include "Libs/Engine/ui/main_window.h"
-#include "Libs/Engine/ui/main_window/system_options_document.h"
+#include "Libs/DocumentsUI/themes/document_tab_theme.h"
+#include "Libs/DocumentsUI/ui/doc_tab_panel.h"
+#include "Libs/DocumentsUI/ui/doc_tab_panel/document_tabs_order.h"
+#include "Libs/DocumentsUI/ui/doc_widget.h"
+#include "Libs/DocumentsUI/ui/main_window.h"
+#include "Libs/DocumentsUI/ui/main_window/system_options_document.h"
 #include "Libs/Resources/resources.h"
 
 #include <QComboBox>
@@ -35,10 +36,10 @@
 
 namespace {
 
-class TestCommandController : public CommandController {
+class TestCommandController : public DocumentsUiController {
 public:
-	TestCommandController() : CommandController(nullptr, nullptr) {}
-	explicit TestCommandController(Resources* resources) : CommandController(resources, nullptr) {}
+	TestCommandController() : DocumentsUiController(nullptr, nullptr) {}
+	explicit TestCommandController(Resources* resources) : DocumentsUiController(resources, nullptr) {}
 	~TestCommandController() override = default;
 
 	CommandProcessor* commandProcessor() const override {
@@ -153,6 +154,7 @@ private slots:
 	void dragIsDisabledWhenGrouped();
 	void documentStoresTabColorAndType();
 	void documentColorIsStoredInContext();
+	void spawnedDocumentsAreNotRestorable();
 	void systemOptionsDocumentUsesPrivilegedContext();
 	void systemOptionsDocumentEditsGlobalSettings();
 };
@@ -883,6 +885,36 @@ void TestDocumentTabs::documentColorIsStoredInContext() {
 	// Сброс цвета удаляет переменную из контекста.
 	document.setColor(QColor());
 	QVERIFY(!context->ownVariables().contains("color"));
+}
+
+void TestDocumentTabs::spawnedDocumentsAreNotRestorable() {
+	TestCommandController controller;
+	controller.initSystemContexts();
+	MainWindow window(controller.globalContext(), nullptr, false);
+
+	auto* globalWidget = window.createWidget(QStringLiteral("global-document"),
+		MainWindow::WidgetKind::Document, QStringLiteral("Global"), QString(),
+		[] { return new DocumentWidget(); }, QString(), QStringLiteral("test-document"),
+		controller.globalContext());
+	QVERIFY(globalWidget);
+	auto* globalDocument = window.document(QStringLiteral("global-document"));
+	QVERIFY(globalDocument);
+	QVERIFY(globalDocument->isRestorable());
+
+	// Документ, порождённый другим документом, в набор восстановления не
+	// попадает: его открывает родитель, а не общий механизм сессий.
+	auto* childWidget = window.createWidget(QStringLiteral("child-document"),
+		MainWindow::WidgetKind::Document, QStringLiteral("Child"), QString(),
+		[] { return new DocumentWidget(); }, QString(), QStringLiteral("test-document"),
+		globalDocument->context());
+	QVERIFY(childWidget);
+	auto* childDocument = window.document(QStringLiteral("child-document"));
+	QVERIFY(childDocument);
+	QVERIFY(!childDocument->isRestorable());
+
+	// Признак можно изменить: обычный документ снова участвует в сессиях.
+	childDocument->setRestorable(true);
+	QVERIFY(childDocument->isRestorable());
 }
 
 void TestDocumentTabs::systemOptionsDocumentUsesPrivilegedContext() {

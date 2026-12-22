@@ -32,3 +32,17 @@ struct DatabaseInfo {
 	bool fileExists = false;
 	qint64 fileSize = 0;
 };
+
+/// Открытая в данный момент база — запись соединения `DatabasesService`.
+///
+/// В отличие от `DatabaseInfo` описывает не запись реестра, а фактически
+/// открытое соединение. `name` — алиас зарегистрированной базы с тем же
+/// типом и путём; у соединения, открытого напрямую по типу и пути, он пуст.
+struct OpenDatabaseInfo {
+	QString key;   ///< ключ соединения (тип и абсолютный путь)
+	QString type;
+	QString path;  ///< абсолютный путь к файлу базы
+	QString name;  ///< алиас или пустая строка
+
+	bool operator==(const OpenDatabaseInfo& other) const = default;
+};

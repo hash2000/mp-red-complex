@@ -8,7 +8,7 @@
 #include "Libs/Engine/scripting/command_controller.h"
 #include "Libs/Engine/scripting/system_options/system_option.h"
 #include "Libs/Engine/services/services_registry.h"
-#include "Libs/Engine/themes/reading_layout_theme.h"
+#include "Libs/DocumentsUI/themes/reading_layout_theme.h"
 #include "Libs/Resources/resources.h"
 
 #include <QTimer>

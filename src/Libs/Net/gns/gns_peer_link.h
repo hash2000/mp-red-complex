@@ -1,0 +1,39 @@
+#pragma once
+#include "Libs/Net/link/i_peer_link.h"
+
+#include <QByteArray>
+
+#include <steam/steamnetworkingsockets.h>
+
+class GnsPeerTransport;
+
+/// IPeerLink поверх одного соединения GNS.
+///
+/// До перехода в Connected байты копятся в очереди: PeerConnection отправляет
+/// Hello сразу после connectTo, а GNS ещё не готов передавать данные.
+class GnsPeerLink final : public IPeerLink {
+public:
+	GnsPeerLink(HSteamNetConnection connection, GnsPeerTransport* transport);
+	~GnsPeerLink() override;
+
+	void setReceiver(IPeerLinkReceiver* receiver) override;
+	void send(const QByteArray& data) override;
+	void close() override;
+	bool isOpen() const override;
+
+	void setConnected();
+	void notifyClosed();
+	void deliver(const QByteArray& data);
+
+	HSteamNetConnection handle() const;
+
+private:
+	bool flushPending();
+
+	HSteamNetConnection connection = k_HSteamNetConnection_Invalid;
+	GnsPeerTransport* transport = nullptr;
+	IPeerLinkReceiver* receiver = nullptr;
+	bool open = true;
+	bool connected = false;
+	QByteArray pending;
+};

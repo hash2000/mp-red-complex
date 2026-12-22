@@ -304,22 +304,27 @@ bool FetchApiService::execute(const FetchApiOpt& request, CompletionHandler onFi
 			+ QStringLiteral("\n") + request.describeRequest();
 	}
 
+	// Тело собирает модель: для JSON это сохранённый текст, для
+	// urlencoded/multipart — пары соответствующей переменной. Режим none
+	// даёт пустое тело, и оно не отправляется.
+	const auto body = request.requestBody();
+
 	QNetworkReply* reply = nullptr;
 	switch (request.method()) {
 	case FetchApiMethod::Get:
-		reply = d->networkManager->get(networkRequest, request.body());
+		reply = d->networkManager->get(networkRequest, body);
 		break;
 	case FetchApiMethod::Post:
-		reply = d->networkManager->post(networkRequest, request.body());
+		reply = d->networkManager->post(networkRequest, body);
 		break;
 	case FetchApiMethod::Put:
-		reply = d->networkManager->sendCustomRequest(networkRequest, "PUT", request.body());
+		reply = d->networkManager->sendCustomRequest(networkRequest, "PUT", body);
 		break;
 	case FetchApiMethod::Delete:
-		reply = d->networkManager->sendCustomRequest(networkRequest, "DELETE", request.body());
+		reply = d->networkManager->sendCustomRequest(networkRequest, "DELETE", body);
 		break;
 	case FetchApiMethod::Patch:
-		reply = d->networkManager->sendCustomRequest(networkRequest, "PATCH", request.body());
+		reply = d->networkManager->sendCustomRequest(networkRequest, "PATCH", body);
 		break;
 	case FetchApiMethod::Head:
 		reply = d->networkManager->head(networkRequest);

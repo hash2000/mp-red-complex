@@ -11,27 +11,44 @@ set(Test-Mocks
 )
 
 # Поддиректории с тестами
+add_subdirectory(interaction)
+add_subdirectory(board)
+add_subdirectory(collab_whiteboard)
 add_subdirectory(items_service)
 add_subdirectory(inventories_service)
 add_subdirectory(engine)
 add_subdirectory(ui)
 add_subdirectory(basewidgets)
+add_subdirectory(diag)
+add_subdirectory(identity)
+add_subdirectory(net)
+add_subdirectory(replica)
+add_subdirectory(collab)
+add_subdirectory(users)
 
 # Включаем тесты в CTest
 enable_testing()
 add_test(NAME TestDatabasesService COMMAND TestDatabasesService)
 add_test(NAME TestLazyNodesDataProviderDb COMMAND TestLazyNodesDataProviderDb)
 add_test(NAME TestDatabaseBackup COMMAND TestDatabaseBackup)
+add_test(NAME TestDatabaseQuery COMMAND TestDatabaseQuery)
 add_test(NAME TestSystemRouter COMMAND TestSystemRouter)
 add_test(NAME TestSystemRouterDb COMMAND TestSystemRouterDb)
 add_test(NAME TestFetchApi COMMAND TestFetchApi)
+add_test(NAME TestDocumentsModule COMMAND TestDocumentsModule)
 add_test(NAME TestDirectoryExplorer COMMAND TestDirectoryExplorer)
 add_test(NAME TestBufferCommands COMMAND TestBufferCommands)
 add_test(NAME TestContextCommands COMMAND TestContextCommands)
+add_test(NAME TestDiagnostics COMMAND TestDiagnostics)
+add_test(NAME TestIdentity COMMAND TestIdentity)
+add_test(NAME TestNet COMMAND TestNet)
+add_test(NAME TestReplica COMMAND TestReplica)
+add_test(NAME TestCollab COMMAND TestCollab)
+add_test(NAME TestUsers COMMAND TestUsers)
 
 # Цель для запуска всех тестов
 add_custom_target(run_tests
     COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure
-    DEPENDS TestItemsService TestInventoriesService TestEngine TestDatabasesService TestDatabaseBackup TestUiZones TestDocumentTabs TestReadingLayout TestPropertiesPanel TestClassManager TestHighlighters TestPagedTextEditor TestLazyTreeView TestLazyTreeWidget TestLazyNodesDataProviderDb TestSystemRouter TestSystemRouterDb TestFetchApi TestDirectoryExplorer TestBufferCommands TestContextCommands
+    DEPENDS TestInteraction TestBoard TestCollabWhiteboard TestItemsService TestInventoriesService TestEngine TestDatabasesService TestDatabaseBackup TestDatabaseQuery TestUiZones TestDocumentTabs TestReadingLayout TestPropertiesPanel TestClassManager TestHighlighters TestPagedTextEditor TestLazyTreeView TestLazyTreeWidget TestLazyNodesDataProviderDb TestSystemRouter TestSystemRouterDb TestFetchApi TestDocumentsModule TestDirectoryExplorer TestBufferCommands TestContextCommands TestDiag TestDiagnostics TestIdentity TestNet TestReplica TestCollab TestCollabNetwork TestUsers
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
 )

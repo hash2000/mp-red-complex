@@ -127,6 +127,12 @@ public:
 	void removeSelectedRow();
 	void setTableReadOnly(bool set = true);
 	std::vector<Parameter> tableParameters() const;
+	/// true — сейчас показан текстовый вид, false — таблица.
+	bool isTextMode() const;
+	/// Параметры активного вида: из текстового редактора или из таблицы.
+	std::vector<Parameter> activeParameters() const;
+	/// Обновить текст по таблице при программной замене параметров.
+	void syncTextFromTable();
 
 	QToolButton* addToolButton(const QString& title, const QString& tooltip);
 };
@@ -173,23 +179,14 @@ void KeyValueEditorWidget::onConvert() {
 		d->btnConvert->setText(QStringLiteral("⌗"));
 	}
 	else {
+		// Пустые строки и строки без имени — не параметры: в таблицу они не
+		// переносятся. Пустая строка-приглашение здесь тоже не создаётся:
+		// иначе после перехода появлялся бы лишний пустой параметр.
 		const auto parameters = parseParametersText(d->textEdit->text());
 		d->table->setRowCount(0);
 		for (const auto& parameter : parameters) {
 			d->addRow(parameter.name, parameter.value, parameter.description,
 				parameter.isEnabled);
-		}
-
-		// Пустая строка в конце — место для следующего параметра.
-		if (d->table->rowCount() == 0) {
-			d->addRow();
-		}
-		else {
-			const auto* name = d->table->item(d->table->rowCount() - 1, 0);
-			const auto* value = d->table->item(d->table->rowCount() - 1, 1);
-			if (name && value && !name->text().isEmpty() && !value->text().isEmpty()) {
-				d->addRow();
-			}
 		}
 
 		d->stackedWidget->setCurrentIndex(0);
@@ -394,36 +391,54 @@ std::vector<KeyValueEditorWidget::Parameter> KeyValueEditorWidget::Private::tabl
 	return result;
 }
 
+bool KeyValueEditorWidget::Private::isTextMode() const {
+	return stackedWidget && stackedWidget->currentIndex() == 1;
+}
+
+std::vector<KeyValueEditorWidget::Parameter> KeyValueEditorWidget::Private::activeParameters() const {
+	// Значения берутся из того вида, который сейчас редактирует пользователь:
+	// иначе правки текстового режима применялись бы к запросу только после
+	// перехода в таблицу.
+	if (isTextMode() && textEdit) {
+		return parseParametersText(textEdit->text());
+	}
+
+	return tableParameters();
+}
+
+void KeyValueEditorWidget::Private::syncTextFromTable() {
+	if (!isTextMode() || !textEdit) {
+		return;
+	}
+
+	const bool previousUpdating = updating;
+	updating = true;
+	textEdit->setText(parametersText(tableParameters()));
+	updating = previousUpdating;
+}
+
 std::map<QString, QString> KeyValueEditorWidget::parametersMap(bool enabledOnly) const {
-	const auto count = d->table->rowCount();
 	std::map<QString, QString> result;
-	for (int i = 0; i < count; i++) {
-		const auto name = d->table->item(i, 0)->text();
-		const auto value = d->table->item(i, 1)->text();
-		const auto isEnabled = d->table->item(i, 3)->checkState() != Qt::Unchecked;
-		const bool skipByNameOrValue = name.isEmpty() || value.isEmpty();
-		const bool skipByEnabled = enabledOnly && !isEnabled;
-		if (skipByNameOrValue || skipByEnabled) {
+	for (const auto& parameter : d->activeParameters()) {
+		const auto name = parameter.name.trimmed();
+		if (name.isEmpty() || parameter.value.isEmpty()) {
+			continue;
+		}
+		if (enabledOnly && !parameter.isEnabled) {
 			continue;
 		}
 
-		result.emplace(name, value);
+		result.emplace(name, parameter.value);
 	}
 
 	return result;
 }
 
 std::vector<KeyValueEditorWidget::Parameter> KeyValueEditorWidget::parameters() const {
-	const auto count = d->table->rowCount();
 	std::vector<KeyValueEditorWidget::Parameter> result;
-	result.reserve(static_cast<size_t>(count));
-	for (int i = 0; i < count; i++) {
-		Parameter param;
-		param.name = d->table->item(i, 0)->text();
-		param.value = d->table->item(i, 1)->text();
-		param.description = d->table->item(i, 2)->text();
-		param.isEnabled = d->table->item(i, 3)->checkState() != Qt::Unchecked;
-
+	const auto parameters = d->activeParameters();
+	result.reserve(parameters.size());
+	for (const auto& param : parameters) {
 		// Пустая строка в конце таблицы — место для следующего параметра,
 		// а не параметр.
 		if (param.name.trimmed().isEmpty() && param.value.trimmed().isEmpty()) {
@@ -441,6 +456,7 @@ void KeyValueEditorWidget::setParameters(const std::vector<KeyValueEditorWidget:
 	d->updating = true;
 	d->table->setRowCount(0);
 	applyParameters(params);
+	d->syncTextFromTable();
 	d->updating = previousUpdating;
 }
 
@@ -450,6 +466,7 @@ void KeyValueEditorWidget::applyParameters(const std::vector<KeyValueEditorWidge
 	for (const auto& it : params) {
 		d->addRow(it.name, it.value, it.description, it.isEnabled);
 	}
+	d->syncTextFromTable();
 	d->updating = previousUpdating;
 }
 

@@ -1,0 +1,16 @@
+# Описание типа базы collab: сетевой режим, сервисы, права и известные пиры
+# текущего профиля. Схема общая для всех профилей; база по умолчанию —
+# data/collab.db (алиас `collab`).
+name: collab
+description: Сеть и сервисы CollabModule
+encrypted: true
+
+wal:
+  checkInterval: 60000
+  maxSizeMb: 20
+
+migrations:
+  - version: 20261218200000
+    description: Initialize collab database
+    up: database_types/migrations/collab/20261218200000-up-Initialize-collab.sql
+    down: database_types/migrations/collab/20261218200000-down.sql

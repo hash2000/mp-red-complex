@@ -27,8 +27,15 @@ std::optional<QVariant> valueFor(const SystemOption& option,
 		switch (option.type) {
 		case SystemOptionType::Boolean:
 			return QVariant(node.as<bool>());
-		case SystemOptionType::Integer:
-			return QVariant(node.as<int>());
+		case SystemOptionType::Integer: {
+			const int raw = node.as<int>();
+			const int value = option.clampInt(raw);
+			if (value != raw) {
+				qWarning() << "SystemOptionsStore: option" << option.name
+					<< "value" << raw << "is out of range, clamped to" << value;
+			}
+			return QVariant(value);
+		}
 		case SystemOptionType::Color:
 		case SystemOptionType::Text:
 			return QVariant(QString::fromStdString(node.as<std::string>()));

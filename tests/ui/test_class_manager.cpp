@@ -1,14 +1,15 @@
-#include "Libs/Engine/scripting/application/class_manager.h"
+#include "Libs/DocumentsUI/scripting/application/class_manager.h"
 #include "Libs/Engine/scripting/bootstrap/bootstrap_config.h"
 #include "Libs/Engine/scripting/command_controller.h"
-#include "Libs/Engine/scripting/widgets/widget_registry.h"
-#include "Libs/Engine/ui/activity_bar.h"
-#include "Libs/Engine/ui/bottom_panel.h"
-#include "Libs/Engine/ui/doc_area.h"
-#include "Libs/Engine/ui/doc_tab_panel.h"
-#include "Libs/Engine/ui/doc_widget.h"
-#include "Libs/Engine/ui/main_window.h"
-#include "Libs/Engine/ui/side_host_panel.h"
+#include "Libs/DocumentsUI/documents_ui_controller.h"
+#include "Libs/DocumentsUI/scripting/widgets/widget_registry.h"
+#include "Libs/DocumentsUI/ui/activity_bar.h"
+#include "Libs/DocumentsUI/ui/bottom_panel.h"
+#include "Libs/DocumentsUI/ui/doc_area.h"
+#include "Libs/DocumentsUI/ui/doc_tab_panel.h"
+#include "Libs/DocumentsUI/ui/doc_widget.h"
+#include "Libs/DocumentsUI/ui/main_window.h"
+#include "Libs/DocumentsUI/ui/side_host_panel.h"
 #include "Libs/Resources/directories/directories_context.h"
 #include "Libs/Resources/resources.h"
 
@@ -29,9 +30,9 @@
 
 namespace {
 
-class TestCommandController : public CommandController {
+class TestCommandController : public DocumentsUiController {
 public:
-	TestCommandController() : CommandController(nullptr, nullptr) {}
+	TestCommandController() : DocumentsUiController(nullptr, nullptr) {}
 	~TestCommandController() override = default;
 
 	CommandProcessor* commandProcessor() const override {

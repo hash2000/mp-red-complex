@@ -1,0 +1,56 @@
+cmake_minimum_required(VERSION 4.1)
+
+project(TestCollab LANGUAGES CXX)
+
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Test)
+
+add_executable(TestCollab
+	test_collab.cpp
+)
+
+set_target_properties(TestCollab PROPERTIES CMAKE_AUTOMOC ON)
+
+target_include_directories(TestCollab PRIVATE
+	${CMAKE_SOURCE_DIR}/src
+)
+
+target_link_libraries(TestCollab PRIVATE
+	Qt6::Core
+	Qt6::Gui
+	Qt6::Test
+	RedComplexCollab
+	RedComplexNet
+	RedComplexIdentity
+)
+
+add_test(NAME TestCollab COMMAND TestCollab)
+
+add_executable(TestCollabNetwork
+	test_collab_network.cpp
+)
+
+set_target_properties(TestCollabNetwork PROPERTIES CMAKE_AUTOMOC ON)
+
+target_include_directories(TestCollabNetwork PRIVATE
+	${CMAKE_SOURCE_DIR}/src
+	${CMAKE_SOURCE_DIR}/tests
+)
+
+target_link_libraries(TestCollabNetwork PRIVATE
+	Qt6::Core
+	Qt6::Gui
+	Qt6::Widgets
+	Qt6::Test
+	RedComplexCollabModule
+	RedComplexCollab
+	RedComplexNet
+	RedComplexIdentity
+	RedComplexEngine
+	RedComplexResources
+)
+
+target_compile_definitions(TestCollabNetwork PRIVATE
+	REDCOMPLEX_CONFIGURATIONS_DIR="${CMAKE_SOURCE_DIR}/src/Configurations"
+)
+
+add_test(NAME TestCollabNetwork COMMAND TestCollabNetwork)

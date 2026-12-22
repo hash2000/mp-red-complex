@@ -20,14 +20,15 @@
 #include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_widget.h"
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/DocumentsUI/documents_ui_controller.h"
 #include "Libs/Engine/scripting/command_processor.h"
 #include "Libs/Engine/scripting/i_command.h"
 #include "Libs/Engine/scripting/system_options/system_option.h"
 #include "Libs/Engine/services/services_registry.h"
-#include "Libs/Engine/scripting/widgets/i_document_metadata.h"
-#include "Libs/Engine/scripting/widgets/widget_registry.h"
-#include "Libs/Engine/themes/reading_layout_theme.h"
-#include "Libs/Engine/ui/main_window.h"
+#include "Libs/DocumentsUI/scripting/widgets/i_document_metadata.h"
+#include "Libs/DocumentsUI/scripting/widgets/widget_registry.h"
+#include "Libs/DocumentsUI/themes/reading_layout_theme.h"
+#include "Libs/DocumentsUI/ui/main_window.h"
 #include "Libs/Resources/resources.h"
 #include "basewidgets/test_language_database.h"
 #include "basewidgets/mock_lazy_tree_provider.h"
@@ -63,10 +64,10 @@ const QString kScript = QStringLiteral("authorize url={{url}}");
 
 /// Контроллер команд без процессора и сервисов: нужен только для контекста
 /// документов и оболочки MainWindow в тестах активации узла.
-class TestCommandController : public CommandController {
+class TestCommandController : public DocumentsUiController {
 public:
 	explicit TestCommandController(Resources* resources = nullptr)
-		: CommandController(resources, nullptr) {
+		: DocumentsUiController(resources, nullptr) {
 	}
 
 	~TestCommandController() override = default;
@@ -247,6 +248,7 @@ private slots:
 	void previewsKeepScriptText();
 	void previewsForNodeUsesPropertyValues();
 	void scriptExecuteSubstitutesNodeParameters();
+	void scriptExecuteUsesGlobalContext();
 	void scriptExecuteResolvesContextVariableSource();
 	void scriptExecuteFailsWithoutContextVariable();
 	void scriptDialogShowsPreview();
@@ -1732,6 +1734,36 @@ void TestSystemRouter::scriptExecuteSubstitutesNodeParameters() {
 	// Контекстная переменная узла доступна команде.
 	QCOMPARE(controller.spy()->received->variable(QStringLiteral("token")).toString(),
 		QStringLiteral("secret"));
+}
+
+void TestSystemRouter::scriptExecuteUsesGlobalContext() {
+	auto item = _service->createItem(QVariant(), QStringLiteral("Узел"));
+	QVERIFY(item);
+	item->setProperty(QStringLiteral("script"),
+		QStringLiteral("probe action=create"));
+	item->setPropertyMimeTypes(QStringLiteral("script"),
+		{ QString::fromLatin1(SystemRouterMime::kCommand) });
+
+	ProbeCommandController controller;
+	// Узел открыт из документа: команда не должна наследовать его контекст,
+	// иначе созданный ею документ попадёт в `.documents.{просмотр}.documents.*`.
+	auto documents = controller.globalContext()->createScopedContext(
+		QStringLiteral("documents"));
+	auto documentContext = documents->createScopedContext(QStringLiteral("view"));
+	QVERIFY(documentContext->isDocumentContext());
+
+	const auto previews = SystemRouterScript::forNode(item);
+	QCOMPARE(previews.size(), 1);
+	QVERIFY2(SystemRouterScript::execute(item, previews.first(),
+		documentContext, &controller), "скрипт не выполнен");
+
+	QVERIFY(controller.spy()->executed);
+	// Контекст команды — потомок глобального: у него нет документа-владельца,
+	// поэтому `documents action=create` создаст документ от глобального
+	// контекста (`.documents.{id}`).
+	QVERIFY(!controller.spy()->received->owningDocumentContext());
+	QCOMPARE(controller.spy()->received->parentContext()->parentContext(),
+		controller.globalContext());
 }
 
 void TestSystemRouter::scriptExecuteResolvesContextVariableSource() {

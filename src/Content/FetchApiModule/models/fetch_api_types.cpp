@@ -3,6 +3,21 @@
 #include <QHash>
 #include <QStringList>
 
+QString bodyModeContentType(FetchApiBodyMode mode) {
+	switch (mode) {
+	case FetchApiBodyMode::None:
+		return {};
+	case FetchApiBodyMode::Json:
+		return QStringLiteral("application/json");
+	case FetchApiBodyMode::UrlEncoded:
+		return QStringLiteral("application/x-www-form-urlencoded; charset=utf-8");
+	case FetchApiBodyMode::Multipart:
+		return QStringLiteral("multipart/form-data");
+	}
+
+	return {};
+}
+
 namespace {
 
 /// Позиция разделителя пары «имя → значение»: первый из `:` или `=`.

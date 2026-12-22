@@ -31,6 +31,7 @@ target_link_libraries(RedComplexDirectoryExplorerModule
 		Qt6::Network
 
 		RedComplexEngine
+		RedComplexDocumentsUI
 		RedComplexBase
 		RedComplexBaseWidgets
 		RedComplexResources

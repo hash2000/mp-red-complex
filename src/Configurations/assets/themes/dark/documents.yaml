@@ -25,6 +25,7 @@ tabs:
     Content.TextEditor.HighlightingRules: "#e5c07b"
     text-chunks: "#e5c07b"
     Content.TextEditor.RecentFiles: "#e5c07b"
+    text-recent-files: "#e5c07b"
 
     # SystemRouter
     Content.SystemRouter.SystemRouterTree: "#e06c75"
@@ -37,6 +38,38 @@ tabs:
     # DatabaseModule
     Content.Database.DatabaseBackup: "#4ec9b0"
     database-backup: "#4ec9b0"
+    Content.Database.DatabaseQuery: "#61afef"
+    database-query: "#61afef"
+
+    # DocumentsModule
+    Content.Documents.DocumentTags: "#d19a66"
+    document-tags: "#d19a66"
+
+    # DiagnosticsModule
+    Content.Diagnostics.Diagnostics: "#c678dd"
+    diagnostics: "#c678dd"
+
+    # CollabModule
+    Content.Collab.CollabTextDocument: "#56b6c2"
+    collab-text: "#56b6c2"
+    Content.Collab.CollabWhiteboardDocument: "#e5c07b"
+    collab-whiteboard: "#e5c07b"
+    Content.Collab.CollabNetworkDocument: "#61afef"
+    collab-network: "#61afef"
+    Content.Collab.CollabServicesDocument: "#c678dd"
+    collab-services: "#c678dd"
+    Content.Collab.CollabServiceDocument: "#56b6c2"
+    collab-service: "#56b6c2"
+    Content.Collab.CollabGuestRoomDocument: "#e06c75"
+    collab-guest-room: "#e06c75"
+    Content.Collab.CollabChatDocument: "#98c379"
+    collab-chat: "#98c379"
+    Content.Collab.CollabAuditDocument: "#d19a66"
+    collab-audit: "#d19a66"
+    Content.Collab.CollabLobbyDocument: "#56b6c2"
+    collab-lobby: "#56b6c2"
+    Content.Collab.CollabDevToolsDocument: "#e5c07b"
+    collab-devtools: "#e5c07b"
 
     # DirectoryExplorerModule
     Content.DirectoryExplorer.DualExplorer: "#e5c07b"
@@ -57,14 +90,14 @@ tabs:
     user-register: "#d19a66"
     Content.Users.User: "#e5c07b"
     user-profile: "#e5c07b"
+    Content.Users.Manager: "#61afef"
+    users-manager: "#61afef"
 
     # Панели оболочки
     System.Panels.ConsolePanel: "#7f9f7f"
     console: "#7f9f7f"
     System.Panels.Properties: "#abb2bf"
     properties: "#abb2bf"
-    System.Panels.Explorer: "#e5c07b"
-    explorer: "#e5c07b"
     System.Panels.Panel: "#5c6370"
     panel: "#5c6370"
 
@@ -82,6 +115,7 @@ tabs:
     Content.TextEditor.HighlightingRules: "🎨"
     text-chunks: "🎨"
     Content.TextEditor.RecentFiles: "📝"
+    text-recent-files: "📝"
 
     # SystemRouter
     Content.SystemRouter.SystemRouterTree: "🗂"
@@ -94,6 +128,38 @@ tabs:
     # DatabaseModule
     Content.Database.DatabaseBackup: "💾"
     database-backup: "💾"
+    Content.Database.DatabaseQuery: "🔎"
+    database-query: "🔎"
+
+    # DocumentsModule
+    Content.Documents.DocumentTags: "🏷"
+    document-tags: "🏷"
+
+    # DiagnosticsModule
+    Content.Diagnostics.Diagnostics: "🩺"
+    diagnostics: "🩺"
+
+    # CollabModule
+    Content.Collab.CollabTextDocument: "✏"
+    collab-text: "✏"
+    Content.Collab.CollabWhiteboardDocument: "▦"
+    collab-whiteboard: "▦"
+    Content.Collab.CollabNetworkDocument: "🖧"
+    collab-network: "🖧"
+    Content.Collab.CollabServicesDocument: "🧩"
+    collab-services: "🧩"
+    Content.Collab.CollabServiceDocument: "🔌"
+    collab-service: "🔌"
+    Content.Collab.CollabGuestRoomDocument: "🚪"
+    collab-guest-room: "🚪"
+    Content.Collab.CollabChatDocument: "💬"
+    collab-chat: "💬"
+    Content.Collab.CollabAuditDocument: "🧾"
+    collab-audit: "🧾"
+    Content.Collab.CollabLobbyDocument: "🏠"
+    collab-lobby: "🏠"
+    Content.Collab.CollabDevToolsDocument: "🧪"
+    collab-devtools: "🧪"
 
     # DirectoryExplorerModule
     Content.DirectoryExplorer.DualExplorer: "🗂"
@@ -114,13 +180,13 @@ tabs:
     user-register: "📝"
     Content.Users.User: "👤"
     user-profile: "👤"
+    Content.Users.Manager: "👥"
+    users-manager: "👥"
 
     # Панели оболочки
     System.Panels.ConsolePanel: "🖥"
     console: "🖥"
     System.Panels.Properties: "🛠"
     properties: "🛠"
-    System.Panels.Explorer: "📁"
-    explorer: "📁"
     System.Panels.Panel: "🗔"
     panel: "🗔"

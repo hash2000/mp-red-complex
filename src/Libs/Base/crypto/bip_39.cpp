@@ -40,12 +40,30 @@ Bip39::Bip39(Resources* resources)
 Bip39::~Bip39() = default;
 
 bool Bip39::Private::loadWordlist() {
-	auto recoveryFile = resources->Directories.get("path.auth.words");
-	if (!recoveryFile) {
+	QString path;
+
+	// Рабочая копия профиля может быть без data/recovery: слово берём из
+	// эталонной конфигурации, если в профиле файла ещё нет.
+	if (const auto recoveryFile = resources->Directories.get("path.auth.words")) {
+		if (QFile::exists(recoveryFile->absolutePath())) {
+			path = recoveryFile->absolutePath();
+		}
+	}
+
+	if (path.isEmpty()) {
+		if (const auto reference = resources->Directories.get("path.configurations")) {
+			const auto candidate = reference->filePath(QStringLiteral("data/recovery/english.txt"));
+			if (QFile::exists(candidate)) {
+				path = candidate;
+			}
+		}
+	}
+
+	if (path.isEmpty()) {
 		throw std::invalid_argument("Recovery file is not set.");
 	}
 
-	QFile file(recoveryFile.value().absolutePath());
+	QFile file(path);
 	if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
 		return false;
 	}

@@ -1,0 +1,155 @@
+/* Оформление CollabModule. Цвета берутся из палитры темы, здесь — только
+   структура и акценты, чтобы виджеты не носили стили в коде. */
+
+QWidget#CollabChatRoot {
+    background: palette(base);
+}
+
+QWidget#CollabChatSidebar {
+    background: palette(window);
+    border-right: 1px solid palette(mid);
+}
+
+QLabel#CollabChatBrand {
+    color: palette(bright-text);
+    font-size: 16px;
+    font-weight: 600;
+    padding: 6px;
+}
+
+QLabel#CollabChatHint {
+    color: palette(placeholder-text);
+    padding: 6px;
+}
+
+QLabel#CollabChatChannel {
+    color: palette(text);
+    font-size: 16px;
+    font-weight: 600;
+    padding: 12px;
+    border-bottom: 1px solid palette(mid);
+}
+
+QListWidget#CollabChatMessages {
+    background: palette(base);
+    border: none;
+    padding: 8px;
+}
+
+QLineEdit#CollabChatInput {
+    background: palette(alternate-base);
+    border: 1px solid palette(mid);
+    border-radius: 6px;
+    padding: 8px;
+}
+
+QPushButton#CollabChatSend {
+    background: palette(highlight);
+    color: palette(highlighted-text);
+    border: none;
+    border-radius: 6px;
+    padding: 8px 14px;
+}
+
+QPushButton#CollabChatSend:hover {
+    background: palette(highlight);
+}
+
+QTableWidget#CollabAuditTable {
+    border: 1px solid palette(mid);
+}
+
+QWidget#CollabServiceSideButtons {
+    background: transparent;
+}
+
+QPushButton#CollabServiceIconButton {
+    min-width: 32px;
+    min-height: 32px;
+    background: palette(button);
+    border: 1px solid palette(mid);
+    border-radius: 4px;
+    font-size: 16px;
+}
+
+QPushButton#CollabServiceIconButton:hover {
+    background: palette(highlight);
+    color: palette(highlighted-text);
+}
+
+QGroupBox#CollabServiceSettingsBox {
+    border: 1px solid palette(midlight);
+    border-radius: 6px;
+    margin-top: 8px;
+    padding: 8px;
+}
+
+QGroupBox#CollabServiceSettingsBox::title {
+    subcontrol-origin: margin;
+    left: 10px;
+    padding: 0 4px;
+}
+
+QLabel#CollabLobbyTitle {
+    font-size: 22px;
+    font-weight: 600;
+    color: #e5e9f0;
+}
+
+QLabel#CollabLobbyHint {
+    color: #abb2bf;
+    padding-bottom: 6px;
+}
+
+QFrame#CollabLobbyCard {
+    background: palette(alternate-base);
+    border: 2px solid palette(midlight);
+    border-radius: 10px;
+}
+
+QFrame#CollabLobbyCard:hover {
+    border-color: palette(highlight);
+}
+
+QLabel#CollabLobbyGlyph {
+    font-size: 30px;
+    min-width: 40px;
+}
+
+QLabel#CollabLobbyRoomName {
+    font-size: 16px;
+    font-weight: 600;
+    color: #e5e9f0;
+}
+
+QLabel#CollabLobbyStatus {
+    color: #98c379;
+}
+
+QLabel#CollabLobbyStatus[offline="true"] {
+    color: #d19a66;
+}
+
+QLabel#CollabLobbyMeta {
+    color: #b6beca;
+}
+
+QPushButton#CollabLobbyIconButton {
+    background: palette(highlight);
+    color: palette(highlighted-text);
+    border: none;
+    border-radius: 5px;
+    min-width: 32px;
+    min-height: 30px;
+    font-size: 15px;
+}
+
+QPushButton#CollabLobbyIconButton:hover {
+    background: palette(mid);
+}
+
+QPushButton#CollabLobbyIconButton:disabled {
+    background: transparent;
+    border: 1px solid palette(mid);
+    color: palette(placeholder-text);
+}

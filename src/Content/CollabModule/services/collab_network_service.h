@@ -1,0 +1,95 @@
+#pragma once
+#include "Libs/Net/i_peer_transport.h"
+#include "Libs/Net/i_peer_transport_listener.h"
+
+#include <QObject>
+#include <QString>
+#include <QVector>
+
+#include <functional>
+#include <memory>
+
+class CommandContext;
+class ICollabCrypto;
+class UsersService;
+
+/// Сетевой режим узла: единственный транспорт на процесс, выключатель
+/// `collab.enabled`, обнаружение пиров и доставка сообщений сервисам.
+///
+/// Транспорт создаётся при включении и останавливается при выключении.
+/// Сохранённое `collab.enabled = true` из профиля не поднимает сеть само:
+/// при создании службы режим сбрасывается в «выключено».
+class CollabNetworkService final : public QObject, public IPeerTransportListener {
+	Q_OBJECT
+public:
+	using TransportFactory = std::function<std::unique_ptr<IPeerTransport>()>;
+	using ConfigFactory = std::function<bool(TransportConfig&, QString* error)>;
+
+	explicit CollabNetworkService(UsersService* users,
+		std::shared_ptr<CommandContext> globalContext, QObject* parent = nullptr);
+	/// Тестовый/сервисный вход: свои транспорт и способ собрать конфигурацию.
+	CollabNetworkService(std::shared_ptr<CommandContext> globalContext,
+		TransportFactory transportFactory, ConfigFactory configFactory,
+		std::shared_ptr<ICollabCrypto> crypto = nullptr,
+		QObject* parent = nullptr);
+	~CollabNetworkService() override;
+
+	bool isNetworkEnabled() const;
+	bool isRunning() const;
+	bool isE2EEnabled() const;
+	void setGroupKeyAuthority(bool enabled);
+	bool isGroupKeyAuthority() const;
+	quint64 groupEpoch() const;
+	std::shared_ptr<CommandContext> globalContext() const;
+	quint16 localPort() const;
+	PeerId localPeerId() const;
+	QVector<PeerInfo> discoveredPeers() const;
+	QVector<PeerSessionInfo> peers() const;
+	/// Сырой канал без app-level E2E. Для сообщений Collab использовать `send`.
+	IPeerChannel* channel(const PeerId& peer, ChannelId id);
+	/// Отправка с app-level E2E: запечатывает payload для конкретного пира.
+	bool send(const PeerId& peer, ChannelId channel, const QByteArray& payload,
+		QString* error = nullptr);
+
+	bool setEnabled(bool enabled, QString* error = nullptr);
+	bool setListenPort(quint16 port, QString* error = nullptr);
+	void setRoomPassword(const QString& password);
+	bool isForceDiscovery() const;
+	bool setForceDiscovery(bool enabled, QString* error = nullptr);
+	bool connectTo(const QHostAddress& address, quint16 port,
+		const QString& password = {}, QString* error = nullptr);
+	bool connectTo(const QString& address, const QString& password = {},
+		QString* error = nullptr);
+	void disconnectPeer(const PeerId& peer,
+		DisconnectReason reason = DisconnectReason::LocalRequest);
+	void disconnectAll();
+	void refreshPeers();
+
+	// IPeerTransportListener
+	void onPeerDiscovered(const PeerInfo& peer) override;
+	void onPeerLost(const PeerId& peer) override;
+	void onPeerConnected(const PeerSessionInfo& session) override;
+	void onPeerDisconnected(const PeerId& peer, DisconnectReason reason) override;
+	void onChannelOpened(const PeerId& peer, const ChannelSpec& channel) override;
+	void onMessage(const PeerId& peer, ChannelId channel,
+		const QByteArray& payload) override;
+	void onTransportError(const QString& context, const QString& message) override;
+
+signals:
+	void statusChanged();
+	void peersChanged();
+	void errorOccurred(const QString& message);
+	void peerDiscovered(const PeerInfo& peer);
+	void peerLost(const PeerId& peer);
+	void peerConnected(const PeerSessionInfo& session);
+	void peerDisconnected(const PeerId& peer, DisconnectReason reason);
+	void channelOpened(const PeerId& peer, const ChannelSpec& channel);
+	void messageReceived(const PeerId& peer, ChannelId channel,
+		const QByteArray& payload);
+	void transportError(const QString& context, const QString& message);
+	void connectionLog(const QString& message);
+
+private:
+	class Private;
+	std::unique_ptr<Private> d;
+};

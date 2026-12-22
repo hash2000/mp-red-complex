@@ -1,0 +1,15 @@
+# Данные одного чата. Каждый чат хранится в отдельном файле этого типа;
+# путь к файлу задаётся сервисом или создаётся автоматически.
+name: collab_chat
+description: История и журнал одного чата Collab
+encrypted: true
+
+wal:
+  checkInterval: 60000
+  maxSizeMb: 20
+
+migrations:
+  - version: 20261220100000
+    description: Initialize chat database
+    up: database_types/migrations/collab_chat/20261220100000-up-Initialize-chat.sql
+    down: database_types/migrations/collab_chat/20261220100000-down.sql

@@ -54,6 +54,8 @@ private slots:
 	void testContext_InterceptorPriorityOverVariablesMode();
 	void testContext_SystemOptionsDescription();
 	void testContext_SystemOptionsStoreRoundTrip();
+	void testContext_SystemOptionBounds();
+	void testContext_SystemOptionsStoreClampsInteger();
 
 	// test_context_buffer
 	void testContextBuffer_TextMetrics();
@@ -115,6 +117,7 @@ private slots:
 	void testLaunchOptions_ResetActions();
 	void testLaunchOptions_HelpAndInvalidArguments();
 	void testLaunchOptions_RejectsPathNames();
+	void testLaunchOptions_CommandOption();
 
 	// test_configuration_updater
 	void testConfigurationUpdater_CheckResetKeepsExtras();

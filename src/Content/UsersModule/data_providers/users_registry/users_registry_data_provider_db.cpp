@@ -22,6 +22,10 @@ static QString kSql_accountDelete = R"(
 static QString kSql_usersSelect = R"(
 	select username from accounts order by last_login desc
 )";
+static QString kSql_accountsSelect = R"(
+	select user_hash, username, created_at, last_login
+	from accounts order by last_login desc
+)";
 
 }
 
@@ -90,7 +94,7 @@ bool UsersRegistryDataProviderDb::updateLastLogin(const QString& userHash) {
 	auto update = conn->prepare(kSql_lastLoginUpdate);
 	update->bindValues({
 		{ ":last_login", QDateTime::currentSecsSinceEpoch() },
-		{ ":username", userHash },
+		{ ":user_hash", userHash },
 		});
 
 	if (!update->exec()) {
@@ -109,7 +113,7 @@ bool UsersRegistryDataProviderDb::removeUser(const QString& userHash) {
 
 	auto deleteRow = conn->prepare(kSql_accountDelete);
 	deleteRow->bindValues({
-		{ ":user_hash", QDateTime::currentSecsSinceEpoch() },
+		{ ":user_hash", userHash },
 		});
 
 	if (!deleteRow->exec()) {
@@ -137,4 +141,22 @@ QStringList UsersRegistryDataProviderDb::listUsernames() const {
 	}
 
 	return usernames;
+}
+
+QVector<UserAccount> UsersRegistryDataProviderDb::listAccounts() const {
+	auto conn = d->databasesService->connection("accounts");
+	if (!conn) {
+		return {};
+	}
+	auto reader = conn->executeQuery(kSql_accountsSelect);
+	QVector<UserAccount> accounts;
+	while (reader && reader->next()) {
+		UserAccount account;
+		account.userHash = reader->value("user_hash").toString();
+		account.username = reader->value("username").toString();
+		account.createdAt = reader->value("created_at").toLongLong();
+		account.lastLogin = reader->value("last_login").toLongLong();
+		accounts.append(account);
+	}
+	return accounts;
 }

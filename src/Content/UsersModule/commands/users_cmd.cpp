@@ -9,6 +9,7 @@
 #include "Content/UsersModule/services/users_service.h"
 #include "Content/UsersModule/services/users_registry_service.h"
 #include "Content/UsersModule/models/user_view.h"
+#include "Libs/Identity/identity.h"
 
 class UsersCommand::Private {
 public:
@@ -20,7 +21,8 @@ public:
 	bool login(std::shared_ptr<CommandContext> context, const QString& username, const QString& password);
 	bool logout(std::shared_ptr<CommandContext> context);
 	bool registerUser(std::shared_ptr<CommandContext> context, const QString& username, const QString& password);
-	bool restoreAccount(std::shared_ptr<CommandContext> context, const QString& seed, const QString& password);
+	bool restoreAccount(std::shared_ptr<CommandContext> context, const QString& seed, const QString& password, const QString& username);
+	bool showIdentity(std::shared_ptr<CommandContext> context);
 };
 
 
@@ -37,7 +39,8 @@ QString UsersCommand::help() const {
 	logout
 	login username=<login>, password=<password>
 	register username=<login>, password=<password>
-	restore seed="<list of seed phrase, all words are separated by a space>", password=<new password>
+	restore seed="<list of seed phrase, all words are separated by a space>", username=<login>, password=<new password>
+	identity
 	)";
 }
 
@@ -118,17 +121,56 @@ bool UsersCommand::Private::registerUser(std::shared_ptr<CommandContext> context
 	return true;
 }
 
-bool UsersCommand::Private::restoreAccount(std::shared_ptr<CommandContext> context, const QString& seed, const QString& password) {
+bool UsersCommand::Private::restoreAccount(std::shared_ptr<CommandContext> context,
+	const QString& seed, const QString& password, const QString& username) {
 	const auto controller = context->commandController();
 	const auto services = controller->services();
 	auto registryService = services->get<UsersRegistryService>();
+
 	const auto wordList = seed.split(" ", Qt::SkipEmptyParts);
-	if (wordList.size() != 12 || wordList.size() != 24) {
-		controller->printError("Seed prase is wrong.");
+	if (wordList.size() != 12 && wordList.size() != 24) {
+		controller->printError("Seed phrase must contain 12 or 24 words.");
 		return false;
 	}
 
-	controller->printSuccess("User restored.");
+	if (username.trimmed().isEmpty()) {
+		controller->printError("Username is required to restore an account on this machine.");
+		return false;
+	}
+
+	if (!registryService->restoreFromSeed(wordList, password, username)) {
+		controller->printError("User restore failed.");
+		return false;
+	}
+
+	controller->printSuccess("User restored. Sign in with the username and new password.");
+	return true;
+}
+
+bool UsersCommand::Private::showIdentity(std::shared_ptr<CommandContext> context) {
+	const auto controller = context->commandController();
+	const auto services = controller->services();
+	auto usersService = services->get<UsersService>();
+
+	if (!usersService->hasIdentity()) {
+		controller->printError("User is not authorized.");
+		return false;
+	}
+
+	const auto card = usersService->identityCard();
+	if (!card) {
+		controller->printError("Identity is not available.");
+		return false;
+	}
+
+	ConsoleTable table({ "Field", "Value" });
+	table.addRow({ "User hash", card->userHash });
+	table.addRow({ "Peer id", Identity::peerId(card->signPublicKey) });
+	table.addRow({ "Sign key", QString::fromLatin1(card->signPublicKey.toBase64()) });
+	table.addRow({ "Box key", QString::fromLatin1(card->boxPublicKey.toBase64()) });
+	table.addRow({ "Identity JSON", usersService->publicIdentityJson() });
+
+	controller->print(table);
 	return true;
 }
 
@@ -156,7 +198,11 @@ bool UsersCommand::execute(std::shared_ptr<CommandContext> context) {
 	else if (action == "restore") {
 		return d->restoreAccount(context,
 			context->variable("seed").toString(),
-			context->variable("password").toString());
+			context->variable("password").toString(),
+			context->variable("username").toString());
+	}
+	else if (action == "identity") {
+		return d->showIdentity(context);
 	}
 
 	return true;

@@ -21,8 +21,9 @@
 #include "Libs/Engine/services/services_registry.h"
 #include "Content/TextEditorModule/services/block_link_registry.h"
 #include "Libs/BaseWidgets/editor/widgets/fold_theme.h"
-#include "Libs/Engine/themes/reading_layout_theme.h"
-#include "Libs/Engine/ui/main_window.h"
+#include "Libs/DocumentsUI/documents_ui_controller.h"
+#include "Libs/DocumentsUI/themes/reading_layout_theme.h"
+#include "Libs/DocumentsUI/ui/main_window.h"
 #include "Libs/Resources/resources.h"
 
 #include <QAction>
@@ -56,6 +57,8 @@
 #include <QUuid>
 #include <QVBoxLayout>
 #include <QWidget>
+
+#include <optional>
 
 #include <algorithm>
 
@@ -237,6 +240,12 @@ struct PagedTextDocument::Private {
 	void loadFoldTheme();
 	/// Язык, переданный при открытии блока (`language`), если он известен.
 	void applyRequestedLanguage();
+	/// Применить стартовые параметры форматирования из контекста (их передаёт
+	/// внешний документ, например FetchApi при редактировании тела запроса).
+	void applyRequestedEditorFormat();
+	/// Записать текущие настройки редактора в переменные контекста: по ним
+	/// внешний документ забирает их после сохранения.
+	void syncEditorContextVariables();
 	void showEncodingDialog();
 
 	/// Подключить общий буфер контекста и обновить состояние документа.
@@ -434,7 +443,7 @@ QWidget* PagedTextDocument::Private::createSearchBar() {
 	// Кнопка настроек ведёт в группу «Параметры поиска» панели свойств.
 	connect(search, &SearchBar::settingsRequested, q, [this] {
 		auto context = q->context();
-		auto* controller = context ? context->commandController() : nullptr;
+		auto* controller = DocumentsUiController::from(context);
 		auto* window = controller ? controller->mainWindow() : nullptr;
 		if (window) {
 			window->showDocumentProperties(q, QStringLiteral("search"));
@@ -1236,6 +1245,67 @@ void PagedTextDocument::Private::applyRequestedLanguage() {
 	}
 }
 
+void PagedTextDocument::Private::applyRequestedEditorFormat() {
+	const auto context = q->context();
+	if (!context || !editor) {
+		return;
+	}
+
+	if (context->hasVariable(QStringLiteral("editor.font-size"))) {
+		const int size = context->variable(QStringLiteral("editor.font-size")).toInt();
+		if (size > 0) {
+			editor->setFontSize(size);
+		}
+	}
+	const auto booleanSetting = [&context](const char* name) -> std::optional<bool> {
+		if (!context->hasVariable(QString::fromLatin1(name))) {
+			return std::nullopt;
+		}
+
+		const auto value = context->variable(QString::fromLatin1(name));
+		// Пустое значение — то же, что отсутствие: действует умолчание.
+		if (value.metaType().id() == QMetaType::QString
+			&& value.toString().isEmpty()) {
+			return std::nullopt;
+		}
+
+		return value.toBool();
+	};
+
+	if (const auto enabled = booleanSetting("editor.word-wrap")) {
+		editor->setWordWrap(*enabled);
+	}
+	if (const auto visible = booleanSetting("editor.line-numbers")) {
+		editor->setLineNumbersVisible(*visible);
+	}
+	if (const auto folding = booleanSetting("editor.folding")) {
+		editor->setFoldingEnabled(*folding);
+	}
+}
+
+void PagedTextDocument::Private::syncEditorContextVariables() {
+	const auto context = q->context();
+	if (!context || !editor) {
+		return;
+	}
+
+	// Внешний документ (FetchApi) читает эти переменные после сохранения:
+	// формат и язык подсветки переносятся вместе с текстом.
+	context->setVariable(QStringLiteral("editor.font-size"), editor->fontSize());
+	context->setVariable(QStringLiteral("editor.word-wrap"), editor->wordWrap());
+	context->setVariable(QStringLiteral("editor.line-numbers"),
+		editor->lineNumbersVisible());
+	context->setVariable(QStringLiteral("editor.folding"),
+		editor->isFoldingEnabled());
+
+	if (const auto* language = editor->highlightingLanguage()) {
+		context->setVariable(QStringLiteral("language"), language->info.id);
+	}
+	else {
+		context->removeVariable(QStringLiteral("language"));
+	}
+}
+
 QString PagedTextDocument::Private::sessionId() const {
 	const auto context = q->context();
 	if (!context) {
@@ -1309,6 +1379,15 @@ void PagedTextDocument::Private::saveSessionNow(bool saveEvenIfClean) {
 		return;
 	}
 	if (!editor || editor->isIndexing() || cachedSession.has_value()) {
+		return;
+	}
+
+	// Порождаемый документ не восстанавливается отдельно: кеш-сессия ему
+	// тоже не нужна. Заодно убираем возможную старую запись с этим id.
+	if (!q->isRestorable()) {
+		if (const QString staleId = sessionId(); !staleId.isEmpty()) {
+			cache->removeSession(staleId);
+		}
 		return;
 	}
 
@@ -1792,9 +1871,11 @@ PagedTextDocument::PagedTextDocument(const LanguageService* languages,
 		});
 	connect(d->editor, &PagedTextEditor::fontSizeChanged, this, [this](int size) {
 		d->syncFontSize(size);
+		d->syncEditorContextVariables();
 	});
 	connect(d->editor, &PagedTextEditor::wordWrapChanged, this, [this](bool enabled) {
 		d->syncWordWrap(enabled);
+		d->syncEditorContextVariables();
 	});
 	connect(d->editor, &PagedTextEditor::lineNumbersVisibleChanged, this,
 		[this](bool visible) {
@@ -1802,6 +1883,7 @@ PagedTextDocument::PagedTextDocument(const LanguageService* languages,
 				const QSignalBlocker blocker(d->lineNumbersCheck);
 				d->lineNumbersCheck->setChecked(visible);
 			}
+			d->syncEditorContextVariables();
 		});
 	connect(d->editor, &PagedTextEditor::cursorLineHighlightEnabledChanged, this,
 		[this](bool enabled) {
@@ -1818,10 +1900,15 @@ PagedTextDocument::PagedTextDocument(const LanguageService* languages,
 		d->syncHighlightingCombo();
 		d->updateFormatButton();
 		d->updateHighlightButton();
+		d->syncEditorContextVariables();
 	});
 	connect(d->editor, &PagedTextEditor::highlightingEnabledChanged, this,
 		[this](bool) {
 			d->updateHighlightButton();
+		});
+	connect(d->editor, &PagedTextEditor::foldingEnabledChanged, this,
+		[this](bool) {
+			d->syncEditorContextVariables();
 		});
 	connect(d->editor, &PagedTextEditor::formattingStarted, this, [this] {
 		d->updateFormatButton();
@@ -1864,6 +1951,14 @@ PagedTextDocument::~PagedTextDocument() {
 
 PagedTextEditor* PagedTextDocument::editor() const {
 	return d->editor;
+}
+
+QString PagedTextDocument::contentType() const {
+	return d->editor ? d->editor->contentType() : QString();
+}
+
+bool PagedTextDocument::setContentType(const QString& contentType) {
+	return d->editor && d->editor->setContentType(contentType);
 }
 
 QWidget* PagedTextDocument::createPropertiesEditor(QWidget* parent) {
@@ -2409,6 +2504,7 @@ void PagedTextDocument::onContextAttached() {
 	// документа: шрифт, перенос строк, кодировка и предел буфера.
 	d->applyTextDefaults();
 	d->applyRequestedLanguage();
+	d->applyRequestedEditorFormat();
 
 	// Отступы режима чтения и цвета блоков — оформление из темы профиля.
 	d->loadReadingTheme();
@@ -2416,6 +2512,12 @@ void PagedTextDocument::onContextAttached() {
 
 	// Кеш в базе: состояние несохранённых документов переживает перезапуск.
 	d->setupCache();
+	// Идентификатор сессии — часть состояния документа: общий механизм
+	// восстановления сохраняет его и передаёт при повторном создании.
+	if (const auto session = d->sessionId(); !session.isEmpty()) {
+		setVariable(QStringLiteral("text.session"), session);
+	}
+	d->syncEditorContextVariables();
 	d->setupBlockLink();
 	if (d->cache) {
 		d->cachedSession = d->cache->loadSession(d->sessionId());
@@ -2599,6 +2701,9 @@ QList<DocumentVariable> PagedTextDocumentMetadata::variables() const {
 
 QStringList PagedTextDocumentMetadata::restoreVariables() const {
 	// Файл восстанавливается по пути, виртуальный документ — по содержимому.
-	return { QStringLiteral("path"), QStringLiteral("data") };
+	// `text.session` — идентификатор кеша: без него после перезапуска новый
+	// контекст не нашёл бы несохранённое состояние редактора.
+	return { QStringLiteral("path"), QStringLiteral("data"),
+		QStringLiteral("text.session") };
 }
 

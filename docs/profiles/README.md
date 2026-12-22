@@ -69,6 +69,40 @@ documents.text.block.highlight: true
 - текстовые документы читают эти глобальные значения как значения по умолчанию
   при создании; собственные переключатели документа их не меняют.
 
+## Профиль пользователя
+
+После входа профиль переключается на имя `user hash` (см.
+[docs/identity/README.md](../identity/README.md)):
+
+```text
+<path.profile>/
+  data/accounts.db                 общий локальный реестр: имя → user hash
+  users/<user hash>/
+    auth.enc                       seed-фраза под паролем
+    identity.json                  публичная карточка (ключи, имя, подпись)
+    data/                          приватные базы пользователя (SQLCipher)
+    databases.yaml                 реестр баз пользователя
+  profiles/<user hash>/
+    appearance.yaml                оформление
+    options.yaml                   системные параметры
+```
+
+- `accounts.db` не шифруется: он нужен до ввода пароля, чтобы найти `user hash`
+  по имени. В нём нет seed и ключей.
+- Ключ SQLCipher выводится из seed-фразы, поэтому базы в `users/<hash>/data`
+  открываются только под этим пользователем.
+- Выход возвращает профиль `default` и общий каталог `data/`.
+
+### Интерфейс
+
+Документы модуля `UsersModule`: `user-login` (вход и переход к регистрации),
+`user-register` (форма, затем показ seed-фразы с обязательным подтверждением) и
+`user-profile` (имя, `userHash`, `peerId`, публичные ключи и карточка). Профиль
+без входа показывает «Гость» и кнопку «Войти». При смене пользователя каталог
+активной темы сохраняется, поэтому глифы документов и оформление не пропадают;
+пароль и seed не покидают машину. `UserWidget` и `UsersService` доступны через
+команды `users` и `documents`.
+
 ## Параметры запуска
 
 Тема и yaml-приложение из командной строки имеют приоритет над профилем:
@@ -91,6 +125,22 @@ Launcher.exe --system-hard-reset    # архив текущей конфигур
 
 Те же действия доступны командой `system action=check-reset` и
 `system action=hard-reset` в консоли приложения.
+
+### Отдельный профиль для тестов
+
+Переменная окружения `REDCOMPLEX_PROFILE_DIR` заменяет `path.profile`
+(`%LOCALAPPDATA%\Hash2000\red-complex`) указанным каталогом. Так проверки
+запускаются в изолированном профиле и не трогают настройки, журнал и отчёты
+пользователя:
+
+```powershell
+$env:REDCOMPLEX_PROFILE_DIR = 'C:\temp\redcomplex-profile'
+.\build\x64-Clang-Debug\Launcher.exe
+```
+
+Каталог должен содержать рабочую копию конфигурации (`bootstrap.yaml`,
+`applications`, `assets`, `database_types`): скопируйте туда содержимое
+`src\Configurations`. Этим пользуется `scripts\run-crash-test.ps1`.
 
 ## Доступ к базам данных
 

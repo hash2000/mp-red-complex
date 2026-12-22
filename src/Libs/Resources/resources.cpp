@@ -64,7 +64,16 @@ bool Resources::load() {
 	qDebug() << "Load resources";
 	const auto bootstrapDir = QDir::current();
 	const auto bootstrapPath = bootstrapDir.path();
-	const auto configPath = QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation);
+
+	// Рабочий каталог профиля. Переменная окружения нужна тестам и
+	// переносимым запускам: проверка падений не должна трогать профиль
+	// пользователя и оставлять в нём отчёты.
+	auto configPath = QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation);
+	const auto profileOverride = qEnvironmentVariable("REDCOMPLEX_PROFILE_DIR");
+	if (!profileOverride.trimmed().isEmpty()) {
+		configPath = QDir(profileOverride).absolutePath();
+		qInfo() << "Profile directory override:" << configPath;
+	}
 
 	qDebug() << "Bootstrap path:" << bootstrapPath;
 	d->defaultsDirectories.set("path.bootstrap", bootstrapPath);
@@ -160,6 +169,11 @@ bool Resources::Private::loadDefaults() {
 }
 
 bool Resources::loadProfile(const QString& userHash) {
+	// Тема не входит в defaults: её публикует BootstrapManager после выбора
+	// профиля. При смене пользователя сохраняем текущий каталог темы, иначе
+	// после входа исчезают глифы/оформление (в том числе в диалоге создания
+	// документа).
+	const auto previousTheme = Directories.get(QStringLiteral("path.theme"));
 
 	Directories.clear();
 	Variables.clear();
@@ -175,12 +189,29 @@ bool Resources::loadProfile(const QString& userHash) {
 		return false;
 	}
 
+	if (previousTheme && QDir(previousTheme->absolutePath()).exists()) {
+		Directories.set(QStringLiteral("path.theme"), previousTheme.value());
+	}
+
 	if (userHash.isEmpty()) {
 		return true;
 	}
 
 	auto userBasePathOpt = createProfilePath(userHash);
-	return userBasePathOpt.has_value();
+	if (!userBasePathOpt) {
+		return false;
+	}
+
+	// Закрытые базы пользователя лежат в его каталоге, а не в общем data/:
+	// иначе после смены пользователя файлы остаются зашифрованными чужим
+	// ключом, а реестр баз смешивает разных пользователей.
+	const auto userBasePath = userBasePathOpt.value();
+	Directories.set("path.databases", userBasePath.filePath("data"));
+	Directories.set("path.databases.registry", userBasePath.filePath("databases.yaml"));
+	Directories.set("path.databases.fetch_api.file",
+		userBasePath.filePath("data/fetch_api.db"));
+
+	return true;
 }
 
 std::optional<QDir> Resources::createProfilePath(const QString& userHash, bool checkOnly) {

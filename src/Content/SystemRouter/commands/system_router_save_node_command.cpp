@@ -5,7 +5,8 @@
 #include "Libs/Engine/scripting/command_controller.h"
 #include "Libs/Engine/scripting/documents/document_state_commands.h"
 #include "Libs/Engine/services/services_registry.h"
-#include "Libs/Engine/ui/main_window.h"
+#include "Libs/DocumentsUI/documents_ui_controller.h"
+#include "Libs/DocumentsUI/ui/main_window.h"
 
 #include <QThread>
 
@@ -66,11 +67,11 @@ QString SystemRouterSaveNodeCommand::help() const {
 }
 
 bool SystemRouterSaveNodeCommand::execute(std::shared_ptr<CommandContext> context) {
-	if (!context || !context->commandController()) {
+	auto* controller = DocumentsUiController::from(context);
+	if (!controller) {
 		return false;
 	}
 
-	auto* controller = context->commandController();
 	auto* window = controller->mainWindow();
 	if (!window) {
 		controller->printError(QStringLiteral(

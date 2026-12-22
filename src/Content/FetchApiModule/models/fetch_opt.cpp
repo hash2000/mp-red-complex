@@ -10,6 +10,7 @@
 #include <QStringList>
 #include <QUrl>
 #include <QUrlQuery>
+#include <QUuid>
 
 namespace {
 
@@ -54,13 +55,58 @@ QJsonObject keyValuesJson(const FetchApiKeyValues& values) {
 	return result;
 }
 
+/// Пары в виде application/x-www-form-urlencoded: `a=1&b=2` с процентным
+/// кодированием значений (пробел — `%20`).
+QByteArray urlEncodedBody(const FetchApiKeyValues& values) {
+	QUrlQuery query;
+	for (const auto& [name, value] : values) {
+		query.addQueryItem(name, value);
+	}
+
+	return query.toString(QUrl::FullyEncoded).toUtf8();
+}
+
+/// Экранирование значения внутри заголовка Content-Disposition.
+QString quotedMultipartValue(QString value) {
+	value.replace(QLatin1Char('\\'), QStringLiteral("\\\\"));
+	value.replace(QLatin1Char('"'), QStringLiteral("\\\""));
+	return value;
+}
+
+/// Тело multipart/form-data с текстовыми полями. Файлы не поддерживаются:
+/// значение поля — обычный текст. Граница приходит от модели, поэтому
+/// заголовок Content-Type и тело всегда согласованы.
+QByteArray multipartBody(const FetchApiKeyValues& values, const QByteArray& boundary) {
+	QByteArray result;
+	const auto separator = QByteArrayLiteral("--") + boundary + QByteArrayLiteral("\r\n");
+	const auto closing = QByteArrayLiteral("--") + boundary + QByteArrayLiteral("--\r\n");
+
+	for (const auto& [name, value] : values) {
+		result += separator;
+		result += "Content-Disposition: form-data; name=\""
+			+ quotedMultipartValue(name).toUtf8() + "\"\r\n\r\n";
+		result += value.toUtf8();
+		result += "\r\n";
+	}
+
+	result += closing;
+	return result;
+}
+
 } // namespace
 
 class FetchApiOpt::Private {
 public:
 	QString location;
 	FetchApiMethod method = FetchApiMethod::Get;
+	FetchApiBodyMode bodyMode = FetchApiBodyMode::Json;
 	QByteArray body;
+	FetchApiKeyValues formParameters;
+	FetchApiKeyValues multipartParameters;
+	/// Граница multipart фиксируется на время жизни модели: заголовок
+	/// Content-Type и тело запроса должны совпадать.
+	QByteArray multipartBoundary = QByteArrayLiteral("----RedComplexBoundary")
+		+ QUuid::createUuid().toString(QUuid::WithoutBraces).toLatin1();
 	FetchApiKeyValues parameters;
 	FetchApiKeyValues headers;
 	FetchApiSslPolicy sslPolicy = FetchApiSslPolicy::Strict;
@@ -149,6 +195,24 @@ QByteArray FetchApiOpt::httpMethodName() const {
 	return Format<FetchApiMethod>::format(d->method).toLatin1();
 }
 
+FetchApiBodyMode FetchApiOpt::bodyMode() const {
+	return d->bodyMode;
+}
+
+void FetchApiOpt::setBodyMode(FetchApiBodyMode value) {
+	d->bodyMode = value;
+}
+
+bool FetchApiOpt::setBodyMode(const QString& value) {
+	const auto parsed = From<FetchApiBodyMode>::from(value);
+	if (!parsed) {
+		return false;
+	}
+
+	d->bodyMode = *parsed;
+	return true;
+}
+
 const QByteArray& FetchApiOpt::body() const {
 	return d->body;
 }
@@ -159,6 +223,45 @@ void FetchApiOpt::setBody(const QByteArray& value) {
 
 void FetchApiOpt::setBodyText(const QString& value) {
 	d->body = value.toUtf8();
+}
+
+const FetchApiKeyValues& FetchApiOpt::formParameters() const {
+	return d->formParameters;
+}
+
+void FetchApiOpt::setFormParameters(const FetchApiKeyValues& value) {
+	d->formParameters = value;
+}
+
+void FetchApiOpt::setFormParametersFormatted(const QString& value) {
+	d->formParameters = FetchApiFormat::parseKeyValues(value);
+}
+
+const FetchApiKeyValues& FetchApiOpt::multipartParameters() const {
+	return d->multipartParameters;
+}
+
+void FetchApiOpt::setMultipartParameters(const FetchApiKeyValues& value) {
+	d->multipartParameters = value;
+}
+
+void FetchApiOpt::setMultipartParametersFormatted(const QString& value) {
+	d->multipartParameters = FetchApiFormat::parseKeyValues(value);
+}
+
+QByteArray FetchApiOpt::requestBody() const {
+	switch (d->bodyMode) {
+	case FetchApiBodyMode::None:
+		return {};
+	case FetchApiBodyMode::Json:
+		return d->body;
+	case FetchApiBodyMode::UrlEncoded:
+		return urlEncodedBody(d->formParameters);
+	case FetchApiBodyMode::Multipart:
+		return multipartBody(d->multipartParameters, d->multipartBoundary);
+	}
+
+	return {};
 }
 
 const FetchApiKeyValues& FetchApiOpt::parameters() const {
@@ -333,7 +436,12 @@ QString FetchApiOpt::requestJson() const {
 	result.insert(QStringLiteral("url"), request.url().toString());
 	result.insert(QStringLiteral("headers"), keyValuesJson(d->headers));
 	result.insert(QStringLiteral("params"), keyValuesJson(d->parameters));
-	result.insert(QStringLiteral("body"), QString::fromUtf8(d->body));
+	result.insert(QStringLiteral("body-mode"),
+		Format<FetchApiBodyMode>::format(d->bodyMode));
+	result.insert(QStringLiteral("body"), QString::fromUtf8(requestBody()));
+	result.insert(QStringLiteral("body-form"), keyValuesJson(d->formParameters));
+	result.insert(QStringLiteral("body-multipart"),
+		keyValuesJson(d->multipartParameters));
 	result.insert(QStringLiteral("handler"),
 		Format<FetchApiHandlerType>::format(d->handler));
 	result.insert(QStringLiteral("ssl-policy"),
@@ -359,9 +467,10 @@ QString FetchApiOpt::describeRequest() const {
 				QString::fromUtf8(headers.valueAt(i)));
 	}
 
-	if (!d->body.isEmpty()) {
+	const auto body = requestBody();
+	if (!body.isEmpty()) {
 		lines << QString();
-		lines << QString::fromUtf8(d->body);
+		lines << QString::fromUtf8(body);
 	}
 
 	return lines.join(QLatin1Char('\n'));
@@ -381,11 +490,20 @@ QNetworkRequest FetchApiOpt::request() const {
 		request.setRawHeader(name.toUtf8(), value.toUtf8());
 	}
 
-	// Тело без явного Content-Type отправляется как JSON, если разбирается
-	// как JSON, иначе как обычный текст.
-	if (!d->body.isEmpty() && !hasHeader(kContentTypeHeader)) {
-		request.setHeader(QNetworkRequest::ContentTypeHeader,
-			looksLikeJson(d->body) ? kJsonContentType : kDefaultContentType);
+	// Content-Type задаёт выбранный режим тела. Для JSON он уточняется по
+	// содержимому (как раньше), для multipart добавляется граница.
+	const auto body = requestBody();
+	if (!body.isEmpty() && !hasHeader(kContentTypeHeader)) {
+		QString contentType = bodyModeContentType(d->bodyMode);
+		if (d->bodyMode == FetchApiBodyMode::Json && !looksLikeJson(d->body)) {
+			contentType = kDefaultContentType;
+		}
+		else if (d->bodyMode == FetchApiBodyMode::Multipart) {
+			contentType += QStringLiteral("; boundary=%1")
+				.arg(QString::fromLatin1(d->multipartBoundary));
+		}
+
+		request.setHeader(QNetworkRequest::ContentTypeHeader, contentType);
 	}
 
 	// Политика TrustCustomCa: доверяем только переданным сертификатам.

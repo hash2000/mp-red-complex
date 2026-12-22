@@ -5,17 +5,18 @@
 #include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_node_clipboard.h"
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/DocumentsUI/documents_ui_controller.h"
 #include "Libs/Engine/scripting/command_processor.h"
 #include "Libs/Engine/scripting/documents/document_state_commands.h"
 #include "Libs/Engine/scripting/documents/i_document_state_clipboard.h"
 #include "Libs/Engine/scripting/i_command.h"
 #include "Libs/Engine/scripting/documents_active_context.h"
 #include "Libs/Engine/services/services_registry.h"
-#include "Libs/Engine/scripting/widgets/i_document_metadata.h"
-#include "Libs/Engine/scripting/widgets/widget_registry.h"
-#include "Libs/Engine/ui/doc_widget.h"
-#include "Libs/Engine/ui/main_window.h"
-#include "Libs/Engine/ui/properties_panel.h"
+#include "Libs/DocumentsUI/scripting/widgets/i_document_metadata.h"
+#include "Libs/DocumentsUI/scripting/widgets/widget_registry.h"
+#include "Libs/DocumentsUI/ui/doc_widget.h"
+#include "Libs/DocumentsUI/ui/main_window.h"
+#include "Libs/DocumentsUI/ui/properties_panel.h"
 
 #include <QCheckBox>
 #include <QClipboard>
@@ -32,9 +33,9 @@
 
 namespace {
 
-class TestCommandController : public CommandController {
+class TestCommandController : public DocumentsUiController {
 public:
-	TestCommandController() : CommandController(nullptr, nullptr) {}
+	TestCommandController() : DocumentsUiController(nullptr, nullptr) {}
 	~TestCommandController() override = default;
 
 	CommandProcessor* commandProcessor() const override {
@@ -112,9 +113,9 @@ public:
 
 /// Контроллер с реестром сервисов и процессором команд (для кнопок
 /// состояния документа).
-class ServicesCommandController final : public CommandController {
+class ServicesCommandController final : public DocumentsUiController {
 public:
-	ServicesCommandController() : CommandController(nullptr, nullptr) {
+	ServicesCommandController() : DocumentsUiController(nullptr, nullptr) {
 		servicesRegistry = std::make_unique<TestServicesRegistry>();
 		processor = std::make_unique<CommandProcessor>(nullptr);
 	}

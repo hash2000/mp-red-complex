@@ -18,6 +18,18 @@
 #include "Content/DatabaseModule/services/database_backup_service.h"
 #include "Content/DatabaseModule/services/databases_service.h"
 
+// CollabModule
+#include "Content/CollabModule/services/board_recent_files_service.h"
+
+// DocumentsModule
+#include "Content/DocumentsModule/services/document_sessions_service.h"
+#include "Content/DocumentsModule/services/document_tags_service.h"
+#include "Libs/Engine/scripting/documents/i_document_sessions.h"
+#include "Libs/Engine/scripting/documents/i_document_tags.h"
+
+// DiagnosticsModule
+#include "Content/DiagnosticsModule/services/diagnostics_service.h"
+
 // DirectoryExplorerModule
 #include "Content/DirectoryExplorerModule/services/directory_explorer_service.h"
 
@@ -25,6 +37,13 @@
 #include "Content/UsersModule/services/users_service.h"
 #include "Content/UsersModule/services/users_registry_service.h"
 #include "Content/UsersModule/data_providers/users_registry/users_registry_data_provider_db.h"
+
+// CollabModule
+#include "Content/CollabModule/services/collab_service.h"
+#include "Content/CollabModule/services/collab_network_service.h"
+#include "Content/CollabModule/services/collab_host_service.h"
+#include "Content/CollabModule/services/collab_names_service.h"
+#include "Content/CollabModule/storage/collab_storage.h"
 
 // LanguageService
 #include "Content/TextEditorModule/data_providers/language_db_provider.h"
@@ -47,15 +66,7 @@ public:
 		// Data Providers
 		: resources(res)
 		, globalContext(std::move(context))
-		, usersRegistryDataProvider([this] {	return std::make_unique<UsersRegistryDataProviderDb>(databasesService.get()); })
-
-
-		// Services
-		, databasesService([this] {
-			return std::make_unique<DatabasesService>(
-				resources,
-				globalContext);
-		})
+		, usersRegistryDataProvider([this] {	return std::make_unique<UsersRegistryDataProviderDb>(databases()); })
 	{}
 
 private:
@@ -66,13 +77,18 @@ private:
 	// Data Providers (остаются для обратной совместимости и writer'ов)
 	LazyPtr<IUsersRegistryDataProvider> usersRegistryDataProvider;
 
-
-
-	// Services
-	LazyPtr<DatabasesService> databasesService;
+	/// DatabasesService принадлежит реестру: документы и команды получают его
+	/// через services()->get<DatabasesService>().
+	DatabasesService* databases() {
+		return get<DatabasesService>();
+	}
 
 public:
 	void registerServices() {
+
+		registerFactory<DatabasesService>([this] {
+			return std::make_unique<DatabasesService>(resources, globalContext);
+		});
 
 		// Резервное копирование файлов баз: использует DatabasesService для
 		// открытия/закрытия соединений и проверки копий.
@@ -80,20 +96,49 @@ public:
 			return std::make_unique<DatabaseBackupService>(
 				resources,
 				globalContext,
-				databasesService.get());
+				databases());
+		});
+
+		// Список недавних досок живёт в базе по умолчанию типа board.
+		registerFactory<BoardRecentFilesService>([this] {
+			return std::make_unique<BoardRecentFilesService>(
+				databases());
 		});
 
 		registerFactory<UsersService>([this] {
 			return std::make_unique<UsersService>(
 				resources,
-				databasesService.get(),
+				databases(),
 				usersRegistryDataProvider.get());
+		});
+
+		registerFactory<CollabNetworkService>([this] {
+			return std::make_unique<CollabNetworkService>(
+				get<UsersService>(), globalContext);
+		});
+
+		registerFactory<CollabService>([this] {
+			return std::make_unique<CollabService>(
+				get<UsersService>(), get<CollabNetworkService>());
+		});
+
+		registerFactory<CollabHostService>([this] {
+			return std::make_unique<CollabHostService>(
+				get<CollabNetworkService>(), get<UsersService>(),
+				std::make_unique<CollabStorage>(databases()),
+				get<CollabNamesService>(), databases());
+		});
+
+		registerFactory<CollabNamesService>([this] {
+			return std::make_unique<CollabNamesService>(
+				std::make_unique<CollabStorage>(databases()));
 		});
 
 		registerFactory<UsersRegistryService>([this] {
 			return std::make_unique<UsersRegistryService>(
 				resources,
-				usersRegistryDataProvider.get());
+				usersRegistryDataProvider.get(),
+				globalContext);
 		});
 
 		registerFactory<FetchApiService>([this]() {
@@ -102,7 +147,7 @@ public:
 
 		// Справочник известных заголовков FetchApi живёт в базе fetch_api.
 		registerFactory<FetchApiHeadersService>([this]() {
-			return std::make_unique<FetchApiHeadersService>(databasesService.get());
+			return std::make_unique<FetchApiHeadersService>(databases());
 		});
 
 		registerFactory<DirectoryExplorerService>([]() {
@@ -110,7 +155,22 @@ public:
 		});
 
 		registerFactory<SystemRouterService>([this]() {
-			return std::make_unique<SystemRouterService>(databasesService.get());
+			return std::make_unique<SystemRouterService>(databases());
+		});
+
+		// Общие сведения о документах живут в базе documents: теги классов
+		// и набор открытых документов для восстановления после перезапуска.
+		registerFactory<IDocumentTags>([this]() {
+			return std::make_unique<DocumentTagsService>(databases());
+		});
+		registerFactory<IDocumentSessions>([this]() {
+			return std::make_unique<DocumentSessionsService>(databases());
+		});
+
+		// Диагностика: журнал и аварийные отчёты создаются приложением до
+		// команд, поэтому служба обращается к активным экземплярам Libs/Diag.
+		registerFactory<DiagnosticsService>([this]() {
+			return std::make_unique<DiagnosticsService>(resources);
 		});
 
 
@@ -126,7 +186,7 @@ public:
 			auto service = std::make_unique<LanguageService>(resources);
 			// Единственный источник правил языков — база данных `highlighting`.
 			service->setDefinitionProvider(
-				std::make_unique<LanguageDbProvider>(databasesService.get()));
+				std::make_unique<LanguageDbProvider>(databases()));
 			return service;
 		});
 
@@ -142,12 +202,12 @@ public:
 		// соединение кэширует DatabasesService.
 		registerFactory<TextCacheService>([this] {
 			return std::make_unique<TextCacheService>(
-				databasesService.get(),
+				databases(),
 				globalContext);
 		});
 		registerFactory<ITextBufferStorage>([this] {
 			return std::make_unique<TextCacheService>(
-				databasesService.get(),
+				databases(),
 				globalContext);
 		});
 		registerFactory<BlockLinkRegistry>([] {

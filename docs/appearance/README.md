@@ -25,7 +25,7 @@
 
 ## Что сделано в коде
 
-- `Application::setupAppearance()` (`src/Libs/Engine/application.cpp`) —
+- `Application::setupAppearance()` (`src/Libs/DocumentsUI/application.cpp`) —
   принудительно включает стиль **Fusion** и задаёт шрифт **Segoe UI 9pt**.
   Fusion рисует только по палитре и QSS темы, поэтому вид не зависит от версии
   Windows и её темы оформления.

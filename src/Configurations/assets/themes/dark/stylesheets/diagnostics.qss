@@ -1,0 +1,40 @@
+/* ------------------------------------------------------------------
+   Модуль DiagnosticsModule: документ «Диагностика».
+
+   Кнопки-глифы используют общие правила QToolButton из base.qss.
+   Значения в диалоге доступны только для чтения, поэтому у них снят
+   фон и рамка: текст выглядит как подпись, но выделяется и копируется
+   (Ctrl+C, контекстное меню).
+   ------------------------------------------------------------------ */
+
+QLineEdit#DiagnosticsValue {
+  background: transparent;
+  border: none;
+  padding: 0px;
+  color: #d4d4d4;
+}
+
+QLineEdit#DiagnosticsValue:focus {
+  border: none;
+}
+
+/* Состояние метки статуса задаётся динамическим свойством state
+   ("success" / "error"); пустое значение — нейтральное сообщение. */
+QLabel#DiagnosticsStatus {
+  color: #8f8f8f;
+}
+
+QLabel#DiagnosticsStatus[state="success"] {
+  color: #98c379;
+}
+
+QLabel#DiagnosticsStatus[state="error"] {
+  color: #e06c75;
+}
+
+QPlainTextEdit#DiagnosticsRecords {
+  background-color: #232323;
+  border: 1px solid #3c3c3c;
+  border-radius: 3px;
+  color: #d4d4d4;
+}

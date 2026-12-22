@@ -16,6 +16,7 @@
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_context/context_buffer.h"
 #include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/DocumentsUI/documents_ui_controller.h"
 #include "Libs/Engine/scripting/system_options/system_option.h"
 #include "Libs/Engine/scripting/system_options/system_options_registry.h"
 #include "Libs/Resources/resources.h"
@@ -91,6 +92,7 @@ private slots:
 	void saveAsCreatesFile();
 	void undoRestoresAcrossPageBoundary();
 	void deleteAllPagesAndUndo();
+	void selectAllKeepsScrollPosition();
 	void readOnlyBlocksEditing();
 	void searchReflectsEdits();
 	void documentTracksModificationAndSaves();
@@ -261,9 +263,9 @@ QByteArray readAllBytes(const QString& path) {
 
 /// Контроллер без команд и сервисов: нужен только глобальный контекст
 /// с системными параметрами.
-class TestCommandController : public CommandController {
+class TestCommandController : public DocumentsUiController {
 public:
-	TestCommandController() : CommandController(nullptr, nullptr) {}
+	TestCommandController() : DocumentsUiController(nullptr, nullptr) {}
 	~TestCommandController() override = default;
 
 	CommandProcessor* commandProcessor() const override {
@@ -1484,6 +1486,43 @@ void TestPagedTextEditor::deleteAllPagesAndUndo() {
 
 	QVERIFY(editor.redo());
 	QCOMPARE(editor.lineCount(), 1);
+}
+
+void TestPagedTextEditor::selectAllKeepsScrollPosition() {
+	QStringList lines;
+	for (int line = 0; line < 200; line++) {
+		lines.append(QStringLiteral("line %1").arg(line));
+	}
+	const QString allText = lines.join(QLatin1Char('\n'));
+
+	PagedTextEditor editor;
+	editor.resize(500, 300);
+	editor.setText(allText);
+	QTRY_VERIFY_WITH_TIMEOUT(!editor.isIndexing(), 10000);
+
+	// Ctrl+A: выделен весь текст, курсор — в его конце, но вертикальная
+	// прокрутка остаётся там, где пользователь читал документ.
+	editor.setCursorPosition(40, 2);
+	editor.verticalScrollBar()->setValue(40);
+	QTest::keyClick(&editor, Qt::Key_A, Qt::ControlModifier);
+	QCOMPARE(editor.verticalScrollBar()->value(), 40);
+	QCOMPARE(editor.cursorLine(), editor.lineCount() - 1);
+	QCOMPARE(editor.cursorColumn(), lines.last().size());
+	QCOMPARE(editor.selectedText(), allText);
+
+	// То же для вызова из меню: selectAll() не зависит от способа вызова.
+	editor.setCursorPosition(10, 0);
+	editor.verticalScrollBar()->setValue(10);
+	editor.selectAll();
+	QCOMPARE(editor.verticalScrollBar()->value(), 10);
+	QCOMPARE(editor.selectedText(), allText);
+
+	// Выделение остаётся целым, когда вид уезжает за его пределы, и
+	// повторное выделение по-прежнему не двигает прокрутку.
+	editor.verticalScrollBar()->setValue(150);
+	QCOMPARE(editor.selectedText(), allText);
+	editor.selectAll();
+	QCOMPARE(editor.verticalScrollBar()->value(), 150);
 }
 
 void TestPagedTextEditor::readOnlyBlocksEditing() {

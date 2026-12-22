@@ -23,11 +23,14 @@ target_link_libraries(RedComplexUsersModule
 		Qt6::Core
 		Qt6::Gui
 		Qt6::Widgets
+		Qt6::Concurrent
 
 		unofficial-sodium::sodium
 
 		RedComplexEngine
+		RedComplexDocumentsUI
 		RedComplexBase
 		RedComplexDataStream
 		RedComplexResources
+		RedComplexIdentity
 )

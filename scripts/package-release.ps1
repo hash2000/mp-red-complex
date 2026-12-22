@@ -199,6 +199,14 @@ Write-Host "Развёртывание: $staging"
 
 Copy-Item -LiteralPath $exePath -Destination (Join-Path $staging 'Launcher.exe')
 
+# Внешний обработчик падений: без него fast-fail и переполнение стека
+# не дадут дампа.
+$crashHandler = Join-Path $build 'RedComplexCrashHandler.exe'
+if (-not (Test-Path -LiteralPath $crashHandler)) {
+	throw "Не найден '$crashHandler'. Обработчик собирается вместе с Launcher: cmake --build '$build' --target Launcher"
+}
+Copy-Item -LiteralPath $crashHandler -Destination (Join-Path $staging 'RedComplexCrashHandler.exe')
+
 # Значок для ярлыка RedComplex.lnk: Launcher.exe несёт значок в своих
 # ресурсах, а .cmd в Проводнике без отдельного .ico выглядит консольным.
 $iconSource = Join-Path $root 'src\Launcher\assets\icons\red-complex.ico'

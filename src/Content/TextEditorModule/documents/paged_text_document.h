@@ -1,6 +1,6 @@
 #pragma once
-#include "Libs/Engine/scripting/widgets/i_document_metadata.h"
-#include "Libs/Engine/ui/doc_widget.h"
+#include "Libs/DocumentsUI/scripting/widgets/i_document_metadata.h"
+#include "Libs/DocumentsUI/ui/doc_widget.h"
 
 #include <QString>
 #include <memory>
@@ -24,6 +24,9 @@ public:
 	~PagedTextDocument() override;
 
 	PagedTextEditor* editor() const;
+
+	QString contentType() const override;
+	bool setContentType(const QString& contentType) override;
 
 	QWidget* createPropertiesEditor(QWidget* parent) override;
 	QList<DocumentPropertyGroup> createPropertyGroups(QWidget* parent) override;

@@ -1,4 +1,6 @@
 #pragma once
+#include "Libs/Resources/db/sqlite/sqlite_schema_reader.h"
+
 #include <QVariant>
 #include <QString>
 #include <QVariantMap>
@@ -60,10 +62,18 @@ public:
 	int columnCount() const;
 	QString columnName(int index) const;
 	int columnIndex(const QString& name) const;
+	/// Схема результата: имена, объявленные и фактические типы столбцов.
+	/// Снимок можно получить сразу после `prepare()`/`exec(sql)`, до первого
+	/// `next()`; фактические типы уточняются по мере чтения строк.
+	std::unique_ptr<SQLiteSchemaReader> schema() const;
 
 	// Состояние
 	bool isValid() const;
 	bool isActive() const;
+	/// Последний `next()`/`exec()` завершился ошибкой SQLite, а не SQLITE_DONE.
+	bool hasError() const;
+	/// Текст последней ошибки чтения; пустая строка — ошибки нет.
+	QString error() const;
 
 	// Сброс
 	void reset();

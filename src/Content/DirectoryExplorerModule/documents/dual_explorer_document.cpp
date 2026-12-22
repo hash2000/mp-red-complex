@@ -15,7 +15,8 @@
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_controller.h"
 #include "Libs/Engine/scripting/system_options/system_option.h"
-#include "Libs/Engine/ui/main_window.h"
+#include "Libs/DocumentsUI/documents_ui_controller.h"
+#include "Libs/DocumentsUI/ui/main_window.h"
 
 #include <QAction>
 #include <QClipboard>
@@ -1560,7 +1561,7 @@ void DualExplorerDocument::openFileInEditor(const TreeNodePtr& node) {
 	if (address->scheme() == DirectoryAddress::Scheme::File
 		|| address->scheme() == DirectoryAddress::Scheme::Lan) {
 		auto context = this->context();
-		auto* controller = context ? context->commandController() : nullptr;
+		auto* controller = DocumentsUiController::from(context);
 		auto* window = controller ? controller->mainWindow() : nullptr;
 		if (!window) {
 			logError(tr("Главное окно недоступно"));

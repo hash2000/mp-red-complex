@@ -18,6 +18,8 @@ appearance:
 # тип, уберите его имя из items — файл описания останется на месте.
 database-types:
   items:
+    - board
+    - documents
     - fetch_api
     - text_chunks
     - text_editor
@@ -25,3 +27,5 @@ database-types:
     - system_router
     - accounts
     - game
+    - collab
+    - collab_chat

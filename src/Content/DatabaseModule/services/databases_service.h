@@ -33,6 +33,8 @@ public:
 
 	void setEncryptionKey(const QByteArray& data);
 	void cleadEncryptionKey();
+	/// Ключ в hex для служебной миграции существующей plaintext-базы.
+	QByteArray encryptionKeyHex() const;
 
 	/// Закрывает открытые соединения и перечитывает типы и реестр баз.
 	/// Следующие вызовы открывают базы заново.
@@ -49,6 +51,13 @@ public:
 	QList<DatabaseInfo> databases(const QString& type) const;
 	/// База по имени; nullopt — имя не зарегистрировано.
 	std::optional<DatabaseInfo> database(const QString& name) const;
+	/// Открытые в данный момент соединения (`Private::entries`): именно их
+	/// перечисляет документ `database-query`. Порядок — порядок записей
+	/// соединений (тип и путь).
+	QList<OpenDatabaseInfo> openDatabases() const;
+	/// Соединение открытой базы по ключу из `openDatabases()`; nullptr — база
+	/// уже закрыта.
+	SQLiteConnection* openedConnection(const QString& key) const;
 
 	/// Открыть базу по имени (алиасу). Соединение кэшируется по типу и пути.
 	SQLiteConnection* connection(const QString& name);
@@ -83,9 +92,11 @@ public:
 signals:
 	/// Изменился список баз (создание, копирование, удаление, перечитывание).
 	void databasesChanged();
+	/// Открыта или закрыта база (изменился список `openDatabases()`).
+	void openDatabasesChanged();
 
 private:
-	void shutdown();
+	void shutdown(bool notify = true);
 
 private slots:
 	void onApplicationShutdown();

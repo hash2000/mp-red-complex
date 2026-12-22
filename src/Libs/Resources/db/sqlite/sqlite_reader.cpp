@@ -1,7 +1,48 @@
 #include "Libs/Resources/db/sqlite/sqlite_reader.h"
 #include "Libs/Resources/db/sqlite/sqlite_connection.h"
 #include <QDebug>
+#include <QVector>
 #include <sqlite3.h>
+
+namespace {
+SQLiteColumnType typeFromSqlite(int type) {
+	switch (type) {
+	case SQLITE_INTEGER:
+		return SQLiteColumnType::Integer;
+	case SQLITE_FLOAT:
+		return SQLiteColumnType::Real;
+	case SQLITE_TEXT:
+		return SQLiteColumnType::Text;
+	case SQLITE_BLOB:
+		return SQLiteColumnType::Blob;
+	case SQLITE_NULL:
+		return SQLiteColumnType::Null;
+	default:
+		return SQLiteColumnType::Unknown;
+	}
+}
+
+/// Тип по объявлению столбца — правила affinity SQLite. Пустое объявление
+/// (выражения) и непонятные типы уточняются по фактическим значениям.
+SQLiteColumnType typeFromDeclared(const QString& declaredType) {
+	const QString upper = declaredType.toUpper();
+	if (upper.contains(QStringLiteral("INT"))) {
+		return SQLiteColumnType::Integer;
+	}
+	if (upper.contains(QStringLiteral("CHAR")) || upper.contains(QStringLiteral("CLOB"))
+		|| upper.contains(QStringLiteral("TEXT"))) {
+		return SQLiteColumnType::Text;
+	}
+	if (upper.contains(QStringLiteral("BLOB"))) {
+		return SQLiteColumnType::Blob;
+	}
+	if (upper.contains(QStringLiteral("REAL")) || upper.contains(QStringLiteral("FLOA"))
+		|| upper.contains(QStringLiteral("DOUB"))) {
+		return SQLiteColumnType::Real;
+	}
+	return SQLiteColumnType::Unknown;
+}
+} // namespace
 
 class SQLiteReader::Private {
 public:
@@ -14,11 +55,14 @@ public:
 	SQLiteConnection& connection;
 	sqlite3_stmt* stmt = nullptr;
 	bool hasRow = false;
-	QStringList columnNames;
-	bool firstNext = true;
+	QList<SQLiteColumn> columns;
+	/// Для столбца уже встретилось не-NULL значение: фактический тип найден.
+	QVector<bool> hasValueType;
 	long lasInsertRewind = -1;
+	QString errorText;
 
-	void cacheColumnNames();
+	void refreshSchema();
+	void updateColumnTypes();
 	QVariant extractValue(int column) const;
 	int findColumn(const QString& name) const;
 };
@@ -44,16 +88,18 @@ bool SQLiteReader::exec(const QString& sql) {
 
 	if (rc != SQLITE_OK) {
 		qWarning() << "Failed to prepare statement:" << d->connection.lastError();
+		d->errorText = d->connection.lastError();
 		return false;
 	}
 
-	d->firstNext = true;
+	d->refreshSchema();
 	return true;
 }
 
 bool SQLiteReader::exec() {
 	if (!d->stmt) {
 		qWarning() << "No prepared statement";
+		d->errorText = QStringLiteral("No prepared statement");
 		return false;
 	}
 
@@ -64,20 +110,22 @@ bool SQLiteReader::exec() {
 	if (rc == SQLITE_DONE) {
 		d->hasRow = false;
 		d->lasInsertRewind = sqlite3_last_insert_rowid(d->connection.handle());
+		d->errorText.clear();
 		return true;  // Успешно для INSERT/UPDATE/DELETE
 	}
 	else if (rc == SQLITE_ROW) {
 		// Неожиданно получили строки для не-SELECT запроса
 		d->hasRow = true;
 		d->lasInsertRewind = -1;
-		d->cacheColumnNames();
-		d->firstNext = false;
+		d->updateColumnTypes();
+		d->errorText.clear();
 		return true;
 	}
 	else {
 		qWarning() << "Execute error:" << d->connection.lastError();
 		d->hasRow = false;
 		d->lasInsertRewind = -1;
+		d->errorText = d->connection.lastError();
 		return false;
 	}
 }
@@ -89,7 +137,6 @@ bool SQLiteReader::execQuesry() {
 	}
 
 	reset();
-	d->firstNext = true;
 	return true;
 }
 
@@ -106,9 +153,11 @@ bool SQLiteReader::prepare(const QString& sql) {
 
 	if (rc != SQLITE_OK) {
 		qWarning() << "Failed to prepare statement:" << d->connection.lastError();
+		d->errorText = d->connection.lastError();
 		return false;
 	}
 
+	d->refreshSchema();
 	return true;
 }
 
@@ -223,6 +272,7 @@ void SQLiteReader::clearBindings() {
 
 bool SQLiteReader::next() {
 	if (!d->stmt) {
+		d->errorText = QStringLiteral("No prepared statement");
 		return false;
 	}
 
@@ -231,21 +281,21 @@ bool SQLiteReader::next() {
 	if (rc == SQLITE_ROW) {
 		d->hasRow = true;
 		d->lasInsertRewind = -1;
-		if (d->firstNext) {
-			d->cacheColumnNames();
-			d->firstNext = false;
-		}
+		d->updateColumnTypes();
+		d->errorText.clear();
 		return true;
 	}
 	else if (rc == SQLITE_DONE) {
 		d->hasRow = false;
 		d->lasInsertRewind = sqlite3_last_insert_rowid(d->connection.handle());
+		d->errorText.clear();
 		return false;
 	}
 	else {
 		qWarning() << "Step error:" << d->connection.lastError();
 		d->hasRow = false;
 		d->lasInsertRewind = -1;
+		d->errorText = d->connection.lastError();
 		return false;
 	}
 }
@@ -262,14 +312,53 @@ QVariant SQLiteReader::value(const QString& name) const {
 	return value(d->findColumn(name));
 }
 
-void SQLiteReader::Private::cacheColumnNames() {
-	columnNames.clear();
-	int count = sqlite3_column_count(stmt);
-	columnNames.reserve(count);
+std::unique_ptr<SQLiteSchemaReader> SQLiteReader::schema() const {
+	return std::make_unique<SQLiteSchemaReader>(d->columns);
+}
 
+void SQLiteReader::Private::refreshSchema() {
+	columns.clear();
+	hasValueType.clear();
+	if (!stmt) {
+		return;
+	}
+
+	const int count = sqlite3_column_count(stmt);
+	columns.reserve(count);
+	hasValueType = QVector<bool>(count, false);
 	for (int i = 0; i < count; i++) {
 		const char* name = sqlite3_column_name(stmt, i);
-		columnNames.append(name ? QString::fromUtf8(name) : QString());
+		const char* declared = sqlite3_column_decltype(stmt, i);
+		SQLiteColumn column;
+		column.name = name ? QString::fromUtf8(name) : QString();
+		column.declaredType = declared ? QString::fromUtf8(declared) : QString();
+		column.type = typeFromDeclared(column.declaredType);
+		columns.append(column);
+	}
+}
+
+void SQLiteReader::Private::updateColumnTypes() {
+	if (!stmt) {
+		return;
+	}
+
+	const int count = qMin(static_cast<int>(columns.size()),
+		sqlite3_column_count(stmt));
+	for (int i = 0; i < count; i++) {
+		const int actual = sqlite3_column_type(stmt, i);
+		if (actual == SQLITE_NULL) {
+			// Выражение без объявленного типа, все значения которого NULL.
+			if (columns[i].declaredType.isEmpty() && !hasValueType[i]) {
+				columns[i].type = SQLiteColumnType::Null;
+			}
+			continue;
+		}
+		if (hasValueType[i]) {
+			continue;
+		}
+
+		columns[i].type = typeFromSqlite(actual);
+		hasValueType[i] = true;
 	}
 }
 
@@ -306,11 +395,17 @@ QVariant SQLiteReader::Private::extractValue(int column) const {
 }
 
 int SQLiteReader::Private::findColumn(const QString& name) const {
-	int index = columnNames.indexOf(name);
+	int index = -1;
+	for (int i = 0; i < columns.size(); i++) {
+		if (columns[i].name == name) {
+			index = i;
+			break;
+		}
+	}
 	if (index == -1) {
 		// Поиск без учета регистра
-		for (int i = 0; i < columnNames.size(); i++) {
-			if (columnNames[i].compare(name, Qt::CaseInsensitive) == 0) {
+		for (int i = 0; i < columns.size(); i++) {
+			if (columns[i].name.compare(name, Qt::CaseInsensitive) == 0) {
 				return i;
 			}
 		}
@@ -321,7 +416,7 @@ int SQLiteReader::Private::findColumn(const QString& name) const {
 }
 
 bool SQLiteReader::isNull(int column) const {
-	if (!d->stmt) return true;
+	if (!d->stmt || column < 0 || column >= d->columns.size()) return true;
 	return sqlite3_column_type(d->stmt, column) == SQLITE_NULL;
 }
 
@@ -330,12 +425,12 @@ bool SQLiteReader::isNull(const QString& name) const {
 }
 
 int SQLiteReader::columnCount() const {
-	return d->stmt ? sqlite3_column_count(d->stmt) : 0;
+	return d->stmt ? static_cast<int>(d->columns.size()) : 0;
 }
 
 QString SQLiteReader::columnName(int index) const {
-	if (index >= 0 && index < d->columnNames.size()) {
-		return d->columnNames[index];
+	if (index >= 0 && index < d->columns.size()) {
+		return d->columns[index].name;
 	}
 	return QString();
 }
@@ -352,13 +447,27 @@ bool SQLiteReader::isActive() const {
 	return d->stmt != nullptr;
 }
 
+bool SQLiteReader::hasError() const {
+	return !d->errorText.isEmpty();
+}
+
+QString SQLiteReader::error() const {
+	return d->errorText;
+}
+
 void SQLiteReader::reset() {
 	if (d->stmt) {
 		sqlite3_reset(d->stmt);
 	//	sqlite3_clear_bindings(d->stmt);
 		d->hasRow = false;
 		d->lasInsertRewind = -1;
-		d->firstNext = true;
+		d->errorText.clear();
+		// Новый проход может вернуть значения других типов: тип столбца
+		// снова выводится из объявления и уточняется по первому значению.
+		for (int i = 0; i < d->columns.size(); i++) {
+			d->columns[i].type = typeFromDeclared(d->columns[i].declaredType);
+		}
+		d->hasValueType.fill(false);
 	}
 }
 
@@ -369,8 +478,10 @@ void SQLiteReader::finish() {
 		d->stmt = nullptr;
 		d->hasRow = false;
 		d->lasInsertRewind = -1;
-		d->columnNames.clear();
+		d->columns.clear();
+		d->hasValueType.clear();
 	}
+	d->errorText.clear();
 }
 
 long SQLiteReader::lastInsert() const {

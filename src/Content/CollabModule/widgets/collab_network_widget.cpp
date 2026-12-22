@@ -1,0 +1,504 @@
+#include "Content/CollabModule/widgets/collab_network_widget.h"
+#include "Content/CollabModule/services/collab_network_service.h"
+#include "Content/CollabModule/services/collab_host_service.h"
+#include "Content/CollabModule/widgets/guest_chat_dialog.h"
+
+#include <QCheckBox>
+#include <QDateTime>
+#include <QFormLayout>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QListWidget>
+#include <QMessageBox>
+#include <QPlainTextEdit>
+#include <QPointer>
+#include <QPushButton>
+#include <QSet>
+#include <QSignalBlocker>
+#include <QSplitter>
+#include <QTabWidget>
+#include <QTimer>
+#include <QToolButton>
+#include <QVBoxLayout>
+
+#include <algorithm>
+
+namespace {
+QString disconnectReasonName(DisconnectReason reason) {
+	switch (reason) {
+	case DisconnectReason::LocalRequest:
+		return QStringLiteral("локальный запрос");
+	case DisconnectReason::RemoteRequest:
+		return QStringLiteral("удалённый запрос");
+	case DisconnectReason::Timeout:
+		return QStringLiteral("таймаут");
+	case DisconnectReason::HandshakeFailed:
+		return QStringLiteral("ошибка рукопожатия");
+	case DisconnectReason::TransportError:
+		return QStringLiteral("ошибка транспорта");
+	case DisconnectReason::ProtocolError:
+		return QStringLiteral("ошибка протокола");
+	}
+	return QStringLiteral("неизвестно");
+}
+} // namespace
+
+class CollabNetworkWidget::Private {
+public:
+	CollabNetworkWidget* q = nullptr;
+	CollabNetworkService* service = nullptr;
+	CollabHostService* host = nullptr;
+	QCheckBox* enabledCheck = nullptr;
+	QCheckBox* forceDiscoveryCheck = nullptr;
+	QLabel* statusValue = nullptr;
+	QLabel* peerIdValue = nullptr;
+	QLabel* portValue = nullptr;
+	QListWidget* peersList = nullptr;
+	QTimer* refreshTimer = nullptr;
+	QPushButton* lobbyButton = nullptr;
+	QPushButton* chatButton = nullptr;
+	QPlainTextEdit* log = nullptr;
+	QString selectedPeer;
+	struct RowState {
+		PeerInfo peer;
+		bool requested = false;
+		bool connected = false;
+		bool connecting = false;
+		bool lobby = false;
+		QString status;
+	};
+	QHash<QString, RowState> rows;
+	QHash<PeerId, QPointer<GuestChatDialog>> guestChatDialogs;
+	QString lastSignature;
+	bool updating = false;
+};
+
+CollabNetworkWidget::CollabNetworkWidget(CollabNetworkService* service,
+	CollabHostService* host, QWidget* parent)
+	: QWidget(parent)
+	, d(std::make_unique<Private>()) {
+	d->q = this;
+	d->service = service;
+	d->host = host;
+
+	auto* tabs = new QTabWidget(this);
+
+	auto* networkTab = new QWidget(tabs);
+	auto* networkLayout = new QVBoxLayout(networkTab);
+	d->enabledCheck = new QCheckBox(QStringLiteral("Сетевой режим"), networkTab);
+	auto* networkHeader = new QHBoxLayout();
+	networkHeader->addWidget(d->enabledCheck);
+	d->forceDiscoveryCheck = new QCheckBox(
+		QStringLiteral("Принудительное обнаружение"), networkTab);
+	d->forceDiscoveryCheck->setToolTip(QStringLiteral(
+		"Объявлять узел в локальной сети, даже если у него нет сервисов. "
+		"Только для тестирования."));
+	networkHeader->addWidget(d->forceDiscoveryCheck);
+	networkHeader->addStretch(1);
+	auto* servicesButton = new QPushButton(
+		QStringLiteral("🧩  Сервисы"), networkTab);
+	servicesButton->setToolTip(QStringLiteral("Перейти к сервисам"));
+	servicesButton->setAccessibleName(QStringLiteral("Сервисы"));
+	auto* lobbyButton = new QPushButton(QStringLiteral("🏠  Лобби"), networkTab);
+	lobbyButton->setToolTip(QStringLiteral("Открыть лобби"));
+	lobbyButton->setAccessibleName(QStringLiteral("Лобби"));
+	auto* guestButton = new QPushButton(
+		QStringLiteral("👥  Гостевая комната"), networkTab);
+	guestButton->setToolTip(QStringLiteral("Гостевая комната"));
+	guestButton->setAccessibleName(QStringLiteral("Гостевая комната"));
+	auto* auditButton = new QPushButton(QStringLiteral("🧾  Аудит"), networkTab);
+	auditButton->setToolTip(QStringLiteral("Аудит сервера"));
+	auditButton->setAccessibleName(QStringLiteral("Аудит"));
+	networkLayout->addLayout(networkHeader);
+
+	auto* form = new QFormLayout();
+	d->statusValue = new QLabel(networkTab);
+	d->peerIdValue = new QLabel(networkTab);
+	d->portValue = new QLabel(networkTab);
+	d->peerIdValue->setTextInteractionFlags(Qt::TextSelectableByMouse);
+	form->addRow(QStringLiteral("Состояние"), d->statusValue);
+	form->addRow(QStringLiteral("peerId"), d->peerIdValue);
+	form->addRow(QStringLiteral("Порт"), d->portValue);
+	networkLayout->addLayout(form);
+	auto* actionColumn = new QVBoxLayout();
+	for (auto* button : { servicesButton, lobbyButton, guestButton, auditButton }) {
+		button->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+		actionColumn->addWidget(button);
+	}
+	networkLayout->addLayout(actionColumn);
+	auto* devToolsButton = new QToolButton(networkTab);
+	devToolsButton->setObjectName(QStringLiteral("CollabNetworkDevTools"));
+	devToolsButton->setText(QStringLiteral("🧪  DevTools"));
+	devToolsButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+	devToolsButton->setToolTip(QStringLiteral("Открыть отладку сетевых событий Collab"));
+	devToolsButton->setAccessibleName(QStringLiteral("DevTools"));
+	networkLayout->addWidget(devToolsButton, 0, Qt::AlignLeft);
+	networkLayout->addStretch(1);
+	tabs->addTab(networkTab, QStringLiteral("Сеть"));
+
+	auto* peersTab = new QWidget(tabs);
+	auto* peersLayout = new QVBoxLayout(peersTab);
+	d->peersList = new QListWidget(peersTab);
+	d->log = new QPlainTextEdit(peersTab);
+	d->log->setReadOnly(true);
+	d->log->setPlaceholderText(QStringLiteral("Журнал подключений"));
+	auto* peersSplitter = new QSplitter(Qt::Vertical, peersTab);
+	peersSplitter->addWidget(d->peersList);
+	peersSplitter->addWidget(d->log);
+	peersSplitter->setStretchFactor(0, 3);
+	peersSplitter->setStretchFactor(1, 1);
+	peersLayout->addWidget(peersSplitter, 1);
+	auto* refreshButton = new QPushButton(QStringLiteral("↻"), peersTab);
+	refreshButton->setToolTip(QStringLiteral("Обновить список соседей"));
+	refreshButton->setAccessibleName(QStringLiteral("Обновить"));
+	d->lobbyButton = new QPushButton(QStringLiteral("🏠"), peersTab);
+	d->lobbyButton->setToolTip(QStringLiteral("Открыть лобби узла"));
+	d->lobbyButton->setAccessibleName(QStringLiteral("В лобби"));
+	d->lobbyButton->setVisible(false);
+	d->chatButton = new QPushButton(QStringLiteral("💬"), peersTab);
+	d->chatButton->setToolTip(QStringLiteral("Чат с гостем до входа в лобби"));
+	d->chatButton->setAccessibleName(QStringLiteral("Чат с гостем"));
+	d->chatButton->setVisible(false);
+	auto* clearLogButton = new QPushButton(QStringLiteral("🧹"), peersTab);
+	clearLogButton->setToolTip(QStringLiteral("Очистить журнал подключений"));
+	clearLogButton->setAccessibleName(QStringLiteral("Очистить журнал"));
+	auto* helpButton = new QPushButton(QStringLiteral("❔"), peersTab);
+	helpButton->setToolTip(QStringLiteral("Справка по причинам отключения"));
+	helpButton->setAccessibleName(QStringLiteral("Справка"));
+	auto* peerActions = new QHBoxLayout();
+	peerActions->addWidget(d->lobbyButton);
+	peerActions->addWidget(d->chatButton);
+	peerActions->addStretch(1);
+	peerActions->addWidget(helpButton);
+	peerActions->addWidget(clearLogButton);
+	peerActions->addWidget(refreshButton);
+	peersLayout->addLayout(peerActions);
+	tabs->addTab(peersTab, QStringLiteral("Рядом"));
+
+	auto* layout = new QVBoxLayout(this);
+	layout->setContentsMargins(0, 0, 0, 0);
+	layout->addWidget(tabs);
+
+	connect(d->enabledCheck, &QCheckBox::toggled, this, [this](bool checked) {
+		if (d->updating) {
+			return;
+		}
+		QString error;
+		if (!d->service || !d->service->setEnabled(checked, &error)) {
+			emit statusMessage(error.isEmpty()
+				? QStringLiteral("Не удалось изменить сетевой режим.") : error, true);
+			refresh();
+			return;
+		}
+		emit statusMessage(checked ? QStringLiteral("Сетевой режим включён.")
+			: QStringLiteral("Сетевой режим выключен."), false);
+		refresh();
+	});
+	connect(d->forceDiscoveryCheck, &QCheckBox::toggled, this, [this](bool checked) {
+		if (d->updating || !d->service) {
+			return;
+		}
+		QString error;
+		if (!d->service->setForceDiscovery(checked, &error)) {
+			emit statusMessage(QStringLiteral("Обнаружение не изменено: %1").arg(error),
+				true);
+			refresh();
+			return;
+		}
+		emit statusMessage(checked
+			? QStringLiteral("Принудительное обнаружение включено.")
+			: QStringLiteral("Принудительное обнаружение выключено."), false);
+	});
+	connect(refreshButton, &QPushButton::clicked, this,
+		&CollabNetworkWidget::refresh);
+	connect(devToolsButton, &QToolButton::clicked, this,
+		&CollabNetworkWidget::openDevToolsRequested);
+	connect(d->lobbyButton, &QPushButton::clicked, this,
+		&CollabNetworkWidget::openLobbyRequested);
+	connect(d->chatButton, &QPushButton::clicked, this, [this] {
+		const auto it = d->rows.constFind(d->selectedPeer);
+		if (it == d->rows.constEnd() || !d->host) {
+			return;
+		}
+		auto* dialog = new GuestChatDialog(d->host,
+			QByteArray::fromHex(d->selectedPeer.toLatin1()),
+			QStringLiteral("Чат с %1").arg(it->peer.displayName), this);
+		dialog->setAttribute(Qt::WA_DeleteOnClose);
+		dialog->show();
+	});
+	if (d->host) {
+		connect(d->host, &CollabHostService::guestChatMessageReceived, this,
+			[this](const PeerId& peer, const QString& author,
+				const QString& text, qint64) {
+				// На сервере чатом занимается гостевая комната. Клиенту
+				// открываем диалог, иначе сообщение до входа в лобби
+				// просто некуда показать.
+				if (d->host->hasLocalServices()) {
+					return;
+				}
+				auto& dialog = d->guestChatDialogs[peer];
+				if (!dialog) {
+					QString name;
+					const auto it = d->rows.constFind(QString::fromLatin1(peer.toHex()));
+					if (it != d->rows.constEnd()) {
+						name = it->peer.displayName;
+					}
+					dialog = new GuestChatDialog(d->host, peer,
+						name.isEmpty() ? QStringLiteral("Чат с сервером")
+							: QStringLiteral("Чат с %1").arg(name), this);
+					dialog->setAttribute(Qt::WA_DeleteOnClose);
+					dialog->show();
+				}
+				dialog->addIncoming(author, text);
+			});
+	}
+	connect(clearLogButton, &QPushButton::clicked, d->log,
+		&QPlainTextEdit::clear);
+	connect(helpButton, &QPushButton::clicked, this, [this] {
+		QMessageBox::information(this, QStringLiteral("Причины отключения"),
+			QStringLiteral(
+				"<b>1 — RemoteRequest</b><br>"
+				"Удалённая сторона закрыла соединение (Bye): выключила сеть, "
+				"выгнала участника или завершила приложение.<br><br>"
+				"<b>2 — Timeout</b><br>"
+				"Не пришли ping/pong за отведённое время.<br><br>"
+				"<b>3 — HandshakeFailed</b><br>"
+				"Не сошлись версия протокола, appId, подпись карточки или "
+				"параметр комнаты.<br><br>"
+				"<b>4 — TransportError</b><br>"
+				"Ошибка GNS/сети: адрес недоступен, соединение разорвано "
+				"транспортом.<br><br>"
+				"<b>5 — ProtocolError</b><br>"
+				"Нарушен протокол или закрыта лишняя встречная сессия "
+				"(glare).<br><br>"
+				"<b>0 — LocalRequest</b><br>"
+				"Локальный узел сам закрыл соединение."));
+	});
+	connect(d->peersList, &QListWidget::itemDoubleClicked, this,
+		[this](QListWidgetItem*) { connectSelectedPeer(); });
+	connect(d->peersList, &QListWidget::currentItemChanged, this,
+		[this](QListWidgetItem* current, QListWidgetItem*) {
+			d->selectedPeer = current ? current->data(Qt::UserRole).toString()
+				: QString();
+			updateLobbyButton();
+		});
+	connect(servicesButton, &QPushButton::clicked, this,
+		&CollabNetworkWidget::openServicesRequested);
+	connect(lobbyButton, &QPushButton::clicked, this,
+		&CollabNetworkWidget::openLobbyRequested);
+	connect(guestButton, &QPushButton::clicked, this,
+		&CollabNetworkWidget::openGuestRoomRequested);
+	connect(auditButton, &QPushButton::clicked, this,
+		&CollabNetworkWidget::openAuditRequested);
+
+	if (d->service) {
+		connect(d->service, &CollabNetworkService::statusChanged, this,
+			&CollabNetworkWidget::refresh);
+		connect(d->service, &CollabNetworkService::peersChanged, this,
+			&CollabNetworkWidget::refresh);
+		connect(d->service, &CollabNetworkService::peerDisconnected, this,
+			[this](const PeerId& peer, DisconnectReason reason) {
+				auto it = d->rows.find(QString::fromLatin1(peer));
+				if (it != d->rows.end()) {
+					it->connected = false;
+					it->connecting = false;
+					it->requested = true;
+					it->status = QStringLiteral("отключен");
+					emit statusMessage(QStringLiteral(
+						"Соединение с %1 прервано: %2")
+						.arg(it->peer.displayName, disconnectReasonName(reason)),
+						true);
+				}
+				refreshPeers();
+			});
+		if (d->host) {
+			connect(d->host, &CollabHostService::remoteCatalogChanged, this,
+				[this](const PeerId&) { refreshPeers(); });
+			connect(d->host, &CollabHostService::guestChanged, this,
+				[this](const QString&) { refreshPeers(); });
+			connect(d->host, &CollabHostService::lobbyAccessGranted, this,
+				[this](const PeerId&) { refreshPeers(); });
+		}
+		connect(d->service, &CollabNetworkService::errorOccurred, this,
+			[this](const QString& message) { emit statusMessage(message, true); });
+		connect(d->service, &CollabNetworkService::connectionLog, this,
+			[this](const QString& message) {
+				if (!d->log) {
+					return;
+				}
+				d->log->appendPlainText(QStringLiteral("%1  %2")
+					.arg(QDateTime::currentDateTime().toString(
+						QStringLiteral("HH:mm:ss")), message));
+			});
+		connect(d->service, &CollabNetworkService::transportError, this,
+			[this](const QString& context, const QString& message) {
+				if (d->log) {
+					d->log->appendPlainText(QStringLiteral("%1  transport %2: %3")
+						.arg(QDateTime::currentDateTime().toString(
+							QStringLiteral("HH:mm:ss")), context, message));
+				}
+			});
+	}
+
+	d->refreshTimer = new QTimer(this);
+	d->refreshTimer->setInterval(1500);
+	connect(d->refreshTimer, &QTimer::timeout, this, &CollabNetworkWidget::refresh);
+	d->refreshTimer->start();
+
+	refresh();
+}
+
+CollabNetworkWidget::~CollabNetworkWidget() = default;
+
+CollabNetworkService* CollabNetworkWidget::service() const {
+	return d->service;
+}
+
+void CollabNetworkWidget::refresh() {
+	if (!d->service) {
+		d->enabledCheck->setEnabled(false);
+		d->statusValue->setText(QStringLiteral("недоступно"));
+		return;
+	}
+
+	d->updating = true;
+	d->enabledCheck->setChecked(d->service->isNetworkEnabled());
+	d->forceDiscoveryCheck->setChecked(d->service->isForceDiscovery());
+	d->updating = false;
+
+	const bool running = d->service->isRunning();
+	d->statusValue->setText(running ? QStringLiteral("Включён")
+		: QStringLiteral("Выключен"));
+	d->peerIdValue->setText(QString::fromLatin1(d->service->localPeerId()));
+	d->portValue->setText(QString::number(d->service->localPort()));
+	refreshPeers();
+}
+
+void CollabNetworkWidget::refreshPeers() {
+	if (!d->service || !d->peersList) {
+		return;
+	}
+	QSet<QString> discoveredIds;
+	for (const auto& peer : d->service->discoveredPeers()) {
+		const QString id = QString::fromLatin1(peer.id);
+		discoveredIds.insert(id);
+		auto& row = d->rows[id];
+		row.peer = peer;
+		if (!row.connected && !row.connecting) {
+			row.status = row.requested ? QStringLiteral("отключен")
+				: QStringLiteral("не подключён");
+		}
+	}
+	QSet<QString> connectedIds;
+	for (const auto& session : d->service->peers()) {
+		const QString id = QString::fromLatin1(session.id);
+		connectedIds.insert(id);
+		auto& row = d->rows[id];
+		if (row.peer.id.isEmpty()) {
+			row.peer.id = session.id;
+			row.peer.displayName = session.displayName;
+		}
+		row.connected = true;
+		row.connecting = false;
+		row.requested = true;
+		row.lobby = d->host && d->host->isLobbyApproved(session.id);
+		row.status = row.lobby ? QStringLiteral("в лобби")
+			: QStringLiteral("в гостевой комнате");
+	}
+	for (auto it = d->rows.begin(); it != d->rows.end();) {
+		if (!it->connected && !it->requested && !discoveredIds.contains(it.key())) {
+			it = d->rows.erase(it);
+		}
+		else {
+			if (!it->connected && !it->connecting
+				&& !discoveredIds.contains(it.key())) {
+				it->status = it->requested ? QStringLiteral("отключен")
+					: QStringLiteral("не подключён");
+			}
+			++it;
+		}
+	}
+
+	QStringList ids = d->rows.keys();
+	std::sort(ids.begin(), ids.end());
+	QString signature;
+	for (const auto& id : ids) {
+		signature += id + QLatin1Char('|') + d->rows.value(id).status
+			+ QLatin1Char(';');
+	}
+	if (signature != d->lastSignature) {
+		d->lastSignature = signature;
+		const QSignalBlocker blocker(d->peersList);
+		const QString selected = d->selectedPeer;
+		d->peersList->clear();
+		for (const auto& id : ids) {
+			const auto& row = d->rows.value(id);
+			const QString name = row.peer.displayName.isEmpty()
+				? QStringLiteral("не проверено") : row.peer.displayName;
+			const QString address = row.peer.address.toString();
+			const QString where = address.isEmpty()
+				? QString() : QStringLiteral("%1:%2").arg(address)
+					.arg(row.peer.port);
+			auto* item = new QListWidgetItem(QStringLiteral("%1  %2  [%3]")
+				.arg(name, where, row.status), d->peersList);
+			item->setData(Qt::UserRole, id);
+			if (id == selected) {
+				d->peersList->setCurrentItem(item);
+			}
+		}
+		if (ids.isEmpty()) {
+			d->peersList->addItem(QStringLiteral("Соседей нет"));
+		}
+		d->selectedPeer = selected;
+	}
+	updateLobbyButton();
+}
+
+void CollabNetworkWidget::connectSelectedPeer() {
+	if (!d->service || d->selectedPeer.isEmpty()) {
+		return;
+	}
+	auto it = d->rows.find(d->selectedPeer);
+	if (it == d->rows.end()) {
+		return;
+	}
+	if (it->connected) {
+		if (it->lobby) {
+			emit openLobbyRequested();
+		}
+		return;
+	}
+	if (it->connecting) {
+		return;
+	}
+	QString error;
+	if (!d->service->connectTo(it->peer.address, it->peer.port, QString(), &error)) {
+		it->requested = true;
+		it->connected = false;
+		it->connecting = false;
+		it->status = QStringLiteral("отключен");
+		d->lastSignature.clear();
+		refreshPeers();
+		emit statusMessage(error.isEmpty()
+			? QStringLiteral("Не удалось подключиться.") : error, true);
+		return;
+	}
+	it->requested = true;
+	it->connecting = true;
+	it->status = QStringLiteral("подключение…");
+	d->lastSignature.clear();
+	refreshPeers();
+}
+
+void CollabNetworkWidget::updateLobbyButton() {
+	if (!d->lobbyButton) {
+		return;
+	}
+	const auto it = d->rows.constFind(d->selectedPeer);
+	d->lobbyButton->setVisible(it != d->rows.constEnd()
+		&& it->connected && it->lobby);
+	if (d->chatButton) {
+		d->chatButton->setVisible(it != d->rows.constEnd()
+			&& it->connected && !it->lobby);
+	}
+}

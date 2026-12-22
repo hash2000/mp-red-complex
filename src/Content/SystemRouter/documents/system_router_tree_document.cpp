@@ -11,7 +11,8 @@
 #include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_widget.h"
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_controller.h"
-#include "Libs/Engine/ui/main_window.h"
+#include "Libs/DocumentsUI/documents_ui_controller.h"
+#include "Libs/DocumentsUI/ui/main_window.h"
 
 #include <QComboBox>
 #include <QFormLayout>
@@ -245,7 +246,7 @@ void SystemRouterTreeDocument::openNodeView(const TreeNodePtr& node, bool editMo
 
 void SystemRouterTreeDocument::openDatabasesManager() {
 	auto context = this->context();
-	auto* controller = context ? context->commandController() : nullptr;
+	auto* controller = DocumentsUiController::from(context);
 	auto* window = controller ? controller->mainWindow() : nullptr;
 	if (!window) {
 		const auto message = tr("Не удалось открыть управление базами: окно приложения недоступно");
@@ -285,7 +286,7 @@ void SystemRouterTreeDocument::openNodeDocument(const TreeNodePtr& node,
 	const QString& documentId, const QString& title, const QString& glyph,
 	const QString& type, bool editMode, const std::function<QWidget*()>& factory) {
 	auto context = this->context();
-	auto* controller = context ? context->commandController() : nullptr;
+	auto* controller = DocumentsUiController::from(context);
 	auto* window = controller ? controller->mainWindow() : nullptr;
 	if (!window) {
 		const auto message = tr("Не удалось открыть документ узла «%1»: окно приложения недоступно")

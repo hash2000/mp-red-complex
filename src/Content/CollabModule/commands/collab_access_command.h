@@ -1,0 +1,15 @@
+#pragma once
+#include "Libs/Engine/scripting/i_command.h"
+
+/// Команда `collab-access`: политика доступа сервиса и эффективные права.
+class CollabAccessCommand final : public ICommand {
+	Q_OBJECT
+
+public:
+	explicit CollabAccessCommand(QObject* parent = nullptr);
+
+	QString name() const override;
+	QString description() const override;
+	QString help() const override;
+	bool execute(std::shared_ptr<CommandContext> context) override;
+};

@@ -22,6 +22,7 @@ target_link_libraries(RedComplexDatabaseModule
 		Qt6::Widgets
 
 		RedComplexEngine
+		RedComplexDocumentsUI
 		RedComplexBase
 		RedComplexBaseWidgets
 		RedComplexResources
@@ -51,5 +52,18 @@ target_link_libraries(TestDatabaseBackup PRIVATE
 set_target_properties(TestDatabaseBackup PROPERTIES CMAKE_AUTOMOC ON)
 # Тест читает оформление кнопок прямо из эталонной темы.
 target_compile_definitions(TestDatabaseBackup PRIVATE
+  REDCOMPLEX_CONFIGURATIONS_DIR="${CMAKE_SOURCE_DIR}/src/Configurations"
+)
+
+# Документ database-query: SQL-редактор, комбо открытых баз, таблица
+# результата со схемой SQLiteSchemaReader и сохранением порядка столбцов.
+qt_add_executable(TestDatabaseQuery tests/test_database_query.cpp)
+target_link_libraries(TestDatabaseQuery PRIVATE
+  Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Test
+  RedComplexDatabaseModule RedComplexEngine RedComplexResources RedComplexBase
+  RedComplexBaseWidgets RedComplexTextEditorModule
+)
+set_target_properties(TestDatabaseQuery PROPERTIES CMAKE_AUTOMOC ON)
+target_compile_definitions(TestDatabaseQuery PRIVATE
   REDCOMPLEX_CONFIGURATIONS_DIR="${CMAKE_SOURCE_DIR}/src/Configurations"
 )

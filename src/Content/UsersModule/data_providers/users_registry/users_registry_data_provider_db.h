@@ -15,6 +15,7 @@ public:
 	bool updateLastLogin(const QString& userHash) override;
 	bool removeUser(const QString& userHash) override;
 	QStringList listUsernames() const override;
+	QVector<UserAccount> listAccounts() const override;
 
 private:
 	class Private;

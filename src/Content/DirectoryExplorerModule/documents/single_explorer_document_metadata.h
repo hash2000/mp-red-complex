@@ -1,5 +1,5 @@
 #pragma once
-#include "Libs/Engine/scripting/widgets/i_document_metadata.h"
+#include "Libs/DocumentsUI/scripting/widgets/i_document_metadata.h"
 
 /// Метаданные однопанельного проводника: адрес и конфигурация колонок.
 class SingleExplorerDocumentMetadata final : public IDocumentMetadata {

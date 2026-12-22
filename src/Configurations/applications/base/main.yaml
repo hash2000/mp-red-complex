@@ -36,16 +36,6 @@ define:
             glyph: "🖥"
             title: Консоль
 
-          - xtype: panel
-            name: errors
-            glyph: "📤"
-            title: Вывод
-
-          - xtype: panel
-            name: output
-            glyph: "⚠"
-            title: Список ошибок
-
     - sidebar:
         default: system-router
         content:

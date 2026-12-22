@@ -149,9 +149,20 @@ bool execute(const TreeNodePtr& node, const SystemRouterScriptPreview& preview,
 		return false;
 	}
 
-	// Контекст выполнения — дочерний к контексту дерева/документа, поэтому
-	// команда видит стандартные переменные приложения и параметры узла.
-	auto executionContext = context->createScopedContext(
+	// Контекст выполнения — дочерний к глобальному контексту, а не к
+	// документу, из которого открыт узел. Команды SystemRouter запускаются
+	// от приложения: созданный ими документ должен получить контекст
+	// `.documents.{id}`, а не `.documents.{просмотр}.documents.{id}`.
+	// Параметры узла переносятся в этот контекст отдельно
+	// (applyNodeProperties), поэтому их видимость не теряется.
+	auto root = controller->globalContext();
+	if (!root) {
+		controller->printError(QStringLiteral(
+			"Не удалось выполнить скрипт: глобальный контекст недоступен"));
+		return false;
+	}
+
+	auto executionContext = root->createScopedContext(
 		QStringLiteral("system-router-command-%1")
 			.arg(QUuid::createUuid().toString(QUuid::WithoutBraces)));
 

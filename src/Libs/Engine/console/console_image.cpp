@@ -1,16 +1,25 @@
 #include "Libs/Engine/console/console_image.h"
-#include "Libs/Graphics/textures/extensions/pixmap_extensions.h"
 #include <QBuffer>
 #include <QByteArray>
 #include <QIODevice>
 
+namespace {
+QPixmap scalePixmap(const QPixmap& source, int width, int height) {
+	if (source.isNull() || (width <= 0 && height <= 0)) {
+		return source;
+	}
+
+	return source.scaled(width, height, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+}
+} // namespace
+
 ConsoleImage::ConsoleImage(const QPixmap& value, int width, int height) {
-	_pixmap = Extensions::Pixmaps::scale(value, width, height);
+	_pixmap = scalePixmap(value, width, height);
 }
 
 ConsoleImage::ConsoleImage(const QVariant& value, int width, int height) {
 	if (value.type() == QVariant::Pixmap) {
-		_pixmap = Extensions::Pixmaps::scale(value.value<QPixmap>(), width, height);
+		_pixmap = scalePixmap(value.value<QPixmap>(), width, height);
 	}
 }
 

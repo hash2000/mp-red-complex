@@ -8,6 +8,7 @@ namespace {
 
 const QString kThemeOption = QStringLiteral("theme");
 const QString kApplicationOption = QStringLiteral("application");
+const QString kCommandOption = QStringLiteral("command");
 const QString kHardResetOption = QStringLiteral("system-hard-reset");
 const QString kCheckResetOption = QStringLiteral("system-check-reset");
 
@@ -66,8 +67,15 @@ LaunchOptions LaunchOptions::parse(const QStringList& arguments) {
 		QStringList{ QStringLiteral("C"), kCheckResetOption, QStringLiteral("check-reset") },
 		QStringLiteral("Обновить рабочую конфигурацию без удаления: копируются только "
 			"файлы, которые есть в Configurations. Приложение не запускается."));
+	const QCommandLineOption commandOption(
+		QStringList{ QStringLiteral("c"), kCommandOption },
+		QStringLiteral("Выполнить команду консоли после построения оболочки, например "
+			"\"diag action=status\". Приложение продолжает работать: режим нужен "
+			"для автоматизации и проверок в CI."),
+		QStringLiteral("текст"));
 
-	parser.addOptions({ themeOption, applicationOption, hardResetOption, checkResetOption });
+	parser.addOptions({ themeOption, applicationOption, hardResetOption, checkResetOption,
+		commandOption });
 
 	if (!parser.parse(normalizedArguments(arguments))) {
 		result._error = parser.errorText();
@@ -122,6 +130,14 @@ LaunchOptions LaunchOptions::parse(const QStringList& arguments) {
 		}
 	}
 
+	if (parser.isSet(commandOption)) {
+		result._command = parser.value(commandOption).trimmed();
+		if (result._command.isEmpty()) {
+			result._error = QStringLiteral("Пустая команда в параметре --command.");
+			return result;
+		}
+	}
+
 	return result;
 }
 
@@ -135,6 +151,10 @@ QString LaunchOptions::theme() const {
 
 QString LaunchOptions::application() const {
 	return _application;
+}
+
+QString LaunchOptions::command() const {
+	return _command;
 }
 
 LaunchOptions::SystemAction LaunchOptions::systemAction() const {
