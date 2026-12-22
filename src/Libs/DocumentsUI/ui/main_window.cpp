@@ -214,7 +214,13 @@ void MainWindow::Private::buildUi() {
 	q->statusBar()->addPermanentWidget(new BackgroundTasksIndicator(
 		taskController ? taskController->backgroundTasks() : nullptr, q));
 	statusDoc = new QLabel;
+	statusDoc->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
 	q->statusBar()->addPermanentWidget(statusDoc);
+
+	// Высота статус-бара не зависит от подписей его элементов: многострочный
+	// текст (например, вставленный в поле поиска) сокращается по ширине и не
+	// переносится, а сам статус-бар по вертикали только по размеру шрифта.
+	q->statusBar()->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
 
 	updateWindowTitle(nullptr);
 }

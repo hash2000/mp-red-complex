@@ -1,5 +1,19 @@
 #include "Libs/Base/background_task_registry.h"
 
+namespace {
+
+/// Подпись задачи показывается в одну строку: в статус-баре и в панели задач.
+/// Переводы строк и другие пробельные последовательности схлопываются, иначе
+/// подпись (например, вставленный в поиск многострочный текст) растягивает
+/// статус-бар по вертикали.
+QString normalizedLabel(const QString& label) {
+	return label.contains(QLatin1Char('\n')) || label.contains(QLatin1Char('\r'))
+		|| label.contains(QLatin1Char('\t')) || label.trimmed() != label
+		? label.simplified() : label;
+}
+
+} // namespace
+
 BackgroundTaskRegistry::BackgroundTaskRegistry(QObject* parent)
 	: QObject(parent) {
 }
@@ -12,7 +26,7 @@ void BackgroundTaskRegistry::beginTask(const QString& id, const QString& label,
 
 	const bool isNew = !tasks.contains(id);
 	TaskInfo info = isNew ? TaskInfo() : tasks.value(id);
-	info.label = label;
+	info.label = normalizedLabel(label);
 	if (isNew) {
 		info.pausable = pausable;
 		info.cancelable = cancelable;
@@ -28,8 +42,9 @@ void BackgroundTaskRegistry::updateTask(const QString& id, const QString& label)
 		return;
 	}
 
-	if (tasks.value(id).label != label) {
-		tasks[id].label = label;
+	const QString normalized = normalizedLabel(label);
+	if (tasks.value(id).label != normalized) {
+		tasks[id].label = normalized;
 		emitTaskChanged();
 	}
 }

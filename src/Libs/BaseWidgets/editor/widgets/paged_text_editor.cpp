@@ -81,6 +81,19 @@ constexpr int kFoldRefreshDelayMs = 400;
 constexpr int kFoldButtonWidth = 16;
 constexpr int kFoldGutterWidth = 2 * kFoldButtonWidth;
 
+/// Длина подписи задачи поиска: запрос может быть многострочным (вставка из
+/// буфера), а подпись показывается в статус-баре. Задача всегда однострочная.
+constexpr int kSearchLabelLength = 64;
+
+/// Подпись фоновой задачи поиска: одна строка ограниченной длины.
+QString searchTaskLabel(const QString& query) {
+	QString text = query.simplified();
+	if (text.size() > kSearchLabelLength) {
+		text = text.left(kSearchLabelLength - 1) + QChar(0x2026);
+	}
+	return PagedTextEditor::tr("Поиск: %1").arg(text);
+}
+
 } // namespace
 
 struct PagedTextEditor::Private {
@@ -3141,8 +3154,7 @@ void PagedTextEditor::Private::startSearch(const QString& query, bool jump) {
 	}
 
 	emit q->searchCountChanged(-1);
-	beginBackgroundTask(searchTaskId(),
-		PagedTextEditor::tr("Поиск: %1").arg(query));
+	beginBackgroundTask(searchTaskId(), searchTaskLabel(query));
 	auto cancel = std::make_shared<std::atomic_bool>(false);
 	searchCancel = cancel;
 	searchActiveGeneration = searchGeneration;
@@ -4671,8 +4683,7 @@ void PagedTextEditor::setBackgroundTaskRegistry(BackgroundTaskRegistry* registry
 		d->beginBackgroundTask(d->indexTaskId(), tr("Индексация файла"));
 	}
 	if (d->searching) {
-		d->beginBackgroundTask(d->searchTaskId(),
-			tr("Поиск: %1").arg(d->searchText));
+		d->beginBackgroundTask(d->searchTaskId(), searchTaskLabel(d->searchText));
 	}
 	if (d->currentFormatter) {
 		d->beginBackgroundTask(d->formatTaskId(), tr("Форматирование файла"));
