@@ -247,6 +247,7 @@ private slots:
 	void testDrillDownKeyboard();
 	void testDrillDownSorting();
 	void testDrillDownIndexColumn();
+	void testDrillDownModelBatchesRebuild();
 	void testDrillDownContextMenu();
 	void testEmptyAreaContextMenu();
 	void testBreadCrumbsAndPanel();
@@ -701,6 +702,73 @@ void TestDirectoryExplorer::testDrillDownIndexColumn() {
 		QCOMPARE(model->item(row, indexColumn)->text(),
 			QString::number(row + 1));
 	}
+}
+
+void TestDirectoryExplorer::testDrillDownModelBatchesRebuild() {
+	QTemporaryDir temporary;
+	QVERIFY(temporary.isValid());
+	QDir root(temporary.path());
+	QVERIFY(root.mkdir(QStringLiteral("alpha")));
+	QVERIFY(root.mkdir(QStringLiteral("beta")));
+	QFile a(root.filePath(QStringLiteral("a.txt")));
+	QVERIFY(a.open(QIODevice::WriteOnly));
+	a.write("a");
+	a.close();
+
+	DirectoryExplorerService service;
+	DirectoryTreeDataProvider provider(&service);
+	DrillDownTree tree;
+	tree.setDataProvider(&provider);
+	tree.resize(800, 400);
+	tree.show();
+	QVERIFY(tree.navigateTo(
+		DirectoryAddress::fromLocalPath(temporary.path()).toString()));
+
+	auto* model = dynamic_cast<DrillDownTreeModel*>(tree.model());
+	QVERIFY(model);
+	QVERIFY(model->rowCount() >= 3);
+
+	// Перестройка уровня — один reset и ни одного сигнала на строку: строки
+	// собираются до прикрепления к модели, оформление ставится тем же проходом.
+	QSignalSpy resetSpy(model, &QAbstractItemModel::modelReset);
+	QSignalSpy insertSpy(model, &QAbstractItemModel::rowsInserted);
+	QSignalSpy changeSpy(model, &QAbstractItemModel::dataChanged);
+	QVERIFY(tree.refresh());
+	QCOMPARE(resetSpy.count(), 1);
+	QCOMPARE(insertSpy.count(), 0);
+	QCOMPARE(changeSpy.count(), 0);
+
+	// Узел берётся по номеру строки без обхода модели, поиск id — по хэшу.
+	const auto alpha = DirectoryAddress::fromLocalPath(temporary.path())
+		.child(QStringLiteral("alpha")).toString();
+	const int alphaRow = model->rowForNodeId(alpha);
+	QVERIFY(alphaRow >= 0);
+	QVERIFY(model->nodeAt(alphaRow));
+	QCOMPARE(model->nodeAt(alphaRow)->id().toString(), alpha);
+	QCOMPARE(model->rowForNodeId(QStringLiteral("нет такого узла")), -1);
+	QVERIFY(model->nodeAt(-1) == nullptr);
+	QVERIFY(model->nodeAt(model->rowCount()) == nullptr);
+	QVERIFY(!model->item(alphaRow, 0)->icon().isNull());
+
+	// Подсветка приходит из состояния модели прямо в собранные ячейки.
+	tree.setHighlightedIds({ alpha });
+	QSignalSpy highlightSpy(model, &QAbstractItemModel::dataChanged);
+	QVERIFY(tree.refresh());
+	QCOMPARE(highlightSpy.count(), 0);
+	const int highlightedRow = model->rowForNodeId(alpha);
+	QVERIFY(highlightedRow >= 0);
+	const auto background = model->item(highlightedRow, 0)
+		->data(Qt::BackgroundRole).value<QBrush>();
+	QVERIFY(background.style() != Qt::NoBrush);
+	QVERIFY(model->item(highlightedRow, 0)->font().bold());
+
+	// Снятие подсветки перекрашивает уже построенные строки одним сигналом.
+	QSignalSpy clearSpy(model, &QAbstractItemModel::dataChanged);
+	tree.setHighlightedIds({});
+	QCOMPARE(clearSpy.count(), 1);
+	QVERIFY(!model->item(highlightedRow, 0)->font().bold());
+	QCOMPARE(model->item(highlightedRow, 0)->data(Qt::BackgroundRole),
+		QVariant());
 }
 
 void TestDirectoryExplorer::testDrillDownContextMenu() {
