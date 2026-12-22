@@ -17,6 +17,9 @@ find_package(ZLIB REQUIRED)
 
 qt_add_library(RedComplexDirectoryExplorerModule STATIC
 	${SRCS}
+	# Заголовки с Q_OBJECT добавляем явно: AUTOMOC собирает moc по списку
+	# исходников цели, а GLOB выше перечисляет только .cpp.
+	${DirectoryExplorerModule-Sources}/documents/dual_explorer_document/transfer_dialog.h
 )
 
 set_target_properties(RedComplexDirectoryExplorerModule PROPERTIES CMAKE_AUTOMOC ON)

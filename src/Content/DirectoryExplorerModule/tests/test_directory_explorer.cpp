@@ -2,6 +2,7 @@
 
 #include "Content/DirectoryExplorerModule/data_providers/directory_tree_data_provider.h"
 #include "Content/DirectoryExplorerModule/documents/dual_explorer_document.h"
+#include "Content/DirectoryExplorerModule/documents/dual_explorer_document/transfer_dialog.h"
 #include "Content/DirectoryExplorerModule/documents/single_explorer_document.h"
 #include "Content/DirectoryExplorerModule/models/directory_address.h"
 #include "Content/DirectoryExplorerModule/models/directory_entry.h"
@@ -20,6 +21,7 @@
 #include "Libs/BaseWidgets/properties/properties_list_widget.h"
 #include "Libs/BaseWidgets/ribbon/document_ribbon.h"
 #include "Libs/Engine/scripting/command_context.h"
+#include "Libs/Engine/scripting/command_controller.h"
 #include "Libs/BaseWidgets/ribbon/ribbon_button.h"
 #include "Libs/BaseWidgets/tree_view/drill_down/drill_down_tree.h"
 #include "Libs/BaseWidgets/tree_view/drill_down/drill_down_tree_model.h"
@@ -30,6 +32,7 @@
 #include <QCoreApplication>
 #include <QDataStream>
 #include <QComboBox>
+#include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QDir>
 #include <QFile>
@@ -205,6 +208,29 @@ bool triggerNodeMenuAction(DrillDownTree* tree, const QString& text,
 	return found;
 }
 
+/// Контроллер для перехвата вывода в консоль: операции проводника
+/// сообщают итог и полные адреса через CommandController::printSuccess.
+class ConsoleCaptureController final : public CommandController {
+public:
+	ConsoleCaptureController()
+		: CommandController(nullptr) {
+	}
+
+	~ConsoleCaptureController() override = default;
+
+	CommandProcessor* commandProcessor() const override {
+		return nullptr;
+	}
+
+	ServicesRegistry* services() const override {
+		return nullptr;
+	}
+
+private:
+	void initContext() override {
+	}
+};
+
 } // namespace
 
 class TestDirectoryExplorer : public QObject {
@@ -239,6 +265,7 @@ private slots:
 	void testExplorerFunctionKeyBindings();
 	void testExplorerMoveSelectionConfirmed();
 	void testExplorerSelectionConfirmation();
+	void testExplorerCopyReportsFullPaths();
 	void testExplorerCutPaste();
 	void testExplorerDocumentContextVariables();
 	void testExplorerColumnsSettings();
@@ -1447,10 +1474,11 @@ void TestDirectoryExplorer::testExplorerSelectionConfirmation() {
 	auto* tree = document.leftPanel()->tree();
 	QVERIFY(tree->selectNode(one.child(QStringLiteral("copy.txt")).toString()));
 
-	// Диалог подтверждения: отказ (кнопка «Нет» по умолчанию) отменяет
-	// операцию, поэтому файл в целевой панели не появляется.
+	// Диалог параметров: адреса показаны в полях и их можно править, как в
+	// Total Commander. Отказ от диалога отменяет операцию.
 	bool asked = false;
-	QString question;
+	QString sourcesText;
+	QString targetText;
 	// Страховка: не найденный диалог не должен подвесить тест. Таймер
 	// снимается сразу после показа диалога, чтобы не сработать в другом тесте.
 	auto* guard = new QTimer(this);
@@ -1463,23 +1491,87 @@ void TestDirectoryExplorer::testExplorerSelectionConfirmation() {
 	});
 	guard->start(2000);
 
-	QTimer::singleShot(0, [&asked, &question, guard] {
-		if (auto* box = qobject_cast<QMessageBox*>(
-			QApplication::activeModalWidget())) {
-			asked = true;
-			question = box->text();
-			box->done(QMessageBox::No);
+	QTimer::singleShot(0, [&asked, &sourcesText, &targetText, guard] {
+		auto* dialog = qobject_cast<TransferDialog*>(
+			QApplication::activeModalWidget());
+		if (!dialog) {
+			return;
 		}
+		asked = true;
+		if (auto* sources = dialog->findChild<QPlainTextEdit*>(
+				QStringLiteral("TransferSources"))) {
+			sourcesText = sources->toPlainText();
+		}
+		if (auto* target = dialog->findChild<QLineEdit*>(
+				QStringLiteral("TransferTarget"))) {
+			targetText = target->text();
+		}
+		dialog->reject();
 		guard->stop();
 		guard->deleteLater();
 	});
 
 	document.copySelection();
 	QVERIFY(asked);
-	QVERIFY2(question.contains(QStringLiteral("copy.txt")), qPrintable(question));
-	QVERIFY2(question.contains(two.displayPath()), qPrintable(question));
+	QVERIFY2(sourcesText.contains(QStringLiteral("copy.txt")),
+		qPrintable(sourcesText));
+	QCOMPARE(DirectoryAddress::parse(targetText.trimmed())->toString(),
+		two.toString());
 	QTest::qWait(200);
 	QVERIFY(!QFileInfo(two.child(QStringLiteral("copy.txt")).nativePath()).exists());
+}
+
+void TestDirectoryExplorer::testExplorerCopyReportsFullPaths() {
+	QTemporaryDir temporary;
+	QVERIFY(temporary.isValid());
+
+	QDir root(temporary.path());
+	QVERIFY(root.mkdir(QStringLiteral("one")));
+	QVERIFY(root.mkdir(QStringLiteral("two")));
+
+	const auto one = DirectoryAddress::fromLocalPath(root.filePath(QStringLiteral("one")));
+	const auto two = DirectoryAddress::fromLocalPath(root.filePath(QStringLiteral("two")));
+
+	QFile file(one.child(QStringLiteral("report.txt")).nativePath());
+	QVERIFY(file.open(QIODevice::WriteOnly));
+	file.write("report");
+	file.close();
+
+	ConsoleCaptureController controller;
+	QSignalSpy output(&controller, &CommandController::outputRequested);
+
+	DirectoryExplorerService service;
+	DualExplorerDocument document(&service);
+	auto global = std::make_shared<CommandContext>(nullptr, nullptr, QStringLiteral("."));
+	auto context = std::make_shared<CommandContext>(&controller, global,
+		QStringLiteral("doc"));
+	document.setContext(context);
+	document.resize(900, 600);
+	document.show();
+	QTest::qWait(50);
+
+	QVERIFY(document.navigate(0, one.toString()));
+	QVERIFY(document.navigate(1, two.toString()));
+	document.setActivePanel(0, false);
+	QVERIFY(document.leftPanel()->tree()->selectNode(
+		one.child(QStringLiteral("report.txt")).toString()));
+
+	document.copySelection(true);
+	QVERIFY(QTest::qWaitFor([&two] {
+		return QFileInfo(two.child(QStringLiteral("report.txt")).nativePath()).exists();
+	}, 3000));
+	// Вывод идёт очередью: даём контроллеру доставить сообщения.
+	QTest::qWait(100);
+
+	QStringList lines;
+	for (const auto& arguments : output) {
+		lines.append(arguments.value(0).toString());
+	}
+	const QString text = lines.join(QLatin1Char('\n'));
+	QVERIFY2(text.contains(one.child(QStringLiteral("report.txt")).toString()),
+		qPrintable(text));
+	QVERIFY2(text.contains(QStringLiteral("Скопировано элементов: 1")),
+		qPrintable(text));
 }
 
 void TestDirectoryExplorer::testExplorerCutPaste() {

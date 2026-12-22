@@ -1,4 +1,5 @@
 #include "Content/DirectoryExplorerModule/documents/dual_explorer_document.h"
+#include "Content/DirectoryExplorerModule/documents/dual_explorer_document/transfer_dialog.h"
 #include "Content/DirectoryExplorerModule/services/directory_explorer_service.h"
 #include "Content/DirectoryExplorerModule/services/directory_search_operation.h"
 #include "Content/DirectoryExplorerModule/services/directory_operation.h"
@@ -892,15 +893,10 @@ void DualExplorerDocument::copySelection(bool confirmed) {
 		return;
 	}
 
+	auto* sourcePanel = activePanel();
 	auto* targetPanel = d->panel(d->active == 0 ? 1 : 0);
 	if (!targetPanel || !d->service) {
 		logError(tr("Целевая панель недоступна"));
-		return;
-	}
-
-	const auto targetDirectory = targetPanel->currentAddress();
-	if (!targetDirectory.isValid()) {
-		logError(tr("Не задан каталог целевой панели"));
 		return;
 	}
 
@@ -916,16 +912,22 @@ void DualExplorerDocument::copySelection(bool confirmed) {
 		return;
 	}
 
+	auto targetDirectory = targetPanel->currentAddress();
+	if (!targetDirectory.isValid()) {
+		logError(tr("Не задан каталог целевой панели"));
+		return;
+	}
+
 	if (!confirmed) {
-		const auto answer = QMessageBox::question(this, tr("Копирование"),
-			tr("Скопировать элементы (%1):\n%2\n\nВ папку:\n%3?")
-				.arg(sources.size())
-				.arg(describeNodes(nodes), targetDirectory.displayPath()),
-			QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
-		if (answer != QMessageBox::Yes) {
+		TransferDialog dialog(TransferDialog::Kind::Copy, sources,
+			targetDirectory,
+			sourcePanel ? sourcePanel->currentAddress() : DirectoryAddress(), this);
+		if (dialog.exec() != QDialog::Accepted) {
 			logInfo(tr("Копирование отменено"));
 			return;
 		}
+		sources = dialog.sources();
+		targetDirectory = dialog.target();
 	}
 
 	startOperation(DirectoryOperation::Kind::Copy, sources, targetDirectory);
@@ -939,15 +941,10 @@ void DualExplorerDocument::moveSelection(bool confirmed) {
 	}
 
 	const int sourceIndex = d->active;
+	auto* sourcePanel = activePanel();
 	auto* targetPanel = d->panel(sourceIndex == 0 ? 1 : 0);
 	if (!targetPanel || !d->service) {
 		logError(tr("Панели недоступны"));
-		return;
-	}
-
-	const auto targetDirectory = targetPanel->currentAddress();
-	if (!targetDirectory.isValid()) {
-		logError(tr("Не задан каталог целевой панели"));
 		return;
 	}
 
@@ -963,16 +960,22 @@ void DualExplorerDocument::moveSelection(bool confirmed) {
 		return;
 	}
 
+	auto targetDirectory = targetPanel->currentAddress();
+	if (!targetDirectory.isValid()) {
+		logError(tr("Не задан каталог целевой панели"));
+		return;
+	}
+
 	if (!confirmed) {
-		const auto answer = QMessageBox::question(this, tr("Перемещение"),
-			tr("Переместить элементы (%1):\n%2\n\nВ папку:\n%3?")
-				.arg(sources.size())
-				.arg(describeNodes(nodes), targetDirectory.displayPath()),
-			QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
-		if (answer != QMessageBox::Yes) {
+		TransferDialog dialog(TransferDialog::Kind::Move, sources,
+			targetDirectory,
+			sourcePanel ? sourcePanel->currentAddress() : DirectoryAddress(), this);
+		if (dialog.exec() != QDialog::Accepted) {
 			logInfo(tr("Перемещение отменено"));
 			return;
 		}
+		sources = dialog.sources();
+		targetDirectory = dialog.target();
 	}
 
 	startOperation(DirectoryOperation::Kind::Move, sources, targetDirectory);
@@ -1097,8 +1100,11 @@ void DualExplorerDocument::startOperation(DirectoryOperation::Kind kind,
 
 	d->operation = new DirectoryOperation(d->service, backgroundTasks(), this);
 
-	const auto describe = [this, kind](bool ok, bool cancelled, int completed,
-		const QString& error) {
+	// Адреса для итогового вывода: пользователь должен видеть не только
+	// количество, но и что именно скопировано или перемещено.
+	const QList<DirectoryAddress> operationSources = sources;
+	const auto describe = [this, kind, operationSources](bool ok, bool cancelled,
+		int completed, const QString& error) {
 		if (cancelled) {
 			logInfo(tr("Операция отменена, обработано: %1").arg(completed));
 			return;
@@ -1107,6 +1113,12 @@ void DualExplorerDocument::startOperation(DirectoryOperation::Kind kind,
 		if (!ok) {
 			logError(error);
 			return;
+		}
+
+		// Каждый обработанный элемент — отдельной строкой с полным адресом:
+		// в консоли видно, какие файлы затронуты.
+		for (const auto& source : operationSources) {
+			logSuccess(source.toString());
 		}
 
 		switch (kind) {
