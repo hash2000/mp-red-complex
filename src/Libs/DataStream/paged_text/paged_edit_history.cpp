@@ -143,6 +143,61 @@ qint64 PagedEditHistory::costOf(const PagedEditRecord& record) {
 	return cost;
 }
 
+void PagedEditHistory::materializeSnapshots(
+	const std::function<PagedPageSnapshot(int page, const PagedPageSnapshot&)>& fix) {
+	if (!fix) {
+		return;
+	}
+
+	// Снимок чистый — значит, «читать из файла». После записи файла такое
+	// чтение вернуло бы уже сохранённое содержимое, поэтому текст нужно
+	// получить до записи и хранить явно.
+	const auto materializeStack = [&fix](QList<PagedEditRecord>& stack) {
+		for (PagedEditRecord& record : stack) {
+			auto apply = [&fix](QVector<QPair<int, PagedPageSnapshot>>& entries) {
+				for (auto& entry : entries) {
+					if (entry.second.dirty) {
+						continue;
+					}
+					entry.second = fix(entry.first, entry.second);
+				}
+			};
+			apply(record.before);
+			apply(record.after);
+			record.cost = costOf(record);
+		}
+	};
+
+	materializeStack(undoStack);
+	materializeStack(redoStack);
+	totalCost = 0;
+	for (const PagedEditRecord& record : undoStack) {
+		totalCost += record.cost;
+	}
+	for (const PagedEditRecord& record : redoStack) {
+		totalCost += record.cost;
+	}
+	trim();
+}
+
+void PagedEditHistory::markCurrentClean() {
+	// История линейна: стек повтора после правок пуст, а верхняя запись
+	// стека отмены заканчивается текущим содержимым. После успешной записи
+	// оно снова совпадает с файлом, поэтому снимки «после» можно вернуть
+	// к дешёвому виду «читать из файла» и не держать текст в памяти.
+	if (undoStack.isEmpty() || !redoStack.isEmpty()) {
+		return;
+	}
+
+	PagedEditRecord& top = undoStack.last();
+	for (auto& entry : top.after) {
+		entry.second = PagedPageSnapshot();
+	}
+	totalCost -= top.cost;
+	top.cost = costOf(top);
+	totalCost += top.cost;
+}
+
 bool PagedEditHistory::samePages(const PagedEditRecord& left,
 	const PagedEditRecord& right) {
 	if (left.before.size() != right.before.size()) {

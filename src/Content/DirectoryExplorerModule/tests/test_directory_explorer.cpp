@@ -2,6 +2,7 @@
 
 #include "Content/DirectoryExplorerModule/data_providers/directory_tree_data_provider.h"
 #include "Content/DirectoryExplorerModule/documents/dual_explorer_document.h"
+#include "Content/DirectoryExplorerModule/documents/dual_explorer_document/transfer_dialog.h"
 #include "Content/DirectoryExplorerModule/documents/single_explorer_document.h"
 #include "Content/DirectoryExplorerModule/models/directory_address.h"
 #include "Content/DirectoryExplorerModule/models/directory_entry.h"
@@ -20,6 +21,7 @@
 #include "Libs/BaseWidgets/properties/properties_list_widget.h"
 #include "Libs/BaseWidgets/ribbon/document_ribbon.h"
 #include "Libs/Engine/scripting/command_context.h"
+#include "Libs/Engine/scripting/command_controller.h"
 #include "Libs/BaseWidgets/ribbon/ribbon_button.h"
 #include "Libs/BaseWidgets/tree_view/drill_down/drill_down_tree.h"
 #include "Libs/BaseWidgets/tree_view/drill_down/drill_down_tree_model.h"
@@ -30,6 +32,7 @@
 #include <QCoreApplication>
 #include <QDataStream>
 #include <QComboBox>
+#include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QDir>
 #include <QFile>
@@ -205,6 +208,29 @@ bool triggerNodeMenuAction(DrillDownTree* tree, const QString& text,
 	return found;
 }
 
+/// Контроллер для перехвата вывода в консоль: операции проводника
+/// сообщают итог и полные адреса через CommandController::printSuccess.
+class ConsoleCaptureController final : public CommandController {
+public:
+	ConsoleCaptureController()
+		: CommandController(nullptr) {
+	}
+
+	~ConsoleCaptureController() override = default;
+
+	CommandProcessor* commandProcessor() const override {
+		return nullptr;
+	}
+
+	ServicesRegistry* services() const override {
+		return nullptr;
+	}
+
+private:
+	void initContext() override {
+	}
+};
+
 } // namespace
 
 class TestDirectoryExplorer : public QObject {
@@ -221,12 +247,14 @@ private slots:
 	void testDrillDownKeyboard();
 	void testDrillDownSorting();
 	void testDrillDownIndexColumn();
+	void testDrillDownModelBatchesRebuild();
 	void testDrillDownContextMenu();
 	void testEmptyAreaContextMenu();
 	void testBreadCrumbsAndPanel();
 	void testBreadCrumbsDrives();
 	void testBreadCrumbsRemembersDrivePath();
 	void testBreadCrumbsCollapseOnResize();
+	void testBreadCrumbsElidesLongNamesFirst();
 	void testExplorerHistory();
 	void testDualExplorerDocument();
 	void testExplorerRibbonPanelsGroup();
@@ -235,8 +263,10 @@ private slots:
 	void testExplorerTitleUpdatesOnNavigation();
 	void testExplorerTitleNotPinnedByTypeTitle();
 	void testExplorerCopySelectionConfirmed();
+	void testExplorerFunctionKeyBindings();
 	void testExplorerMoveSelectionConfirmed();
 	void testExplorerSelectionConfirmation();
+	void testExplorerCopyReportsFullPaths();
 	void testExplorerCutPaste();
 	void testExplorerDocumentContextVariables();
 	void testExplorerColumnsSettings();
@@ -674,6 +704,73 @@ void TestDirectoryExplorer::testDrillDownIndexColumn() {
 	}
 }
 
+void TestDirectoryExplorer::testDrillDownModelBatchesRebuild() {
+	QTemporaryDir temporary;
+	QVERIFY(temporary.isValid());
+	QDir root(temporary.path());
+	QVERIFY(root.mkdir(QStringLiteral("alpha")));
+	QVERIFY(root.mkdir(QStringLiteral("beta")));
+	QFile a(root.filePath(QStringLiteral("a.txt")));
+	QVERIFY(a.open(QIODevice::WriteOnly));
+	a.write("a");
+	a.close();
+
+	DirectoryExplorerService service;
+	DirectoryTreeDataProvider provider(&service);
+	DrillDownTree tree;
+	tree.setDataProvider(&provider);
+	tree.resize(800, 400);
+	tree.show();
+	QVERIFY(tree.navigateTo(
+		DirectoryAddress::fromLocalPath(temporary.path()).toString()));
+
+	auto* model = dynamic_cast<DrillDownTreeModel*>(tree.model());
+	QVERIFY(model);
+	QVERIFY(model->rowCount() >= 3);
+
+	// Перестройка уровня — один reset и ни одного сигнала на строку: строки
+	// собираются до прикрепления к модели, оформление ставится тем же проходом.
+	QSignalSpy resetSpy(model, &QAbstractItemModel::modelReset);
+	QSignalSpy insertSpy(model, &QAbstractItemModel::rowsInserted);
+	QSignalSpy changeSpy(model, &QAbstractItemModel::dataChanged);
+	QVERIFY(tree.refresh());
+	QCOMPARE(resetSpy.count(), 1);
+	QCOMPARE(insertSpy.count(), 0);
+	QCOMPARE(changeSpy.count(), 0);
+
+	// Узел берётся по номеру строки без обхода модели, поиск id — по хэшу.
+	const auto alpha = DirectoryAddress::fromLocalPath(temporary.path())
+		.child(QStringLiteral("alpha")).toString();
+	const int alphaRow = model->rowForNodeId(alpha);
+	QVERIFY(alphaRow >= 0);
+	QVERIFY(model->nodeAt(alphaRow));
+	QCOMPARE(model->nodeAt(alphaRow)->id().toString(), alpha);
+	QCOMPARE(model->rowForNodeId(QStringLiteral("нет такого узла")), -1);
+	QVERIFY(model->nodeAt(-1) == nullptr);
+	QVERIFY(model->nodeAt(model->rowCount()) == nullptr);
+	QVERIFY(!model->item(alphaRow, 0)->icon().isNull());
+
+	// Подсветка приходит из состояния модели прямо в собранные ячейки.
+	tree.setHighlightedIds({ alpha });
+	QSignalSpy highlightSpy(model, &QAbstractItemModel::dataChanged);
+	QVERIFY(tree.refresh());
+	QCOMPARE(highlightSpy.count(), 0);
+	const int highlightedRow = model->rowForNodeId(alpha);
+	QVERIFY(highlightedRow >= 0);
+	const auto background = model->item(highlightedRow, 0)
+		->data(Qt::BackgroundRole).value<QBrush>();
+	QVERIFY(background.style() != Qt::NoBrush);
+	QVERIFY(model->item(highlightedRow, 0)->font().bold());
+
+	// Снятие подсветки перекрашивает уже построенные строки одним сигналом.
+	QSignalSpy clearSpy(model, &QAbstractItemModel::dataChanged);
+	tree.setHighlightedIds({});
+	QCOMPARE(clearSpy.count(), 1);
+	QVERIFY(!model->item(highlightedRow, 0)->font().bold());
+	QCOMPARE(model->item(highlightedRow, 0)->data(Qt::BackgroundRole),
+		QVariant());
+}
+
 void TestDirectoryExplorer::testDrillDownContextMenu() {
 	QTemporaryDir temporary;
 	QVERIFY(temporary.isValid());
@@ -933,6 +1030,61 @@ void TestDirectoryExplorer::testBreadCrumbsCollapseOnResize() {
 	QVERIFY(current->width() > 0);
 	QVERIFY(current->text().contains(QStringLiteral("level")));
 	QCOMPARE(current->toolTip(), DirectoryAddress::fromLocalPath(deep).toString());
+}
+
+void TestDirectoryExplorer::testBreadCrumbsElidesLongNamesFirst() {
+	QTemporaryDir temporary;
+	QVERIFY(temporary.isValid());
+
+	// Короткие имена не должны сокращаться никогда: только «...» или целый
+	// сегмент. Одно длинное имя — кандидат на сокращение.
+	QString deep = temporary.path();
+	for (int level = 0; level < 4; level++) {
+		deep += QStringLiteral("/d%1").arg(level);
+	}
+	// Одно длинное имя в середине пути — то, что сокращается первым; текущий
+	// каталог короткий и служит маяком.
+	deep += QStringLiteral("/very-long-directory-name-for-elision/sub");
+	QVERIFY(QDir().mkpath(deep));
+
+	DirectoryExplorerService service;
+	BreadCrumbsTree crumbs(&service);
+	crumbs.resize(1400, 30);
+	crumbs.show();
+	QTest::qWait(30);
+	crumbs.setAddress(DirectoryAddress::fromLocalPath(deep));
+	QCoreApplication::processEvents();
+
+	const auto texts = [&crumbs] {
+		QStringList result;
+		for (auto* segment : crumbs.findChildren<QToolButton*>(
+			QStringLiteral("BreadCrumbSegment"))) {
+			result.append(segment->text());
+		}
+		if (auto* current = crumbs.findChild<QLabel*>(
+			QStringLiteral("BreadCrumbCurrent"))) {
+			result.append(current->text());
+		}
+		return result;
+	};
+
+	// Весь путь влезает — ничего не сокращено.
+	QVERIFY(texts().contains(QStringLiteral("very-long-directory-name-for-elision")));
+
+	// Ширины хватает только на часть пути: сначала сокращаются длинные имена,
+	// скрытия сегментов «...» ещё нет.
+	crumbs.resize(420, 30);
+	QCoreApplication::processEvents();
+
+	auto* ellipsis = crumbs.findChild<QToolButton*>(
+		QStringLiteral("BreadCrumbEllipsis"));
+	QVERIFY(ellipsis);
+
+	const QStringList shrunk = texts();
+	QVERIFY(!shrunk.contains(QStringLiteral("very-long-directory-name-for-elision")));
+	// Короткие имена (d0..d3) не сокращены.
+	QVERIFY(shrunk.contains(QStringLiteral("d0")));
+	QVERIFY(crumbs.minimumSizeHint().width() <= crumbs.width());
 }
 
 void TestDirectoryExplorer::testExplorerHistory() {
@@ -1273,6 +1425,58 @@ void TestDirectoryExplorer::testExplorerCopySelectionConfirmed() {
 	QVERIFY(QFileInfo(one.child(QStringLiteral("copy.txt")).nativePath()).exists());
 }
 
+void TestDirectoryExplorer::testExplorerFunctionKeyBindings() {
+	QTemporaryDir temporary;
+	QVERIFY(temporary.isValid());
+
+	QDir root(temporary.path());
+	QVERIFY(root.mkdir(QStringLiteral("one")));
+	QVERIFY(root.mkdir(QStringLiteral("two")));
+
+	const auto one = DirectoryAddress::fromLocalPath(
+		root.filePath(QStringLiteral("one")));
+	const auto two = DirectoryAddress::fromLocalPath(
+		root.filePath(QStringLiteral("two")));
+
+	QFile file(one.child(QStringLiteral("key.txt")).nativePath());
+	QVERIFY(file.open(QIODevice::WriteOnly));
+	file.write("key");
+	file.close();
+
+	DirectoryExplorerService service;
+	DualExplorerDocument document(&service);
+	document.resize(900, 600);
+	document.show();
+	QTest::qWait(50);
+
+	QVERIFY(document.navigate(0, one.toString()));
+	QVERIFY(document.navigate(1, two.toString()));
+	document.setActivePanel(0, false);
+	QVERIFY(document.leftPanel()->tree()->selectNode(
+		one.child(QStringLiteral("key.txt")).toString()));
+
+	// F5 — копирование в другую панель, как в Total Commander; Shift+F5 —
+	// копирование в буфер обмена. Синтетическое нажатие зависит от активации
+	// окна, поэтому проверяется связка «ярлык → действие».
+	QMap<QString, QShortcut*> shortcuts;
+	for (auto* shortcut : document.findChildren<QShortcut*>()) {
+		shortcuts.insert(shortcut->key().toString(), shortcut);
+	}
+	QVERIFY(shortcuts.contains(QStringLiteral("F5")));
+	QVERIFY(shortcuts.contains(QStringLiteral("Shift+F5")));
+
+	// Сама операция покрыта testExplorerCopySelectionConfirmed().
+	// Здесь важно только, что F5 ведёт в другую панель, а Shift+F5 — нет:
+	// Shift+F5 кладёт ссылки в буфер обмена.
+	QGuiApplication::clipboard()->clear();
+	QVERIFY(QMetaObject::invokeMethod(shortcuts.value(QStringLiteral("Shift+F5")),
+		"activated"));
+	QCoreApplication::processEvents();
+	QVERIFY(QGuiApplication::clipboard()->mimeData());
+	QVERIFY(QGuiApplication::clipboard()->mimeData()->hasUrls());
+	QVERIFY(!QFileInfo(two.child(QStringLiteral("key.txt")).nativePath()).exists());
+}
+
 void TestDirectoryExplorer::testExplorerMoveSelectionConfirmed() {
 	QTemporaryDir temporary;
 	QVERIFY(temporary.isValid());
@@ -1338,10 +1542,11 @@ void TestDirectoryExplorer::testExplorerSelectionConfirmation() {
 	auto* tree = document.leftPanel()->tree();
 	QVERIFY(tree->selectNode(one.child(QStringLiteral("copy.txt")).toString()));
 
-	// Диалог подтверждения: отказ (кнопка «Нет» по умолчанию) отменяет
-	// операцию, поэтому файл в целевой панели не появляется.
+	// Диалог параметров: адреса показаны в полях и их можно править, как в
+	// Total Commander. Отказ от диалога отменяет операцию.
 	bool asked = false;
-	QString question;
+	QString sourcesText;
+	QString targetText;
 	// Страховка: не найденный диалог не должен подвесить тест. Таймер
 	// снимается сразу после показа диалога, чтобы не сработать в другом тесте.
 	auto* guard = new QTimer(this);
@@ -1354,23 +1559,87 @@ void TestDirectoryExplorer::testExplorerSelectionConfirmation() {
 	});
 	guard->start(2000);
 
-	QTimer::singleShot(0, [&asked, &question, guard] {
-		if (auto* box = qobject_cast<QMessageBox*>(
-			QApplication::activeModalWidget())) {
-			asked = true;
-			question = box->text();
-			box->done(QMessageBox::No);
+	QTimer::singleShot(0, [&asked, &sourcesText, &targetText, guard] {
+		auto* dialog = qobject_cast<TransferDialog*>(
+			QApplication::activeModalWidget());
+		if (!dialog) {
+			return;
 		}
+		asked = true;
+		if (auto* sources = dialog->findChild<QPlainTextEdit*>(
+				QStringLiteral("TransferSources"))) {
+			sourcesText = sources->toPlainText();
+		}
+		if (auto* target = dialog->findChild<QLineEdit*>(
+				QStringLiteral("TransferTarget"))) {
+			targetText = target->text();
+		}
+		dialog->reject();
 		guard->stop();
 		guard->deleteLater();
 	});
 
 	document.copySelection();
 	QVERIFY(asked);
-	QVERIFY2(question.contains(QStringLiteral("copy.txt")), qPrintable(question));
-	QVERIFY2(question.contains(two.displayPath()), qPrintable(question));
+	QVERIFY2(sourcesText.contains(QStringLiteral("copy.txt")),
+		qPrintable(sourcesText));
+	QCOMPARE(DirectoryAddress::parse(targetText.trimmed())->toString(),
+		two.toString());
 	QTest::qWait(200);
 	QVERIFY(!QFileInfo(two.child(QStringLiteral("copy.txt")).nativePath()).exists());
+}
+
+void TestDirectoryExplorer::testExplorerCopyReportsFullPaths() {
+	QTemporaryDir temporary;
+	QVERIFY(temporary.isValid());
+
+	QDir root(temporary.path());
+	QVERIFY(root.mkdir(QStringLiteral("one")));
+	QVERIFY(root.mkdir(QStringLiteral("two")));
+
+	const auto one = DirectoryAddress::fromLocalPath(root.filePath(QStringLiteral("one")));
+	const auto two = DirectoryAddress::fromLocalPath(root.filePath(QStringLiteral("two")));
+
+	QFile file(one.child(QStringLiteral("report.txt")).nativePath());
+	QVERIFY(file.open(QIODevice::WriteOnly));
+	file.write("report");
+	file.close();
+
+	ConsoleCaptureController controller;
+	QSignalSpy output(&controller, &CommandController::outputRequested);
+
+	DirectoryExplorerService service;
+	DualExplorerDocument document(&service);
+	auto global = std::make_shared<CommandContext>(nullptr, nullptr, QStringLiteral("."));
+	auto context = std::make_shared<CommandContext>(&controller, global,
+		QStringLiteral("doc"));
+	document.setContext(context);
+	document.resize(900, 600);
+	document.show();
+	QTest::qWait(50);
+
+	QVERIFY(document.navigate(0, one.toString()));
+	QVERIFY(document.navigate(1, two.toString()));
+	document.setActivePanel(0, false);
+	QVERIFY(document.leftPanel()->tree()->selectNode(
+		one.child(QStringLiteral("report.txt")).toString()));
+
+	document.copySelection(true);
+	QVERIFY(QTest::qWaitFor([&two] {
+		return QFileInfo(two.child(QStringLiteral("report.txt")).nativePath()).exists();
+	}, 3000));
+	// Вывод идёт очередью: даём контроллеру доставить сообщения.
+	QTest::qWait(100);
+
+	QStringList lines;
+	for (const auto& arguments : output) {
+		lines.append(arguments.value(0).toString());
+	}
+	const QString text = lines.join(QLatin1Char('\n'));
+	QVERIFY2(text.contains(one.child(QStringLiteral("report.txt")).toString()),
+		qPrintable(text));
+	QVERIFY2(text.contains(QStringLiteral("Скопировано элементов: 1")),
+		qPrintable(text));
 }
 
 void TestDirectoryExplorer::testExplorerCutPaste() {
@@ -1557,8 +1826,10 @@ void TestDirectoryExplorer::testDocumentTabSwitching() {
 
 	document.setActivePanel(0, false);
 	QCOMPARE(document.activePanelIndex(), 0);
+	// Выделение видно в обеих панелях: при переключении не теряется место,
+	// где остановился в каждой из них.
 	QCOMPARE(document.leftPanel()->tree()->selectedNodes().size(), 1);
-	QCOMPARE(document.rightPanel()->tree()->selectedNodes().size(), 0);
+	QCOMPARE(document.rightPanel()->tree()->selectedNodes().size(), 1);
 
 	// Активная панель видна по подсвеченной адресной строке (тема).
 	auto* leftRow = document.leftPanel()->findChild<QWidget*>(
@@ -1570,17 +1841,15 @@ void TestDirectoryExplorer::testDocumentTabSwitching() {
 	QVERIFY(leftRow->property("active").toBool());
 	QVERIFY(!rightRow->property("active").toBool());
 
-	// Щелчок по пустому месту не убирает курсор: в панели всегда выбран
-	// элемент.
+	// Щелчок по пустому месту снимает выделение: операции без выбора
+	// сообщают об ошибке, а не работают над случайным элементом.
 	auto* leftTree = document.leftPanel()->tree();
 	QVERIFY(leftTree->currentNode());
-	const QString currentName = leftTree->currentNode()->name();
 	QTest::mouseClick(leftTree->viewport(), Qt::LeftButton, Qt::NoModifier,
 		leftTree->viewport()->rect().bottomLeft() + QPoint(2, -2));
 	QTest::qWait(10);
-	QVERIFY(leftTree->currentNode());
-	QCOMPARE(leftTree->currentNode()->name(), currentName);
-	QCOMPARE(leftTree->selectedNodes().size(), 1);
+	QVERIFY(!leftTree->currentNode());
+	QCOMPARE(leftTree->selectedNodes().size(), 0);
 
 	// Tab из дерева активной панели переключает панель и переносит фокус.
 	document.leftPanel()->tree()->setFocus(Qt::OtherFocusReason);
@@ -1592,8 +1861,10 @@ void TestDirectoryExplorer::testDocumentTabSwitching() {
 
 	QTest::keyClick(document.rightPanel()->tree(), Qt::Key_Backtab);
 	QCOMPARE(document.activePanelIndex(), 0);
+	// Возврат в панель даёт текущий элемент даже после снятия выбора: у
+	// активной панели он есть всегда, иначе команды некуда применять.
 	QCOMPARE(document.leftPanel()->tree()->selectedNodes().size(), 1);
-	QCOMPARE(document.rightPanel()->tree()->selectedNodes().size(), 0);
+	QCOMPARE(document.rightPanel()->tree()->selectedNodes().size(), 1);
 
 	// Возврат в панель ставит курсор на тот элемент, который был выбран
 	// перед уходом, а не на первую строку.
@@ -2849,7 +3120,7 @@ void TestDirectoryExplorer::testNodeContextMenuClipboard() {
 	QVERIFY(triggerAction(QStringLiteral("Копировать путь")));
 	QVERIFY(menuActions.contains(QStringLiteral("Редактировать (F4)")));
 	QVERIFY(!menuActions.contains(QStringLiteral("Просмотр (F3)")));
-	QVERIFY(menuActions.contains(QStringLiteral("Копировать в другую панель (Shift+F5)")));
+	QVERIFY(menuActions.contains(QStringLiteral("Копировать в другую панель (F5)")));
 	QVERIFY(menuActions.contains(QStringLiteral("Переименовать (F2)")));
 	QVERIFY(menuActions.contains(QStringLiteral("Удалить (F8)")));
 	QVERIFY2(menuActions.contains(QStringLiteral("Копировать имя файла")),
@@ -2862,7 +3133,7 @@ void TestDirectoryExplorer::testNodeContextMenuClipboard() {
 	QVERIFY(clipboard);
 	QVERIFY(clipboard->text().contains(QStringLiteral("file.txt")));
 
-	QVERIFY(triggerAction(QStringLiteral("Копировать в буфер обмена (F5)")));
+	QVERIFY(triggerAction(QStringLiteral("Копировать в буфер обмена (Shift+F5)")));
 	QVERIFY(clipboard->mimeData());
 	QVERIFY(clipboard->mimeData()->hasUrls());
 

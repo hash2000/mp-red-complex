@@ -46,6 +46,12 @@ struct Crumb {
 	bool drivesMenu = false;
 };
 
+/// Имена длиннее этого числа сокращаются при нехватке места. Короткие
+/// имена не трогаются: их нечитаемое усечение хуже перехода на «...».
+constexpr int kCrumbElideLimit = 16;
+/// Ниже этого значения сокращать имена смысла нет: путь уже не прочесть.
+constexpr int kCrumbElideFloor = 8;
+
 QList<DirectoryAddress> parentChain(const DirectoryAddress& address) {
 	QList<DirectoryAddress> chain;
 	auto current = std::optional<DirectoryAddress>(address);
@@ -161,6 +167,12 @@ protected:
 
 private:
 	void updateText() {
+		// Короткое имя не сокращается: правило крошек — усекать только имена
+		// длиннее kCrumbElideLimit символов.
+		if (_fullText.size() <= kCrumbElideLimit) {
+			QLabel::setText(_fullText);
+			return;
+		}
 		const int available = qMax(0, width() - 2);
 		QLabel::setText(fontMetrics().elidedText(_fullText, Qt::ElideRight,
 			available));
@@ -188,6 +200,7 @@ public:
 	struct CrumbItem {
 		QWidget* separator = nullptr;
 		QWidget* widget = nullptr;
+		QString fullText;
 	};
 
 	explicit Private(BreadCrumbsTree* parent, DirectoryExplorerService* explorer)
@@ -737,7 +750,7 @@ void BreadCrumbsTree::Private::rebuildCrumbs() {
 			widget = segment;
 		}
 
-		crumbItems.append(CrumbItem{ separator, widget });
+		crumbItems.append(CrumbItem{ separator, widget, crumb.label });
 	}
 
 	row->insertWidget(1, crumbsHost, 1);
@@ -750,6 +763,20 @@ void BreadCrumbsTree::Private::updateCrumbVisibility() {
 		return;
 	}
 	const QScopedValueRollback<bool> guard(updatingVisibility, true);
+
+	// Прошлый проход мог сократить имена: до нового расчёта возвращаем их
+	// целиком, иначе сокращение накапливалось бы без нужды.
+	for (const auto& item : crumbItems) {
+		if (!item.widget || item.widget == currentLabel || item.fullText.isEmpty()) {
+			continue;
+		}
+		if (auto* button = qobject_cast<QToolButton*>(item.widget)) {
+			button->setText(item.fullText);
+		}
+		else if (auto* label = qobject_cast<QLabel*>(item.widget)) {
+			label->setText(item.fullText);
+		}
+	}
 
 	for (const auto& item : crumbItems) {
 		if (item.separator) {
@@ -795,23 +822,72 @@ void BreadCrumbsTree::Private::updateCrumbVisibility() {
 		currentLabel->setMaximumWidth(qMax(16, q->width() - editWidth - used));
 	};
 
-	int totalWidth = 0;
-	for (const auto& item : crumbItems) {
-		if (item.separator) {
-			totalWidth += item.separator->sizeHint().width();
+	// Суммарная ширина строки с учётом видимых элементов и «...».
+	const auto rowWidth = [this] {
+		int width = 0;
+		for (const auto& item : crumbItems) {
+			if (item.separator && item.separator->isVisible()) {
+				width += item.separator->sizeHint().width();
+			}
+			if (item.widget && item.widget->isVisible()) {
+				width += item.widget->sizeHint().width();
+			}
 		}
-		if (item.widget) {
-			totalWidth += item.widget->sizeHint().width();
+		if (ellipsis && ellipsis->isVisible()) {
+			width += ellipsis->sizeHint().width();
 		}
-	}
+		return width;
+	};
 
+	// Этап 1: сокращение имён по правому краю. Это первый способ уложить
+	// путь в строку: части пути остаются на месте и остаются узнаваемыми.
+	// Кандидаты — только имена длиннее kCrumbElideLimit символов; по мере
+	// нехватки места сокращение углубляется до kCrumbElideFloor.
+	const auto elideLongNames = [this](int maxChars) {
+		const QFontMetrics metrics = q->fontMetrics();
+		const int suffixWidth = metrics.horizontalAdvance(QStringLiteral("…"));
+		for (const auto& item : crumbItems) {
+			if (!item.widget || item.widget == currentLabel) {
+				continue;
+			}
+			if (item.fullText.size() <= kCrumbElideLimit) {
+				continue;
+			}
+
+			const int budget = metrics.horizontalAdvance(
+				item.fullText.left(maxChars)) + suffixWidth;
+			const QString text = metrics.elidedText(item.fullText,
+				Qt::ElideRight, budget);
+			if (auto* button = qobject_cast<QToolButton*>(item.widget)) {
+				button->setText(text);
+			}
+			else if (auto* label = qobject_cast<QLabel*>(item.widget)) {
+				label->setText(text);
+			}
+		}
+	};
+
+	// Весь путь укладывается в строку — сокращать нечего.
+	int totalWidth = rowWidth();
 	if (totalWidth <= available) {
 		limitCurrentLabel();
 		return;
 	}
 
-	// Скрываем сегменты с начала пути, оставляя глиф компьютера и хвост
-	// пути. «...» занимает место скрытых сегментов.
+	// Этап 2: имена целы, но строке тесно — длинные имена сокращаются.
+	for (int maxChars = kCrumbElideLimit; maxChars >= kCrumbElideFloor;
+		maxChars -= 2) {
+		elideLongNames(maxChars);
+		totalWidth = rowWidth();
+		if (totalWidth <= available) {
+			limitCurrentLabel();
+			return;
+		}
+	}
+
+	// Этап 3: имена сокращены, но путь всё ещё не влезает. Скрываем сегменты
+	// с начала пути, оставляя глиф компьютера и хвост пути. «...» занимает
+	// место скрытых сегментов.
 	const int count = crumbItems.size();
 	if (count < 2) {
 		limitCurrentLabel();

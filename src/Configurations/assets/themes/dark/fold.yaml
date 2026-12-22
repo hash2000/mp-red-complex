@@ -1,6 +1,8 @@
 # Цвета блоков и кнопок сворачивания виртуального редактора.
 #
 # blockBackground — фон блока, в котором стоит единственный курсор.
+# cursorMark/tokenMark/searchMark — отметки строк в левой полосе: строки
+# с курсорами, вхождения выделенного слова и найденные совпадения поиска.
 # buttonBackground/buttonBorder — обычная кнопка сворачивания.
 # startBorder/startGlyph — кнопка меню блока (открывающий блок).
 # endBorder/endGlyph — кнопка на закрывающем блоке.
@@ -8,6 +10,9 @@
 fold:
   gutterBackground: "#282828"
   gutterBorder: "#696969"
+  cursorMark: "#e6e6e6"
+  tokenMark: "#6a9955"
+  searchMark: "#f0b35a"
   blockBackground: "#244678aa"
   buttonBackground: "#343434"
   buttonBorder: "#696969"

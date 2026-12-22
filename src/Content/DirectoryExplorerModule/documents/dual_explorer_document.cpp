@@ -1,4 +1,5 @@
 #include "Content/DirectoryExplorerModule/documents/dual_explorer_document.h"
+#include "Content/DirectoryExplorerModule/documents/dual_explorer_document/transfer_dialog.h"
 #include "Content/DirectoryExplorerModule/services/directory_explorer_service.h"
 #include "Content/DirectoryExplorerModule/services/directory_search_operation.h"
 #include "Content/DirectoryExplorerModule/services/directory_operation.h"
@@ -545,7 +546,7 @@ void DualExplorerDocument::createRibbon() {
 		tr("Удалить — удалить выбранные элементы (F8)"),
 		[this] { removeSelection(); });
 	addAction(actionsGroup, QStringLiteral("⧉"),
-		tr("Копировать — скопировать в буфер обмена (F5)"),
+		tr("Копировать — скопировать в буфер обмена (Shift+F5)"),
 		[this] { copyToSystemClipboard(); });
 	addAction(actionsGroup, QStringLiteral("✂"),
 		tr("Вырезать — вырезать выбранные файлы в буфер обмена (Ctrl+X)"),
@@ -587,7 +588,7 @@ void DualExplorerDocument::createRibbon() {
 			tr("Переместить в другую панель (F6)"),
 			[this] { moveSelection(); });
 		addAction(panelsGroup, QStringLiteral("⇉"),
-			tr("Копировать в другую панель (Shift+F5)"),
+			tr("Копировать в другую панель (F5)"),
 			[this] { copySelection(); });
 		addAction(panelsGroup, QStringLiteral("⇢"),
 			tr("Копировать адрес в другую панель — открыть адрес активной "
@@ -615,9 +616,10 @@ void DualExplorerDocument::createShortcuts() {
 	// правка файла остаётся на F3.
 	add(QStringLiteral("F4"), [this] { focusAddress(); });
 	add(QStringLiteral("Ctrl+F"), [this] { showSearch(); });
-	add(QStringLiteral("F5"), [this] { copyToSystemClipboard(); });
+	add(QStringLiteral("Shift+F5"), [this] { copyToSystemClipboard(); });
 	add(QStringLiteral("Ctrl+X"), [this] { cutToSystemClipboard(); });
-	add(QStringLiteral("Shift+F5"), [this] { copySelection(); });
+	// F5 — копирование в другую панель: так же поступает Total Commander.
+	add(QStringLiteral("F5"), [this] { copySelection(); });
 	add(QStringLiteral("F6"), [this] { moveSelection(); });
 	add(QStringLiteral("F7"), [this] { makeDirectory(); });
 	add(QStringLiteral("F8"), [this] { removeSelection(); });
@@ -891,15 +893,10 @@ void DualExplorerDocument::copySelection(bool confirmed) {
 		return;
 	}
 
+	auto* sourcePanel = activePanel();
 	auto* targetPanel = d->panel(d->active == 0 ? 1 : 0);
 	if (!targetPanel || !d->service) {
 		logError(tr("Целевая панель недоступна"));
-		return;
-	}
-
-	const auto targetDirectory = targetPanel->currentAddress();
-	if (!targetDirectory.isValid()) {
-		logError(tr("Не задан каталог целевой панели"));
 		return;
 	}
 
@@ -915,16 +912,22 @@ void DualExplorerDocument::copySelection(bool confirmed) {
 		return;
 	}
 
+	auto targetDirectory = targetPanel->currentAddress();
+	if (!targetDirectory.isValid()) {
+		logError(tr("Не задан каталог целевой панели"));
+		return;
+	}
+
 	if (!confirmed) {
-		const auto answer = QMessageBox::question(this, tr("Копирование"),
-			tr("Скопировать элементы (%1):\n%2\n\nВ папку:\n%3?")
-				.arg(sources.size())
-				.arg(describeNodes(nodes), targetDirectory.displayPath()),
-			QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
-		if (answer != QMessageBox::Yes) {
+		TransferDialog dialog(TransferDialog::Kind::Copy, sources,
+			targetDirectory,
+			sourcePanel ? sourcePanel->currentAddress() : DirectoryAddress(), this);
+		if (dialog.exec() != QDialog::Accepted) {
 			logInfo(tr("Копирование отменено"));
 			return;
 		}
+		sources = dialog.sources();
+		targetDirectory = dialog.target();
 	}
 
 	startOperation(DirectoryOperation::Kind::Copy, sources, targetDirectory);
@@ -938,15 +941,10 @@ void DualExplorerDocument::moveSelection(bool confirmed) {
 	}
 
 	const int sourceIndex = d->active;
+	auto* sourcePanel = activePanel();
 	auto* targetPanel = d->panel(sourceIndex == 0 ? 1 : 0);
 	if (!targetPanel || !d->service) {
 		logError(tr("Панели недоступны"));
-		return;
-	}
-
-	const auto targetDirectory = targetPanel->currentAddress();
-	if (!targetDirectory.isValid()) {
-		logError(tr("Не задан каталог целевой панели"));
 		return;
 	}
 
@@ -962,16 +960,22 @@ void DualExplorerDocument::moveSelection(bool confirmed) {
 		return;
 	}
 
+	auto targetDirectory = targetPanel->currentAddress();
+	if (!targetDirectory.isValid()) {
+		logError(tr("Не задан каталог целевой панели"));
+		return;
+	}
+
 	if (!confirmed) {
-		const auto answer = QMessageBox::question(this, tr("Перемещение"),
-			tr("Переместить элементы (%1):\n%2\n\nВ папку:\n%3?")
-				.arg(sources.size())
-				.arg(describeNodes(nodes), targetDirectory.displayPath()),
-			QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
-		if (answer != QMessageBox::Yes) {
+		TransferDialog dialog(TransferDialog::Kind::Move, sources,
+			targetDirectory,
+			sourcePanel ? sourcePanel->currentAddress() : DirectoryAddress(), this);
+		if (dialog.exec() != QDialog::Accepted) {
 			logInfo(tr("Перемещение отменено"));
 			return;
 		}
+		sources = dialog.sources();
+		targetDirectory = dialog.target();
 	}
 
 	startOperation(DirectoryOperation::Kind::Move, sources, targetDirectory);
@@ -1096,8 +1100,11 @@ void DualExplorerDocument::startOperation(DirectoryOperation::Kind kind,
 
 	d->operation = new DirectoryOperation(d->service, backgroundTasks(), this);
 
-	const auto describe = [this, kind](bool ok, bool cancelled, int completed,
-		const QString& error) {
+	// Адреса для итогового вывода: пользователь должен видеть не только
+	// количество, но и что именно скопировано или перемещено.
+	const QList<DirectoryAddress> operationSources = sources;
+	const auto describe = [this, kind, operationSources](bool ok, bool cancelled,
+		int completed, const QString& error) {
 		if (cancelled) {
 			logInfo(tr("Операция отменена, обработано: %1").arg(completed));
 			return;
@@ -1106,6 +1113,12 @@ void DualExplorerDocument::startOperation(DirectoryOperation::Kind kind,
 		if (!ok) {
 			logError(error);
 			return;
+		}
+
+		// Каждый обработанный элемент — отдельной строкой с полным адресом:
+		// в консоли видно, какие файлы затронуты.
+		for (const auto& source : operationSources) {
+			logSuccess(source.toString());
 		}
 
 		switch (kind) {
@@ -1929,7 +1942,7 @@ void DualExplorerDocument::showNodeContextMenu(const TreeNodePtr& node,
 	};
 
 	auto* editAction = addAction(tr("Редактировать (F4)"), singleFile);
-	auto* copyAction = addAction(tr("Копировать в другую панель (Shift+F5)"),
+	auto* copyAction = addAction(tr("Копировать в другую панель (F5)"),
 		hasNodes && hasOtherPanel);
 	auto* moveAction = addAction(tr("Переместить в другую панель (F6)"),
 		hasNodes && hasOtherPanel);
@@ -1940,7 +1953,7 @@ void DualExplorerDocument::showNodeContextMenu(const TreeNodePtr& node,
 	menu.addSeparator();
 	auto* copyPathAction = addAction(tr("Копировать путь"), hasNodes);
 	auto* copyNameAction = addAction(tr("Копировать имя файла"), singleFile);
-	auto* clipboardCopyAction = addAction(tr("Копировать в буфер обмена (F5)"), hasLocalNodes);
+	auto* clipboardCopyAction = addAction(tr("Копировать в буфер обмена (Shift+F5)"), hasLocalNodes);
 	auto* clipboardCutAction = addAction(tr("Вырезать (Ctrl+X)"), hasLocalNodes);
 	auto* pasteAction = addAction(tr("Вставить из буфера обмена"), hasClipboardFiles);
 

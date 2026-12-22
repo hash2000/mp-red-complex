@@ -57,9 +57,24 @@ std::shared_ptr<CommandContext> makeGlobalContext() {
 /// Редактор свойства по идентификатору в PropertiesListWidget.
 QWidget* findPropertyEditor(QWidget* root, const QString& id) {
 	for (auto* child : root->findChildren<QWidget*>()) {
-		if (child->property("propertyId").toString() == id) {
-			return child;
+		if (child->property("propertyId").toString() != id) {
+			continue;
 		}
+
+		// propertyId носит и подпись строки: редактор — не QLabel, а его
+		// дочерние виджеты тоже получают идентификатор, поэтому берём
+		// первый подходящий элемент без родителя-носителя этого же id.
+		if (qobject_cast<QLabel*>(child)) {
+			continue;
+		}
+
+		auto* parent = child->parentWidget();
+		if (parent && parent != root
+			&& parent->property("propertyId").toString() == id) {
+			continue;
+		}
+
+		return child;
 	}
 
 	return nullptr;

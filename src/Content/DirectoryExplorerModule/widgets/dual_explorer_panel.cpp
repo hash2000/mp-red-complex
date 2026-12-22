@@ -485,12 +485,18 @@ void DualExplorerPanel::applyActiveSelection() {
 	}
 
 	if (!d->active) {
-		// Выбор запоминается: при возврате в панель курсор встанет на него.
+		// Выделение остаётся видимым: при переключении панелей по кнопке видно,
+		// что было выбрано в каждой из них. Запоминаем элемент, чтобы при
+		// возврате курсор встал на тот же элемент, а если выделение было
+		// снято щелчком по пустому месту — помнить нечего.
 		if (const auto node = d->tree->currentNode()) {
 			d->selectedId = node->id();
 			d->selectedLevelId = d->tree->currentLevelId();
 		}
-		selection->clear();
+		else {
+			d->selectedId = QVariant();
+			d->selectedLevelId = QVariant();
+		}
 		return;
 	}
 

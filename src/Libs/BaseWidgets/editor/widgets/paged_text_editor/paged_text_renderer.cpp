@@ -20,6 +20,18 @@ struct PagedCaretLine {
 	int height = 0;
 };
 
+/// Отметка строки в левой полосе полосы: курсор, выделенное слово или
+/// найденное совпадение поиска. Отметка — вертикальный отрезок высотой
+/// с экранную строку, поэтому при переносе она стоит ровно на той строке,
+/// где на самом деле находится каретка (или найденный текст).
+struct PagedMarkRow {
+	int x = 0;
+	int y = 0;
+	int width = 0;
+	int height = 0;
+	QColor color;
+};
+
 } // namespace
 
 void PagedTextRenderer::paint(QPainter& painter, const PagedTextPaintModel& model) {
@@ -29,18 +41,36 @@ void PagedTextRenderer::paint(QPainter& painter, const PagedTextPaintModel& mode
 	const int viewportWidth = model.viewport.width();
 	const int viewportHeight = model.viewport.height();
 	const int horizontalOffset = model.wrapped ? 0 : model.horizontalScroll;
+	// Полоса отметок — левая часть колонки кнопок блоков: три узкие
+	// вертикальные линии. Слева — строки с курсорами, правее — вхождения
+	// выделенного слова, ещё правее — найденные совпадения поиска.
+	const int markLineWidth = 3;
+	const int markGap = 2;
+	const int markStep = markLineWidth + markGap;
+	const int markLeft = model.markStripLeft;
+	const int buttonLeft = model.foldGutterOffset;
+	const int buttonWidth = model.foldGutterWidth;
 
 	painter.fillRect(model.viewport, model.palette.base());
 	if (gutter > 0) {
 		painter.fillRect(QRect(0, 0, gutter, viewportHeight),
 			model.palette.alternateBase());
-		if (model.foldGutterWidth > 0) {
-			// Колонка кнопок отделена от номеров строк и видна даже пустой.
-			const int left = model.foldGutterOffset;
-			painter.fillRect(QRect(left, 0, model.foldGutterWidth,
-				viewportHeight), model.foldTheme.gutterBackground());
+		if (model.markStripWidth > 0) {
+			// Полоса отметок: своя подложка и разделительные линии. Ширина
+			// зарезервирована всегда, поэтому отметки не сдвигают номера и текст.
+			painter.fillRect(QRect(markLeft, 0, model.markStripWidth, viewportHeight),
+				model.foldTheme.gutterBackground());
 			painter.setPen(model.foldTheme.gutterBorder());
-			painter.drawLine(left, 0, left, viewportHeight);
+			painter.drawLine(markLeft, 0, markLeft, viewportHeight);
+			painter.drawLine(markLeft + model.markStripWidth, 0,
+				markLeft + model.markStripWidth, viewportHeight);
+		}
+		if (model.foldGutterWidth > 0) {
+			// Колонка кнопок отделена от отметок и видна даже пустой.
+			painter.fillRect(QRect(buttonLeft, 0, buttonWidth, viewportHeight),
+				model.foldTheme.gutterBackground());
+			painter.setPen(model.foldTheme.gutterBorder());
+			painter.drawLine(buttonLeft, 0, buttonLeft, viewportHeight);
 		}
 		painter.setPen(model.palette.mid().color());
 		painter.drawLine(gutter - 1, 0, gutter - 1, viewportHeight);
@@ -94,11 +124,35 @@ void PagedTextRenderer::paint(QPainter& painter, const PagedTextPaintModel& mode
 	if (!model.foldTheme.blockBackground().isValid()) {
 		blockColor.setAlpha(18);
 	}
+	/// Подписи номеров строк: они рисуются поверх текста и вне прижима,
+	/// чтобы горизонтальная прокрутка не заезжала в область номеров.
+	QVector<QPair<QRectF, QString>> gutterLabels;
+	/// Кнопки блоков: рисуются после текста, в колонке слева от номеров.
+	QVector<QPair<QRectF, PagedFoldMarker>> foldButtons;
+	/// Отметки строк — рисуются после текста, в полосе отметок gutter.
+	QVector<PagedMarkRow> markRows;
+	/// Каретки: рисуются последними, поверх gutter.
+	QVector<PagedCaretLine> carets;
+
+	// Отметка в полосе слева от кнопок блоков: вертикальный отрезок высотой
+	// с экранную строку. При переносе таких строк на одной логической строке
+	// несколько, поэтому отметка привязана к той экранной строке, где на самом
+	// деле находится каретка или совпадение.
+	const auto addMark = [&markRows, markLeft, markLineWidth, markStep](
+		int column, int y, int height, const QColor& color) {
+		if (!color.isValid() || height <= 0) {
+			return;
+		}
+		markRows.append({ markLeft + column * markStep, y, markLineWidth,
+			height, color });
+	};
+
 	const auto paintCursorLine = [&painter, &cursorLineColor, gutter, viewportWidth](
 		int y, int height) {
 		painter.fillRect(QRect(gutter, y, qMax(0, viewportWidth - gutter), height),
 			cursorLineColor);
 	};
+
 	// Фон блока под курсором — самый нижний слой: остальные подсветки и
 	// текст рисуются поверх него.
 	const auto paintBlockLine = [&painter, &blockColor, &model, gutter, viewportWidth](
@@ -111,14 +165,6 @@ void PagedTextRenderer::paint(QPainter& painter, const PagedTextPaintModel& mode
 		painter.fillRect(QRect(gutter, y, qMax(0, viewportWidth - gutter), height),
 			blockColor);
 	};
-
-	/// Подписи номеров строк: они рисуются поверх текста и вне прижима,
-	/// чтобы горизонтальная прокрутка не заезжала в область номеров.
-	QVector<QPair<QRectF, QString>> gutterLabels;
-	/// Кнопки блоков: рисуются после текста, в колонке слева от номеров.
-	QVector<QPair<QRectF, PagedFoldMarker>> foldButtons;
-	/// Каретки: рисуются последними, поверх gutter.
-	QVector<PagedCaretLine> carets;
 
 	painter.save();
 	// Область номеров строк не участвует в горизонтальной прокрутке: текст
@@ -163,7 +209,7 @@ void PagedTextRenderer::paint(QPainter& painter, const PagedTextPaintModel& mode
 				}
 				if (firstVisual && model.foldGutterOffset > 0 && model.lineNumbers) {
 					gutterLabels.append(qMakePair(
-						QRectF(0, y, model.foldGutterOffset - 8, visualHeight),
+						QRectF(0, y, qMax(0, model.markStripLeft - 8), visualHeight),
 						QString::number(line + 1)));
 				}
 				if (firstVisual && marker.valid) {
@@ -181,6 +227,14 @@ void PagedTextRenderer::paint(QPainter& painter, const PagedTextPaintModel& mode
 						}
 						carets.append({ qreal(gutter - horizontalOffset),
 							y, visualHeight });
+					}
+				}
+				// Отметка курсора видна и без фокуса: строка остаётся той,
+				// куда вернётся ввод, когда редактор снова его получит.
+				for (const PagedTextCaret& caret : model.carets) {
+					if (caret.line == line) {
+						addMark(0, y, visualHeight, model.foldTheme.cursorMark());
+						break;
 					}
 				}
 
@@ -211,6 +265,8 @@ void PagedTextRenderer::paint(QPainter& painter, const PagedTextPaintModel& mode
 						const int x2 = qRound(xAt(to));
 						painter.fillRect(gutter - horizontalOffset + x1, y,
 							x2 - x1, visualHeight, color);
+						// Отметка вхождения выделенного слова: средняя линия полосы.
+						addMark(1, y, visualHeight, model.foldTheme.tokenMark());
 					}
 					position = text.indexOf(model.token, position + model.token.size(),
 						Qt::CaseSensitive);
@@ -234,6 +290,8 @@ void PagedTextRenderer::paint(QPainter& painter, const PagedTextPaintModel& mode
 				const int x2 = qRound(xAt(to));
 				painter.fillRect(gutter - horizontalOffset + x1, y,
 					x2 - x1, visualHeight, color);
+				// Отметка найденного совпадения: правая линия полосы.
+				addMark(2, y, visualHeight, model.foldTheme.searchMark());
 			}
 
 			painter.setPen(model.palette.text().color());
@@ -279,6 +337,22 @@ void PagedTextRenderer::paint(QPainter& painter, const PagedTextPaintModel& mode
 				}
 			}
 
+			// Отметка курсора ставится на ту экранную строку, где нарисована
+			// каретка: при переносе строк у одной логической строки их
+			// несколько, и отметка не должна занимать всю группу.
+			for (const PagedTextCaret& caret : model.carets) {
+				if (caret.line != line || caret.column < segmentStart) {
+					continue;
+				}
+				const bool atSegmentEnd = caret.column == segmentEnd
+					&& visual + 1 == visualCount;
+				if (caret.column >= segmentEnd && !atSegmentEnd) {
+					continue;
+				}
+				addMark(0, y, visualHeight, model.foldTheme.cursorMark());
+				break;
+			}
+
 			// Кнопки и номер относятся к первой экранной строке. Сбрасываем
 			// firstVisual в любом случае, иначе при скрытых номерах кнопка
 			// повторилась бы на каждой строке переноса.
@@ -291,7 +365,7 @@ void PagedTextRenderer::paint(QPainter& painter, const PagedTextPaintModel& mode
 				}
 				if (model.foldGutterOffset > 0 && model.lineNumbers) {
 					gutterLabels.append(qMakePair(
-						QRectF(0, y, model.foldGutterOffset - 8, visualHeight),
+						QRectF(0, y, qMax(0, model.markStripLeft - 8), visualHeight),
 						QString::number(line + 1)));
 				}
 				firstVisual = false;
@@ -302,6 +376,14 @@ void PagedTextRenderer::paint(QPainter& painter, const PagedTextPaintModel& mode
 	}
 
 	painter.restore();
+
+	// Отметки строк в полосе: курсоры, вхождения выделенного слова и
+	// найденные совпадения. Рисуются после текста, но до номеров строк и
+	// кнопок блоков, чтобы не попасть под их подложку.
+	for (const PagedMarkRow& mark : markRows) {
+		painter.fillRect(QRect(mark.x, mark.y, mark.width, mark.height),
+			mark.color);
+	}
 
 	// Номера строк рисуются после текста: прижим на время отрисовки текста
 	// уже снят, поэтому подписи остаются в своей области.

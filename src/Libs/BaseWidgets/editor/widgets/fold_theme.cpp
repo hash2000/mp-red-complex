@@ -79,6 +79,9 @@ FoldTheme FoldTheme::loadFromFile(const QString& filePath) {
 
 	applyColor(fold, "gutterBackground", theme._gutterBackground);
 	applyColor(fold, "gutterBorder", theme._gutterBorder);
+	applyColor(fold, "cursorMark", theme._cursorMark);
+	applyColor(fold, "tokenMark", theme._tokenMark);
+	applyColor(fold, "searchMark", theme._searchMark);
 	applyColor(fold, "blockBackground", theme._blockBackground);
 	applyColor(fold, "buttonBackground", theme._buttonBackground);
 	applyColor(fold, "buttonBorder", theme._buttonBorder);
@@ -99,6 +102,18 @@ QColor FoldTheme::gutterBackground() const {
 
 QColor FoldTheme::gutterBorder() const {
 	return _gutterBorder;
+}
+
+QColor FoldTheme::cursorMark() const {
+	return _cursorMark;
+}
+
+QColor FoldTheme::tokenMark() const {
+	return _tokenMark;
+}
+
+QColor FoldTheme::searchMark() const {
+	return _searchMark;
 }
 
 QColor FoldTheme::blockBackground() const {

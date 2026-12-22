@@ -165,7 +165,6 @@ public:
 	bool sortNodes();
 	bool sortAndRebuild(bool preserveSelection);
 	void setNodes(const TreeNodeList& nodes);
-	void applyIcons();
 	void applyHighlight();
 	void applyHeaderModes();
 	void applyDefaultColumnWidths();
@@ -216,7 +215,6 @@ bool DrillDownTree::Private::loadLevel(const QVariant& id, bool preserveSelectio
 		sortNodes();
 	}
 	setNodes(this->nodes);
-	applyIcons();
 	applyHeaderModes();
 	applySortIndicator();
 
@@ -274,7 +272,6 @@ bool DrillDownTree::Private::sortAndRebuild(bool preserveSelection) {
 	}
 
 	setNodes(nodes);
-	applyIcons();
 	applyHeaderModes();
 	applySortIndicator();
 
@@ -408,9 +405,11 @@ void DrillDownTree::Private::captureColumnWidths() {
 
 void DrillDownTree::Private::setNodes(const TreeNodeList& nodes) {
 	applyingWidths = true;
+	// Подсветка и цвет берутся из текущего состояния до сборки строк: модель
+	// сразу создаёт ячейки с нужным оформлением, без второго прохода.
+	model->setHighlightState(highlightedIds, q->palette().color(QPalette::Highlight));
 	model->setNodes(nodes);
 	applyingWidths = false;
-	applyHighlight();
 }
 
 void DrillDownTree::Private::applyHighlight() {
@@ -418,36 +417,7 @@ void DrillDownTree::Private::applyHighlight() {
 		return;
 	}
 
-	const QColor background = q->palette().color(QPalette::Highlight);
-	for (int row = 0; row < model->rowCount(); row++) {
-		const auto node = model->nodeAt(row);
-		if (!node) {
-			continue;
-		}
-
-		const bool highlighted = highlightedIds.contains(node->id().toString());
-		for (int column = 0; column < model->columnCount(); column++) {
-			auto* item = model->item(row, column);
-			if (!item) {
-				continue;
-			}
-
-			if (highlighted) {
-				QColor tone = background;
-				tone.setAlpha(90);
-				item->setData(QBrush(tone), Qt::BackgroundRole);
-				auto font = item->font();
-				font.setBold(true);
-				item->setFont(font);
-			}
-			else {
-				item->setData(QVariant(), Qt::BackgroundRole);
-				auto font = item->font();
-				font.setBold(false);
-				item->setFont(font);
-			}
-		}
-	}
+	model->setHighlightedIds(highlightedIds, q->palette().color(QPalette::Highlight));
 }
 
 void DrillDownTree::setHighlightedIds(const QSet<QString>& ids) {
@@ -491,27 +461,14 @@ void DrillDownTree::Private::applyDefaultColumnWidths() {
 	}
 }
 
-void DrillDownTree::Private::applyIcons() {
-	if (!model) {
-		return;
-	}
-
-	for (int row = 0; row < model->rowCount(); row++) {
-		const auto node = model->nodeAt(row);
-		if (!node) {
-			continue;
-		}
-
-		if (auto* item = model->item(row, 0)) {
-			item->setIcon(glyphIcon(TreeNodeGlyph::resolved(node)));
-		}
-	}
-}
-
 DrillDownTree::DrillDownTree(QWidget* parent)
 	: QTreeView(parent)
 	, d(std::make_unique<Private>(this)) {
 	d->model = new DrillDownTreeModel(this);
+	d->model->setRowIconProvider(
+		[this](const TreeNodePtr& node) {
+			return d->glyphIcon(TreeNodeGlyph::resolved(node));
+		});
 	setModel(d->model);
 
 	setRootIsDecorated(false);
@@ -619,7 +576,7 @@ void DrillDownTree::setColumns(const QList<DrillDownColumn>& columns) {
 	d->model->setColumns(columns);
 	if (!d->nodes.empty()) {
 		d->setNodes(d->nodes);
-		d->applyIcons();
+		d->model->refreshDecorations();
 	}
 	d->applyHeaderModes();
 	d->applySortIndicator();
@@ -866,9 +823,13 @@ void DrillDownTree::keyPressEvent(QKeyEvent* event) {
 void DrillDownTree::mousePressEvent(QMouseEvent* event) {
 	if (event->button() == Qt::LeftButton && !indexAt(event->pos()).isValid()) {
 		setFocus(Qt::MouseFocusReason);
-		// Выбор не сбрасывается: в панели всегда есть текущий элемент, иначе
-		// после щелчка по пустому месту теряется курсор.
+		// Щелчок по пустому месту снимает выделение: так же ведут себя
+		// проводник Windows и файловые менеджеры. Текущий элемент исчезает
+		// вместе с выделением, поэтому операции без выбора сообщают об ошибке.
+		setCurrentIndex(QModelIndex());
+		clearSelection();
 		emit emptyAreaClicked();
+		emit currentNodeChanged(TreeNodePtr());
 		return;
 	}
 
@@ -882,7 +843,7 @@ void DrillDownTree::changeEvent(QEvent* event) {
 		case QEvent::PaletteChange:
 		case QEvent::StyleChange:
 			d->glyphIcons.clear();
-			d->applyIcons();
+			d->model->refreshDecorations();
 			break;
 		default:
 			break;

@@ -35,7 +35,10 @@
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QSpinBox>
+#include <QStatusBar>
 #include <QTemporaryDir>
+
+#include "Libs/Base/background_task_registry.h"
 #include <QTimer>
 #include <QToolButton>
 #include <QUrl>
@@ -165,6 +168,7 @@ private slots:
 	void propertiesListWidgetAddsAndRemoves();
 	void registryBuildWrapsWidgetIntoDocument();
 	void documentContentDoesNotStretchWindow();
+	void statusBarKeepsHeightWithMultilineTaskLabel();
 };
 
 void TestUiZones::createWidgetInEveryZone() {
@@ -1475,6 +1479,47 @@ void TestUiZones::documentContentDoesNotStretchWindow() {
 	// Область документов тоже не перенимает минимум контента.
 	QVERIFY(window.documentArea()->minimumSizeHint().width() < 100);
 	QCOMPARE(window.size(), QSize(1000, 700));
+}
+
+void TestUiZones::statusBarKeepsHeightWithMultilineTaskLabel() {
+	TestCommandController controller;
+	MainWindow window(controller.globalContext(), nullptr, false);
+	window.resize(1000, 700);
+	window.show();
+	QApplication::processEvents();
+
+	QStatusBar* bar = window.statusBar();
+	QVERIFY(bar);
+	const int heightBefore = bar->height();
+
+	// Вставка многострочного текста в поле поиска редактора делает таким же
+	// запрос, а он попадает в подпись фоновой задачи. Подпись живёт в
+	// статус-баре, и его высота не должна от этого меняться.
+	auto* tasks = controller.backgroundTasks();
+	QVERIFY(tasks);
+	tasks->beginTask(QStringLiteral("editor.search"),
+		QStringLiteral("Поиск: %1\n%2\n%3")
+			.arg(QString(400, QLatin1Char('a')))
+			.arg(QString(400, QLatin1Char('b')))
+			.arg(QString(400, QLatin1Char('c'))));
+	QApplication::processEvents();
+
+	QCOMPARE(bar->height(), heightBefore);
+
+	auto* indicator = bar->findChild<QWidget*>(QStringLiteral("BackgroundTasksIndicator"));
+	QVERIFY(indicator);
+	auto* label = indicator->findChild<QLabel*>(QStringLiteral("BackgroundTasksIndicatorLabel"));
+	QVERIFY(label);
+	// Подпись сокращена и не содержит переводов строк.
+	QVERIFY(!label->text().contains(QLatin1Char('\n')));
+	QVERIFY(label->text().endsWith(QChar(0x2026)));
+	QVERIFY(label->height() <= label->fontMetrics().height() * 2);
+	// Статус-бар не перестраивается и после обновления подписи.
+	QCOMPARE(bar->height(), heightBefore);
+
+	tasks->endTask(QStringLiteral("editor.search"));
+	QApplication::processEvents();
+	QCOMPARE(bar->height(), heightBefore);
 }
 
 void TestUiZones::registryBuildWrapsWidgetIntoDocument() {

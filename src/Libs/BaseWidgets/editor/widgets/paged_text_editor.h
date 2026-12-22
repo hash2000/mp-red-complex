@@ -69,7 +69,14 @@ public:
 	bool attachBuffer(const std::shared_ptr<IPagedTextBuffer>& buffer,
 		bool requestWriteAccess = true);
 	/// Отключиться от общего буфера и вернуться к собственному.
-	void detachBuffer();
+	///
+	/// `keepHistory` — сохранить историю правок: используется после
+	/// сохранения общего буфера в файл, когда редактор продолжает работу
+	/// с тем же файлом уже собственным буфером (см. `detachBufferToFile()`).
+	void detachBuffer(bool keepHistory = false);
+	/// Отключиться от общего буфера и открыть записанный файл собственным
+	/// буфером, сохранив историю правок.
+	void detachBufferToFile(const QString& path, const QString& encoding);
 	bool hasAttachedBuffer() const;
 	/// true — редактор владеет эксклюзивным доступом писателя либо работает
 	/// с собственным буфером (без общего).
@@ -93,6 +100,12 @@ public:
 	/// Поддерживаются UTF-8 и однобайтовые кодировки (QTextCodec);
 	/// UTF-16/UTF-32 в прототипе не поддерживаются.
 	void openFile(const QString& path, const QString& encoding = QStringLiteral("UTF-8"));
+	/// Открыть файл, сохранив историю правок.
+	///
+	/// Нужно сохранению: файл переиндексируется, но правки пользователя
+	/// должны оставаться отменяемыми. Снимки истории к этому моменту уже
+	/// содержат явный текст (см. `Private::materializeHistory()`).
+	void openFile(const QString& path, const QString& encoding, bool keepHistory);
 	void closeFile();
 	/// Пустой документ без файла (кнопка «Новый файл»).
 	void newDocument();
@@ -352,6 +365,8 @@ signals:
 	/// Программная замена (`setText`) сигнал не отправляет.
 	void contentChanged();
 	void searchCountChanged(int matches);
+	/// Нажато Ctrl+F: документ показывает панель поиска и передаёт ей фокус.
+	void findRequested();
 	/// Включение/выключение сворачивания блоков текста.
 	void foldingEnabledChanged(bool enabled);
 	/// Из меню блока: открыть блок в другом редакторе. includeMarkers —

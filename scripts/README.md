@@ -180,14 +180,18 @@ cmake --build build\x64-Clang-Debug --target Launcher
 |-------|--------|
 | `services` | `TestItemsService`, `TestInventoriesService` |
 | `engine` | `TestEngine` |
-| `database` | `TestDatabasesService`, `TestLazyNodesDataProviderDb` |
+| `database` | `TestDatabasesService`, `TestLazyNodesDataProviderDb`, `TestDatabaseBackup`, `TestDatabaseQuery` |
+| `modules` | `TestDocumentsModule`, `TestFetchApi`, `TestDirectoryExplorer`, `TestBufferCommands`, `TestContextCommands` |
 | `system-router` | `TestSystemRouter`, `TestSystemRouterDb` |
-| `ui` | `TestUiZones`, `TestDocumentTabs`, `TestPropertiesPanel`, `TestClassManager`, `TestHighlighters`, `TestCodeEditorSearch` |
-| `basewidgets` | `TestLazyTreeView`, `TestLazyTreeWidget` |
+| `ui` | `TestUiZones`, `TestDocumentTabs`, `TestReadingLayout`, `TestPropertiesPanel`, `TestClassManager`, `TestHighlighters`, `TestPagedTextEditor` |
+| `basewidgets` | `TestLazyTreeView`, `TestLazyTreeWidget`, `TestElidedPathField` |
 | `identity` | `TestIdentity` |
 | `net` | `TestNet` |
-| `collab` | `TestCollab` |
+| `replica` | `TestReplica` |
+| `collab` | `TestCollab`, `TestCollabNetwork`, `TestCollabWhiteboard` |
 | `users` | `TestUsers` |
+| `interaction` | `TestInteraction` |
+| `board` | `TestBoard` |
 | `diag` | `TestDiag`, `TestDiagnostics` |
 | `all` | Объединение всех наборов (по умолчанию) |
 

@@ -10,6 +10,7 @@
 #include "Libs/BaseWidgets/editor/navigation/text_navigation.h"
 #include "Libs/BaseWidgets/editor/widgets/paged_text_editor.h"
 #include "Libs/BaseWidgets/editor/widgets/replace_dialog.h"
+#include "Libs/BaseWidgets/editor/widgets/search_bar.h"
 #include "Libs/BaseWidgets/editor/widgets/paged_text_editor/paged_text_highlighter.h"
 #include "Libs/BaseWidgets/editor/widgets/fold_theme.h"
 #include "Libs/BaseWidgets/editor/widgets/paged_text_editor/paged_text_renderer.h"
@@ -75,6 +76,7 @@ private slots:
 	void highlightingSpansByRules();
 	void searchReportsBackgroundProgress();
 	void documentRegistersTasksInControllerRegistry();
+	void ctrlFShowsSearchBar();
 	void switchFileUpdatesTitle();
 	void reopensInAnotherEncoding();
 	void reportsUnsupportedEncoding();
@@ -87,9 +89,11 @@ private slots:
 	void typingMergesIntoOneUndoStep();
 	void modifiedPagesMap();
 	void saveWritesModifications();
+	void saveKeepsHistory();
 	void saveKeepsCrlf();
 	void saveKeepsBom();
 	void saveAsCreatesFile();
+	void saveAsKeepsHistoryOfNewDocument();
 	void undoRestoresAcrossPageBoundary();
 	void deleteAllPagesAndUndo();
 	void selectAllKeepsScrollPosition();
@@ -120,6 +124,7 @@ private slots:
 	void embeddedFoldingCanBeDisabled();
 	void blockHighlightIsBelowText();
 	void foldThemeLoadsColors();
+	void markStripDrawsCursorTokenAndSearchColumns();
 	void enterKeepsIndentation();
 	void enterIndentsAfterOpeningBracket();
 	void replaceDialogDoesNotBuildAllLargeResults();
@@ -217,8 +222,10 @@ public:
 
 int editorGutterWidth(const PagedTextEditor& editor) {
 	const int digits = qMax(2, QString::number(qMax(1, editor.lineCount())).size());
-	// Колонка номеров строк плюс отдельная линейка кнопок блоков (2×16).
-	return editor.fontMetrics().horizontalAdvance(QLatin1Char('9')) * digits + 14 + 32;
+	// Колонка номеров строк, полоса отметок (3 отметки по 3 пикселя и два
+	// промежутка по 2) и отдельная линейка кнопок блоков (2×16).
+	return editor.fontMetrics().horizontalAdvance(QLatin1Char('9')) * digits + 14
+		+ 13 + 32;
 }
 
 #ifdef Q_OS_WIN
@@ -638,6 +645,62 @@ void TestPagedTextEditor::foldThemeLoadsColors() {
 	QCOMPARE(theme.endGlyph(), QColor(QStringLiteral("#abcdef")));
 }
 
+void TestPagedTextEditor::markStripDrawsCursorTokenAndSearchColumns() {
+	const int lineHeight = QFontMetrics(QFont(QStringLiteral("Consolas"), 12))
+		.height();
+	QImage image(240, 2 * lineHeight, QImage::Format_ARGB32_Premultiplied);
+	image.fill(Qt::black);
+	QPainter painter(&image);
+
+	PagedTextPaintModel model;
+	model.viewport = image.rect();
+	model.palette.setColor(QPalette::Base, Qt::black);
+	model.palette.setColor(QPalette::Text, Qt::white);
+	model.palette.setColor(QPalette::Highlight, QColor(0, 0, 120));
+	model.font = QFont(QStringLiteral("Consolas"));
+	model.font.setPointSize(12);
+	model.lineCount = 2;
+	// Раскладка gutter: номера строк (20), полоса отметок (13) и кнопки (32).
+	model.markStripLeft = 20;
+	model.markStripWidth = 13;
+	model.foldGutterOffset = 33;
+	model.foldGutterWidth = 32;
+	model.gutterWidth = 65;
+	model.lineNumbers = true;
+	model.wrapped = false;
+	model.displayLine = [](int line) {
+		return line == 0 ? QStringLiteral("hello hello")
+			: QStringLiteral("world");
+	};
+	model.rawLine = model.displayLine;
+	// Курсор в начале первой строки даёт отметку левой колонки.
+	model.carets.append({ 0, 0 });
+	model.token = QStringLiteral("hello");
+	QVector<PagedSearchMatch> matches;
+	matches.append({ 1, 0, 5 });
+	model.searchMatches = &matches;
+
+	PagedTextRenderer::paint(painter, model);
+	painter.end();
+
+	const auto markPixel = [&image, lineHeight](int column, int line) {
+		// Колонки полосы: отметка шириной 3 и промежуток 2.
+		const int x = 20 + column * 5 + 1;
+		return image.pixelColor(x, line * lineHeight + lineHeight / 2);
+	};
+	const FoldTheme theme;
+	QCOMPARE(markPixel(0, 0), theme.cursorMark());
+	QCOMPARE(markPixel(1, 0), theme.tokenMark());
+	// На первой строке поиска нет: правая колонка остаётся подложкой gutter.
+	QCOMPARE(markPixel(2, 0), theme.gutterBackground());
+	QCOMPARE(markPixel(2, 1), theme.searchMark());
+	// На второй строке нет курсора и вхождений выделенного слова.
+	QCOMPARE(markPixel(0, 1), theme.gutterBackground());
+	QCOMPARE(markPixel(1, 1), theme.gutterBackground());
+	// Полоса отметок не сдвигает текст: он начинается за gutter.
+	QVERIFY(image.pixelColor(model.gutterWidth + 2, lineHeight / 2).red() > 100);
+}
+
 void TestPagedTextEditor::gutterStaysOutsideHorizontalScroll() {
 	QImage image(200, 40, QImage::Format_ARGB32_Premultiplied);
 	image.fill(Qt::black);
@@ -952,6 +1015,32 @@ void TestPagedTextEditor::documentRegistersTasksInControllerRegistry() {
 	document.editor()->setSearchQuery(QStringLiteral("quick"));
 	QVERIFY(controller.backgroundTasks()->taskCount() > 0);
 	QTRY_COMPARE_WITH_TIMEOUT(controller.backgroundTasks()->taskCount(), 0, 15000);
+}
+
+void TestPagedTextEditor::ctrlFShowsSearchBar() {
+	QTemporaryDir dir;
+	QVERIFY(dir.isValid());
+	const auto path = writeTextFile(dir.path(), QStringLiteral("find.txt"),
+			QByteArray("alpha\nbeta\n"));
+	QVERIFY(!path.isEmpty());
+
+	PagedTextDocument document;
+	document.resize(700, 400);
+	document.openFile(path);
+	QTRY_VERIFY_WITH_TIMEOUT(!document.editor()->isIndexing(), 10000);
+
+	auto* searchBar = document.findChild<SearchBar*>();
+	QVERIFY(searchBar);
+	QVERIFY(searchBar->isHidden());
+
+	// Ctrl+F из текста открывает панель поиска и ставит фокус в поле запроса.
+	document.show();
+	document.activateWindow();
+	document.editor()->setFocus();
+	QTRY_COMPARE(QApplication::focusWidget(), document.editor());
+	QTest::keyClick(document.editor(), Qt::Key_F, Qt::ControlModifier);
+	QVERIFY(!searchBar->isHidden());
+	QTRY_COMPARE(QApplication::focusWidget(), searchBar->input());
 }
 
 void TestPagedTextEditor::switchFileUpdatesTitle() {
@@ -1303,6 +1392,58 @@ void TestPagedTextEditor::modifiedPagesMap() {
 	QVERIFY(!editor.isModified());
 }
 
+void TestPagedTextEditor::saveKeepsHistory() {
+	QTemporaryDir dir;
+	QVERIFY(dir.isValid());
+	const QStringList lines = makeLines(600);
+	const auto path = writeTextFile(dir.path(), QStringLiteral("undo.txt"),
+		lines.join(QLatin1Char('\n')).toUtf8());
+	QVERIFY(!path.isEmpty());
+
+	PagedTextEditor editor;
+	editor.resize(600, 400);
+	editor.openFile(path);
+	QTRY_VERIFY_WITH_TIMEOUT(!editor.isIndexing(), 10000);
+
+	editor.setCursorPosition(100, 0);
+	QVERIFY(editor.insertText(QStringLiteral("FIRST ")));
+	editor.setCursorPosition(300, 0);
+	QVERIFY(editor.insertText(QStringLiteral("EDIT ")));
+	QVERIFY(editor.canUndo());
+
+	// Сохранение не должно терять историю правок: снимки чистых страниц
+	// фиксируются текстом до записи файла.
+	QVERIFY(editor.save());
+	QTRY_VERIFY_WITH_TIMEOUT(!editor.isIndexing(), 15000);
+	QVERIFY(!editor.isModified());
+	QVERIFY(editor.canUndo());
+	QVERIFY(!editor.canRedo());
+
+	// Отмена после сохранения возвращает текст до правки, а не сохранённый.
+	QVERIFY(editor.undo());
+	QCOMPARE(editor.lineText(300), lines.at(300));
+	QVERIFY(editor.isModified());
+	QVERIFY(editor.canUndo());
+	QVERIFY(editor.canRedo());
+
+	// Вторая отмена снимает и первую правку: снимок «до» прочитан из файла
+	// до записи, после записи он уже не совпадает с тем, что на диске.
+	QVERIFY(editor.undo());
+	QCOMPARE(editor.lineText(100), lines.at(100));
+	QCOMPARE(editor.lineText(300), lines.at(300));
+
+	QVERIFY(editor.redo());
+	QCOMPARE(editor.lineText(100), QStringLiteral("FIRST ") + lines.at(100));
+	QVERIFY(editor.redo());
+	QCOMPARE(editor.lineText(300), QStringLiteral("EDIT ") + lines.at(300));
+	QVERIFY(!editor.isModified());
+
+	// Файл на диске остаётся сохранённым даже после отмены в редакторе.
+	const QStringList saved = QString::fromUtf8(readAllBytes(path)).split('\n');
+	QCOMPARE(saved.value(100), QStringLiteral("FIRST ") + lines.at(100));
+	QCOMPARE(saved.value(300), QStringLiteral("EDIT ") + lines.at(300));
+}
+
 void TestPagedTextEditor::saveWritesModifications() {
 	QTemporaryDir dir;
 	QVERIFY(dir.isValid());
@@ -1414,6 +1555,35 @@ void TestPagedTextEditor::saveAsCreatesFile() {
 #else
 	QCOMPARE(readAllBytes(path), QByteArray("hello\nworld"));
 #endif
+	QCOMPARE(editor.lineText(0), QStringLiteral("hello"));
+	QCOMPARE(editor.lineText(1), QStringLiteral("world"));
+}
+
+void TestPagedTextEditor::saveAsKeepsHistoryOfNewDocument() {
+	QTemporaryDir dir;
+	QVERIFY(dir.isValid());
+
+	PagedTextEditor editor;
+	editor.resize(600, 400);
+	editor.newDocument();
+
+	// Первая правка нового документа: откатывается к пустой строке.
+	QVERIFY(editor.insertText(QStringLiteral("hello\nworld")));
+	QVERIFY(editor.canUndo());
+
+	const auto path = dir.filePath(QStringLiteral("newhistory.txt"));
+	QVERIFY(editor.saveAs(path));
+	QTRY_VERIFY_WITH_TIMEOUT(!editor.isIndexing(), 10000);
+	QVERIFY(!editor.isModified());
+	QVERIFY(editor.canUndo());
+
+	// У файла не было прежнего содержимого: снимок «до» — пустая строка.
+	QVERIFY(editor.undo());
+	QCOMPARE(editor.lineCount(), 1);
+	QCOMPARE(editor.lineText(0), QString());
+	QVERIFY(editor.isModified());
+
+	QVERIFY(editor.redo());
 	QCOMPARE(editor.lineText(0), QStringLiteral("hello"));
 	QCOMPARE(editor.lineText(1), QStringLiteral("world"));
 }
