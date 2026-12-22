@@ -19,6 +19,12 @@ public:
 
 	QColor gutterBackground() const;
 	QColor gutterBorder() const;
+	/// Отметка строки, на которой стоит курсор (левая колонка полосы).
+	QColor cursorMark() const;
+	/// Отметка вхождения выделенного слова (средняя колонка полосы).
+	QColor tokenMark() const;
+	/// Отметка найденного совпадения поиска (правая колонка полосы).
+	QColor searchMark() const;
 	QColor blockBackground() const;
 	QColor buttonBackground() const;
 	QColor buttonBorder() const;
@@ -36,6 +42,9 @@ public:
 private:
 	QColor _gutterBackground = QColor(40, 40, 40);
 	QColor _gutterBorder = QColor(105, 105, 105);
+	QColor _cursorMark = QColor(230, 230, 230);
+	QColor _tokenMark = QColor(106, 153, 85);
+	QColor _searchMark = QColor(240, 179, 90);
 	QColor _blockBackground = QColor(70, 120, 170, 36);
 	QColor _buttonBackground = QColor(52, 52, 52);
 	QColor _buttonBorder = QColor(105, 105, 105);

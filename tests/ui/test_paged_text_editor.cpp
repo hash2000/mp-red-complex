@@ -124,6 +124,7 @@ private slots:
 	void embeddedFoldingCanBeDisabled();
 	void blockHighlightIsBelowText();
 	void foldThemeLoadsColors();
+	void markStripDrawsCursorTokenAndSearchColumns();
 	void enterKeepsIndentation();
 	void enterIndentsAfterOpeningBracket();
 	void replaceDialogDoesNotBuildAllLargeResults();
@@ -221,8 +222,10 @@ public:
 
 int editorGutterWidth(const PagedTextEditor& editor) {
 	const int digits = qMax(2, QString::number(qMax(1, editor.lineCount())).size());
-	// Колонка номеров строк плюс отдельная линейка кнопок блоков (2×16).
-	return editor.fontMetrics().horizontalAdvance(QLatin1Char('9')) * digits + 14 + 32;
+	// Колонка номеров строк, полоса отметок (3 отметки по 3 пикселя и два
+	// промежутка по 2) и отдельная линейка кнопок блоков (2×16).
+	return editor.fontMetrics().horizontalAdvance(QLatin1Char('9')) * digits + 14
+		+ 13 + 32;
 }
 
 #ifdef Q_OS_WIN
@@ -640,6 +643,62 @@ void TestPagedTextEditor::foldThemeLoadsColors() {
 	QCOMPARE(theme.blockBackground(), QColor(0x11, 0x22, 0x33, 0x44));
 	QCOMPARE(theme.foldedBorder(), QColor(10, 20, 30, 200));
 	QCOMPARE(theme.endGlyph(), QColor(QStringLiteral("#abcdef")));
+}
+
+void TestPagedTextEditor::markStripDrawsCursorTokenAndSearchColumns() {
+	const int lineHeight = QFontMetrics(QFont(QStringLiteral("Consolas"), 12))
+		.height();
+	QImage image(240, 2 * lineHeight, QImage::Format_ARGB32_Premultiplied);
+	image.fill(Qt::black);
+	QPainter painter(&image);
+
+	PagedTextPaintModel model;
+	model.viewport = image.rect();
+	model.palette.setColor(QPalette::Base, Qt::black);
+	model.palette.setColor(QPalette::Text, Qt::white);
+	model.palette.setColor(QPalette::Highlight, QColor(0, 0, 120));
+	model.font = QFont(QStringLiteral("Consolas"));
+	model.font.setPointSize(12);
+	model.lineCount = 2;
+	// Раскладка gutter: номера строк (20), полоса отметок (13) и кнопки (32).
+	model.markStripLeft = 20;
+	model.markStripWidth = 13;
+	model.foldGutterOffset = 33;
+	model.foldGutterWidth = 32;
+	model.gutterWidth = 65;
+	model.lineNumbers = true;
+	model.wrapped = false;
+	model.displayLine = [](int line) {
+		return line == 0 ? QStringLiteral("hello hello")
+			: QStringLiteral("world");
+	};
+	model.rawLine = model.displayLine;
+	// Курсор в начале первой строки даёт отметку левой колонки.
+	model.carets.append({ 0, 0 });
+	model.token = QStringLiteral("hello");
+	QVector<PagedSearchMatch> matches;
+	matches.append({ 1, 0, 5 });
+	model.searchMatches = &matches;
+
+	PagedTextRenderer::paint(painter, model);
+	painter.end();
+
+	const auto markPixel = [&image, lineHeight](int column, int line) {
+		// Колонки полосы: отметка шириной 3 и промежуток 2.
+		const int x = 20 + column * 5 + 1;
+		return image.pixelColor(x, line * lineHeight + lineHeight / 2);
+	};
+	const FoldTheme theme;
+	QCOMPARE(markPixel(0, 0), theme.cursorMark());
+	QCOMPARE(markPixel(1, 0), theme.tokenMark());
+	// На первой строке поиска нет: правая колонка остаётся подложкой gutter.
+	QCOMPARE(markPixel(2, 0), theme.gutterBackground());
+	QCOMPARE(markPixel(2, 1), theme.searchMark());
+	// На второй строке нет курсора и вхождений выделенного слова.
+	QCOMPARE(markPixel(0, 1), theme.gutterBackground());
+	QCOMPARE(markPixel(1, 1), theme.gutterBackground());
+	// Полоса отметок не сдвигает текст: он начинается за gutter.
+	QVERIFY(image.pixelColor(model.gutterWidth + 2, lineHeight / 2).red() > 100);
 }
 
 void TestPagedTextEditor::gutterStaysOutsideHorizontalScroll() {

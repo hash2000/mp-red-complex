@@ -47,9 +47,14 @@ struct PagedTextPaintModel {
 	int horizontalScroll = 0;
 	int rowOffsetPx = 0;
 	int gutterWidth = 0;
+	/// Ширина левой полосы отметок (курсоры, выделенное слово, поиск).
+	int markStripWidth = 0;
+	/// Начало полосы отметок внутри gutter: сразу за номерами строк.
+	int markStripLeft = 0;
 	/// Ширина отдельной колонки кнопок блоков (правее номеров строк).
 	int foldGutterWidth = 0;
-	/// Начало колонки кнопок блоков внутри gutter (ширина номеров строк).
+	/// Начало колонки кнопок блоков внутри gutter (за номерами строк и
+	/// полосой отметок).
 	int foldGutterOffset = 0;
 	int tabWidth = TextLayout::kDefaultTabWidth;
 	bool wrapped = false;

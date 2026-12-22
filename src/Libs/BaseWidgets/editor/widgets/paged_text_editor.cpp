@@ -81,6 +81,13 @@ constexpr int kFoldRefreshDelayMs = 400;
 constexpr int kFoldButtonWidth = 16;
 constexpr int kFoldGutterWidth = 2 * kFoldButtonWidth;
 
+/// Толщина одной отметки строки и промежуток между ними.
+constexpr int kMarkWidth = 3;
+constexpr int kMarkGap = 2;
+/// Полоса отметок слева от кнопок блоков: строки с курсорами, вхождения
+/// выделенного слова, найденные совпадения поиска.
+constexpr int kMarkStripWidth = 3 * kMarkWidth + 2 * kMarkGap;
+
 /// Длина подписи задачи поиска: запрос может быть многострочным (вставка из
 /// буфера), а подпись показывается в статус-баре. Задача всегда однострочная.
 constexpr int kSearchLabelLength = 64;
@@ -345,6 +352,7 @@ struct PagedTextEditor::Private {
 	/// Курсор над реально нарисованной кнопкой блока (меню или свернуть).
 	bool foldButtonAt(int x, int y) const;
 	int foldGutterWidth() const;
+	int markStripLeft() const;
 
 	// Многокурсорный режим.
 	bool cursorHasSelection(const PagedCursorState& cursor) const;
@@ -685,10 +693,10 @@ int PagedTextEditor::Private::lineNumberWidth() const {
 }
 
 int PagedTextEditor::Private::gutterWidth() const {
-	// Номера строк и отдельная линейка кнопок блоков. Линейка существует
-	// всегда, даже если сворачивание выключено: тогда она просто пустая,
-	// но текст и номера не «прыгают» при включении блоков.
-	return lineNumberWidth() + foldGutterWidth();
+	// Номера строк, полоса отметок и отдельная линейка кнопок блоков.
+	// Линейка существует всегда, даже если сворачивание выключено: тогда она
+	// просто пустая, но текст и номера не «прыгают» при включении блоков.
+	return lineNumberWidth() + kMarkStripWidth + foldGutterWidth();
 }
 
 int PagedTextEditor::Private::logicalLineAtY(int y) const {
@@ -3047,8 +3055,12 @@ int PagedTextEditor::Private::foldGutterWidth() const {
 	return kFoldGutterWidth;
 }
 
-int PagedTextEditor::Private::foldGutterLeft() const {
+int PagedTextEditor::Private::markStripLeft() const {
 	return lineNumberWidth();
+}
+
+int PagedTextEditor::Private::foldGutterLeft() const {
+	return lineNumberWidth() + kMarkStripWidth;
 }
 
 bool PagedTextEditor::Private::foldButtonAt(int x, int y) const {
@@ -5603,6 +5615,8 @@ void PagedTextEditor::paintEvent(QPaintEvent* event) {
 	model.gutterWidth = d->gutterWidth();
 	model.foldGutterWidth = d->foldGutterWidth();
 	model.foldGutterOffset = d->foldGutterLeft();
+	model.markStripWidth = kMarkStripWidth;
+	model.markStripLeft = d->markStripLeft();
 	model.tabWidth = d->tabWidth;
 	model.wrapped = d->wrapLines;
 	model.lineNumbers = d->showLineNumbers;
