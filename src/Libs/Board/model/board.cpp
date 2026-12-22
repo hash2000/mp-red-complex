@@ -903,6 +903,13 @@ bool Board::fromJson(const QJsonObject& json, QString* error) {
 	}
 	const QString selectedConnection = d->selectedConnectionId;
 	d->restoring = true;
+	for (auto& item : parsedItems) {
+		// Колбэки принадлежат модели-владельцу: элементы, созданные при разборе
+		// JSON, их не имеют, и без перепривязки правки таких элементов не
+		// попадают ни в undo, ни в сигнал changed — документ доски перестаёт
+		// публиковать операции.
+		d->assignCallbacks(item.get());
+	}
 	d->items = std::move(parsedItems);
 	d->connections = parsedConnections;
 	d->options = parsedOptions;

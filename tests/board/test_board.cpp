@@ -84,6 +84,7 @@ private slots:
 	void lineProperties();
 	void serializationRoundTrip();
 	void serializationRejectsBrokenData();
+	void restoredBoardKeepsItemCallbacks();
 	void themeLoadsFromFile();
 
 	// Вид и взаимодействие.
@@ -868,6 +869,69 @@ void TestBoard::serializationRejectsBrokenData() {
 	QVERIFY(!error.isEmpty());
 	QCOMPARE(board.itemCount(), 1);
 	QCOMPARE(board.toJson(), before);
+}
+
+void TestBoard::restoredBoardKeepsItemCallbacks() {
+	Board source;
+	auto* card = source.addTextCard(QRectF(10.0, 20.0, 200.0, 80.0),
+		QStringLiteral("карточка"));
+	auto* line = source.addLine(QPointF(0.0, 0.0), QPointF(100.0, 0.0));
+	const QString cardId = card->id();
+	const QString lineId = line->id();
+	const QJsonObject json = source.toJson();
+
+	const auto loadBoard = [&json](Board* target, QString* error) {
+		return target->fromJson(json, error);
+	};
+
+	// Правка карточки после загрузки должна сообщать об изменении: документ
+	// доски собирает сетевые операции и undo именно по этому сигналу.
+	{
+		Board board;
+		QString error;
+		QVERIFY2(loadBoard(&board, &error), qPrintable(error));
+		auto* restored = dynamic_cast<BoardTextCard*>(board.itemById(cardId));
+		QVERIFY(restored != nullptr);
+
+		QSignalSpy spy(&board, &Board::changed);
+		restored->setText(QStringLiteral("новый текст"));
+		QVERIFY2(spy.count() > 0, "изменение карточки после загрузки не замечено");
+		QVERIFY(board.canUndo());
+		board.undo();
+		restored = dynamic_cast<BoardTextCard*>(board.itemById(cardId));
+		QVERIFY(restored != nullptr);
+		QCOMPARE(restored->text(), QStringLiteral("карточка"));
+	}
+
+	// Перемещение выделения: ровно этот путь зовёт протяжка мышью.
+	{
+		Board board;
+		QString error;
+		QVERIFY2(loadBoard(&board, &error), qPrintable(error));
+		auto* restored = dynamic_cast<BoardTextCard*>(board.itemById(cardId));
+		QVERIFY(restored != nullptr);
+		board.selectOnly(QList<BoardItem*>{ restored });
+
+		QSignalSpy spy(&board, &Board::changed);
+		board.moveSelection(QPointF(30.0, 40.0));
+		QCOMPARE(restored->rect(), QRectF(40.0, 60.0, 200.0, 80.0));
+		QVERIFY2(spy.count() > 0, "перемещение после загрузки не замечено");
+	}
+
+	// Линия двигается через setStart/setEnd, а не через rect.
+	{
+		Board board;
+		QString error;
+		QVERIFY2(loadBoard(&board, &error), qPrintable(error));
+		auto* restored = dynamic_cast<BoardLine*>(board.itemById(lineId));
+		QVERIFY(restored != nullptr);
+
+		QSignalSpy spy(&board, &Board::changed);
+		restored->moveBy(QPointF(5.0, 5.0));
+		QCOMPARE(restored->start(), QPointF(5.0, 5.0));
+		QCOMPARE(restored->end(), QPointF(105.0, 5.0));
+		QVERIFY2(spy.count() > 0, "перемещение линии после загрузки не замечено");
+	}
 }
 
 void TestBoard::themeLoadsFromFile() {

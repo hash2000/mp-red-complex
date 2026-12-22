@@ -217,14 +217,20 @@ void CollabWhiteboardDocument::Private::applyRemoteBoard(
 	}
 	restoring = true;
 	QString error;
-	if (!view->board()->fromJson(remote, &error)) {
+	const bool applied = view->board()->fromJson(remote, &error);
+	if (!applied) {
 		qWarning() << "CollabWhiteboardDocument: не удалось применить доску:"
 			<< error;
 	}
-	if (boardCrdt) {
+	if (applied && boardCrdt) {
 		boardCrdt->restore(remote, nullptr);
 	}
-	lastBoardState = remote;
+	// Снимок, который не разобрался, нельзя запоминать как текущее
+	// состояние: иначе доска замирает на старом содержимом и больше не
+	// публикует свои правки, хотя операции по сети продолжают приходить.
+	if (applied) {
+		lastBoardState = remote;
+	}
 	restoring = false;
 	applyRemoteLocks();
 	updateEditButtons();
@@ -654,12 +660,17 @@ void CollabWhiteboardDocument::Private::applyBoardOperation(const PeerId& peer,
 		collabHost->broadcastReplicaOperation(collabServiceId, op, peer, nullptr);
 	}
 	restoring = true;
-	if (!view->board()->fromJson(boardCrdt->snapshot(), &error)) {
+	if (view->board()->fromJson(boardCrdt->snapshot(), &error)) {
+		lastBoardState = view->board()->toJson();
+	}
+	else {
+		// Неудачный снимок оставляет доску на прежнем состоянии. Запоминать
+		// его как текущее нельзя: следующая правка даст дифф относительно
+		// никогда не применённого состояния.
 		qWarning() << "CollabWhiteboardDocument: состояние операции не применено:"
 			<< error;
 	}
 	restoring = false;
-	lastBoardState = view->board()->toJson();
 	if (collabHost && !collabServiceId.isEmpty()) {
 		collabHost->storeBoardSnapshot(collabServiceId, collabDocumentId,
 			lastBoardState, nullptr);

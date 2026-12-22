@@ -88,7 +88,27 @@ bool BoardCrdtState::apply(const ReplicaOp& op, QString*) {
 		}
 	}
 	else if (op.type == QStringLiteral("connection-add")) {
-		connections.append(op.payload.value(QStringLiteral("connection")).toObject());
+		const QJsonObject connection =
+			op.payload.value(QStringLiteral("connection")).toObject();
+		const QString connectionId =
+			connection.value(QStringLiteral("id")).toString();
+		int existing = -1;
+		for (int i = 0; i < connections.size(); i++) {
+			if (connections.at(i).toObject().value(QStringLiteral("id"))
+				.toString() == connectionId) {
+				existing = i;
+				break;
+			}
+		}
+		// Повторный id связи делает снимок неразбираемым для Board::fromJson,
+		// и доска зависает на старом состоянии навсегда. Поэтому связь
+		// заменяется, как и элемент в операции add.
+		if (existing >= 0) {
+			connections.replace(existing, connection);
+		}
+		else {
+			connections.append(connection);
+		}
 	}
 	else if (op.type == QStringLiteral("connection-remove")) {
 		for (int i = connections.size() - 1; i >= 0; i--) {

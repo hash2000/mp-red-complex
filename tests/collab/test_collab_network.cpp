@@ -357,6 +357,7 @@ private slots:
 	void testStorage_PlaintextMigration();
 	void testChatStorage_ReloadsAllMessages();
 	void testBoardCrdt_AppliesOperations();
+	void testBoardCrdt_ConnectionAddIsIdempotent();
 };
 
 void TestCollabNetwork::testNetwork_DisabledByDefault() {
@@ -1984,6 +1985,36 @@ void TestCollabNetwork::testBoardCrdt_AppliesOperations() {
 	remove.payload = { { QStringLiteral("id"), QStringLiteral("card-1") } };
 	QVERIFY2(state.apply(remove, &error), qPrintable(error));
 	QVERIFY(state.snapshot().value(QStringLiteral("items")).toArray().isEmpty());
+}
+
+void TestCollabNetwork::testBoardCrdt_ConnectionAddIsIdempotent() {
+	QJsonObject initial;
+	initial.insert(QStringLiteral("items"), QJsonArray());
+	initial.insert(QStringLiteral("connections"), QJsonArray());
+	BoardCrdtState state(initial);
+
+	QJsonObject connection{
+		{ QStringLiteral("id"), QStringLiteral("connection-1") },
+		{ QStringLiteral("from"), QStringLiteral("card-1") },
+		{ QStringLiteral("to"), QStringLiteral("card-2") },
+		{ QStringLiteral("fromHandle"), QStringLiteral("right") },
+		{ QStringLiteral("toHandle"), QStringLiteral("left") },
+	};
+	ReplicaOp add;
+	add.type = QStringLiteral("connection-add");
+	add.payload = { { QStringLiteral("id"), QStringLiteral("connection-1") },
+		{ QStringLiteral("connection"), connection } };
+	QString error;
+	QVERIFY2(state.apply(add, &error), qPrintable(error));
+	QVERIFY2(state.apply(add, &error), qPrintable(error));
+
+	// Повторная операция не должна размножать связь: снимок с дублем id
+	// отвергается Board::fromJson, и доска замирает на старом состоянии.
+	const QJsonArray connections = state.snapshot()
+		.value(QStringLiteral("connections")).toArray();
+	QCOMPARE(connections.size(), 1);
+	QCOMPARE(connections.first().toObject().value(QStringLiteral("id"))
+		.toString(), QStringLiteral("connection-1"));
 }
 
 void TestCollabNetwork::testLifecycle_NetworkDestroyedBeforeService() {
