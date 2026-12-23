@@ -69,3 +69,25 @@ target_link_libraries(TestElidedPathField PRIVATE
 
 set_target_properties(TestElidedPathField PROPERTIES CMAKE_AUTOMOC ON)
 add_test(NAME TestElidedPathField COMMAND TestElidedPathField)
+
+# Список форматированных элементов: высоты, прокрутка, край истории.
+add_executable(TestFormattedListView
+	test_formatted_list_view.cpp
+)
+
+target_include_directories(TestFormattedListView PRIVATE
+	${CMAKE_SOURCE_DIR}/src
+	${CMAKE_SOURCE_DIR}/tests
+)
+
+target_link_libraries(TestFormattedListView PRIVATE
+	Qt6::Core
+	Qt6::Gui
+	Qt6::Widgets
+	Qt6::Test
+
+	RedComplexBaseWidgets
+)
+
+set_target_properties(TestFormattedListView PROPERTIES CMAKE_AUTOMOC ON)
+add_test(NAME TestFormattedListView COMMAND TestFormattedListView)

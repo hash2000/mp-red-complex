@@ -1,5 +1,5 @@
 #include "Libs/DocumentsUI/ui/activity_bar.h"
-#include "Libs/DocumentsUI/ui/glyph_tool_button.h"
+#include "Libs/BaseWidgets/widgets/glyph_tool_button.h"
 
 #include <QEnterEvent>
 #include <QHash>

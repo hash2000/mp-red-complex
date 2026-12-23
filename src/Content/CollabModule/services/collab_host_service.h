@@ -224,6 +224,10 @@ public:
 	void clearLocks(const QString& serviceId = {});
 	QString lockHolderName(const LockLease& lease) const;
 
+	/// Ключ текущего пользователя: им подписаны свои сообщения чата.
+	/// Пусто — пользователь не определён, и свои сообщения не отличаются.
+	QString localSubject() const;
+
 	/// Состояние авторитета локального или подключённого сервиса.
 	std::optional<AuthorityState> authority(const QString& serviceId) const;
 	/// Добавить заместителя с приоритетом (чем меньше priority, тем выше).

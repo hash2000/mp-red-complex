@@ -14,3 +14,7 @@ migrations:
     description: Initialize collab database
     up: database_types/migrations/collab/20261218200000-up-Initialize-collab.sql
     down: database_types/migrations/collab/20261218200000-down.sql
+  - version: 20261223120000
+    description: Participant colors
+    up: database_types/migrations/collab/20261223120000-up-Participant-colors.sql
+    down: database_types/migrations/collab/20261223120000-down.sql

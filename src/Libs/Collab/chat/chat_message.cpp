@@ -10,6 +10,7 @@ QJsonObject ChatMessage::toJson() const {
 		{ QStringLiteral("authorName"), authorName },
 		{ QStringLiteral("text"), text },
 		{ QStringLiteral("timestampMs"), timestampMs },
+		{ QStringLiteral("color"), color },
 	};
 }
 
@@ -23,6 +24,10 @@ std::optional<ChatMessage> ChatMessage::fromJson(const QJsonObject& object,
 	message.authorName = object.value(QStringLiteral("authorName")).toString();
 	message.text = object.value(QStringLiteral("text")).toString();
 	message.timestampMs = object.value(QStringLiteral("timestampMs")).toInteger();
+	// Номер цвета необязателен: сообщения до выбора палитры приходят без него.
+	if (object.contains(QStringLiteral("color"))) {
+		message.color = object.value(QStringLiteral("color")).toInt(-1);
+	}
 	if (message.id.isEmpty() || message.serviceId.isEmpty()
 		|| message.text.trimmed().isEmpty()
 		|| message.text.size() > ChatMessages::kMaxTextLength) {

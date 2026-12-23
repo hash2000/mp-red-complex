@@ -414,8 +414,10 @@ void WidgetsBuilder::Private::registerAll() {
 	registry->registerFactory({ "Content.Collab.CollabChatDocument",
 		"collab-chat", /*singletone*/ false, QStringLiteral("Чат") },
 		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
-			auto* host = requiredService<CollabHostService>(
-				servicesFor(type, handler), type, "CollabHostService");
+			auto* services = servicesFor(type, handler);
+			auto* host = requiredService<CollabHostService>(services, type,
+				"CollabHostService");
+			auto* languages = services ? services->get<LanguageService>() : nullptr;
 			const QString serviceId = handler.context
 				? handler.context->variable(QStringLiteral("collab.service")).toString()
 				: handler.name;
@@ -424,7 +426,8 @@ void WidgetsBuilder::Private::registerAll() {
 					handler.name).toString()
 				: handler.name;
 			return host
-				? new CollabChatDocument(host, chatId, serviceId, handler.parent)
+				? new CollabChatDocument(host, chatId, serviceId, languages,
+					handler.parent)
 				: nullptr;
 		});
 	registry->registerFactory({ "Content.Collab.CollabAuditDocument",

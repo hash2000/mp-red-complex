@@ -14,6 +14,11 @@ struct ChatMessage {
 	QString authorName;
 	QString text;
 	qint64 timestampMs = 0;
+	/// Номер цвета участника в палитре темы. Проставляется ведущим при
+	/// отправке и закрепляется за участником в профиле сервера, поэтому
+	/// цвет не меняется от подключения к подключению. -1 — не назначен
+	/// (старое сообщение или чат без ведущего).
+	int color = -1;
 
 	QJsonObject toJson() const;
 	static std::optional<ChatMessage> fromJson(const QJsonObject& object,

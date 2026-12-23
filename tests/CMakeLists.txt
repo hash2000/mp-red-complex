@@ -24,6 +24,7 @@ add_subdirectory(identity)
 add_subdirectory(net)
 add_subdirectory(replica)
 add_subdirectory(collab)
+add_subdirectory(collab_chat)
 add_subdirectory(users)
 
 # Включаем тесты в CTest

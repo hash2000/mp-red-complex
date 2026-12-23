@@ -50,6 +50,11 @@ public:
 		QString* error = nullptr) = 0;
 	virtual bool removeAlias(const QString& subject,
 		QString* error = nullptr) = 0;
+	/// Цвет участника (номер в палитре темы) по субъекту.
+	virtual bool loadParticipantColors(QHash<QString, int>* colors,
+		QString* error = nullptr) const = 0;
+	virtual bool saveParticipantColor(const QString& subject, int color,
+		QString* error = nullptr) = 0;
 	virtual bool loadPeerAccess(QHash<QString, PeerAccessRecord>* records,
 		QString* error = nullptr) const = 0;
 	virtual bool savePeerAccess(const PeerAccessRecord& record,

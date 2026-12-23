@@ -133,6 +133,17 @@ public:
 		aliases.remove(subject);
 		return true;
 	}
+	QHash<QString, int> participantColors;
+	bool loadParticipantColors(QHash<QString, int>* out, QString*) const override {
+		if (out) {
+			*out = participantColors;
+		}
+		return true;
+	}
+	bool saveParticipantColor(const QString& subject, int color, QString*) override {
+		participantColors.insert(subject, color);
+		return true;
+	}
 	bool loadPeerAccess(QHash<QString, PeerAccessRecord>* out, QString*) const override {
 		if (out) {
 			*out = peerAccess;

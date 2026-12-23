@@ -70,8 +70,9 @@ function Get-RedComplexTestSuites {
 		},
 		[pscustomobject]@{
 			Name        = 'basewidgets'
-			Description = 'Базовые виджеты: ленивое дерево, сокращённый путь'
-			Tests       = @('TestLazyTreeView', 'TestLazyTreeWidget', 'TestElidedPathField')
+			Description = 'Базовые виджеты: ленивое дерево, сокращённый путь, список элементов'
+			Tests       = @('TestLazyTreeView', 'TestLazyTreeWidget', 'TestElidedPathField',
+				'TestFormattedListView')
 		},
 		[pscustomobject]@{
 			Name        = 'identity'
@@ -92,6 +93,11 @@ function Get-RedComplexTestSuites {
 			Name        = 'collab'
 			Description = 'Совместная работа: CRDT, доска, сетевой режим'
 			Tests       = @('TestCollab', 'TestCollabNetwork', 'TestCollabWhiteboard')
+		},
+		[pscustomobject]@{
+			Name        = 'collabchat'
+			Description = 'Чат: история, глубина, строка ввода и вид истории'
+			Tests       = @('TestCollabChat')
 		},
 		[pscustomobject]@{
 			Name        = 'users'

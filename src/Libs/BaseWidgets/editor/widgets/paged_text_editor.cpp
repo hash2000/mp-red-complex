@@ -3297,7 +3297,10 @@ bool PagedTextEditor::attachBuffer(const std::shared_ptr<IPagedTextBuffer>& buff
 		d->searchRefreshTimer->stop();
 	}
 
-	if (d->languageService) {
+	// Язык берётся по пути файла; у буфера без файла (общий буфер редактора
+	// документа) путь пуст, и `languageForFile("")` снял бы язык, который
+	// запросила переменная `language`. Язык без файла не трогаем.
+	if (d->languageService && !d->path.isEmpty()) {
 		setHighlightingLanguage(d->languageService->languageForFile(d->path));
 	}
 
@@ -4055,6 +4058,32 @@ int PagedTextEditor::firstVisibleLine() const {
 
 QString PagedTextEditor::lineText(int line) const {
 	return d->lineAt(line);
+}
+
+int PagedTextEditor::contentHeightForWidth(int width) const {
+	if (!d->ready || d->indexing) {
+		return d->ready ? d->lineHeight() : 0;
+	}
+
+	// Раскладка повторяет проверку попадания мыши: те же отступы области,
+	// та же ширина текста и та же сетка экранных строк.
+	const int layoutWidth = qMax(1, qMax(1, width)
+		- d->appliedViewportMargins.left() - d->appliedViewportMargins.right()
+		- d->gutterWidth() - 8);
+
+	int total = 0;
+	const int lines = d->lines;
+	for (int line = 0; line < lines; line = d->nextVisibleLine(line)) {
+		TextLayout layout = d->layoutForLine(line, layoutWidth);
+		const int count = qMax(1, layout.lineCount());
+		for (int visual = 0; visual < count; visual++) {
+			const QTextLine textLine = layout.lineAt(visual);
+			total += textLine.isValid()
+				? qMax(1, qCeil(textLine.height())) : d->lineHeight();
+		}
+	}
+
+	return qMax(d->lineHeight(), total);
 }
 
 bool PagedTextEditor::setText(const QString& text) {

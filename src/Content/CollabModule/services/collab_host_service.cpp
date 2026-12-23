@@ -131,6 +131,8 @@ public:
 	QSet<PeerId> lobbyApproved;
 	QHash<PeerId, QString> peerUsers;
 	QHash<QString, PeerAccessRecord> peerAccess;
+	/// Цвета участников: номер в палитре темы, закреплённый за субъектом.
+	QHash<QString, int> participantColors;
 	QHash<QString, EffectiveRights> guestRights;
 	QHash<QString, QHash<PeerId, PresenceEntry>> presences;
 	QHash<QString, quint64> localPresenceSeq;
@@ -163,6 +165,9 @@ public:
 		}
 		if (!storage->loadPeerAccess(&peerAccess, &error)) {
 			qWarning() << "CollabHostService: peer access load failed:" << error;
+		}
+		if (!storage->loadParticipantColors(&participantColors, &error)) {
+			qWarning() << "CollabHostService: participant colors load failed:" << error;
 		}
 	}
 
@@ -1159,6 +1164,9 @@ public:
 				? names->canonicalName(message->author, QString()) : QString();
 			message->timestampMs = QDateTime::currentMSecsSinceEpoch();
 			message->storageId = chatStorageId(message->serviceId);
+			// Ведущий назначает цвет участнику: гость своего номера в палитре
+			// не знает, а профиль цветов живёт на узле сервера.
+			message->color = participantColor(message->author);
 			for (const auto& target : runtime->peers) {
 				sendToChannel(target, kControlChannel,
 					ChatMessages::encode(*message));
@@ -1175,6 +1183,36 @@ public:
 			return QStringLiteral("user:%1").arg(users->currentUserHash());
 		}
 		return QStringLiteral("peer:%1").arg(localHolder());
+	}
+
+	/// Номер цвета участника в палитре темы.
+	///
+	/// Участник получает первый свободный номер и сохраняет его в своей записи
+	/// на этом узле: после переподключения цвет тот же самый, а не следующий
+	/// по очереди. Набору цветов тема чата задаёт длину палитры.
+	int participantColor(const QString& subject) {
+		if (subject.isEmpty()) {
+			return -1;
+		}
+		const auto known = participantColors.constFind(subject);
+		if (known != participantColors.constEnd()) {
+			return known.value();
+		}
+		// Один и тот же участник не должен получать цвет два раза, даже если
+		// очередь уже разошлась по кольцу палитры.
+		int next = 0;
+		QSet<int> taken;
+		for (auto it = participantColors.constBegin();
+			it != participantColors.constEnd(); ++it) {
+			taken.insert(it.value());
+		}
+		while (taken.contains(next)) {
+			next++;
+		}
+		if (storage && storage->saveParticipantColor(subject, next, nullptr)) {
+			participantColors.insert(subject, next);
+		}
+		return next;
 	}
 
 	QString serverNameForCatalog() const {
@@ -3253,7 +3291,10 @@ bool CollabHostService::sendChat(const QString& serviceId, const QString& text,
 		? d->users->identityCard()->displayName : QString();
 	message.text = body;
 	message.timestampMs = QDateTime::currentMSecsSinceEpoch();
+	// Цвет назначает ведущий: у гостя номер в палитре проставит сервер,
+	// иначе при переподключении цвет разошёлся бы с профилем узла.
 	if (runtime->hosting) {
+		message.color = d->participantColor(message.author);
 		if (auto* journal = d->chatJournalFor(serviceId)) {
 			journal->append(message, nullptr);
 		}
@@ -3484,6 +3525,7 @@ bool CollabHostService::appendLocalChat(const QString& chatId,
 		? d->users->identityCard()->displayName : QString();
 	message.text = body;
 	message.timestampMs = QDateTime::currentMSecsSinceEpoch();
+	message.color = d->participantColor(message.author);
 	if (auto* journal = d->chatJournalFor(chatId)) {
 		journal->append(message, nullptr);
 	}
@@ -3755,6 +3797,10 @@ QString CollabHostService::lockHolderName(const LockLease& lease) const {
 		return d->names->displayName(subject);
 	}
 	return QStringLiteral("Участник %1").arg(lease.holder.left(4));
+}
+
+QString CollabHostService::localSubject() const {
+	return d->localSubject();
 }
 
 std::optional<AuthorityState> CollabHostService::authority(

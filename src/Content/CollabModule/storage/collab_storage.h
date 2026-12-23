@@ -28,6 +28,10 @@ public:
 	bool saveAlias(const QString& subject, const QString& alias,
 		QString* error = nullptr) override;
 	bool removeAlias(const QString& subject, QString* error = nullptr) override;
+	bool loadParticipantColors(QHash<QString, int>* colors,
+		QString* error = nullptr) const override;
+	bool saveParticipantColor(const QString& subject, int color,
+		QString* error = nullptr) override;
 	bool loadPeerAccess(QHash<QString, PeerAccessRecord>* records,
 		QString* error = nullptr) const override;
 	bool savePeerAccess(const PeerAccessRecord& record,

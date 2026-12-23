@@ -1249,7 +1249,18 @@ CREATE TABLE collab_aliases (
   alias TEXT NOT NULL,
   updated_at INTEGER NOT NULL
 );
+
+CREATE TABLE collab_participant_colors (
+  subject TEXT PRIMARY KEY,   -- 'user:<userHash>' | 'peer:<peerId>'
+  color INTEGER NOT NULL DEFAULT 0,  -- номер в палитре темы чата
+  updated_at INTEGER NOT NULL DEFAULT 0
+);
 ```
+
+`collab_participant_colors` закрепляет цвет участника чата за его субъектом:
+номер в палитре темы выдаётся один раз при первом сообщении и переживает
+переподключение. Гость не выбирает номер сам — его назначает ведущий, иначе
+цвет разошёлся бы с профилем узла.
 
 Тип добавляется в `bootstrap.yaml` (`database-types.items`); миграции лежат в
 `src/Configurations/database_types/migrations/collab/`. `encrypted: true`:

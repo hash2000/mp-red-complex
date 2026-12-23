@@ -699,6 +699,73 @@ bool CollabStorage::removeAlias(const QString& subject, QString* error) {
 	return true;
 }
 
+bool CollabStorage::loadParticipantColors(QHash<QString, int>* colors,
+	QString* error) const {
+	errorText.clear();
+	if (error) {
+		error->clear();
+	}
+	if (!colors) {
+		assignError(error, QStringLiteral("Не задан приёмник цветов"));
+		return false;
+	}
+	colors->clear();
+	auto* db = connection(error);
+	if (!db) {
+		return false;
+	}
+	auto reader = db->executeQuery(QStringLiteral(
+		"SELECT subject, color FROM collab_participant_colors"));
+	if (!reader) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	while (reader->next()) {
+		const QString subject = reader->value(QStringLiteral("subject")).toString();
+		if (!subject.isEmpty()) {
+			colors->insert(subject,
+				reader->value(QStringLiteral("color")).toInt());
+		}
+	}
+	return true;
+}
+
+bool CollabStorage::saveParticipantColor(const QString& subject, int color,
+	QString* error) {
+	errorText.clear();
+	if (error) {
+		error->clear();
+	}
+	if (subject.trimmed().isEmpty() || color < 0) {
+		assignError(error, QStringLiteral("Нужны субъект и номер цвета."));
+		return false;
+	}
+	auto* db = connection(error);
+	if (!db) {
+		return false;
+	}
+	auto statement = db->prepare(QStringLiteral(
+		"INSERT INTO collab_participant_colors (subject, color, updated_at)"
+		" VALUES (:subject, :color, :updated_at)"
+		" ON CONFLICT(subject) DO UPDATE SET color = excluded.color,"
+		" updated_at = excluded.updated_at"));
+	if (!statement) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	statement->bindValues({
+		{ QStringLiteral(":subject"), subject },
+		{ QStringLiteral(":color"), color },
+		{ QStringLiteral(":updated_at"),
+			QVariant::fromValue<qint64>(QDateTime::currentMSecsSinceEpoch()) },
+	});
+	if (!statement->exec()) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	return true;
+}
+
 bool CollabStorage::loadPeerAccess(QHash<QString, PeerAccessRecord>* records,
 	QString* error) const {
 	errorText.clear();

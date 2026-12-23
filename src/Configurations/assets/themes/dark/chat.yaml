@@ -1,0 +1,47 @@
+# Оформление чата: карточки сообщений, шапка, строка ввода и акцент.
+#
+# Файл лежит в теме профиля рядом с palette.yaml и загружается документом
+# чата через Resources::Directories["path.theme"] — по тем же правилам, что
+# board.yaml у доски и reading.yaml у редактора.
+#
+# Любой ключ необязателен: отсутствующее значение берётся из тёмной темы по
+# умолчанию (ChatTheme). Цвета — имена QColor (#RRGGBB или #AARRGGBB).
+chat:
+  colors:
+    background: "#1e1e1e"
+    # ownBubble/otherBubble действуют, только когда включён bubbleFilled.
+    ownBubble: "#2d3743"
+    otherBubble: "#282828"
+    # Заливка карточки: раскомментируйте, чтобы карточка стала плашкой.
+    # bubbleBackground: "#282828"
+    bubbleBorder: "#3c3c3c"
+    # Цвет и толщина линии шапки (автор и время). Не задан — как у карточки.
+    headerBorder: "#3c3c3c"
+    authorText: "#8caabe"
+    timeText: "#78828e"
+    inputBackground: "#252526"
+    inputBorder: "#3c3c3c"
+    accent: "#61afef"
+    # Собственные сообщения отмечаются полосой слева в шапке.
+    ownAccent: "#d68a42"
+    # Цвета участников по порядку: полоса шапки берёт цвет, подпись ника его
+    # оттенок. Цвет закрепляется за участником в профиле сервера.
+    participants:
+      - "#d68a42"
+      - "#61afef"
+      - "#98c379"
+      - "#c678dd"
+      - "#e5c07b"
+      - "#e06c75"
+  metrics:
+    # Доля ширины области, которую занимает карточка сообщения.
+    bubbleWidthRatio: 0.78
+    bubblePadding: 10
+    bubbleSpacing: 8
+    # Заливка карточки выключена: видна только тонкая рамка.
+    bubbleFilled: false
+    bubbleBorderWidth: 1
+    headerBorderWidth: 1
+    # Утолщённая полоса у левого края шапки.
+    headerStripeWidth: 3
+    headerPadding: 6
