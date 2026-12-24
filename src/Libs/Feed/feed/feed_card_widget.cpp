@@ -1,7 +1,17 @@
 #include "Libs/Feed/feed/feed_card_widget.h"
 
+#include "Libs/Engine/scripting/parser/markdown/markdown.h"
+
+#include <QApplication>
+#include <QClipboard>
+#include <QContextMenuEvent>
+#include <QCoreApplication>
 #include <QHBoxLayout>
+#include <QKeyEvent>
+#include <QKeySequence>
 #include <QLabel>
+#include <QMenu>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QVBoxLayout>
@@ -23,7 +33,9 @@ QLabel* createLabel(const QString& text, bool secondary,
 		font.setBold(true);
 	}
 	label->setFont(font);
-	label->setTextInteractionFlags(Qt::TextSelectableByMouse);
+	// Подписи не выделяются сами: щелчок по шапке отдаёт фокус карточке,
+	// и стандартное копирование забирает сообщение целиком.
+	label->setTextInteractionFlags(Qt::NoTextInteraction);
 	return label;
 }
 
@@ -102,11 +114,18 @@ CardWidget::CardWidget(const Card& card, const BlockContext& context,
 					heightChanged();
 				}
 			});
+			// Текст выделяется на уровне карточки: блок отдаёт только
+			// позиции в своём тексте, а жест, копирование и меню — общие.
+			if (widget->hasSelectableText()) {
+				widget->installEventFilter(this);
+				textParts.append(widget);
+			}
 			parts.append(widget);
 		}
 	}
 
 	setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+	setFocusPolicy(Qt::ClickFocus);
 }
 
 const QString& CardWidget::id() const {
@@ -228,6 +247,336 @@ int CardWidget::partHeight(const QWidget* part, int width) {
 
 	const int hint = part->sizeHint().height();
 	return qMax(1, hint > 0 ? hint : part->fontMetrics().height());
+}
+
+int CardWidget::offsetOfBlock(int index) const {
+	// Блоки в общем тексте разделены одним переводом строки: без него
+	// соседние абзацы склеились бы при копировании.
+	int offset = 0;
+	for (int current = 0; current < index && current < textParts.size(); current++) {
+		offset += textParts.at(current)->selectableText().size() + 1;
+	}
+	return offset;
+}
+
+int CardWidget::textLength() const {
+	if (textParts.isEmpty()) {
+		return 0;
+	}
+
+	return offsetOfBlock(textParts.size() - 1)
+		+ textParts.last()->selectableText().size();
+}
+
+QString CardWidget::fullText() const {
+	QStringList parts;
+	for (const auto* block : textParts) {
+		parts.append(block->selectableText());
+	}
+
+	return parts.join(QLatin1Char('\n'));
+}
+
+int CardWidget::offsetAt(const QPoint& point) const {
+	if (textParts.isEmpty()) {
+		return 0;
+	}
+
+	// Точка ищет свой блок по вертикали: блоки идут друг под другом, а
+	// между ними могут стоять списки и картинки без выделяемого текста.
+	for (int index = 0; index < textParts.size(); index++) {
+		const auto* block = textParts.at(index);
+		const QRect area = block->geometry();
+		if (point.y() > area.bottom() && index + 1 < textParts.size()) {
+			continue;
+		}
+
+		if (point.y() < area.top()) {
+			// Выше блока: место в тексте — его начало, чтобы выделение
+			// от верхнего края карточки шло с первой строки.
+			return offsetOfBlock(index);
+		}
+
+		return offsetOfBlock(index)
+			+ block->positionAt(point - area.topLeft());
+	}
+
+	return textLength();
+}
+
+void CardWidget::setSelection(int offset, bool extend) {
+	const int bounded = qBound(0, offset, textLength());
+	if (!extend || anchor < 0) {
+		anchor = bounded;
+	}
+
+	active = bounded;
+	applySelection();
+}
+
+void CardWidget::selectWordAt(int offset) {
+	const auto range = wordRangeAt(offset);
+	if (range.first < 0 || range.second <= range.first) {
+		return;
+	}
+
+	// Первый двойной щелчок запоминает слово: протяжка потом расширяет
+	// выделение от него, как в редакторе. Слово под курсором тянется в обе
+	// стороны от исходного.
+	if (!selecting || wordStart < 0) {
+		wordStart = range.first;
+		wordEnd = range.second;
+	}
+
+	anchor = qMin(wordStart, range.first);
+	active = qMax(wordEnd, range.second);
+	applySelection();
+}
+
+QPair<int, int> CardWidget::wordRangeAt(int offset) const {
+	// Слово — непрерывная цепочка непробельных символов вокруг позиции.
+	// Блоки разделены переводом строки, поэтому границы за край не выходят.
+	const QString text = fullText();
+	if (text.isEmpty()) {
+		return { -1, -1 };
+	}
+
+	int position = qBound(0, offset, text.size() - 1);
+	const auto isSpace = [](QChar symbol) { return symbol.isSpace(); };
+	if (isSpace(text.at(position)) && position > 0) {
+		position--;
+	}
+
+	int from = position;
+	while (from > 0 && !isSpace(text.at(from - 1))) {
+		from--;
+	}
+	int to = position;
+	while (to < text.size() && !isSpace(text.at(to))) {
+		to++;
+	}
+
+	return { from, to };
+}
+
+void CardWidget::applySelection() {
+	const int from = qMin(anchor, active);
+	const int to = qMax(anchor, active);
+	for (int index = 0; index < textParts.size(); index++) {
+		auto* block = textParts.at(index);
+		const int blockFrom = offsetOfBlock(index);
+		const int blockLength = block->selectableText().size();
+		const int blockTo = blockFrom + blockLength;
+		if (blockTo <= from || blockFrom >= to) {
+			block->setSelectionRange(0, 0);
+			continue;
+		}
+
+		// Блок рисует только свой кусок: карточка знает общий текст, а
+		// раскладку внутри блока — он сам.
+		block->setSelectionRange(qMax(from, blockFrom) - blockFrom,
+			qMin(to, blockTo) - blockFrom);
+	}
+}
+
+void CardWidget::clearSelection() {
+	if (anchor < 0 && active < 0) {
+		return;
+	}
+
+	anchor = -1;
+	active = -1;
+	selecting = false;
+	selectingWords = false;
+	for (auto* block : textParts) {
+		block->setSelectionRange(0, 0);
+	}
+}
+
+bool CardWidget::hasSelectedText() const {
+	return anchor >= 0 && active >= 0 && anchor != active;
+}
+
+QString CardWidget::selectedText() const {
+	if (!hasSelectedText()) {
+		return QString();
+	}
+
+	const int from = qMin(anchor, active);
+	const int to = qMax(anchor, active);
+	QStringList parts;
+	for (int index = 0; index < textParts.size(); index++) {
+		auto* block = textParts.at(index);
+		const int blockFrom = offsetOfBlock(index);
+		const int blockTo = blockFrom + block->selectableText().size();
+		if (blockTo <= from || blockFrom >= to) {
+			continue;
+		}
+
+		parts.append(block->selectedText(qMax(from, blockFrom) - blockFrom,
+			qMin(to, blockTo) - blockFrom));
+	}
+
+	return parts.join(QLatin1Char('\n'));
+}
+
+QString CardWidget::markdownText() const {
+	// Шапка с заголовком в копию не входит: ник и время — не содержимое
+	// сообщения, а разметка блоков сохраняется для вставки обратно.
+	return Markdown::toMarkdown(card.blocks);
+}
+
+void CardWidget::copyToClipboard() {
+	const QString text = hasSelectedText() ? selectedText() : markdownText();
+	if (text.isEmpty()) {
+		return;
+	}
+
+	QApplication::clipboard()->setText(text);
+}
+
+void CardWidget::selectAll() {
+	if (textParts.isEmpty()) {
+		return;
+	}
+
+	anchor = 0;
+	active = textLength();
+	applySelection();
+}
+
+void CardWidget::mousePressEvent(QMouseEvent* event) {
+	// Щелчок мимо блоков (по рамке, отступам, шапке) тоже берёт фокус:
+	// иначе `Ctrl+C` после такого щелчка ушёл бы другому виджету.
+	if (event->button() == Qt::LeftButton) {
+		setFocus(Qt::MouseFocusReason);
+		clearSelection();
+	}
+
+	QWidget::mousePressEvent(event);
+}
+
+void CardWidget::keyPressEvent(QKeyEvent* event) {
+	// Стандартные сочетания копирования и выделения ведут себя как в
+	// редакторе: меню и горячие клавиши делают одно и то же.
+	if (event->matches(QKeySequence::Copy)) {
+		copyToClipboard();
+		event->accept();
+		return;
+	}
+	if (event->matches(QKeySequence::SelectAll)) {
+		selectAll();
+		event->accept();
+		return;
+	}
+	if (event->key() == Qt::Key_Escape && hasSelectedText()) {
+		clearSelection();
+		event->accept();
+		return;
+	}
+
+	QWidget::keyPressEvent(event);
+}
+
+void CardWidget::contextMenuEvent(QContextMenuEvent* event) {
+	showContextMenu(event->globalPos());
+	event->accept();
+}
+
+void CardWidget::showContextMenu(const QPoint& globalPos) {
+	QMenu menu(this);
+	// Подписи переводятся явным контекстом: у карточки нет `Q_OBJECT`, и
+	// `tr()` взял бы контекст `QObject` — перевод не нашёлся бы.
+	QAction* copyAction = menu.addAction(
+		QCoreApplication::translate("CardWidget", "Копировать"));
+	// Без выделения копируется вся карточка: так проще забрать сообщение
+	// целиком, не растягивая выделение на весь текст.
+	copyAction->setEnabled(!card.blocks.isEmpty());
+	QAction* selectAllAction = menu.addAction(
+		QCoreApplication::translate("CardWidget", "Выделить всё"));
+	selectAllAction->setEnabled(!textParts.isEmpty());
+
+	QAction* chosen = menu.exec(globalPos);
+	if (chosen == copyAction) {
+		copyToClipboard();
+	}
+	else if (chosen == selectAllAction) {
+		selectAll();
+	}
+}
+
+bool CardWidget::eventFilter(QObject* watched, QEvent* event) {
+	// Блоки с текстом сами не выделяют: жест мыши принадлежит карточке,
+	// потому что карточка знает, как блоки стыкуются в единый текст.
+	if (!textParts.contains(watched)) {
+		return QWidget::eventFilter(watched, event);
+	}
+
+	// Точка события приходит в координатах блока, а выделение живёт в
+	// общем тексте карточки: её надо перевести в координаты карточки.
+	const QPoint offset = static_cast<QWidget*>(watched)->pos();
+	switch (event->type()) {
+	case QEvent::MouseButtonPress: {
+		auto* mouse = static_cast<QMouseEvent*>(event);
+		if (mouse->button() != Qt::LeftButton) {
+			return QWidget::eventFilter(watched, event);
+		}
+
+		selecting = true;
+		selectingWords = false;
+		// Фокус забирает карточка: блоки с текстом сами фокус не берут,
+		// а без него не работают `Ctrl+C` и `Ctrl+A`.
+		setFocus(Qt::MouseFocusReason);
+		setSelection(offsetAt(mouse->position().toPoint() + offset), false);
+		return true;
+	}
+	case QEvent::MouseButtonDblClick: {
+		auto* mouse = static_cast<QMouseEvent*>(event);
+		if (mouse->button() != Qt::LeftButton) {
+			return QWidget::eventFilter(watched, event);
+		}
+
+		// Двойной щелчок берёт слово целиком — как в редакторе.
+		selecting = true;
+		selectingWords = true;
+		wordStart = -1;
+		wordEnd = -1;
+		selectWordAt(offsetAt(mouse->position().toPoint() + offset));
+		return true;
+	}
+	case QEvent::MouseMove: {
+		if (!selecting) {
+			return QWidget::eventFilter(watched, event);
+		}
+
+		auto* mouse = static_cast<QMouseEvent*>(event);
+		const int position = offsetAt(mouse->position().toPoint() + offset);
+		if (selectingWords) {
+			// Протяжка после двойного щелчка расширяет выделение словами.
+			selectWordAt(position);
+			return true;
+		}
+
+		setSelection(position, true);
+		return true;
+	}
+	case QEvent::MouseButtonRelease: {
+		selecting = false;
+		selectingWords = false;
+		wordStart = -1;
+		wordEnd = -1;
+		return QWidget::eventFilter(watched, event);
+	}
+	case QEvent::ContextMenu: {
+		const auto* context = static_cast<QContextMenuEvent*>(event);
+		showContextMenu(context->globalPos());
+		return true;
+	}
+	default:
+		break;
+	}
+
+	return QWidget::eventFilter(watched, event);
 }
 
 } // namespace Feed

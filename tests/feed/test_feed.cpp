@@ -5,8 +5,11 @@
 #include "Libs/Feed/model/feed_model.h"
 #include "Libs/Feed/storage/feed_storage.h"
 
+#include <QApplication>
+#include <QClipboard>
 #include <QFile>
 #include <QSignalSpy>
+#include <QTableWidget>
 #include <QTemporaryDir>
 #include <QImage>
 #include <QSet>
@@ -107,6 +110,9 @@ private slots:
 	void listBlockIsDrawn();
 	void cardBlocksStackVertically();
 	void themeLoadsFromFile();
+	void tableCellsAreNotFocusable();
+	void cardCopiesMarkdownWithoutHeader();
+	void cardSelectsAndCopiesText();
 };
 
 void TestFeed::reloadLoadsNewestPage() {
@@ -415,6 +421,90 @@ void TestFeed::cardBlocksStackVertically() {
 			QVERIFY(rects.at(index).top() > rects.at(index - 1).top());
 		}
 	}
+}
+
+void TestFeed::tableCellsAreNotFocusable() {
+	// Given: карточка с таблицей.
+	Feed::BlockContext context;
+	Feed::Card card;
+	card.id = QStringLiteral("table");
+	card.style.padding = QMargins(8, 6, 8, 6);
+	card.blocks = Markdown::parse(QStringLiteral(
+		"| a | b |\n|---|---|\n| 1 | 2 |"));
+
+	Feed::CardWidget widget(card, context);
+	widget.resize(300, widget.heightForWidth(300));
+	widget.placeParts(300);
+
+	// Then: таблица как дерево в панелях: линии есть, заливки и курсора нет.
+	auto* table = widget.findChild<QTableWidget*>();
+	QVERIFY(table != nullptr);
+	QCOMPARE(table->selectionMode(), QAbstractItemView::NoSelection);
+	QCOMPARE(table->focusPolicy(), Qt::NoFocus);
+	QVERIFY(table->showGrid());
+	QVERIFY(table->styleSheet().contains(QStringLiteral("transparent")));
+	for (int row = 0; row < table->rowCount(); row++) {
+		for (int column = 0; column < table->columnCount(); column++) {
+			QVERIFY(!(table->item(row, column)->flags()
+				& Qt::ItemIsSelectable));
+		}
+	}
+}
+
+void TestFeed::cardCopiesMarkdownWithoutHeader() {
+	// Given: карточка с шапкой и текстом с начертанием.
+	Feed::BlockContext context;
+	Feed::Card card;
+	card.id = QStringLiteral("copy");
+	card.title = QStringLiteral("автор");
+	card.subtitle = QStringLiteral("12:00");
+	card.style.padding = QMargins(8, 6, 8, 6);
+	card.blocks = Markdown::parse(QStringLiteral("привет **мир**"));
+
+	Feed::CardWidget widget(card, context);
+	widget.resize(300, widget.heightForWidth(300));
+	widget.placeParts(300);
+
+	// Then: без выделения копируется содержимое в markdown, без шапки.
+	QVERIFY(!widget.hasSelectedText());
+	QCOMPARE(widget.markdownText(), QStringLiteral("привет **мир**"));
+
+	widget.copyToClipboard();
+	QCOMPARE(QApplication::clipboard()->text(), widget.markdownText());
+	QVERIFY(!QApplication::clipboard()->text().contains("автор"));
+}
+
+void TestFeed::cardSelectsAndCopiesText() {
+	// Given: карточка из двух текстовых абзацев.
+	Feed::BlockContext context;
+	Feed::Card card;
+	card.id = QStringLiteral("select");
+	card.style.padding = QMargins(8, 6, 8, 6);
+	card.blocks = Markdown::parse(QStringLiteral("первый абзац"));
+
+	Feed::CardWidget widget(card, context);
+	widget.resize(300, widget.heightForWidth(300));
+	widget.placeParts(300);
+	widget.show();
+	QCoreApplication::processEvents();
+
+	// When: протяжка мышью внутри текста.
+	auto* block = widget.findChild<Feed::BlockWidget*>();
+	QVERIFY(block != nullptr);
+	QVERIFY(block->hasSelectableText());
+	QTest::mousePress(block, Qt::LeftButton, Qt::NoModifier, QPoint(2, 2));
+	QTest::mouseMove(block, QPoint(60, 2));
+	QTest::mouseRelease(block, Qt::LeftButton, Qt::NoModifier, QPoint(60, 2));
+
+	// Then: выделение появилось, и копируется именно оно.
+	QVERIFY(widget.hasSelectedText());
+	QVERIFY(!widget.selectedText().isEmpty());
+	widget.copyToClipboard();
+	QCOMPARE(QApplication::clipboard()->text(), widget.selectedText());
+
+	// Then: снятие выделения возвращает копию целой карточки.
+	widget.clearSelection();
+	QVERIFY(!widget.hasSelectedText());
 }
 
 QTEST_MAIN(TestFeed)

@@ -3,7 +3,6 @@
 #include <QHeaderView>
 #include <QResizeEvent>
 #include <QTableWidget>
-
 namespace Feed {
 
 TableBlockWidget::TableBlockWidget(const Markdown::Block& block,
@@ -14,7 +13,10 @@ TableBlockWidget::TableBlockWidget(const Markdown::Block& block,
 	table = new QTableWidget(this);
 	table->setObjectName(QStringLiteral("FeedTable"));
 	table->setEditTriggers(QAbstractItemView::NoEditTriggers);
-	table->setSelectionMode(QAbstractItemView::SingleSelection);
+	// Ячейка — часть карточки, а не отдельный список: курсор и подсветка
+	// строки выбивались бы из стиля дерева в соседних панелях.
+	table->setSelectionMode(QAbstractItemView::NoSelection);
+	table->setFocusPolicy(Qt::NoFocus);
 	table->setWordWrap(true);
 	table->setAlternatingRowColors(false);
 	table->verticalHeader()->setVisible(false);
@@ -22,6 +24,19 @@ TableBlockWidget::TableBlockWidget(const Markdown::Block& block,
 	table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
 	table->setShowGrid(true);
 	table->setFrameShape(QFrame::NoFrame);
+	// Оформление как у дерева: заливки нет, видны только линии сетки и
+	// разделители шапки. Цвета берутся из темы ленты.
+	table->setStyleSheet(QStringLiteral(
+		"QTableWidget#FeedTable { background:transparent; border:none;"
+		" gridline-color:%1; }"
+		"QTableWidget#FeedTable::item { background:transparent; border:none; }"
+		"QTableWidget#FeedTable QHeaderView { background:transparent;"
+		" border:none; }"
+		"QTableWidget#FeedTable QHeaderView::section {"
+		" background:transparent; color:%2; border:none;"
+		" border-right:1px solid %1; border-bottom:1px solid %1;"
+		" padding:2px 4px; }")
+		.arg(context.theme.tableGrid.name(), context.theme.mutedText.name()));
 
 	// Число столбцов — максимум по заголовку и строкам: кривая таблица не
 	// должна терять ячейки.
@@ -44,7 +59,7 @@ TableBlockWidget::TableBlockWidget(const Markdown::Block& block,
 		for (int column = 0; column < columns; column++) {
 			auto* item = new QTableWidgetItem(
 				column < cells.size() ? cells.at(column) : QString());
-			item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+			item->setFlags(Qt::ItemIsEnabled);
 			item->setFont(context.theme.textFont);
 			table->setItem(row, column, item);
 		}

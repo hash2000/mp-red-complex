@@ -510,4 +510,129 @@ QString toPlainText(const BlockList& blocks) {
 	return lines.join(QLatin1Char('\n'));
 }
 
+QString toMarkdown(const BlockList& blocks) {
+	// Обратное преобразование к `parse`: блоки и фрагменты снова получают
+	// разметку. Собирать заново по тексту нельзя — начертания и цвет живут в
+	// фрагментах, а не в строках, и потерялись бы при копировании.
+	QStringList lines;
+	const auto runsMarkdown = [](const QVector<TextRun>& runs) {
+		QString result;
+		for (const auto& run : runs) {
+			if (!run.stickerId.isEmpty()) {
+				result += QStringLiteral(":%1:").arg(run.stickerId);
+				continue;
+			}
+
+			// Цвет оборачивает фрагмент снаружи, начертания — внутри: так
+			// пара `{color:…}` не разрывает жирный фрагмент на две части.
+			QString text = run.text;
+			if (text.isEmpty()) {
+				continue;
+			}
+
+			// Экранирование возвращает тексту символы, которые `parseInline`
+			// принял бы за разметку.
+			text.replace(QLatin1Char('\\'), QStringLiteral("\\\\"));
+			text.replace(QLatin1Char('`'), QStringLiteral("\\`"));
+
+			if (run.style & TextCode) {
+				result += QLatin1Char('`') + text + QLatin1Char('`');
+				continue;
+			}
+
+			if (run.style & TextStrikeOut) {
+				text = QStringLiteral("~~%1~~").arg(text);
+			}
+			if (run.style & TextUnderline) {
+				text = QStringLiteral("<u>%1</u>").arg(text);
+			}
+			if (run.style & TextItalic) {
+				text = QLatin1Char('*') + text + QLatin1Char('*');
+			}
+			if (run.style & TextBold) {
+				text = QStringLiteral("**%1**").arg(text);
+			}
+			if (run.color.isValid()) {
+				text = QStringLiteral("{color:%1}%2{/color}")
+					.arg(run.color.name(), text);
+			}
+
+			result += text;
+		}
+		return result;
+	};
+
+	for (const auto& block : blocks) {
+		if (const auto* text = std::get_if<TextBlock>(&block.content)) {
+			// Заголовок — один абзац с решётками, обычный блок — абзацы через
+			// пустую строку.
+			if (text->headingLevel > 0) {
+				const QString prefix(text->headingLevel, QLatin1Char('#'));
+				for (const auto& paragraph : text->paragraphs) {
+					lines.append(prefix + QLatin1Char(' ') + runsMarkdown(paragraph.runs));
+				}
+				continue;
+			}
+
+			for (const auto& paragraph : text->paragraphs) {
+				lines.append(runsMarkdown(paragraph.runs));
+			}
+			lines.append(QString());
+			continue;
+		}
+		if (const auto* code = std::get_if<CodeBlock>(&block.content)) {
+			lines.append(QStringLiteral("```%1").arg(code->language));
+			lines.append(code->text);
+			lines.append(QStringLiteral("```"));
+			lines.append(QString());
+			continue;
+		}
+		if (const auto* table = std::get_if<TableBlock>(&block.content)) {
+			lines.append(QStringLiteral("| %1 |")
+				.arg(table->headers.join(QStringLiteral(" | "))));
+			QStringList columns;
+			for (int index = 0; index < table->headers.size(); index++) {
+				columns.append(QStringLiteral("---"));
+			}
+			if (columns.isEmpty()) {
+				columns.append(QStringLiteral("---"));
+			}
+			lines.append(QStringLiteral("| %1 |")
+				.arg(columns.join(QStringLiteral(" | "))));
+			for (const auto& row : table->rows) {
+				lines.append(QStringLiteral("| %1 |")
+					.arg(row.join(QStringLiteral(" | "))));
+			}
+			lines.append(QString());
+			continue;
+		}
+		if (const auto* image = std::get_if<ImageBlock>(&block.content)) {
+			lines.append(QStringLiteral("![%1](%2)")
+				.arg(image->alt, image->source));
+			lines.append(QString());
+			continue;
+		}
+		if (const auto* list = std::get_if<ListBlock>(&block.content)) {
+			for (const auto& entry : list->entries) {
+				QString prefix = entry.ordered
+					? QStringLiteral("%1.").arg(entry.number)
+					: QStringLiteral("-");
+				if (entry.checkable) {
+					prefix += entry.checked
+						? QStringLiteral(" [x]") : QStringLiteral(" [ ]");
+				}
+				lines.append(QString(entry.level * 2, QLatin1Char(' '))
+					+ prefix + QLatin1Char(' ') + runsMarkdown(entry.runs));
+			}
+			lines.append(QString());
+		}
+	}
+
+	// Пустые строки разделяют блоки, но висящий хвост из них не нужен.
+	while (!lines.isEmpty() && lines.last().isEmpty()) {
+		lines.removeLast();
+	}
+	return lines.join(QLatin1Char('\n'));
+}
+
 } // namespace Markdown

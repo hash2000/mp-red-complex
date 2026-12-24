@@ -69,7 +69,8 @@ ParagraphContent prepareParagraph(const QVector<Markdown::TextRun>& runs,
 					/ qMax(1, metrics.horizontalAdvance(QLatin1Char(' ')))));
 				const int position = content.text.size();
 				content.text += QString(spaces, kStickerPlaceholder);
-				content.stickers.append({ position, spaces, scaled.width(), scaled });
+				content.stickers.append({ position, spaces, scaled.width(), scaled,
+					QStringLiteral(":%1:").arg(run.stickerId) });
 				continue;
 			}
 
@@ -134,7 +135,82 @@ void layoutParagraph(ParagraphLayout& entry, const ParagraphContent& content,
 			}
 		}
 		entry.stickerPixmaps.append(sticker.pixmap);
+		entry.stickerMarks.append({ sticker.position, sticker.length,
+			sticker.label });
 	}
+}
+
+QString paragraphTextRange(const ParagraphLayout& entry, int from, int to) {
+	// Служебные символы стикеров в буфер не попадают: вместо них встаёт имя
+	// стикера. Диапазон может разрезать стикер пополам — тогда он входит
+	// целиком, иначе копирование теряло бы картинку совсем.
+	if (from > to) {
+		qSwap(from, to);
+	}
+	from = qBound(0, from, entry.layout.text().size());
+	to = qBound(0, to, entry.layout.text().size());
+	if (from == to) {
+		return QString();
+	}
+
+	QString result;
+	int position = from;
+	while (position < to) {
+		const ParagraphLayout::StickerMark* mark = nullptr;
+		for (const auto& candidate : entry.stickerMarks) {
+			if (position >= candidate.position
+				&& position < candidate.position + candidate.length) {
+				mark = &candidate;
+				break;
+			}
+		}
+
+		if (mark) {
+			result += mark->label;
+			position = qMin(to, mark->position + mark->length);
+			continue;
+		}
+
+		result += entry.layout.text().at(position);
+		position++;
+	}
+
+	return result;
+}
+
+QVector<QRectF> selectionRects(const ParagraphLayout& entry, int from, int to) {
+	// Выделение рисуется по строкам переноса: строка может быть выделена
+	// частично, поэтому края берутся из позиций курсора.
+	QVector<QRectF> rects;
+	if (from > to) {
+		qSwap(from, to);
+	}
+	if (from == to) {
+		return rects;
+	}
+
+	from = qBound(0, from, entry.layout.text().size());
+	to = qBound(0, to, entry.layout.text().size());
+	for (int index = 0; index < entry.layout.lineCount(); index++) {
+		const QTextLine line = entry.layout.lineAt(index);
+		const int lineFrom = line.textStart();
+		const int lineTo = line.textStart() + line.textLength();
+		if (lineTo <= from || lineFrom >= to) {
+			continue;
+		}
+
+		const int start = qMax(from, lineFrom) - lineFrom;
+		const int end = qMin(to, lineTo) - lineFrom;
+		const qreal left = line.cursorToX(start);
+		// Выделение до конца строки тянется до её правого края: перенос
+		// не оставляет пробелов между строками одного абзаца.
+		const qreal right = end >= line.textLength()
+			? line.naturalTextWidth() : line.cursorToX(end);
+		rects.append(QRectF(left, line.y(), qMax<qreal>(0.0, right - left),
+			line.height()));
+	}
+
+	return rects;
 }
 
 } // namespace Feed::detail

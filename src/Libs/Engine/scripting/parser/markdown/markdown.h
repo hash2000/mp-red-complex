@@ -25,4 +25,9 @@ QVector<TextRun> parseInline(const QString& text);
 /// Простой текст блоков без разметки: для поиска и копирования.
 QString toPlainText(const BlockList& blocks);
 
+/// Собрать блоки обратно в markdown: заголовки, начертания, цвет, код,
+/// таблицы, картинки и списки. Действие, обратное `parse()`: разметка
+/// сохраняется, поэтому результат годится и для буфера обмена, и для файла.
+QString toMarkdown(const BlockList& blocks);
+
 } // namespace Markdown

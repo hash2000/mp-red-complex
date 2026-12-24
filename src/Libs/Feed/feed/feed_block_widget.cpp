@@ -39,6 +39,30 @@ bool BlockWidget::hasHeightForWidth() const {
 	return true;
 }
 
+bool BlockWidget::hasSelectableText() const {
+	return false;
+}
+
+QString BlockWidget::selectableText() const {
+	return QString();
+}
+
+int BlockWidget::positionAt(const QPoint& point) const {
+	Q_UNUSED(point);
+	return 0;
+}
+
+QString BlockWidget::selectedText(int from, int to) const {
+	Q_UNUSED(from);
+	Q_UNUSED(to);
+	return QString();
+}
+
+void BlockWidget::setSelectionRange(int from, int to) {
+	Q_UNUSED(from);
+	Q_UNUSED(to);
+}
+
 QSize BlockWidget::sizeHint() const {
 	const int width = this->width() > 0 ? this->width() : 320;
 	return QSize(320, heightForWidth(width));

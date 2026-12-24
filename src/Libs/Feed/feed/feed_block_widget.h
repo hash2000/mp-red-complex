@@ -36,20 +36,24 @@ constexpr int kBlockMargin = 2;
 
 /// Один блок содержимого, отрисованный Qt-виджетом в режиме чтения.
 ///
-/// Блок сам владеет своим содержимым и сам считает высоту при заданной
-/// ширине: текст переносится, таблица разлагает строки, код индексируется
-/// асинхронно. Карточка ставит блок в свою раскладку и слушает
-/// `contentHeightChanged`.
+/// Блок отвечает за свою высоту при заданной ширине: текст переносится,
+/// таблица разлагает строки, код индексируется асинхронно. Владелец (лента)
+/// ставит виджет в свою раскладку и слушает `contentHeightChanged`.
 ///
 /// Раскладка карточки ручная (`CardWidget::placeParts`), поэтому блок не
 /// кладёт содержимое в `QLayout`: менеджер раскладки перебил бы высоту,
 /// посчитанную по содержимому.
+///
+/// Выделение текста ведёт карточка: она спрашивает у блока текст, позицию
+/// под точкой и кусок диапазона, а блок только рисует подсветку. Блок без
+/// выделяемого текста (код, таблица, картинка, список) отвечает значениями
+/// по умолчанию и в выделение не попадает.
 class BlockWidget : public QWidget {
 	Q_OBJECT
 
 public:
-	BlockWidget(const Markdown::Block& block, const BlockContext& context,
-		QWidget* parent = nullptr);
+	explicit BlockWidget(const Markdown::Block& block,
+		const BlockContext& context, QWidget* parent = nullptr);
 	~BlockWidget() override;
 
 	const Markdown::Block& block() const;
@@ -61,11 +65,21 @@ public:
 	bool hasHeightForWidth() const override;
 	QSize sizeHint() const override;
 
+	/// Выделяемый текст блока в том виде, в каком он попадает в буфер обмена.
+	/// Блоки без выделения отвечают `false` и пустой строкой.
+	virtual bool hasSelectableText() const;
+	virtual QString selectableText() const;
+	/// Позиция в тексте блока под точкой в координатах блока.
+	virtual int positionAt(const QPoint& point) const;
+	/// Кусок текста диапазона: конец не входит.
+	virtual QString selectedText(int from, int to) const;
+	/// Показать подсветку диапазона; `from >= to` снимает выделение.
+	virtual void setSelectionRange(int from, int to);
+
 protected:
 	/// Сообщить владельцу, что высота при прежней ширине изменилась:
 	/// закончилась индексация кода, пришёл первый кадр gif, таблица
-	/// разложила строки, ветка списка свернулась. Карточка пересчитает
-	/// раскладку.
+	/// разложила строки. Владелец пересчитает раскладку.
 	void notifyHeightChanged();
 
 signals:
