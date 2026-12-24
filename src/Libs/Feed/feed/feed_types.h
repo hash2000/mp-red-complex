@@ -6,6 +6,7 @@
 #include <QString>
 #include <QVariant>
 #include <QVector>
+#include <Qt>
 
 namespace Feed {
 
@@ -18,6 +19,9 @@ namespace Feed {
 struct BorderLine {
 	QColor color;
 	int width = 0;
+	/// Как рисовать линию. `Qt::NoPen` и нулевая толщина означают, что
+	/// линии нет вовсе.
+	Qt::PenStyle pen = Qt::SolidLine;
 	/// Отступ от начала линии по её направлению (для горизонтальной — слева,
 	/// для вертикальной — сверху).
 	int startInset = 0;
@@ -25,7 +29,7 @@ struct BorderLine {
 	int endInset = 0;
 
 	bool isVisible() const {
-		return color.isValid() && width > 0;
+		return color.isValid() && width > 0 && pen != Qt::NoPen;
 	}
 };
 

@@ -1,5 +1,6 @@
 #include <QtTest/QtTest>
 
+#include "Content/CollabModule/chat/chat_theme.h"
 #include "Content/CollabModule/services/collab_network_service.h"
 #include "Content/CollabModule/services/collab_host_service.h"
 #include "Content/CollabModule/services/collab_e2e.h"
@@ -370,6 +371,7 @@ private slots:
 	void testBoardCrdt_AppliesOperations();
 	void testBoardCrdt_ConnectionAddIsIdempotent();
 	void testBoardCrdt_OrderChangesZOrder();
+	void testChatTheme_CardLinesAndFill();
 };
 
 void TestCollabNetwork::testNetwork_DisabledByDefault() {
@@ -2482,6 +2484,90 @@ void TestCollabNetwork::testStorage_PlaintextMigration() {
 	QVERIFY(!encrypted.read(16).startsWith("SQLite format 3"));
 	encrypted.close();
 	QVERIFY(QFileInfo::exists(path + QStringLiteral(".plain.bak")));
+}
+
+void TestCollabNetwork::testChatTheme_CardLinesAndFill() {
+	QTemporaryDir directory;
+	QVERIFY(directory.isValid());
+	const QString path = directory.filePath(QStringLiteral("chat.yaml"));
+
+	// Тема задаёт карточки по сторонам: у тела только нижняя линия пунктиром,
+	// у шапки своя заливка и своя толщина разделителя.
+	QFile file(path);
+	QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Text));
+	file.write(R"(chat:
+  cards:
+    bubble:
+      filled: true
+      ownBackground: "#202830"
+      otherBackground: "#181818"
+      borders:
+        top: false
+        bottom: { enabled: true, color: "#445566", width: 2, style: dash }
+        left: false
+        right: { enabled: true, color: "accent", width: 3 }
+    header:
+      filled: true
+      background: "#101010"
+      borders:
+        bottom: { enabled: true, color: "#556677", width: 1, style: dot }
+)");
+	file.close();
+
+	const ChatTheme theme = ChatTheme::loadFromFile(path);
+
+	// Заливка: собственный цвет своего сообщения важнее общего.
+	const Feed::CardStyle own = theme.bubbleStyle(true);
+	QCOMPARE(own.background, QColor(QStringLiteral("#202830")));
+	QCOMPARE(theme.bubbleStyle(false).background,
+		QColor(QStringLiteral("#181818")));
+
+	// Выключенная сторона не рисуется, включённая берёт свой стиль линии.
+	QVERIFY(!own.top.isVisible());
+	QVERIFY(!own.left.isVisible());
+	QVERIFY(own.bottom.isVisible());
+	QCOMPARE(own.bottom.width, 2);
+	QCOMPARE(own.bottom.pen, Qt::DashLine);
+	QCOMPARE(own.bottom.color, QColor(QStringLiteral("#445566")));
+
+	// Цвет `accent` у стороны — цвет участника, а не фиксированный цвет.
+	const QColor accent(QStringLiteral("#00ff00"));
+	QVERIFY(own.right.isVisible());
+	QCOMPARE(own.right.width, 3);
+	QCOMPARE(own.right.color, theme.accent);
+	QCOMPARE(theme.headerStyle(accent).left.color, accent);
+
+	// Шапка: своя заливка и точечный разделитель снизу.
+	const Feed::CardStyle header = theme.headerStyle(accent);
+	QCOMPARE(header.background, QColor(QStringLiteral("#101010")));
+	QCOMPARE(header.bottom.pen, Qt::DotLine);
+	QCOMPARE(header.bottom.color, QColor(QStringLiteral("#556677")));
+
+	// Старые плоские ключи продолжают работать: незаданная сторона берёт
+	// цвет и толщину рамки темы.
+	ChatTheme legacy;
+	legacy.bubbleBorder = QColor(QStringLiteral("#3c3c3c"));
+	legacy.bubbleBorderWidth = 1;
+	legacy.bubbleFilled = true;
+	legacy.ownBubble = QColor(QStringLiteral("#2d3743"));
+	const Feed::CardStyle plain = legacy.bubbleStyle(true);
+	QCOMPARE(plain.background, legacy.ownBubble);
+	QVERIFY(plain.top.isVisible());
+	QCOMPARE(plain.top.pen, Qt::SolidLine);
+	QCOMPARE(plain.top.color, legacy.bubbleBorder);
+
+	// Поставляемая тема читается без ошибок: секция `cards` в ней есть, и
+	// полоса участника берёт акцент, а не жёсткий цвет.
+	const QString shipped = QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR)
+		+ QStringLiteral("/assets/themes/dark/chat.yaml");
+	QVERIFY2(QFileInfo::exists(shipped), qPrintable(shipped));
+	const ChatTheme dark = ChatTheme::loadFromFile(shipped);
+	QVERIFY(dark.bubble.fillSet);
+	QVERIFY(dark.header.fillSet);
+	const Feed::CardStyle darkHeader = dark.headerStyle(accent);
+	QCOMPARE(darkHeader.left.color, accent);
+	QVERIFY(darkHeader.left.width > 0);
+	QVERIFY(dark.bubbleStyle(true).bottom.isVisible());
 }
 
 QTEST_MAIN(TestCollabNetwork)

@@ -375,6 +375,19 @@ headless-узел с хорошим каналом, ведущий или чис
   оформляется отдельно: `headerBackground`, `headerBorder` / `headerBorderWidth`
   (линия-разделитель снизу) и `headerStripeWidth` — утолщённая полоса цвета
   автора по левому краю (`headerPadding` — её отступ).
+  **Секция `chat.cards`** настраивает шапку и тело по сторонам и важнее
+  плоских ключей выше: у `cards.bubble` и `cards.header` задаются `filled`,
+  `background` / `ownBackground` / `otherBackground` (заливка своих и чужих
+  сообщений), `borders.{top,bottom,left,right}` с полями `enabled`, `color`,
+  `width`, `style` (`solid`, `dash`, `dot`, `dashdot`, `dashdotdot`, `none`),
+  `startInset`/`endInset`, а также свои `padding` и `radius`; сторона
+  сокращается до `bottom: false` или `bottom: "#3c3c3c"`, цвет `accent`
+  берёт цвет участника. Выключенная сторона не рисуется вовсе — тема может
+  оставить карточке только нижнюю линию. Незаданная сторона берёт старое
+  значение `bubbleBorder`/`headerBorder` и его толщину, поэтому прежние
+  `chat.yaml` работают без правок. Чтение секции — `ChatTheme::ChatLine` и
+  `ChatTheme::ChatCard` в `src/Content/CollabModule/chat/chat_theme.h`,
+  линии рисует `Feed::CardWidget` (`BorderLine::pen`).
 - **Раскладка ленты.** Высота записи зависит от ширины (заголовки h1–h6,
   перенос текста, блоки кода, кадры gif), поэтому `Feed::View` пересчитывает
   раскладку отложенно по показу, смене размера области и сигналу

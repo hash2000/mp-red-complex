@@ -45,3 +45,53 @@ chat:
     # Утолщённая полоса у левого края шапки.
     headerStripeWidth: 3
     headerPadding: 6
+
+  # Карточки сообщения: шапка (автор, время) и тело (текст). Секция важнее
+  # плоских ключей выше: заданная здесь сторона перекрывает общую рамку, а
+  # незаданная берёт значение `bubbleBorder`/`headerBorder` и их толщину.
+  #
+  # У карточки настраиваются:
+  #   filled          — включать ли заливку (если цвета не заданы, берётся
+  #                     ownBubble/otherBubble или headerBackground);
+  #   background      — общий цвет заливки карточки;
+  #   ownBackground   — заливка своих сообщений (важнее background);
+  #   otherBackground — заливка чужих сообщений (важнее background);
+  #   borders.{top,bottom,left,right} — по стороне:
+  #     enabled   — рисовать ли линию;
+  #     color     — цвет линии (по умолчанию цвет рамки темы, `accent` — цвет
+  #                 участника);
+  #     width     — толщина в пикселях;
+  #     style     — solid | dash | dot | dashdot | dashdotdot | none;
+  #     startInset/endInset — отступ линии от начала и конца стороны
+  #                 (по умолчанию `borderInsets`);
+  #   padding.{left,top,right,bottom}, radius — свои поля и скругление.
+  #
+  # Короткая запись стороны: `bottom: false` — выключить,
+  # `bottom: "#3c3c3c"` — задать только цвет.
+  cards:
+    bubble:
+      # Тело: заливка выключена — карточка прозрачна, как раньше. Чтобы
+      # включить плашку, поставьте `filled: true` или задайте цвета ниже.
+      filled: false
+      otherBackground: "#282828"
+      ownBackground: "#2d3743"
+      borders:
+        top: { enabled: true, color: "#3c3c3c", width: 1, style: solid }
+        bottom: { enabled: true, color: "#3c3c3c", width: 1, style: solid }
+        left: { enabled: true, color: "#3c3c3c", width: 1, style: solid }
+        right: { enabled: true, color: "#3c3c3c", width: 1, style: solid }
+      radius: 6
+    header:
+      # Шапка: заливка не задана — прозрачная, видна только рамка.
+      filled: false
+      borders:
+        top: { enabled: true, color: "#3c3c3c", width: 1, style: solid }
+        # Низ шапки — разделитель между автором и текстом сообщения.
+        bottom: { enabled: true, color: "#3c3c3c", width: 1, style: solid }
+        right: { enabled: true, color: "#3c3c3c", width: 1, style: solid }
+        # Левая линия шапки — цветная полоса участника: `accent` берёт цвет
+        # из палитры, толщина — как у headerStripeWidth. Полоса идёт от самого
+        # угла карточки, поэтому отступы от углов нулевые.
+        left: { enabled: true, color: accent, width: 3, style: solid, startInset: 0, endInset: 0 }
+      padding: { left: 6, top: 6, right: 6, bottom: 6 }
+      radius: 6

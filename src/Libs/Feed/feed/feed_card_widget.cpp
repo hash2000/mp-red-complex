@@ -203,22 +203,22 @@ void CardWidget::paintLines(QPainter& painter, const QRectF& box,
 
 	painter.setBrush(Qt::NoBrush);
 
-	if (style.top.isVisible()) {
-		painter.setPen(QPen(style.top.color, style.top.width));
-		drawLine(style.top, true, false);
-	}
-	if (style.bottom.isVisible()) {
-		painter.setPen(QPen(style.bottom.color, style.bottom.width));
-		drawLine(style.bottom, true, true);
-	}
-	if (style.left.isVisible()) {
-		painter.setPen(QPen(style.left.color, style.left.width));
-		drawLine(style.left, false, false);
-	}
-	if (style.right.isVisible()) {
-		painter.setPen(QPen(style.right.color, style.right.width));
-		drawLine(style.right, false, true);
-	}
+	// Стиль линии приходит из темы: пунктир и точки читаются как разные
+	// виды разделителей, не меняя толщину.
+	const auto drawSide = [&painter, &drawLine](const BorderLine& line,
+		bool horizontal, bool atEnd) {
+		if (!line.isVisible()) {
+			return;
+		}
+
+		painter.setPen(QPen(line.color, line.width, line.pen));
+		drawLine(line, horizontal, atEnd);
+	};
+
+	drawSide(style.top, true, false);
+	drawSide(style.bottom, true, true);
+	drawSide(style.left, false, false);
+	drawSide(style.right, false, true);
 }
 
 int CardWidget::partHeight(const QWidget* part, int width) {

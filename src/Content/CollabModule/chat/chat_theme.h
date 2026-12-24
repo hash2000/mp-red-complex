@@ -4,7 +4,10 @@
 
 #include <QColor>
 #include <QFont>
+#include <QMargins>
+#include <QString>
 #include <QVector>
+#include <Qt>
 
 /// Оформление чата: карточки сообщений, шапка, строка ввода.
 ///
@@ -13,6 +16,72 @@
 /// содержимого (текст, код, таблицы, списки). Значения по умолчанию совпадают
 /// с тёмной темой, рабочая тема читается из `assets/themes/<тема>/chat.yaml`.
 struct ChatTheme {
+	/// Одна настраиваемая линия карточки.
+	///
+	/// Тема решает не только цвет и толщину, но и сам факт линии:
+	/// выключенная сторона не рисуется вовсе. Толщина ноль или стиль
+	/// `Qt::NoPen` дают то же самое, поэтому `show: false` — это удобная
+	/// запись, а не отдельное состояние.
+	struct ChatLine {
+		/// Сторона задана этим значением. Не заданная сторона берёт линию
+		/// из старых полей темы (`bubbleBorder`/`headerBorder`), поэтому
+		/// старые `chat.yaml` продолжают работать без правок.
+		bool set = false;
+		bool enabled = true;
+		QColor color;
+		int width = 1;
+		Qt::PenStyle pen = Qt::SolidLine;
+		/// Отступы от углов вдоль линии; -1 — общий `borderInsets` темы.
+		int startInset = -1;
+		int endInset = -1;
+		/// Цвет берётся из акцента участника, а не из `color`: так левая
+		/// полоса шапки остаётся цветной при любом цвете рамки.
+		bool accentColor = false;
+
+		/// Готовая линия для темы: заполняет значения и помечает сторону
+		/// заданной. Так тему можно собирать в коде, а не только в YAML.
+		static ChatLine make(bool enabled, const QColor& color, int width,
+			Qt::PenStyle pen = Qt::SolidLine);
+	};
+
+	/// Линия, выключенная явно: сторона не рисуется, даже если старые поля
+	/// темы её предусматривают.
+	static ChatLine hiddenLine();
+
+	/// Оформление одной карточки сообщения: заливка и четыре линии.
+	///
+	/// Заливка включается признаком `filled` и берёт цвет по порядку:
+	/// собственный цвет сообщения, общий цвет карточки, затем цвета чата
+	/// (`ownBubble`/`otherBubble`, `headerBackground`). Невалидный цвет —
+	/// карточка прозрачна, остаются только линии.
+	struct ChatCard {
+		/// Заливка включена. Не заданная — берётся из старых полей темы
+		/// (`bubbleFilled`, `bubbleBackground`, `headerBackground`).
+		bool filled = false;
+		/// Признак заливки задан этим значением; иначе действуют старые
+		/// поля темы.
+		bool fillSet = false;
+		/// Общий цвет заливки для своих и чужих сообщений.
+		QColor background;
+		/// Свой цвет своих сообщений; важнее общего.
+		QColor ownBackground;
+		/// Свой цвет чужих сообщений; важнее общего.
+		QColor otherBackground;
+		ChatLine top;
+		ChatLine bottom;
+		ChatLine left;
+		ChatLine right;
+		/// Отступы содержимого; не заданы — значения темы.
+		bool hasPadding = false;
+		QMargins padding;
+		/// Скругление карточки; -1 — `cornerRadius` темы.
+		int radius = -1;
+
+		/// Сторона карточки по имени: `top`, `bottom`, `left`, `right`.
+		ChatLine* side(const QString& name);
+		const ChatLine* side(const QString& name) const;
+	};
+
 	QColor background{30, 30, 30};
 	QColor ownBubble{45, 55, 70};
 	QColor otherBubble{40, 40, 42};
@@ -72,6 +141,11 @@ struct ChatTheme {
 	/// `feed.yaml`; если его нет, цвета берутся у чата.
 	Feed::Theme feedTheme() const;
 
+	/// Карточка тела сообщения: заливка и линии рамки.
+	ChatCard bubble;
+	/// Карточка шапки: свои заливка и линии, полоса участника слева.
+	ChatCard header;
+
 	/// Стиль карточки сообщения: заливка, линии рамки, отступы, скругление.
 	Feed::CardStyle bubbleStyle(bool own) const;
 
@@ -81,4 +155,14 @@ struct ChatTheme {
 
 	static ChatTheme loadFromThemeDirectory(const QString& themeDir);
 	static ChatTheme loadFromFile(const QString& filePath);
+
+private:
+	/// Линия карточки в терминах ленты. `fallback` — линия из старых полей
+	/// темы; действует, пока сторона не задана явно.
+	Feed::BorderLine resolveLine(const ChatLine& line,
+		const Feed::BorderLine& fallback, const QColor& accent) const;
+	/// Цвет заливки карточки; невалидный — заливки нет.
+	QColor cardFill(const ChatCard& card, bool own, const QColor& fallback) const;
+	QMargins cardPadding(const ChatCard& card, const QMargins& fallback) const;
+	int cardRadius(const ChatCard& card) const;
 };
