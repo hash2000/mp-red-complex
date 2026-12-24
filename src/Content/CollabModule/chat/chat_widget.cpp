@@ -1,0 +1,164 @@
+#include "Content/CollabModule/chat/chat_widget.h"
+
+#include "Content/CollabModule/chat/chat_feed_view.h"
+#include "Content/CollabModule/chat/chat_input.h"
+#include "Libs/Feed/model/feed_model.h"
+
+#include <QVBoxLayout>
+
+class ChatWidget::Private {
+public:
+	ChatWidget* q = nullptr;
+	Feed::Model* model = nullptr;
+	ChatFeedView* history = nullptr;
+	ChatInput* input = nullptr;
+	QString ownAuthor;
+	Feed::BlockContext context;
+	ChatTheme theme;
+
+	void applyTheme();
+};
+
+void ChatWidget::Private::applyTheme() {
+	if (!history || !input) {
+		return;
+	}
+
+	history->setTheme(theme);
+	input->setTheme(theme);
+	q->setStyleSheet(QStringLiteral("#ChatWidgetRoot { background:%1; }")
+		.arg(theme.background.name()));
+}
+
+ChatWidget::ChatWidget(QWidget* parent)
+	: QWidget(parent)
+	, d(std::make_unique<Private>()) {
+	d->q = this;
+	setObjectName(QStringLiteral("ChatWidgetRoot"));
+
+	auto* layout = new QVBoxLayout(this);
+	layout->setContentsMargins(0, 0, 0, 0);
+	layout->setSpacing(0);
+
+	// История занимает всё свободное место, строка ввода прижата к низу и
+	// растёт вместе с текстом.
+	d->history = new ChatFeedView(this);
+	layout->addWidget(d->history, 1);
+
+	d->input = new ChatInput(this);
+	layout->addWidget(d->input, 0);
+
+	connect(d->input, &ChatInput::submitRequested, this, &ChatWidget::submit);
+	connect(d->input, &ChatInput::editRequested, this,
+		&ChatWidget::editRequested);
+	connect(d->history, &ChatFeedView::olderRequested, this,
+		&ChatWidget::olderRequested);
+	connect(d->input, &ChatInput::heightChanged, this, [this](int) {
+		// Поле ввода выросло: окно не должно прыгать, но документу нужно
+		// знать, что предпочтительная высота изменилась.
+		updateGeometry();
+	});
+
+	d->applyTheme();
+}
+
+ChatWidget::~ChatWidget() = default;
+
+void ChatWidget::setModel(Feed::Model* model) {
+	if (d->model == model) {
+		return;
+	}
+
+	if (d->model) {
+		disconnect(d->model, nullptr, this, nullptr);
+	}
+
+	d->model = model;
+	d->history->setModel(model);
+	if (!model) {
+		return;
+	}
+
+	// Подгрузку вглубь запускает прокрутка ленты, а модель отвечает за неё:
+	// виджет только озвучивает результат наружу.
+	connect(d->history, &ChatFeedView::olderRequested, this, [this] {
+		if (d->model && d->model->loadOlder()) {
+			return;
+		}
+		emit olderRequested();
+	});
+	connect(model, &Feed::Model::statusMessage, this,
+		&ChatWidget::statusMessage);
+}
+
+Feed::Model* ChatWidget::model() const {
+	return d->model;
+}
+
+void ChatWidget::setTheme(const ChatTheme& theme) {
+	d->theme = theme;
+	d->applyTheme();
+}
+
+const ChatTheme& ChatWidget::theme() const {
+	return d->theme;
+}
+
+void ChatWidget::setOwnAuthor(const QString& author) {
+	d->ownAuthor = author;
+	d->history->setOwnAuthor(author);
+}
+
+QString ChatWidget::ownAuthor() const {
+	return d->ownAuthor;
+}
+
+void ChatWidget::setLanguageService(const LanguageService* service) {
+	// Подсветка нужна и вводу (markdown), и блокам кода в истории.
+	d->input->setLanguageService(service);
+	d->context.languages = service;
+	d->history->setBlockContext(d->context);
+}
+
+void ChatWidget::setBlockContext(const Feed::BlockContext& context) {
+	d->context = context;
+	d->history->setBlockContext(context);
+}
+
+const Feed::BlockContext& ChatWidget::blockContext() const {
+	return d->context;
+}
+
+int ChatWidget::preferredHeight() const {
+	return d->history->minimumHeight() + d->input->preferredHeight();
+}
+
+QString ChatWidget::inputText() const {
+	return d->input->text();
+}
+
+void ChatWidget::setInputText(const QString& text) {
+	d->input->setText(text);
+}
+
+void ChatWidget::clearInput() {
+	d->input->clear();
+}
+
+void ChatWidget::refresh() {
+	if (d->model) {
+		d->model->reload();
+	}
+}
+
+void ChatWidget::submit(const QString& text) {
+	const QString body = text.trimmed();
+	if (body.isEmpty()) {
+		return;
+	}
+
+	// Отправку выполняет потребитель: у виджета нет ни транспорта, ни
+	// хранилища. Успешная отправка очищает поле — вызывающий знает об этом
+	// раньше, чем сообщение вернётся обратно по сети.
+	emit messageSubmitted(body);
+}

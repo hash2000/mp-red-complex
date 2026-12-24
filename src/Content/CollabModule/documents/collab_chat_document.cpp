@@ -1,4 +1,5 @@
 #include "Content/CollabModule/documents/collab_chat_document.h"
+#include "Content/CollabModule/chat/chat_theme.h"
 #include "Content/CollabModule/services/collab_host_service.h"
 #include "Content/CollabModule/storage/collab_chat_storage.h"
 #include "Content/CollabModule/widgets/collab_chat_widget.h"
@@ -9,6 +10,7 @@
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_context/context_buffer.h"
 #include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/Resources/resources.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -32,6 +34,8 @@ struct CollabChatDocument::Private {
 		return serviceId.isEmpty();
 	}
 
+	/// Прочитать тему чата из профиля и отдать её виджету.
+	void loadTheme();
 	void openEditor(const QString& text);
 	void applyEditorState(const std::shared_ptr<CommandContext>& editorContext,
 		const std::shared_ptr<ContextBuffer>& buffer);
@@ -88,6 +92,39 @@ CollabChatDocument::CollabChatDocument(CollabHostService* host,
 
 CollabChatDocument::~CollabChatDocument() = default;
 
+void CollabChatDocument::Private::loadTheme() {
+	ChatTheme theme;
+	if (auto* controller = q->context()
+		? q->context()->commandController() : nullptr) {
+		if (auto* resources = controller->resources()) {
+			const auto themeDir = resources->Directories.get(
+				QStringLiteral("path.theme"));
+			if (themeDir) {
+				theme = ChatTheme::loadFromThemeDirectory(themeDir->absolutePath());
+				// Профиль мог быть создан до появления chat.yaml: берём
+				// одноимённую тему из эталонной конфигурации, не подменяя
+				// пользовательскую настройку.
+				if (!QFileInfo::exists(
+					themeDir->filePath(QStringLiteral("chat.yaml")))) {
+					if (const auto configs = resources->Directories.get(
+						QStringLiteral("path.configurations"))) {
+						const QString fallback = configs->filePath(
+							QStringLiteral("assets/themes/%1").arg(
+								QFileInfo(themeDir->absolutePath()).fileName()));
+						if (QFileInfo::exists(
+							QDir(fallback).filePath(QStringLiteral("chat.yaml")))) {
+							theme = ChatTheme::loadFromThemeDirectory(fallback);
+						}
+					}
+				}
+			}
+		}
+	}
+	if (widget) {
+		widget->setTheme(theme);
+	}
+}
+
 void CollabChatDocument::refresh() {
 	if (d->widget) {
 		d->widget->refresh();
@@ -106,9 +143,8 @@ void CollabChatDocument::onContextAttached() {
 				d->serviceId);
 		}
 	}
-	if (d->widget) {
-		d->widget->reloadTheme();
-	}
+	// Тему читает документ: только у него есть доступ к профилю.
+	d->loadTheme();
 }
 
 void CollabChatDocument::Private::openEditor(const QString& text) {

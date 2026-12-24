@@ -1,6 +1,7 @@
 #pragma once
 #include "Libs/Collab/chat/chat_message.h"
-#include "Libs/CollabChat/storage/chat_storage.h"
+#include "Libs/Feed/feed/feed_types.h"
+#include "Libs/Feed/storage/feed_storage.h"
 
 #include <QString>
 #include <QVector>
@@ -11,11 +12,14 @@ class CollabHostService;
 
 /// Хранилище истории чата поверх журнала коллаборации.
 ///
-/// Библиотека `Libs/CollabChat` умеет показывать историю, но не знает, откуда
-/// она берётся. Здесь история связана с сетевым слоем: текст уходит в журнал
-/// сервиса (`sendChat`) или в личный чат (`appendLocalChat`), а читается из
-/// журнала, который уже сам держит историю в базе `collab_chat`.
-class CollabChatStorage final : public IChatStorage {
+/// Библиотека ленты умеет показывать записи, но не знает, откуда они берутся.
+/// Здесь история связана с сетевым слоем: текст уходит в журнал сервиса
+/// (`sendChat`) или в личный чат (`appendLocalChat`), а читается из журнала,
+/// который держит историю в базе `collab_chat`.
+///
+/// Запись ленты несёт сообщение целиком в своих данных: вид чата разбирает его
+/// в карточки по текущей теме, поэтому хранилище не зависит от оформления.
+class CollabChatStorage final : public Feed::IFeedStorage {
 public:
 	/// Предел, до которого журнал отдаёт историю за один запрос.
 	static constexpr int kHistoryLimit = 1000;
@@ -26,10 +30,12 @@ public:
 		const QString& chatId);
 
 	QString historyId() const override;
-	QVector<CollabChatEntry> load(
-		const CollabChatHistoryRequest& request) override;
-	bool append(const QString& text, QString* error = nullptr) override;
+	QVector<Feed::Entry> load(const Feed::Request& request) override;
 	std::optional<int> totalCount() const override;
+
+	/// Отправить сообщение в журнал. Возвращает false и текст ошибки, если
+	/// транспорт недоступен или отказал.
+	bool append(const QString& text, QString* error = nullptr);
 
 private:
 	QVector<ChatMessage> fetchHistory(int limit) const;

@@ -1,4 +1,6 @@
 #pragma once
+#include "Content/CollabModule/chat/chat_theme.h"
+
 #include <QString>
 #include <QWidget>
 
@@ -7,9 +9,9 @@
 class CollabHostService;
 class LanguageService;
 
-/// Чат сервиса: виджет библиотеки `Libs/CollabChat` с сетевой начинкой.
+/// Чат сервиса: виджет `ChatWidget` с сетевой начинкой.
 ///
-/// Всё, что не про сеть, живёт в библиотеке: история, раскладка, строка
+/// Всё, что не про сеть, живёт вне модуля: лента, карточки сообщений, строка
 /// ввода. Здесь только связь с коллаборацией — хранилище поверх журнала,
 /// подписка на входящие сообщения, тема и внешний редактор сообщения.
 class CollabChatWidget final : public QWidget {
@@ -23,8 +25,11 @@ public:
 
 	/// Перечитать историю и заголовок комнаты.
 	void refresh();
-	/// Перечитать тему оформления из профиля.
-	void reloadTheme();
+
+	/// Тема оформления. Читает её документ: у виджета нет профиля, а документ
+	/// знает, откуда взять `path.theme`.
+	void setTheme(const ChatTheme& theme);
+	const ChatTheme& theme() const;
 
 	/// Положить текст в строку ввода (после внешнего редактора).
 	void setInputText(const QString& text);
@@ -37,7 +42,6 @@ signals:
 	void editRequested(const QString& text);
 
 private:
-	void sendMessage(const QString& text);
 	void shareChat();
 
 	class Private;

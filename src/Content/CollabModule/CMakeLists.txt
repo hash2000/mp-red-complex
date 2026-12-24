@@ -27,7 +27,7 @@ target_link_libraries(RedComplexCollabModule
 		RedComplexReplica
 		RedComplexCollab
 		RedComplexBoard
-		RedComplexCollabChat
+		RedComplexFeed
 		RedComplexDatabaseModule
 		RedComplexBaseWidgets
 		RedComplexUsersModule

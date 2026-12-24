@@ -1,6 +1,6 @@
 #include "Content/CollabModule/storage/collab_chat_storage.h"
+#include "Content/CollabModule/chat/collab_chat_message.h"
 #include "Content/CollabModule/services/collab_host_service.h"
-#include "Libs/Collab/chat/chat_message.h"
 
 #include <QDebug>
 
@@ -25,6 +25,7 @@ CollabChatMessage toChatMessage(const ChatMessage& message,
 	result.authorName = message.authorName;
 	result.text = message.text;
 	result.timestampMs = message.timestampMs;
+	result.color = message.color;
 	// Своё сообщение подписано ключом текущего пользователя.
 	result.own = !ownSubject.isEmpty() && message.author == ownSubject;
 	return result;
@@ -53,8 +54,7 @@ QVector<ChatMessage> CollabChatStorage::fetchHistory(int limit) const {
 		: host->chatHistory(serviceId, limit);
 }
 
-QVector<CollabChatEntry> CollabChatStorage::load(
-	const CollabChatHistoryRequest& request) {
+QVector<Feed::Entry> CollabChatStorage::load(const Feed::Request& request) {
 	const int limit = qBound(1, qMax(request.limit, 1), kHistoryLimit);
 	// Хранилище отдаёт «самые новые в пределах глубины»: по нему модель
 	// понимает, что старше уже ничего нет.
@@ -64,39 +64,44 @@ QVector<CollabChatEntry> CollabChatStorage::load(
 	}
 
 	const QString own = host ? host->localSubject() : QString();
-	auto messageOlderThan = [&request](const ChatMessage& message) {
+	auto insideWindow = [&request](const ChatMessage& message) {
 		const qint64 sequence = sequenceFor(message);
 		if (request.anchorSequence <= 0) {
 			// Якоря нет: `Older` — конец журнала, `Newer` — его начало.
-			return request.direction == CollabChatDirection::Older;
+			return request.direction == Feed::Direction::Older;
 		}
-		return request.direction == CollabChatDirection::Older
+		return request.direction == Feed::Direction::Older
 			? sequence < request.anchorSequence
 			: sequence > request.anchorSequence;
 	};
 
-	QVector<CollabChatEntry> entries;
+	QVector<Feed::Entry> entries;
 	entries.reserve(history.size());
 	for (const auto& message : history) {
-		if (!messageOlderThan(message)) {
+		if (!insideWindow(message)) {
 			continue;
 		}
-		CollabChatEntry entry;
-		entry.message = toChatMessage(message, own);
+
+		const CollabChatMessage chat = toChatMessage(message, own);
+		Feed::Entry entry;
+		entry.id = chat.id;
 		entry.sequence = sequenceFor(message);
+		// Запись несёт сообщение в данных: вид чата соберёт из него карточки
+		// по текущей теме, а библиотека ленты останется к чату равнодушной.
+		entry.data = QVariant::fromValue(chat);
 		entries.append(entry);
 	}
 
-	// Журнал пришёл от новых к старым, а список показывает снизу вверх.
+	// Журнал пришёл от новых к старым, а модель ждёт от старых к новым.
 	std::sort(entries.begin(), entries.end(),
-		[](const CollabChatEntry& left, const CollabChatEntry& right) {
+		[](const Feed::Entry& left, const Feed::Entry& right) {
 			return left.sequence < right.sequence;
 		});
 
 	if (entries.size() > limit) {
 		// Отбрасываем то, что дальше от якоря: при загрузке вглубь — самое
 		// новое, при загрузке к концу — самое старое.
-		entries = request.direction == CollabChatDirection::Older
+		entries = request.direction == Feed::Direction::Older
 			? entries.mid(0, limit)
 			: entries.mid(entries.size() - limit);
 	}

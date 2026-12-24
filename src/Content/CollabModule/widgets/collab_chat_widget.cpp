@@ -1,16 +1,14 @@
 #include "Content/CollabModule/widgets/collab_chat_widget.h"
+#include "Content/CollabModule/chat/chat_entry_builder.h"
+#include "Content/CollabModule/chat/chat_theme.h"
+#include "Content/CollabModule/chat/chat_widget.h"
+#include "Content/CollabModule/chat/collab_chat_message.h"
 #include "Content/CollabModule/services/collab_host_service.h"
 #include "Content/CollabModule/storage/collab_chat_storage.h"
 #include "Libs/BaseWidgets/editor/languages/language_service.h"
 #include "Libs/Collab/chat/chat_message.h"
-#include "Libs/CollabChat/chat/chat_history_model.h"
-#include "Libs/CollabChat/chat/chat_theme.h"
-#include "Libs/CollabChat/chat/chat_widget.h"
-#include "Libs/Engine/scripting/command_controller.h"
-#include "Libs/Resources/resources.h"
+#include "Libs/Feed/model/feed_model.h"
 
-#include <QDir>
-#include <QFileInfo>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
@@ -18,6 +16,7 @@
 
 class CollabChatWidget::Private {
 public:
+	CollabChatWidget* q = nullptr;
 	CollabHostService* host = nullptr;
 	LanguageService* languages = nullptr;
 	QString serviceId;
@@ -25,7 +24,7 @@ public:
 	QLabel* channelTitle = nullptr;
 	QPushButton* shareButton = nullptr;
 	ChatWidget* chat = nullptr;
-	ChatHistoryModel* model = nullptr;
+	Feed::Model* model = nullptr;
 	ChatTheme theme;
 
 	bool isPersonal() const {
@@ -37,58 +36,29 @@ public:
 		return isPersonal() ? chatId : serviceId;
 	}
 
-	void loadTheme(CommandController* controller);
+	/// Хранилище истории: журнал коллаборации под контрактом ленты.
+	std::unique_ptr<CollabChatStorage> makeStorage() const {
+		return std::make_unique<CollabChatStorage>(host,
+			isPersonal() ? QString() : serviceId,
+			isPersonal() ? chatId : QString());
+	}
+
 	void applyTheme();
 	void updateTitle();
 	void attachIncoming();
+	void sendMessage(const QString& text);
 };
-
-void CollabChatWidget::Private::loadTheme(CommandController* controller) {
-	theme = ChatTheme();
-	if (!controller) {
-		return;
-	}
-
-	auto* resources = controller->resources();
-	if (!resources) {
-		return;
-	}
-
-	// Тема профиля: у каждого профиля свой `chat.yaml`. Если файла ещё нет
-	// (профиль создан раньше), берём одноимённую тему эталонной конфигурации.
-	const auto themeDir = resources->Directories.get(QStringLiteral("path.theme"));
-	if (!themeDir) {
-		return;
-	}
-
-	const QString themePath = themeDir->absolutePath();
-	theme = ChatTheme::loadFromThemeDirectory(themePath);
-	if (QFileInfo::exists(QDir(themePath).filePath(QStringLiteral("chat.yaml")))) {
-		return;
-	}
-
-	if (const auto configs = resources->Directories.get(
-		QStringLiteral("path.configurations"))) {
-		const QString fallback = configs->filePath(
-			QStringLiteral("assets/themes/%1")
-				.arg(QFileInfo(themePath).fileName()));
-		if (QFileInfo::exists(QDir(fallback).filePath(QStringLiteral("chat.yaml")))) {
-			theme = ChatTheme::loadFromThemeDirectory(fallback);
-		}
-	}
-}
 
 void CollabChatWidget::Private::applyTheme() {
 	if (!chat) {
 		return;
 	}
 
+	// Документ отдаёт тему виджету целиком: библиотека ленты не знает ни о
+	// профиле, ни о путях конфигурации.
 	chat->setTheme(theme);
-	FormattedBlockContext context = chat->blockContext();
+	Feed::BlockContext context = chat->blockContext();
 	context.languages = languages;
-	context.theme.background = theme.background;
-	context.theme.accent = theme.accent;
-	context.theme.blockSpacing = theme.bubbleSpacing;
 	chat->setBlockContext(context);
 }
 
@@ -113,12 +83,12 @@ void CollabChatWidget::Private::attachIncoming() {
 
 	// Своё сообщение журнал сообщает как входящее, поэтому подписка
 	// проверяет, что оно относится к этой комнате: чужие чаты сюда не идут.
-	QObject::connect(host, &CollabHostService::chatMessageReceived,
-		model->parent(), [this](const QString& service, const ChatMessage& message) {
+	QObject::connect(host, &CollabHostService::chatMessageReceived, q,
+		[this](const QString& service, const ChatMessage& message) {
 			if (service != roomId() || !model) {
 				return;
 			}
-			if (model->containsMessage(message.id)) {
+			if (model->contains(message.id)) {
 				return;
 			}
 
@@ -128,10 +98,45 @@ void CollabChatWidget::Private::attachIncoming() {
 			incoming.authorName = message.authorName;
 			incoming.text = message.text;
 			incoming.timestampMs = message.timestampMs;
+			incoming.color = message.color;
 			incoming.own = !message.author.isEmpty()
 				&& message.author == (host ? host->localSubject() : QString());
-			model->appendMessage(incoming);
+
+			// Запись несёт сообщение в данных: карточки соберёт вид чата по
+			// текущей теме, а модель останется равнодушной к оформлению.
+			Feed::Entry entry;
+			entry.id = incoming.id;
+			entry.sequence = incoming.timestampMs;
+			entry.data = QVariant::fromValue(incoming);
+			model->append(entry);
 		});
+}
+
+void CollabChatWidget::Private::sendMessage(const QString& text) {
+	if (!chat || text.isEmpty()) {
+		return;
+	}
+
+	auto* storage = model
+		? dynamic_cast<CollabChatStorage*>(model->storage()) : nullptr;
+	if (!storage) {
+		emit q->statusMessage(QStringLiteral("История чата недоступна."), true);
+		return;
+	}
+
+	// Отправку выполняет хранилище модуля: у ленты нет ни сети, ни очереди
+	// сообщений. Сообщение вернётся входящим событием журнала, поэтому эха
+	// здесь не делаем — иначе сообщение показалось бы дважды.
+	QString error;
+	if (!storage->append(text, &error)) {
+		emit q->statusMessage(error.isEmpty()
+			? QStringLiteral("Не удалось отправить сообщение.") : error, true);
+		return;
+	}
+
+	// Поле очищается только после успешной отправки: при ошибке текст
+	// остаётся у пользователя.
+	chat->clearInput();
 }
 
 CollabChatWidget::CollabChatWidget(CollabHostService* host,
@@ -139,6 +144,7 @@ CollabChatWidget::CollabChatWidget(CollabHostService* host,
 	LanguageService* languages, QWidget* parent)
 	: QWidget(parent)
 	, d(std::make_unique<Private>()) {
+	d->q = this;
 	d->host = host;
 	d->languages = languages;
 	d->serviceId = serviceId;
@@ -170,17 +176,14 @@ CollabChatWidget::CollabChatWidget(CollabHostService* host,
 	d->chat = new ChatWidget(this);
 	layout->addWidget(d->chat, 1);
 
-	// История живёт в модели, модель — в хранилище поверх журнала
+	// История живёт в модели ленты, модель — в хранилище поверх журнала
 	// коллаборации: сеть и UI остаются разными слоями.
-	d->model = new ChatHistoryModel(this);
-	d->model->setStorage(std::make_unique<CollabChatStorage>(host,
-		d->isPersonal() ? QString() : d->serviceId,
-		d->isPersonal() ? d->chatId : QString()));
+	d->model = new Feed::Model(this);
+	d->model->setStorage(d->makeStorage());
 	d->chat->setModel(d->model);
 	if (languages) {
 		d->chat->setLanguageService(languages);
 	}
-	d->loadTheme(nullptr);
 	d->applyTheme();
 	d->attachIncoming();
 
@@ -188,13 +191,13 @@ CollabChatWidget::CollabChatWidget(CollabHostService* host,
 		&CollabChatWidget::editRequested);
 	connect(d->chat, &ChatWidget::statusMessage, this,
 		&CollabChatWidget::statusMessage);
-	connect(d->chat, &ChatWidget::messageSubmitted, this, [this](const QString&) {
+	connect(d->chat, &ChatWidget::messageSubmitted, this,
+		[this](const QString& text) { d->sendMessage(text); });
+	connect(d->model, &Feed::Model::statusMessage, this,
+		&CollabChatWidget::statusMessage);
+	connect(d->model, &Feed::Model::appended, this, [this](const Feed::Entry&) {
 		d->updateTitle();
 	});
-	connect(d->model, &ChatHistoryModel::statusMessage, this,
-		&CollabChatWidget::statusMessage);
-	connect(d->model, &ChatHistoryModel::messageAppended, this,
-		[this](const CollabChatEntry&) { d->updateTitle(); });
 
 	d->chat->setOwnAuthor(host ? host->localSubject() : QString());
 	refresh();
@@ -209,14 +212,15 @@ void CollabChatWidget::refresh() {
 	}
 }
 
-void CollabChatWidget::reloadTheme() {
-	// Тему передаёт документ: у виджета нет своего контекста, а документ
-	// знает, откуда взять `path.theme` профиля.
-	d->loadTheme(nullptr);
+const ChatTheme& CollabChatWidget::theme() const {
+	return d->theme;
+}
+
+void CollabChatWidget::setTheme(const ChatTheme& theme) {
+	// Тему читает документ: у виджета нет своего контекста, а документ знает,
+	// откуда взять `path.theme` профиля.
+	d->theme = theme;
 	d->applyTheme();
-	if (d->model) {
-		d->model->reload();
-	}
 }
 
 void CollabChatWidget::setInputText(const QString& text) {
@@ -257,10 +261,9 @@ void CollabChatWidget::shareChat() {
 	d->serviceId = serviceId;
 	if (d->shareButton) {
 		d->shareButton->setVisible(false);
-		d->model->setStorage(std::make_unique<CollabChatStorage>(d->host,
-			d->serviceId, QString()));
-		d->attachIncoming();
 	}
+	d->model->setStorage(d->makeStorage());
+	d->attachIncoming();
 	refresh();
 	emit statusMessage(QStringLiteral("Чат опубликован как сервис."), false);
 }

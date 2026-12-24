@@ -179,6 +179,7 @@ Launcher → Content/{Module} → Libs/DocumentsUI → Libs/Engine
 | Внешний вид и стили темы | [Внешний вид](docs/appearance/README.md) |
 | Interaction, инструменты и виды | [Interaction](docs/interaction/README.md) |
 | Доска: карточки, связи, панорама, undo/redo | [Board](docs/board/README.md) |
+| Лента из карточек, блоки markdown, история и глубина | [Лента](docs/feed/README.md) |
 | Сеть, совместная работа, серверы | [Сеть](docs/networking/README.md), [серверы](docs/collab-servers/README.md) |
 | Идентичность и шифрование | [Идентичность](docs/identity/README.md) |
 | Метрики и диагностика | [Метрики](docs/metrics/README.md) |

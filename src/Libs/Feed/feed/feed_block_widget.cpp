@@ -1,0 +1,75 @@
+#include "Libs/Feed/feed/feed_block_widget.h"
+
+#include "Libs/Feed/feed/feed_blocks/feed_code_block_widget.h"
+#include "Libs/Feed/feed/feed_blocks/feed_image_block_widget.h"
+#include "Libs/Feed/feed/feed_blocks/feed_list_block_widget.h"
+#include "Libs/Feed/feed/feed_blocks/feed_table_block_widget.h"
+#include "Libs/Feed/feed/feed_blocks/feed_text_block_widget.h"
+
+namespace Feed {
+
+class BlockWidget::Private {
+public:
+	Markdown::Block block;
+	BlockContext context;
+};
+
+BlockWidget::BlockWidget(const Markdown::Block& block,
+	const BlockContext& context, QWidget* parent)
+	: QWidget(parent)
+	, d(std::make_unique<Private>()) {
+	d->block = block;
+	d->context = context;
+
+	setFocusPolicy(Qt::NoFocus);
+	setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+}
+
+BlockWidget::~BlockWidget() = default;
+
+const Markdown::Block& BlockWidget::block() const {
+	return d->block;
+}
+
+const BlockContext& BlockWidget::context() const {
+	return d->context;
+}
+
+bool BlockWidget::hasHeightForWidth() const {
+	return true;
+}
+
+QSize BlockWidget::sizeHint() const {
+	const int width = this->width() > 0 ? this->width() : 320;
+	return QSize(320, heightForWidth(width));
+}
+
+void BlockWidget::notifyHeightChanged() {
+	updateGeometry();
+	emit contentHeightChanged();
+}
+
+BlockWidget* createBlockWidget(const Markdown::Block& block,
+	const BlockContext& context, QWidget* parent) {
+	// Тип блока выбирается по содержимому: разбор markdown уже решил, что
+	// здесь текст, код, таблица, картинка или список.
+	if (const auto* text = std::get_if<Markdown::TextBlock>(&block.content)) {
+		return new TextBlockWidget(block, *text, context, parent);
+	}
+	if (const auto* code = std::get_if<Markdown::CodeBlock>(&block.content)) {
+		return new CodeBlockWidget(block, *code, context, parent);
+	}
+	if (const auto* table = std::get_if<Markdown::TableBlock>(&block.content)) {
+		return new TableBlockWidget(block, *table, context, parent);
+	}
+	if (const auto* image = std::get_if<Markdown::ImageBlock>(&block.content)) {
+		return new ImageBlockWidget(block, *image, context, parent);
+	}
+	if (const auto* list = std::get_if<Markdown::ListBlock>(&block.content)) {
+		return new ListBlockWidget(block, *list, context, parent);
+	}
+
+	return nullptr;
+}
+
+} // namespace Feed
