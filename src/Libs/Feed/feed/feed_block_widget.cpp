@@ -39,6 +39,15 @@ bool BlockWidget::hasHeightForWidth() const {
 	return true;
 }
 
+QVector<QWidget*> BlockWidget::pointerTargets() const {
+	return {};
+}
+
+bool BlockWidget::acceptsPointerPress(const QPoint& point) const {
+	Q_UNUSED(point);
+	return true;
+}
+
 bool BlockWidget::hasSelectableText() const {
 	return false;
 }

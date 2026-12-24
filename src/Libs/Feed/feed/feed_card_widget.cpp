@@ -118,6 +118,12 @@ CardWidget::CardWidget(const Card& card, const BlockContext& context,
 			// позиции в своём тексте, а жест, копирование и меню — общие.
 			if (widget->hasSelectableText()) {
 				widget->installEventFilter(this);
+				// Таблица и список держат мышью свой внутренний виджет:
+				// фильтр вешается и на него, иначе жест не дошёл бы до
+				// карточки.
+				for (auto* target : widget->pointerTargets()) {
+					target->installEventFilter(this);
+				}
 				textParts.append(widget);
 			}
 			parts.append(widget);
@@ -507,18 +513,42 @@ void CardWidget::showContextMenu(const QPoint& globalPos) {
 
 bool CardWidget::eventFilter(QObject* watched, QEvent* event) {
 	// Блоки с текстом сами не выделяют: жест мыши принадлежит карточке,
-	// потому что карточка знает, как блоки стыкуются в единый текст.
-	if (!textParts.contains(watched)) {
+	// потому что карточка знает, как блоки стыкуются в единый текст. Жест
+	// может прийти как от блока, так и от его внутреннего виджета (строки
+	// таблицы, пункты списка).
+	auto* watcher = static_cast<QWidget*>(watched);
+	BlockWidget* block = nullptr;
+	for (auto* candidate : textParts) {
+		if (candidate == watcher
+			|| candidate->pointerTargets().contains(watcher)) {
+			block = candidate;
+			break;
+		}
+	}
+	if (block == nullptr) {
 		return QWidget::eventFilter(watched, event);
 	}
 
-	// Точка события приходит в координатах блока, а выделение живёт в
-	// общем тексте карточки: её надо перевести в координаты карточки.
-	const QPoint offset = static_cast<QWidget*>(watched)->pos();
+	// Точка события приходит в координатах того виджета, который поймал
+	// событие (блок или его внутренний виджет), а `offsetAt` ждёт точку в
+	// координатах карточки: она и раскладывает блоки по вертикали.
+	const auto positionInCard = [this, watcher](QMouseEvent* mouse) {
+		return watcher->mapTo(this, mouse->position().toPoint());
+	};
 	switch (event->type()) {
 	case QEvent::MouseButtonPress: {
 		auto* mouse = static_cast<QMouseEvent*>(event);
 		if (mouse->button() != Qt::LeftButton) {
+			return QWidget::eventFilter(watched, event);
+		}
+
+		// Нажатие на флажок чек-листа или стрелку раскрытия ветки — не
+		// выделение: блок сам решает, его ли это точка, и элемент
+		// продолжает работать как обычно.
+		const QPoint local = mouse->position().toPoint();
+		const QPoint blockPoint = watcher == block
+			? local : watcher->mapTo(block, local);
+		if (!block->acceptsPointerPress(blockPoint)) {
 			return QWidget::eventFilter(watched, event);
 		}
 
@@ -527,7 +557,7 @@ bool CardWidget::eventFilter(QObject* watched, QEvent* event) {
 		// Фокус забирает карточка: блоки с текстом сами фокус не берут,
 		// а без него не работают `Ctrl+C` и `Ctrl+A`.
 		setFocus(Qt::MouseFocusReason);
-		setSelection(offsetAt(mouse->position().toPoint() + offset), false);
+		setSelection(offsetAt(positionInCard(mouse)), false);
 		return true;
 	}
 	case QEvent::MouseButtonDblClick: {
@@ -536,12 +566,13 @@ bool CardWidget::eventFilter(QObject* watched, QEvent* event) {
 			return QWidget::eventFilter(watched, event);
 		}
 
-		// Двойной щелчок берёт слово целиком — как в редакторе.
+		// Двойной щелчок берёт слово целиком — как в редакторе; в таблице и
+		// списке слово — весь пункт, потому что там текст построчный.
 		selecting = true;
 		selectingWords = true;
 		wordStart = -1;
 		wordEnd = -1;
-		selectWordAt(offsetAt(mouse->position().toPoint() + offset));
+		selectWordAt(offsetAt(positionInCard(mouse)));
 		return true;
 	}
 	case QEvent::MouseMove: {
@@ -550,7 +581,7 @@ bool CardWidget::eventFilter(QObject* watched, QEvent* event) {
 		}
 
 		auto* mouse = static_cast<QMouseEvent*>(event);
-		const int position = offsetAt(mouse->position().toPoint() + offset);
+		const int position = offsetAt(positionInCard(mouse));
 		if (selectingWords) {
 			// Протяжка после двойного щелчка расширяет выделение словами.
 			selectWordAt(position);

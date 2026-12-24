@@ -3,6 +3,8 @@
 
 #include <QFont>
 #include <QFontMetricsF>
+#include <QPair>
+#include <QStringList>
 #include <QTextCharFormat>
 #include <QTextLayout>
 
@@ -75,5 +77,19 @@ QString paragraphTextRange(const ParagraphLayout& entry, int from, int to);
 /// Прямоугольники выделения диапазона в координатах абзаца: по строке
 /// на каждую задетую строку переноса.
 QVector<QRectF> selectionRects(const ParagraphLayout& entry, int from, int to);
+
+/// Блок с построчным содержимым (таблица, список) выделяется построчно:
+/// строка — минимальная единица выделения, позиции считаются по её началу.
+/// Хелперы ниже задают текст такого блока и перевод диапазона в строки.
+
+/// Начало строки в общем тексте блока: строки разделены переводом строки.
+int lineStart(const QStringList& lines, int line);
+
+/// Длина общего текста блока: строки разделены переводом строки.
+int linesLength(const QStringList& lines);
+
+/// Границы задетых строк — первая и последняя включительно. Пустой
+/// диапазон даёт `{0, -1}` (ни одной строки).
+QPair<int, int> touchedLines(const QStringList& lines, int from, int to);
 
 } // namespace Feed::detail

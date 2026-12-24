@@ -1,5 +1,7 @@
 #include "Libs/Engine/scripting/parser/markdown/markdown.h"
 #include "Libs/Feed/feed/feed_card_widget.h"
+#include "Libs/Feed/feed/feed_blocks/feed_list_block_widget.h"
+#include "Libs/Feed/feed/feed_blocks/feed_table_block_widget.h"
 #include "Libs/Feed/feed/feed_entry_widget.h"
 #include "Libs/Feed/feed/feed_view.h"
 #include "Libs/Feed/model/feed_model.h"
@@ -8,6 +10,7 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QFile>
+#include <QHeaderView>
 #include <QSignalSpy>
 #include <QTableWidget>
 #include <QTemporaryDir>
@@ -113,6 +116,11 @@ private slots:
 	void tableCellsAreNotFocusable();
 	void cardCopiesMarkdownWithoutHeader();
 	void cardSelectsAndCopiesText();
+	void tableBlockSelectsRowsAsMarkdown();
+	void listBlockSelectsEntriesAsMarkdown();
+	void listBlockKeepsCheckboxAndArrowWorking();
+	void cardSelectsTableHeaderAcrossGesture();
+	void cardSelectsTableAcrossGesture();
 };
 
 void TestFeed::reloadLoadsNewestPage() {
@@ -505,6 +513,197 @@ void TestFeed::cardSelectsAndCopiesText() {
 	// Then: снятие выделения возвращает копию целой карточки.
 	widget.clearSelection();
 	QVERIFY(!widget.hasSelectedText());
+}
+
+void TestFeed::tableBlockSelectsRowsAsMarkdown() {
+	// Given: карточка с таблицей.
+	Feed::BlockContext context;
+	Feed::Card card;
+	card.id = QStringLiteral("table-select");
+	card.style.padding = QMargins(8, 6, 8, 6);
+	card.blocks = Markdown::parse(QStringLiteral(
+		"| a | b |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |"));
+
+	Feed::CardWidget widget(card, context);
+	widget.resize(300, widget.heightForWidth(300));
+	widget.placeParts(300);
+
+	// Then: таблица — часть выделяемого текста карточки.
+	auto* table = dynamic_cast<Feed::TableBlockWidget*>(
+		widget.findChild<Feed::BlockWidget*>());
+	QVERIFY(table != nullptr);
+	QVERIFY(table->hasSelectableText());
+	QCOMPARE(table->selectableText(),
+		QStringLiteral("a | b\n1 | 2\n3 | 4"));
+
+	// When: выделена шапка и первая строка данных.
+	const QString text = table->selectableText();
+	const int from = 0;
+	const int to = text.indexOf(QLatin1Char('\n'), text.indexOf(QLatin1Char('\n')) + 1);
+	table->setSelectionRange(from, to);
+
+	// Then: выделение превращается в таблицу markdown с разделителем.
+	QCOMPARE(table->selectedText(from, to),
+		QStringLiteral("| a | b |\n| --- | --- |\n| 1 | 2 |"));
+
+	// When: выделена строка данных без шапки.
+	const int rowFrom = text.indexOf(QStringLiteral("3 | 4"));
+	table->setSelectionRange(rowFrom, text.size());
+
+	// Then: заголовок таблицы в копию не входит.
+	QCOMPARE(table->selectedText(rowFrom, text.size()),
+		QStringLiteral("| 3 | 4 |"));
+
+	// Then: таблица входит в содержимое карточки, а не теряется в копии.
+	QVERIFY(widget.markdownText().contains(QStringLiteral("| 3 | 4 |")));
+}
+
+void TestFeed::listBlockSelectsEntriesAsMarkdown() {
+	// Given: карточка со вложенным списком и начертаниями.
+	Feed::BlockContext context;
+	Feed::Card card;
+	card.id = QStringLiteral("list-select");
+	card.style.padding = QMargins(8, 6, 8, 6);
+	card.blocks = Markdown::parse(
+		QStringLiteral("- пункт **жирный**\n  - вложенный"));
+
+	Feed::CardWidget widget(card, context);
+	widget.resize(300, widget.heightForWidth(300));
+	widget.placeParts(300);
+
+	// Then: список — часть выделяемого текста карточки.
+	auto* list = dynamic_cast<Feed::ListBlockWidget*>(
+		widget.findChild<Feed::BlockWidget*>());
+	QVERIFY(list != nullptr);
+	QVERIFY(list->hasSelectableText());
+	QCOMPARE(list->selectableText(),
+		QStringLiteral("пункт жирный\nвложенный"));
+
+	// When: выделен весь список.
+	const int length = list->selectableText().size();
+	list->setSelectionRange(0, length);
+
+	// Then: пункты копируются строками markdown с отступом и разметкой.
+	QCOMPARE(list->selectedText(0, length),
+		QStringLiteral("- пункт **жирный**\n  - вложенный"));
+
+	// When: выделен только второй пункт.
+	const int secondFrom = list->selectableText().indexOf(QStringLiteral("вложенный"));
+	list->setSelectionRange(secondFrom, length);
+
+	// Then: копия содержит только его, с уровнем вложенности.
+	QCOMPARE(list->selectedText(secondFrom, length),
+		QStringLiteral("  - вложенный"));
+}
+
+void TestFeed::cardSelectsTableHeaderAcrossGesture() {
+	// Given: карточка с таблицей на экране.
+	Feed::BlockContext context;
+	Feed::Card card;
+	card.id = QStringLiteral("table-header");
+	card.style.padding = QMargins(8, 6, 8, 6);
+	card.blocks = Markdown::parse(QStringLiteral(
+		"| a | b |\n|---|---|\n| 1 | 2 |"));
+
+	Feed::CardWidget widget(card, context);
+	widget.resize(300, widget.heightForWidth(300));
+	widget.placeParts(300);
+	widget.show();
+	QCoreApplication::processEvents();
+
+	auto* table = dynamic_cast<Feed::TableBlockWidget*>(
+		widget.findChild<Feed::BlockWidget*>());
+	QVERIFY(table != nullptr);
+	auto* header = table->grid()->horizontalHeader();
+
+	// When: протяжка от шапки до строки данных — шапка не строка таблицы,
+	// а отдельный виджет, и жест приходит в него.
+	QTest::mousePress(header->viewport(), Qt::LeftButton, Qt::NoModifier,
+		QPoint(4, header->viewport()->height() / 2));
+	QTest::mouseMove(table->grid()->viewport(),
+		QPoint(4, table->grid()->viewport()->height() - 1));
+	QTest::mouseRelease(table->grid()->viewport(), Qt::LeftButton, Qt::NoModifier,
+		QPoint(4, table->grid()->viewport()->height() - 1));
+
+	// Then: выделена строка шапки, и она уходит в markdown с разделителем.
+	QVERIFY(widget.hasSelectedText());
+	QVERIFY2(widget.selectedText().startsWith(QStringLiteral("| a | b |")),
+		qPrintable(widget.selectedText()));
+	QCOMPARE(widget.selectedText().split(QLatin1Char('\n')).first(),
+		QStringLiteral("| a | b |"));
+	QCOMPARE(widget.selectedText().split(QLatin1Char('\n')).at(1),
+		QStringLiteral("| --- | --- |"));
+}
+
+void TestFeed::listBlockKeepsCheckboxAndArrowWorking() {
+	// Given: карточка с чек-листом.
+	Feed::BlockContext context;
+	Feed::Card card;
+	card.id = QStringLiteral("list-checkbox");
+	card.style.padding = QMargins(8, 6, 8, 6);
+	card.blocks = Markdown::parse(
+		QStringLiteral("- [x] готово\n- [ ] не готово"));
+
+	Feed::CardWidget widget(card, context);
+	widget.resize(300, widget.heightForWidth(300));
+	widget.placeParts(300);
+	widget.show();
+	QCoreApplication::processEvents();
+
+	auto* list = dynamic_cast<Feed::ListBlockWidget*>(
+		widget.findChild<Feed::BlockWidget*>());
+	QVERIFY(list != nullptr);
+	auto* item = list->treeWidget()->topLevelItem(0);
+	QVERIFY(item != nullptr);
+	const QRect rect = list->treeWidget()->visualItemRect(item);
+	const int middle = rect.center().y() + Feed::kBlockMargin;
+
+	// Then: слева от текста — флажок и отступ, там у списка своё действие.
+	QVERIFY(!list->acceptsPointerPress(QPoint(4, middle)));
+	// Then: текст пункта выделяется.
+	QVERIFY(list->acceptsPointerPress(QPoint(rect.width() - 10, middle)));
+
+	// When: щелчок по флажку.
+	auto* viewport = list->treeWidget()->viewport();
+	// Флажок стоит сразу за отступом уровня: между им и текстом.
+	const int checkbox = list->treeWidget()->indentation() + 4;
+	QTest::mouseClick(viewport, Qt::LeftButton, Qt::NoModifier,
+		QPoint(checkbox, rect.center().y()));
+
+	// Then: нажатие не превратилось в выделение, а флажок переключился.
+	QVERIFY(!widget.hasSelectedText());
+	QCOMPARE(item->checkState(0), Qt::Unchecked);
+}
+
+void TestFeed::cardSelectsTableAcrossGesture() {
+	// Given: карточка с таблицей на экране.
+	Feed::BlockContext context;
+	Feed::Card card;
+	card.id = QStringLiteral("table-gesture");
+	card.style.padding = QMargins(8, 6, 8, 6);
+	card.blocks = Markdown::parse(QStringLiteral(
+		"| a | b |\n|---|---|\n| 1 | 2 |"));
+
+	Feed::CardWidget widget(card, context);
+	widget.resize(300, widget.heightForWidth(300));
+	widget.placeParts(300);
+	widget.show();
+	QCoreApplication::processEvents();
+
+	auto* table = dynamic_cast<Feed::TableBlockWidget*>(
+		widget.findChild<Feed::BlockWidget*>());
+	QVERIFY(table != nullptr);
+	auto* viewport = table->grid()->viewport();
+
+	// When: протяжка мышью по строкам таблицы.
+	QTest::mousePress(viewport, Qt::LeftButton, Qt::NoModifier, QPoint(2, 2));
+	QTest::mouseMove(viewport, QPoint(2, viewport->height() - 1));
+	QTest::mouseRelease(viewport, Qt::LeftButton, Qt::NoModifier,
+		QPoint(2, viewport->height() - 1));
+
+	// Then: выделение появилось, и это строки таблицы в markdown.
+	QVERIFY(widget.hasSelectedText());
+	QVERIFY(widget.selectedText().contains(QStringLiteral("| 1 | 2 |")));
 }
 
 QTEST_MAIN(TestFeed)

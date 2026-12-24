@@ -15,6 +15,10 @@ namespace Feed {
 /// Высота строк считается здесь, а не `QTreeWidget`: дерево с переносом
 /// текста иначе обрезает пункты или оставляет пустое место, а карточка
 /// ставит блок по своей раскладке.
+///
+/// Выделяется не отдельная строка, а пункт списка целиком: строка дерева
+/// заливается цветом выделения по диапазону от карточки, а в буфер обмена
+/// пункт уходит строкой markdown с маркером и отступом вложенности.
 class ListBlockWidget final : public BlockWidget {
 public:
 	ListBlockWidget(const Markdown::Block& block,
@@ -24,6 +28,14 @@ public:
 	int heightForWidth(int width) const override;
 
 	QTreeWidget* treeWidget() const;
+	QVector<QWidget*> pointerTargets() const override;
+	bool acceptsPointerPress(const QPoint& point) const override;
+
+	bool hasSelectableText() const override;
+	QString selectableText() const override;
+	int positionAt(const QPoint& point) const override;
+	QString selectedText(int from, int to) const override;
+	void setSelectionRange(int from, int to) override;
 
 protected:
 	void resizeEvent(QResizeEvent* event) override;
@@ -40,10 +52,23 @@ private:
 	int measureItem(QTreeWidgetItem* item, int width) const;
 
 	QString entryText(const Markdown::ListEntry& entry) const;
+	/// Текст пункта для выделения: без маркера, только содержимое.
+	static QString entryPlain(const Markdown::ListEntry& entry);
+	/// Строка markdown пункта: отступ вложенности, маркер, чек-флажок и
+	/// начертания фрагментов.
+	QString entryMarkdown(const Markdown::ListEntry& entry) const;
 	void buildItems();
+	QStringList lines() const;
+	/// Подсветить пункты: первый и последний включительно, `-1` — снять.
+	void highlightLines(int first, int last);
 
 	Markdown::ListBlock content;
 	QTreeWidget* tree = nullptr;
+	/// Пункты в порядке списка: номер строки дерева — номер пункта.
+	QVector<QTreeWidgetItem*> items;
+	/// Границы выделения в общем тексте блока, конец не входит.
+	int selectionStart = -1;
+	int selectionEnd = -1;
 };
 
 } // namespace Feed

@@ -213,4 +213,54 @@ QVector<QRectF> selectionRects(const ParagraphLayout& entry, int from, int to) {
 	return rects;
 }
 
+int lineStart(const QStringList& lines, int line) {
+	int offset = 0;
+	for (int index = 0; index < line && index < lines.size(); index++) {
+		offset += lines.at(index).size() + 1;
+	}
+	return offset;
+}
+
+int linesLength(const QStringList& lines) {
+	if (lines.isEmpty()) {
+		return 0;
+	}
+
+	return lineStart(lines, lines.size() - 1) + lines.last().size();
+}
+
+QPair<int, int> touchedLines(const QStringList& lines, int from, int to) {
+	if (from > to) {
+		qSwap(from, to);
+	}
+	if (from == to || lines.isEmpty()) {
+		return { 0, -1 };
+	}
+
+	const int length = linesLength(lines);
+	from = qBound(0, from, length);
+	to = qBound(0, to, length);
+	if (from == to) {
+		return { 0, -1 };
+	}
+
+	// Конец строки включается вместе с её переводом строки: выделение до
+	// начала следующей строки захватывает предыдущую целиком.
+	int first = -1;
+	int last = -1;
+	int start = 0;
+	for (int index = 0; index < lines.size(); index++) {
+		const int end = start + lines.at(index).size() + 1;
+		if (end > from && start < to) {
+			if (first < 0) {
+				first = index;
+			}
+			last = index;
+		}
+		start = end;
+	}
+
+	return first < 0 ? QPair<int, int>(0, -1) : QPair<int, int>(first, last);
+}
+
 } // namespace Feed::detail

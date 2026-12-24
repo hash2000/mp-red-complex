@@ -1,17 +1,66 @@
 #include "Libs/Feed/feed/feed_blocks/feed_list_block_widget.h"
 
+#include "Libs/Engine/scripting/parser/markdown/markdown.h"
+#include "Libs/Feed/feed/feed_blocks/feed_block_utils.h"
+
 #include <QFontMetrics>
+#include <QPainter>
+#include <QPersistentModelIndex>
 #include <QResizeEvent>
+#include <QSet>
 #include <QTreeWidget>
 
 namespace Feed {
+namespace {
+
+/// Дерево списка, которое само заливает выделенные пункты.
+///
+/// Стандартная подсветка не подходит: заливки строк нет, курсор сюда не
+/// встаёт, а готовый набор пунктов приходит от карточки диапазоном текста.
+class FeedListTree : public QTreeWidget {
+public:
+	FeedListTree(const QColor& selection, QWidget* parent)
+		: QTreeWidget(parent)
+		, highlight(selection) {}
+
+	/// Подсветить пункты; пустой набор — снять выделение.
+	void setHighlightedItems(const QVector<QTreeWidgetItem*>& selected) {
+		highlighted.clear();
+		for (auto* item : selected) {
+			highlighted.insert(QPersistentModelIndex(indexFromItem(item)));
+		}
+		viewport()->update();
+	}
+
+protected:
+	void drawRow(QPainter* painter, const QStyleOptionViewItem& option,
+		const QModelIndex& index) const override {
+		if (highlighted.contains(QPersistentModelIndex(index))) {
+			// Заливка рисуется до строки: текст и отступы остаются поверх
+			// неё, как в обычном дереве.
+			painter->save();
+			painter->setPen(Qt::NoPen);
+			painter->setBrush(highlight);
+			painter->drawRect(option.rect);
+			painter->restore();
+		}
+
+		QTreeWidget::drawRow(painter, option, index);
+	}
+
+private:
+	QSet<QPersistentModelIndex> highlighted;
+	QColor highlight;
+};
+
+} // namespace
 
 ListBlockWidget::ListBlockWidget(const Markdown::Block& block,
 	const Markdown::ListBlock& content, const BlockContext& context,
 	QWidget* parent)
 	: BlockWidget(block, context, parent)
 	, content(content) {
-	tree = new QTreeWidget(this);
+	tree = new FeedListTree(context.theme.selection, this);
 	tree->setObjectName(QStringLiteral("FeedListTree"));
 	tree->setHeaderHidden(true);
 	tree->setRootIsDecorated(true);
@@ -61,6 +110,29 @@ int ListBlockWidget::heightForWidth(int width) const {
 
 QTreeWidget* ListBlockWidget::treeWidget() const {
 	return tree;
+}
+
+QVector<QWidget*> ListBlockWidget::pointerTargets() const {
+	// Мышь приходит в область пунктов: стрелки раскрытия и отступы слушает
+	// само дерево, а выделение ведёт карточка.
+	return { tree->viewport() };
+}
+
+bool ListBlockWidget::acceptsPointerPress(const QPoint& point) const {
+	// Слева от текста — отступы, флажок чек-листа и стрелка раскрытия
+	// ветки: там у списка своё действие, и нажатие не выделяет пункт.
+	auto* item = tree->itemAt(QPoint(0, point.y() - kBlockMargin));
+	if (item == nullptr) {
+		return true;
+	}
+
+	int chrome = tree->indentation() * (depthOf(item) + 1);
+	if (item->flags() & Qt::ItemIsUserCheckable) {
+		// Флажок стоит сразу за отступом: его площадь тоже не выделяет.
+		chrome += 20;
+	}
+
+	return point.x() >= chrome;
 }
 
 void ListBlockWidget::resizeEvent(QResizeEvent* event) {
@@ -149,6 +221,27 @@ QString ListBlockWidget::entryText(const Markdown::ListEntry& entry) const {
 	return QStringLiteral("%1  %2").arg(prefix, text);
 }
 
+QString ListBlockWidget::entryPlain(const Markdown::ListEntry& entry) {
+	// Для выделения маркер не нужен: он не часть текста пункта, а его
+	// оформление — в markdown он вернётся при копировании.
+	QString text;
+	for (const auto& run : entry.runs) {
+		text += run.stickerId.isEmpty()
+			? run.text : QStringLiteral(":%1:").arg(run.stickerId);
+	}
+	return text;
+}
+
+QString ListBlockWidget::entryMarkdown(const Markdown::ListEntry& entry) const {
+	// Разметку фрагментов собирает общий сборщик: жирный, курсив и цвет
+	// остаются в строке так, как их разобрал парсер.
+	Markdown::ListBlock single;
+	single.entries.append(entry);
+	Markdown::Block block;
+	block.content = single;
+	return Markdown::toMarkdown({ block });
+}
+
 void ListBlockWidget::buildItems() {
 	const BlockContext& ctx = context();
 	QVector<QTreeWidgetItem*> parents;
@@ -180,8 +273,95 @@ void ListBlockWidget::buildItems() {
 			parents.last()->addChild(item);
 		}
 
+		items.append(item);
 		parents.append(item);
 	}
+}
+
+QStringList ListBlockWidget::lines() const {
+	QStringList result;
+	result.reserve(static_cast<int>(content.entries.size()));
+	for (const auto& entry : content.entries) {
+		result.append(entryPlain(entry));
+	}
+	return result;
+}
+
+bool ListBlockWidget::hasSelectableText() const {
+	return !content.entries.isEmpty();
+}
+
+QString ListBlockWidget::selectableText() const {
+	return lines().join(QLatin1Char('\n'));
+}
+
+int ListBlockWidget::positionAt(const QPoint& point) const {
+	const QStringList text = lines();
+	if (text.isEmpty()) {
+		return 0;
+	}
+
+	// Пункт под точкой ищется деревом: оно знает отступы вложенности и
+	// места флажков, а строка пункта приходит в координатах виджета дерева.
+	const int y = point.y() - kBlockMargin;
+	auto* item = tree->itemAt(QPoint(0, y));
+	if (item == nullptr) {
+		// Мимо пунктов: выше первого — начало списка, ниже — конец.
+		return y < 0 ? 0 : detail::linesLength(text);
+	}
+
+	const int row = items.indexOf(item);
+	if (row < 0) {
+		return 0;
+	}
+
+	// Курсор встаёт в начало пункта или за его конец: верхняя половина
+	// строки — начало, нижняя — конец. Так протяжка захватывает пункты
+	// целиком, как строки в таблице.
+	const QRect area = tree->visualItemRect(item);
+	const int lineFrom = detail::lineStart(text, row);
+	const bool secondHalf = y > area.top() + area.height() / 2;
+	return secondHalf ? lineFrom + text.at(row).size() : lineFrom;
+}
+
+QString ListBlockWidget::selectedText(int from, int to) const {
+	const QStringList text = lines();
+	if (text.isEmpty()) {
+		return QString();
+	}
+
+	const QPair<int, int> range = detail::touchedLines(text, from, to);
+	QStringList markdown;
+	for (int row = qMax(0, range.first); row <= range.second; row++) {
+		markdown.append(entryMarkdown(content.entries.at(row)));
+	}
+
+	return markdown.join(QLatin1Char('\n'));
+}
+
+void ListBlockWidget::setSelectionRange(int from, int to) {
+	if (from > to) {
+		qSwap(from, to);
+	}
+
+	if (selectionStart == from && selectionEnd == to) {
+		return;
+	}
+
+	selectionStart = from;
+	selectionEnd = to;
+
+	const QPair<int, int> range = detail::touchedLines(lines(), from, to);
+	highlightLines(range.first, range.second);
+}
+
+void ListBlockWidget::highlightLines(int first, int last) {
+	QVector<QTreeWidgetItem*> selected;
+	for (int row = qMax(0, first); row <= last && row < items.size(); row++) {
+		selected.append(items.at(row));
+	}
+
+	static_cast<FeedListTree*>(tree)->setHighlightedItems(selected);
 }
 
 } // namespace Feed
