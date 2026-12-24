@@ -65,6 +65,7 @@ private slots:
 	void searchFindsAfterTabs();
 	void exposesSearchProperties();
 	void fontSizeAndWordWrap();
+	void frozenEditorKeepsFontSizeAndScroll();
 	void gutterClickSelectsLine();
 	void longLineLoadsHorizontally();
 	void gutterStaysOutsideHorizontalScroll();
@@ -524,6 +525,73 @@ void TestPagedTextEditor::fontSizeAndWordWrap() {
 	QVERIFY(!editor.lineNumbersVisible());
 	editor.setLineNumbersVisible(true);
 	QVERIFY(editor.lineNumbersVisible());
+}
+
+void TestPagedTextEditor::frozenEditorKeepsFontSizeAndScroll() {
+	// Given: замороженный редактор с длинным текстом и колесом над ним.
+	QTemporaryDir dir;
+	QVERIFY(dir.isValid());
+	const auto path = dir.filePath(QStringLiteral("frozen.txt"));
+	QFile file(path);
+	QVERIFY(file.open(QIODevice::WriteOnly));
+	QStringList lines;
+	for (int index = 0; index < 200; index++) {
+		lines.append(QStringLiteral("line %1").arg(index));
+	}
+	file.write(lines.join(QLatin1Char('\n')).toUtf8());
+	file.close();
+
+	PagedTextEditor editor;
+	editor.resize(320, 300);
+	editor.openFile(path);
+	QTRY_VERIFY_WITH_TIMEOUT(!editor.isIndexing(), 10000);
+	editor.setReadOnly(true);
+	editor.setFrozen(true);
+	editor.show();
+	QApplication::processEvents();
+
+	const int size = editor.fontSize();
+	const int scroll = editor.verticalScrollBar()->value();
+
+	// When: Ctrl+колесо над текстом.
+	QWheelEvent zoom(QPointF(10, 10), QPointF(10, 10), QPoint(),
+		QPoint(0, -120), Qt::NoButton, Qt::ControlModifier,
+		Qt::NoScrollPhase, false);
+	QApplication::sendEvent(editor.viewport(), &zoom);
+
+	// Then: масштаб не поменялся — замороженный редактор размер не трогает.
+	QCOMPARE(editor.fontSize(), size);
+	QVERIFY(!zoom.isAccepted());
+
+	// When: обычное колесо и клавиша прокрутки.
+	QWheelEvent wheel(QPointF(10, 10), QPointF(10, 10), QPoint(),
+		QPoint(0, -120), Qt::NoButton, Qt::NoModifier,
+		Qt::NoScrollPhase, false);
+	QApplication::sendEvent(editor.viewport(), &wheel);
+	QKeyEvent pageDown(QEvent::KeyPress, Qt::Key_PageDown, Qt::NoModifier);
+	QApplication::sendEvent(&editor, &pageDown);
+	QApplication::processEvents();
+
+	// Then: текст не прокручен, событии не приняты: жест ушёл владельцу.
+	QCOMPARE(editor.verticalScrollBar()->value(), scroll);
+	QVERIFY(!wheel.isAccepted());
+	QVERIFY(!pageDown.isAccepted());
+
+	// Then: правки запрещены, но копирование остаётся.
+	QVERIFY(editor.isReadOnly());
+	QVERIFY(editor.isFrozen());
+
+	// When: редактор разморожен.
+	editor.setFrozen(false);
+	QVERIFY(!editor.isFrozen());
+	const int before = editor.fontSize();
+	QWheelEvent again(QPointF(10, 10), QPointF(10, 10), QPoint(),
+		QPoint(0, 120), Qt::NoButton, Qt::ControlModifier,
+		Qt::NoScrollPhase, false);
+	QApplication::sendEvent(editor.viewport(), &again);
+
+	// Then: размер шрифта снова меняется колесом.
+	QCOMPARE(editor.fontSize(), before + 1);
 }
 
 void TestPagedTextEditor::gutterClickSelectsLine() {

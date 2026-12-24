@@ -1,5 +1,7 @@
+#include "Libs/BaseWidgets/editor/widgets/paged_text_editor.h"
 #include "Libs/Engine/scripting/parser/markdown/markdown.h"
 #include "Libs/Feed/feed/feed_card_widget.h"
+#include "Libs/Feed/feed/feed_blocks/feed_code_block_widget.h"
 #include "Libs/Feed/feed/feed_blocks/feed_list_block_widget.h"
 #include "Libs/Feed/feed/feed_blocks/feed_table_block_widget.h"
 #include "Libs/Feed/feed/feed_entry_widget.h"
@@ -11,6 +13,7 @@
 #include <QClipboard>
 #include <QFile>
 #include <QHeaderView>
+#include <QScrollBar>
 #include <QSignalSpy>
 #include <QTableWidget>
 #include <QTemporaryDir>
@@ -18,6 +21,7 @@
 #include <QSet>
 #include <QTest>
 #include <QTreeWidget>
+#include <QWheelEvent>
 #include <QtDebug>
 
 #include <algorithm>
@@ -94,6 +98,30 @@ Feed::Entry makeEntry(const QString& id, qint64 sequence,
 	return entry;
 }
 
+/// Запись с блоком кода: колесо над кодом должно достаться ленте.
+Feed::Entry makeCodeEntry(const QString& id, qint64 sequence) {
+	Feed::Entry entry;
+	entry.id = id;
+	entry.sequence = sequence;
+
+	Markdown::CodeBlock code;
+	code.language = QStringLiteral("cpp");
+	QStringList lines;
+	for (int index = 0; index < 12; index++) {
+		lines.append(QStringLiteral("int value%1 = %1;").arg(index));
+	}
+	code.text = lines.join(QLatin1Char('\n'));
+
+	Markdown::Block content;
+	content.content = code;
+
+	Feed::Card card;
+	card.id = id + QStringLiteral("#card");
+	card.blocks.append(content);
+	entry.cards.append(card);
+	return entry;
+}
+
 } // namespace
 
 class TestFeed : public QObject {
@@ -121,6 +149,8 @@ private slots:
 	void listBlockKeepsCheckboxAndArrowWorking();
 	void cardSelectsTableHeaderAcrossGesture();
 	void cardSelectsTableAcrossGesture();
+	void codeBlockIsFrozen();
+	void feedScrollsOverFrozenCode();
 };
 
 void TestFeed::reloadLoadsNewestPage() {
@@ -704,6 +734,89 @@ void TestFeed::cardSelectsTableAcrossGesture() {
 	// Then: выделение появилось, и это строки таблицы в markdown.
 	QVERIFY(widget.hasSelectedText());
 	QVERIFY(widget.selectedText().contains(QStringLiteral("| 1 | 2 |")));
+}
+
+void TestFeed::codeBlockIsFrozen() {
+	// Given: карточка с блоком кода.
+	Feed::BlockContext context;
+	context.theme.codeFont = QFont(QStringLiteral("Courier New"), 12);
+	Feed::Card card;
+	card.id = QStringLiteral("code");
+	card.style.padding = QMargins(8, 6, 8, 6);
+	card.blocks = Markdown::parse(QStringLiteral(
+		"```cpp\nint a = 1;\nint b = 2;\n```"));
+
+	Feed::CardWidget widget(card, context);
+	widget.resize(300, widget.heightForWidth(300));
+	widget.placeParts(300);
+	widget.show();
+	QCoreApplication::processEvents();
+
+	// Then: редактор кода заморожен: он только для чтения, но ни масштаб,
+	// ни прокрутку не меняет, а размер шрифта берёт из темы.
+	auto* code = dynamic_cast<Feed::CodeBlockWidget*>(
+		widget.findChild<Feed::BlockWidget*>());
+	QVERIFY(code != nullptr);
+	QVERIFY(code->editor()->isReadOnly());
+	QVERIFY(code->editor()->isFrozen());
+	QCOMPARE(code->editor()->fontSize(), 12);
+
+	// When: Ctrl+колесо над кодом.
+	const int scroll = code->editor()->verticalScrollBar()->value();
+	const int height = code->heightForWidth(300);
+	QWheelEvent zoom(QPointF(10, 10), QPointF(10, 10), QPoint(),
+		QPoint(0, 120), Qt::NoButton, Qt::ControlModifier,
+		Qt::NoScrollPhase, false);
+	QApplication::sendEvent(code->editor()->viewport(), &zoom);
+	QCoreApplication::processEvents();
+
+	// Then: размер шрифта прежний — масштаб задаёт только тема, а жест
+	// ушёл владельцу: лента прокручивает себя, а не код.
+	QCOMPARE(code->editor()->fontSize(), 12);
+	QVERIFY(!zoom.isAccepted());
+	QCOMPARE(code->editor()->verticalScrollBar()->value(), scroll);
+	// Then: раскладка карточки не сломалась — высота блока та же.
+	QCOMPARE(code->heightForWidth(300), height);
+}
+
+void TestFeed::feedScrollsOverFrozenCode() {
+	// Given: лента длиннее области, в каждой записи блок кода.
+	Feed::View view;
+	view.resize(400, 200);
+	QVector<Feed::Entry> entries;
+	for (int index = 0; index < 12; index++) {
+		entries.append(makeCodeEntry(QStringLiteral("c%1").arg(index), index + 1));
+	}
+	view.setEntries(entries);
+	view.show();
+	QCoreApplication::processEvents();
+
+	// Находим редактор кода и ставим ленту в начало: тогда колесо вниз
+	// действительно должно её прокрутить.
+	view.scrollToStart();
+	QCoreApplication::processEvents();
+	auto* editor = view.findChild<PagedTextEditor*>();
+	QVERIFY(editor != nullptr);
+	QVERIFY(editor->isFrozen());
+
+	const int before = view.verticalScrollBar()->value();
+
+	// When: обычное колесо над блоком кода.
+	QWheelEvent wheel(QPointF(10, 10), QPointF(10, 10), QPoint(),
+		QPoint(0, -120), Qt::NoButton, Qt::NoModifier,
+		Qt::NoScrollPhase, false);
+	QApplication::sendEvent(editor->viewport(), &wheel);
+	QCoreApplication::processEvents();
+
+	// Then: код колесо не взял — событие осталось необработанным, и Qt для
+	// настоящего колеса отдаёт его родителю.
+	QVERIFY(!wheel.isAccepted());
+
+	// Then: то же событие, доставленное ленте (как сделал бы Qt), её
+	// прокручивает: жест ушёл владельцу, а не застрял в коде.
+	QCoreApplication::sendEvent(view.viewport(), &wheel);
+	QCoreApplication::processEvents();
+	QVERIFY(view.verticalScrollBar()->value() > before);
 }
 
 QTEST_MAIN(TestFeed)

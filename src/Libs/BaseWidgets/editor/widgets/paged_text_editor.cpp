@@ -122,6 +122,8 @@ struct PagedTextEditor::Private {
 	QMargins appliedViewportMargins;
 	bool applyingViewportMargins = false;
 	bool readOnly = false;
+	/// Заморозка: читать можно, менять масштаб и прокручивать — нет.
+	bool frozen = false;
 	bool cursorLineHighlightEnabled = true;
 	QString error;
 
@@ -1181,7 +1183,7 @@ bool PagedTextEditor::Private::canWrite() const {
 }
 
 bool PagedTextEditor::Private::canEdit() const {
-	return ready && !indexing && !readOnly && canWrite();
+	return ready && !indexing && !readOnly && !frozen && canWrite();
 }
 
 void PagedTextEditor::Private::resetEditState() {
@@ -4409,12 +4411,25 @@ bool PagedTextEditor::setEncoding(const QString& encoding) {
 }
 
 bool PagedTextEditor::isReadOnly() const {
-	// Явный режим «только чтение» либо общий буфер занят другим писателем.
-	return d->readOnly || !d->canWrite();
+	// Явный режим «только чтение», заморозка либо общий буфер занят другим
+	// писателем.
+	return d->readOnly || d->frozen || !d->canWrite();
 }
 
 void PagedTextEditor::setReadOnly(bool readOnly) {
 	d->readOnly = readOnly;
+}
+
+bool PagedTextEditor::isFrozen() const {
+	return d->frozen;
+}
+
+void PagedTextEditor::setFrozen(bool frozen) {
+	if (d->frozen == frozen) {
+		return;
+	}
+
+	d->frozen = frozen;
 }
 
 QByteArray PagedTextEditor::exportBufferState() const {
@@ -5061,6 +5076,12 @@ int PagedTextEditor::fontSize() const {
 }
 
 void PagedTextEditor::setFontSize(int size) {
+	// Замороженный редактор размер шрифта не меняет: величина задаётся
+	// владельцем до заморозки, и жест колеса или параметр её не трогают.
+	if (d->frozen) {
+		return;
+	}
+
 	if (size <= 0 || size == font().pointSize()) {
 		return;
 	}
@@ -5750,6 +5771,14 @@ void PagedTextEditor::scrollContentsBy(int dx, int dy) {
 }
 
 void PagedTextEditor::wheelEvent(QWheelEvent* event) {
+	// Заморозка: ни масштаба, ни собственной прокрутки. Событие остаётся
+	// необработанным, и Qt передаёт его родителю — прокручивается то, во
+	// что вложен редактор (лента, карточка).
+	if (d->frozen) {
+		event->ignore();
+		return;
+	}
+
 	if (event->modifiers() & Qt::ControlModifier) {
 		const int delta = event->angleDelta().y();
 		if (delta != 0) {
@@ -5988,6 +6017,14 @@ void PagedTextEditor::mouseDoubleClickEvent(QMouseEvent* event) {
 void PagedTextEditor::keyPressEvent(QKeyEvent* event) {
 	if (!d->ready) {
 		QAbstractScrollArea::keyPressEvent(event);
+		return;
+	}
+
+	// Заморозка: клавиши не двигают ни курсор, ни прокрутку. Копирование и
+	// выделение всего остаются — они состояние не меняют.
+	if (d->frozen && !event->matches(QKeySequence::Copy)
+		&& !event->matches(QKeySequence::SelectAll)) {
+		event->ignore();
 		return;
 	}
 
