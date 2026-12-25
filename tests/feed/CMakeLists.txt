@@ -40,8 +40,9 @@ target_include_directories(TestMarkdown PRIVATE
 target_link_libraries(TestMarkdown PRIVATE
 	Qt6::Core
 	Qt6::Gui
+	Qt6::Widgets
 	Qt6::Test
-	RedComplexEngine
+	RedComplexFeed
 )
 
 add_test(NAME TestMarkdown COMMAND TestMarkdown)

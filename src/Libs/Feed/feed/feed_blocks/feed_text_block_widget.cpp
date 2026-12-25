@@ -176,7 +176,8 @@ QString TextBlockWidget::selectedText(int from, int to) const {
 			qMin(to, paragraphTo) - paragraphFrom));
 	}
 
-	return parts.join(QLatin1Char('\n'));
+	const QString plain = parts.join(QLatin1Char('\n'));
+	return context().format ? context().format->serializeText(plain) : plain;
 }
 
 void TextBlockWidget::setSelectionRange(int from, int to) {

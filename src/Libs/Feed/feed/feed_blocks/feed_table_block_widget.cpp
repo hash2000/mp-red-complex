@@ -31,27 +31,6 @@ QString rowText(const Markdown::TableBlock& content, int row) {
 	return content.rows.at(index).join(QStringLiteral(" | "));
 }
 
-/// Строка таблицы markdown: `| a | b |`. Шапка — две строки: заголовок и
-/// разделитель под ним.
-QString rowMarkdown(const Markdown::TableBlock& content, int row) {
-	if (row > 0) {
-		return QStringLiteral("| %1 |").arg(rowText(content, row));
-	}
-
-	int columns = qMax(1, content.headers.size());
-	for (const auto& cells : content.rows) {
-		columns = qMax(columns, cells.size());
-	}
-
-	QStringList separators;
-	for (int index = 0; index < columns; index++) {
-		separators.append(QStringLiteral("---"));
-	}
-
-	return QStringLiteral("| %1 |\n| %2 |")
-		.arg(rowText(content, 0), separators.join(QStringLiteral(" | ")));
-}
-
 /// Отступ ячейки от края столбца: столько же задаёт стиль шапки, и столько
 /// же отдаётся тексту при переносе.
 constexpr int kCellPadding = 4;
@@ -435,15 +414,23 @@ QString TableBlockWidget::selectedText(int from, int to) const {
 		return QString();
 	}
 
-	// Выделение строковое, но перенос в markdown нужен по каждой строке: у
-	// шапки своя разметка с разделителем столбцов.
+	// Выделение строковое: формат получает номера задетых строк (0 — шапка)
+	// и сам решает, какой синтаксис у таблицы на выходе.
 	const QPair<int, int> range = detail::touchedLines(text, from, to);
-	QStringList markdown;
-	for (int row = qMax(0, range.first); row <= range.second; row++) {
-		markdown.append(rowMarkdown(content, row));
+	if (range.first < 0 || range.first > range.second) {
+		return QString();
 	}
 
-	return markdown.join(QLatin1Char('\n'));
+	if (context().format) {
+		return context().format->serializeTableRange(content,
+			range.first, range.second);
+	}
+
+	QStringList plainRows;
+	for (int row = range.first; row <= range.second && row < text.size(); row++) {
+		plainRows.append(text.at(row));
+	}
+	return plainRows.join(QLatin1Char('\n'));
 }
 
 void TableBlockWidget::setSelectionRange(int from, int to) {

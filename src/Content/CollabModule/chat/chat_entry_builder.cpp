@@ -1,6 +1,6 @@
 #include "Content/CollabModule/chat/chat_entry_builder.h"
 
-#include "Libs/Engine/scripting/parser/markdown/markdown.h"
+#include "Libs/Feed/formats/feed_card_format.h"
 
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -68,7 +68,7 @@ EntryStyle entryStyle(const ChatTheme& theme, const QColor& accent, bool own) {
 }
 
 Feed::Entry buildEntry(const CollabChatMessage& message, qint64 sequence,
-	const ChatTheme& theme, bool own) {
+	const ChatTheme& theme, bool own, const Feed::IFeedCardFormat& format) {
 	Feed::Entry entry;
 	entry.id = message.id;
 	entry.sequence = sequence;
@@ -96,12 +96,11 @@ Feed::Entry buildEntry(const CollabChatMessage& message, qint64 sequence,
 	header.data = QVariant::fromValue(message);
 	entry.cards.append(header);
 
-	// Тело: текст сообщения разбирает общий парсер markdown. Блоки собирает
-	// лента — чат не строит виджеты сам, поэтому то же сообщение можно
-	// показать в журнале или отчёте.
+	// Тело: текст сообщения разбирается форматом, который передал виджет чата.
+	// Чат не вызывает парсер markdown напрямую и не строит виджеты сам.
 	Feed::Card body;
 	body.id = message.id + QStringLiteral("#body");
-	body.blocks = Markdown::parse(message.text);
+	body.blocks = format.parseBlocks(message.text);
 	body.style = style.bubble;
 	body.data = QVariant::fromValue(message);
 	entry.cards.append(body);

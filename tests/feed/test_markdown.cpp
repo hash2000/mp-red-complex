@@ -1,4 +1,5 @@
 #include "Libs/Engine/scripting/parser/markdown/markdown.h"
+#include "Libs/Feed/formats/markdown/markdown_card_format.h"
 
 #include <QTest>
 
@@ -54,6 +55,10 @@ private slots:
 	void checklist();
 	void mixedDocument();
 	void plainTextOfDocument();
+	void markdownCardFormatBlocks();
+	void markdownCardFormatTableRange();
+	void markdownCardFormatListRange();
+	void markdownCardFormatCodeRange();
 };
 
 void TestMarkdown::plainParagraph() {
@@ -322,6 +327,55 @@ void TestMarkdown::plainTextOfDocument() {
 	QVERIFY(plain.contains(QStringLiteral("code")));
 	QVERIFY(!plain.contains(QStringLiteral("**")));
 	QVERIFY(!plain.contains(QStringLiteral("```")));
+}
+
+void TestMarkdown::markdownCardFormatBlocks() {
+	const Feed::MarkdownCardFormat format;
+	const QString source = QStringLiteral("# Заголовок\n\nтекст **жирный**\n\n| a |\n|---|\n| 1 |");
+
+	const auto blocks = format.parseBlocks(source);
+	QCOMPARE(blocks.size(), parse(source).size());
+	QCOMPARE(toMarkdown(blocks), toMarkdown(parse(source)));
+	QCOMPARE(format.name(), QStringLiteral("markdown"));
+	QCOMPARE(format.mimeType(), QStringLiteral("text/markdown"));
+	QCOMPARE(format.serializeBlocks(blocks), toMarkdown(parse(source)));
+}
+
+void TestMarkdown::markdownCardFormatTableRange() {
+	const Feed::MarkdownCardFormat format;
+	const auto table = std::get<TableBlock>(parse(
+		QStringLiteral("| a | b |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |")).first().content);
+
+	QCOMPARE(format.serializeTableRange(table, 0, 1),
+		QStringLiteral("| a | b |\n| --- | --- |\n| 1 | 2 |"));
+	QCOMPARE(format.serializeTableRange(table, 2, 2),
+		QStringLiteral("| 3 | 4 |"));
+	QCOMPARE(format.serializeTableRange(table, -3, 99),
+		QStringLiteral("| a | b |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |"));
+	QCOMPARE(format.serializeTableRange(table, 3, 1), QString());
+}
+
+void TestMarkdown::markdownCardFormatListRange() {
+	const Feed::MarkdownCardFormat format;
+	const auto list = std::get<ListBlock>(parse(
+		QStringLiteral("- [x] первый **пункт**\n  - вложенный\n- третий")).first().content);
+
+	QCOMPARE(format.serializeListRange(list, 0, 1),
+		QStringLiteral("- [x] первый **пункт**\n  - вложенный"));
+	QCOMPARE(format.serializeListRange(list, 2, 2),
+		QStringLiteral("- третий"));
+	QCOMPARE(format.serializeListRange(list, 5, 8), QString());
+}
+
+void TestMarkdown::markdownCardFormatCodeRange() {
+	const Feed::MarkdownCardFormat format;
+	const CodeBlock code{ QStringLiteral("cpp"), QStringLiteral("int a = 1;\nint b = 2;") };
+
+	QCOMPARE(format.serializeCodeRange(code, 0, 10),
+		QStringLiteral("```cpp\nint a = 1;\n```"));
+	QCOMPARE(format.serializeCodeRange(code, 5, 5), QString());
+	QCOMPARE(format.serializeCodeRange(code, -10, 200),
+		QStringLiteral("```cpp\nint a = 1;\nint b = 2;\n```"));
 }
 
 QTEST_MAIN(TestMarkdown)

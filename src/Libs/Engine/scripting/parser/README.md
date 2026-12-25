@@ -103,7 +103,10 @@ Markdown::BlockList blocks = Markdown::parse(text);
   вложенный, чек-лист);
 * фрагменты (`TextRun`) — жирный, курсив, зачёркнутый, подчёркнутый, `код`,
   `{color:#RRGGBB}цвет{/color}` и стикер `:sticker:имя:`;
-* `Markdown::toPlainText()` — текст без разметки для поиска и копирования.
+* `Markdown::toPlainText()` — текст без разметки для поиска и копирования,
+  `Markdown::toMarkdown()` — сборка блоков обратно в markdown.
 
-Модель не знает о виджетах: блоки в Qt-виджеты превращает лента
-(`Libs/Feed`, см. [ленту](../../../../../docs/feed/README.md)).
+Модель и парсер не знают о виджетах: блоки в Qt-виджеты превращает лента
+(`Libs/Feed`, см. [ленту](../../../../../docs/feed/README.md)). Формат карточки
+`MarkdownCardFormat` (`Libs/Feed/formats/markdown/`) реализует общий контракт
+`IFeedCardFormat` поверх этого парсера и `toMarkdown()`.

@@ -44,10 +44,15 @@ Feed::Entry ChatFeedView::Private::toEntry(const Feed::Entry& entry) const {
 		return entry;
 	}
 
+	const auto* format = q->blockContext().format;
+	if (!format) {
+		return entry;
+	}
+
 	const bool own = message->own
 		|| (!ownAuthor.isEmpty() && message->author == ownAuthor);
 	Feed::Entry built = CollabChat::buildEntry(*message, entry.sequence, theme,
-		own);
+		own, *format);
 	// Выравнивание и доля ширины уже заданы сборщиком; идентификатор записи
 	// оставляем исходным, чтобы модель и вид говорили об одной записи.
 	built.id = entry.id;

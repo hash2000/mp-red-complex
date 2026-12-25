@@ -1,4 +1,5 @@
 #pragma once
+#include "Libs/Feed/formats/feed_card_format.h"
 #include "Libs/Engine/scripting/parser/markdown/markdown_blocks.h"
 #include "Libs/Feed/feed/feed_theme.h"
 
@@ -13,6 +14,8 @@ class HighlightTheme;
 class LanguageService;
 
 namespace Feed {
+
+class IFeedCardFormat;
 
 /// Поставщик картинки стикера по имени.
 ///
@@ -30,6 +33,10 @@ struct BlockContext {
 	const HighlightTheme* highlightTheme = nullptr;
 	const LanguageService* languages = nullptr;
 	StickerProvider stickers;
+	/// Формат получения данных карточки наружу (копирование, сериализация
+	/// выделения). Не владеет указателем: формат живёт дольше виджетов.
+	/// Формата по умолчанию в библиотеке нет: `nullptr` отдаёт простой текст.
+	const IFeedCardFormat* format = nullptr;
 };
 
 /// Отступ содержимого блока от края карточки.

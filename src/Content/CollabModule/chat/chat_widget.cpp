@@ -2,6 +2,7 @@
 
 #include "Content/CollabModule/chat/chat_feed_view.h"
 #include "Content/CollabModule/chat/chat_input.h"
+#include "Libs/Feed/formats/markdown/markdown_card_format.h"
 #include "Libs/Feed/model/feed_model.h"
 
 #include <QVBoxLayout>
@@ -13,6 +14,9 @@ public:
 	ChatFeedView* history = nullptr;
 	ChatInput* input = nullptr;
 	QString ownAuthor;
+	/// Формат карточек чата по умолчанию: им разбираются сообщения и
+	/// сериализуется содержимое при копировании.
+	Feed::MarkdownCardFormat cardFormat;
 	Feed::BlockContext context;
 	ChatTheme theme;
 
@@ -59,6 +63,8 @@ ChatWidget::ChatWidget(QWidget* parent)
 		updateGeometry();
 	});
 
+	d->context.format = &d->cardFormat;
+	d->history->setBlockContext(d->context);
 	d->applyTheme();
 }
 
@@ -122,7 +128,12 @@ void ChatWidget::setLanguageService(const LanguageService* service) {
 
 void ChatWidget::setBlockContext(const Feed::BlockContext& context) {
 	d->context = context;
-	d->history->setBlockContext(context);
+	// Формат по умолчанию задаёт сам чат; внешний формат, если он передан,
+	// сохраняется.
+	if (!d->context.format) {
+		d->context.format = &d->cardFormat;
+	}
+	d->history->setBlockContext(d->context);
 }
 
 const Feed::BlockContext& ChatWidget::blockContext() const {

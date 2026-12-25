@@ -95,18 +95,14 @@ int CodeBlockWidget::positionAt(const QPoint& point) const {
 }
 
 QString CodeBlockWidget::selectedText(int from, int to) const {
+	if (context().format) {
+		return context().format->serializeCodeRange(content, from, to);
+	}
+
 	const QString text = content.text;
 	from = qBound(0, from, text.size());
 	to = qBound(0, to, text.size());
-	if (from >= to) {
-		return QString();
-	}
-
-	// Кусок кода уходит в буфер в ограждении markdown: без него вставка
-	// потеряла бы язык и превратилась бы в обычный текст. Ограждение
-	// добавляется только к непустому куску.
-	const QString part = text.mid(from, to - from);
-	return QStringLiteral("```%1\n%2\n```").arg(content.language, part);
+	return from < to ? text.mid(from, to - from) : QString();
 }
 
 void CodeBlockWidget::setSelectionRange(int from, int to) {

@@ -57,11 +57,12 @@ public:
 	/// Выделенный текст: блоки разделены переводом строки.
 	QString selectedText() const;
 
-	/// Содержимое карточки в markdown без шапки: так карточка целиком
+	/// Содержимое карточки без шапки в формате карточки (`BlockContext::format`;
+	/// без формата — простой текст без разметки). В этом виде карточка целиком
 	/// уходит в буфер обмена, когда ничего не выделено.
 	QString markdownText() const;
 
-	/// Скопировать выделенное, а без выделения — всю карточку в markdown.
+	/// Скопировать выделенное, а без выделения — всю карточку в формате карточки.
 	void copyToClipboard();
 
 protected:
@@ -99,6 +100,7 @@ private:
 	void showContextMenu(const QPoint& globalPos);
 
 	Card card;
+	BlockContext context;
 	int spacing = 6;
 	QWidget* header = nullptr;
 	/// Блоки содержимого идут подряд и не смешиваются с шапкой.

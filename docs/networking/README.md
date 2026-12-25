@@ -329,6 +329,7 @@ headless-узел с хорошим каналом, ведущий или чис
 | `IFeedStorage` (контракт хранилища) | `Libs/Feed/storage/feed_storage.h` | лента |
 | `Card`/`Entry`/`CardStyle` (типы и оформление) | `Libs/Feed/feed/feed_types.h` | лента |
 | `Markdown::parse` (markdown в блоки) | `Libs/Engine/scripting/parser/markdown/` | движок |
+| `IFeedCardFormat` / `MarkdownCardFormat` (формат данных карточки наружу) | `Libs/Feed/formats/` (`feed_card_format.h`, `markdown/markdown_card_format.h`) | лента |
 | `ChatWidget` (лента + строка ввода) | `Content/CollabModule/chat/chat_widget.*` | модуль |
 | `ChatInput` (многострочная строка ввода) | `Content/CollabModule/chat/chat_input.*` | модуль |
 | `ChatFeedView` (лента сообщений) | `Content/CollabModule/chat/chat_feed_view.*` | модуль |

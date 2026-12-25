@@ -1,6 +1,7 @@
 #include "Libs/Feed/feed/feed_card_widget.h"
 
 #include "Libs/Engine/scripting/parser/markdown/markdown.h"
+#include "Libs/Feed/formats/feed_card_format.h"
 
 #include <QApplication>
 #include <QClipboard>
@@ -45,6 +46,7 @@ CardWidget::CardWidget(const Card& card, const BlockContext& context,
 	QWidget* parent)
 	: QWidget(parent)
 	, card(card)
+	, context(context)
 	, spacing(context.theme.cardSpacing) {
 	setObjectName(QStringLiteral("FeedCard"));
 	if (!card.title.isEmpty() || !card.subtitle.isEmpty()) {
@@ -428,8 +430,11 @@ QString CardWidget::selectedText() const {
 
 QString CardWidget::markdownText() const {
 	// Шапка с заголовком в копию не входит: ник и время — не содержимое
-	// сообщения, а разметка блоков сохраняется для вставки обратно.
-	return Markdown::toMarkdown(card.blocks);
+	// карточки. Синтаксис сериализации выбирает формат карточки, а без
+	// формата копируется простой текст блоков без разметки.
+	return context.format
+		? context.format->serializeBlocks(card.blocks)
+		: Markdown::toPlainText(card.blocks);
 }
 
 void CardWidget::copyToClipboard() {

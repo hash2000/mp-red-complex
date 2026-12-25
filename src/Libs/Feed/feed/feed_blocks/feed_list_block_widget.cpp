@@ -1,6 +1,5 @@
 #include "Libs/Feed/feed/feed_blocks/feed_list_block_widget.h"
 
-#include "Libs/Engine/scripting/parser/markdown/markdown.h"
 #include "Libs/Feed/feed/feed_blocks/feed_block_utils.h"
 
 #include <QFontMetrics>
@@ -232,16 +231,6 @@ QString ListBlockWidget::entryPlain(const Markdown::ListEntry& entry) {
 	return text;
 }
 
-QString ListBlockWidget::entryMarkdown(const Markdown::ListEntry& entry) const {
-	// Разметку фрагментов собирает общий сборщик: жирный, курсив и цвет
-	// остаются в строке так, как их разобрал парсер.
-	Markdown::ListBlock single;
-	single.entries.append(entry);
-	Markdown::Block block;
-	block.content = single;
-	return Markdown::toMarkdown({ block });
-}
-
 void ListBlockWidget::buildItems() {
 	const BlockContext& ctx = context();
 	QVector<QTreeWidgetItem*> parents;
@@ -331,12 +320,21 @@ QString ListBlockWidget::selectedText(int from, int to) const {
 	}
 
 	const QPair<int, int> range = detail::touchedLines(text, from, to);
-	QStringList markdown;
-	for (int row = qMax(0, range.first); row <= range.second; row++) {
-		markdown.append(entryMarkdown(content.entries.at(row)));
+	if (range.first < 0 || range.first > range.second
+		|| range.first >= content.entries.size()) {
+		return QString();
 	}
 
-	return markdown.join(QLatin1Char('\n'));
+	if (context().format) {
+		return context().format->serializeListRange(content,
+			range.first, range.second);
+	}
+
+	QStringList plainEntries;
+	for (int row = range.first; row <= range.second && row < text.size(); row++) {
+		plainEntries.append(text.at(row));
+	}
+	return plainEntries.join(QLatin1Char('\n'));
 }
 
 void ListBlockWidget::setSelectionRange(int from, int to) {

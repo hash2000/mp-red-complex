@@ -1,5 +1,7 @@
 #include "Libs/BaseWidgets/editor/widgets/paged_text_editor.h"
 #include "Libs/Engine/scripting/parser/markdown/markdown.h"
+#include "Libs/Feed/formats/feed_card_format.h"
+#include "Libs/Feed/formats/markdown/markdown_card_format.h"
 #include "Libs/Feed/feed/feed_card_widget.h"
 #include "Libs/Feed/feed/feed_blocks/feed_code_block_widget.h"
 #include "Libs/Feed/feed/feed_blocks/feed_list_block_widget.h"
@@ -154,6 +156,7 @@ private slots:
 	void codeBlockTakesPartInCardSelection();
 	void cardSelectsCodeByMouseDrag();
 	void feedScrollsOverFrozenCode();
+	void cardUsesCustomDataFormat();
 };
 
 void TestFeed::reloadLoadsNewestPage() {
@@ -494,7 +497,9 @@ void TestFeed::tableCellsAreNotFocusable() {
 
 void TestFeed::cardCopiesMarkdownWithoutHeader() {
 	// Given: карточка с шапкой и текстом с начертанием.
+	Feed::MarkdownCardFormat markdownFormat;
 	Feed::BlockContext context;
+	context.format = &markdownFormat;
 	Feed::Card card;
 	card.id = QStringLiteral("copy");
 	card.title = QStringLiteral("автор");
@@ -550,7 +555,9 @@ void TestFeed::cardSelectsAndCopiesText() {
 
 void TestFeed::tableBlockSelectsRowsAsMarkdown() {
 	// Given: карточка с таблицей.
+	Feed::MarkdownCardFormat markdownFormat;
 	Feed::BlockContext context;
+	context.format = &markdownFormat;
 	Feed::Card card;
 	card.id = QStringLiteral("table-select");
 	card.style.padding = QMargins(8, 6, 8, 6);
@@ -593,7 +600,9 @@ void TestFeed::tableBlockSelectsRowsAsMarkdown() {
 
 void TestFeed::listBlockSelectsEntriesAsMarkdown() {
 	// Given: карточка со вложенным списком и начертаниями.
+	Feed::MarkdownCardFormat markdownFormat;
 	Feed::BlockContext context;
+	context.format = &markdownFormat;
 	Feed::Card card;
 	card.id = QStringLiteral("list-select");
 	card.style.padding = QMargins(8, 6, 8, 6);
@@ -631,7 +640,9 @@ void TestFeed::listBlockSelectsEntriesAsMarkdown() {
 
 void TestFeed::cardSelectsTableHeaderAcrossGesture() {
 	// Given: карточка с таблицей на экране.
+	Feed::MarkdownCardFormat markdownFormat;
 	Feed::BlockContext context;
+	context.format = &markdownFormat;
 	Feed::Card card;
 	card.id = QStringLiteral("table-header");
 	card.style.padding = QMargins(8, 6, 8, 6);
@@ -710,7 +721,9 @@ void TestFeed::listBlockKeepsCheckboxAndArrowWorking() {
 
 void TestFeed::cardSelectsTableAcrossGesture() {
 	// Given: карточка с таблицей на экране.
+	Feed::MarkdownCardFormat markdownFormat;
 	Feed::BlockContext context;
+	context.format = &markdownFormat;
 	Feed::Card card;
 	card.id = QStringLiteral("table-gesture");
 	card.style.padding = QMargins(8, 6, 8, 6);
@@ -826,8 +839,10 @@ void TestFeed::codeBlockIsFrozen() {
 
 void TestFeed::codeBlockTakesPartInCardSelection() {
 	// Given: карточка из абзаца и блока кода.
+	Feed::MarkdownCardFormat markdownFormat;
 	Feed::BlockContext context;
 	context.theme.codeFont = QFont(QStringLiteral("Courier New"), 12);
+	context.format = &markdownFormat;
 	Feed::Card card;
 	card.id = QStringLiteral("code-select");
 	card.style.padding = QMargins(8, 6, 8, 6);
@@ -880,8 +895,10 @@ void TestFeed::codeBlockTakesPartInCardSelection() {
 
 void TestFeed::cardSelectsCodeByMouseDrag() {
 	// Given: карточка только с блоком кода, показанная на экране.
+	Feed::MarkdownCardFormat markdownFormat;
 	Feed::BlockContext context;
 	context.theme.codeFont = QFont(QStringLiteral("Courier New"), 12);
+	context.format = &markdownFormat;
 	Feed::Card card;
 	card.id = QStringLiteral("code-drag");
 	card.style.padding = QMargins(8, 6, 8, 6);
@@ -958,6 +975,132 @@ void TestFeed::feedScrollsOverFrozenCode() {
 	QCoreApplication::sendEvent(view.viewport(), &wheel);
 	QCoreApplication::processEvents();
 	QVERIFY(view.verticalScrollBar()->value() > before);
+}
+
+namespace {
+
+/// Пользовательский формат карточки: проверяет, что виджеты не зашивают
+/// markdown, а отдают данные формату из `BlockContext`.
+class BracketCardFormat final : public Feed::IFeedCardFormat {
+public:
+	QString name() const override {
+		return QStringLiteral("brackets");
+	}
+
+	QString mimeType() const override {
+		return QStringLiteral("text/x-brackets");
+	}
+
+	Markdown::BlockList parseBlocks(const QString& text) const override {
+		Markdown::TextRun run;
+		run.text = text;
+		Markdown::Paragraph paragraph;
+		paragraph.runs = { run };
+		Markdown::TextBlock textBlock;
+		textBlock.paragraphs = { paragraph };
+		Markdown::Block block;
+		block.content = textBlock;
+		return { block };
+	}
+
+	QString serializeBlocks(const Markdown::BlockList& blocks) const override {
+		return QStringLiteral("CARD[") + Markdown::toPlainText(blocks)
+			+ QStringLiteral("]");
+	}
+
+	QString serializeTableRange(const Markdown::TableBlock&,
+		int firstRow, int lastRow) const override {
+		return QStringLiteral("TABLE[%1:%2]").arg(firstRow).arg(lastRow);
+	}
+
+	QString serializeListRange(const Markdown::ListBlock&,
+		int firstIndex, int lastIndex) const override {
+		return QStringLiteral("LIST[%1:%2]").arg(firstIndex).arg(lastIndex);
+	}
+
+	QString serializeCodeRange(const Markdown::CodeBlock&,
+		int from, int to) const override {
+		return QStringLiteral("CODE[%1:%2]").arg(from).arg(to);
+	}
+};
+
+} // namespace
+
+void TestFeed::cardUsesCustomDataFormat() {
+	BracketCardFormat format;
+	Feed::BlockContext context;
+	context.format = &format;
+
+	Feed::Card card;
+	card.id = QStringLiteral("custom-format");
+	card.blocks = format.parseBlocks(QStringLiteral("привет"));
+	// Остальные типы блоков разберём общим парсером markdown, а текст для
+	// буфера обмена из них будет собирать наш формат.
+	card.blocks += Markdown::parse(QStringLiteral(
+		"| a | b |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n\n"
+		"- один\n- два\n\n"
+		"```cpp\nint a = 1;\n```"));
+
+	QCOMPARE(context.format->name(), QStringLiteral("brackets"));
+	QCOMPARE(context.format->mimeType(), QStringLiteral("text/x-brackets"));
+
+	Feed::CardWidget widget(card, context);
+	widget.resize(300, widget.heightForWidth(300));
+	widget.placeParts(300);
+
+	// Копия карточки целиком идёт через формат, шапки и markdown-разметки нет.
+	QVERIFY(widget.markdownText().startsWith(QStringLiteral("CARD[")));
+	QVERIFY(widget.markdownText().contains(QStringLiteral("привет")));
+	widget.copyToClipboard();
+	QCOMPARE(QApplication::clipboard()->text(), widget.markdownText());
+
+	// Блоки выделяются в синтаксисе внешнего формата.
+	Feed::TableBlockWidget* table = nullptr;
+	Feed::ListBlockWidget* list = nullptr;
+	Feed::CodeBlockWidget* code = nullptr;
+	for (auto* block : widget.findChildren<Feed::BlockWidget*>()) {
+		if (auto* t = dynamic_cast<Feed::TableBlockWidget*>(block)) {
+			table = t;
+		}
+		else if (auto* l = dynamic_cast<Feed::ListBlockWidget*>(block)) {
+			list = l;
+		}
+		else if (auto* c = dynamic_cast<Feed::CodeBlockWidget*>(block)) {
+			code = c;
+		}
+	}
+	QVERIFY(table && list && code);
+
+	const QString tableText = table->selectableText();
+	const int tableTo = tableText.indexOf(QLatin1Char('\n'),
+		tableText.indexOf(QLatin1Char('\n')) + 1);
+	QCOMPARE(table->selectedText(0, tableTo), QStringLiteral("TABLE[0:1]"));
+	QCOMPARE(list->selectedText(0, list->selectableText().size()),
+		QStringLiteral("LIST[0:1]"));
+	QCOMPARE(code->selectedText(0, 5), QStringLiteral("CODE[0:5]"));
+
+	// Выделение всей карточки собирается из вывода формата блоков.
+	widget.show();
+	widget.setFocus();
+	QCoreApplication::processEvents();
+	QTest::keyClick(&widget, Qt::Key_A, Qt::ControlModifier);
+	QCoreApplication::processEvents();
+
+	QVERIFY(widget.hasSelectedText());
+	const QString selected = widget.selectedText();
+	QVERIFY2(selected.contains(QStringLiteral("TABLE[0:2]")),
+		qPrintable(selected));
+	QVERIFY(selected.contains(QStringLiteral("LIST[0:1]")));
+	QVERIFY(selected.contains(QStringLiteral("CODE[0:10]")));
+
+	// Без формата в BlockContext библиотека не подставляет markdown сама:
+	// копируется простой текст блоков без разметки.
+	context.format = nullptr;
+	Feed::Card plainCard;
+	plainCard.id = QStringLiteral("no-format");
+	plainCard.blocks = Markdown::parse(QStringLiteral("текст **жирный**"));
+	Feed::CardWidget plainWidget(plainCard, context);
+	QCOMPARE(plainWidget.markdownText(), QStringLiteral("текст жирный"));
 }
 
 QTEST_MAIN(TestFeed)
