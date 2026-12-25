@@ -35,6 +35,12 @@ CodeBlockWidget::CodeBlockWidget(const Markdown::Block& block,
 		textEditor->setHighlightingLanguage(language);
 	}
 	textEditor->setText(content.text);
+
+	// Выделение ведёт карточка, как и для остальных блоков: редактор только
+	// отдаёт позиции и рисует подсветку. Своя мышь и автопрокрутка ему не
+	// нужны — иначе протяжка за край блока крутила бы скрытую полосу.
+	textEditor->setMouseSelectionEnabled(false);
+	textEditor->setSelectionAutoScrollEnabled(false);
 	textEditor->setCursorPosition(0, 0);
 
 	// Заморозка: код в карточке — часть раскладки ленты, а не отдельный
@@ -62,6 +68,50 @@ int CodeBlockWidget::heightForWidth(int width) const {
 
 PagedTextEditor* CodeBlockWidget::editor() const {
 	return textEditor;
+}
+
+QVector<QWidget*> CodeBlockWidget::pointerTargets() const {
+	// Мышь приходит в область текста редактора: событие идёт через его
+	// `viewport`, а сам редактор мышиное выделение уже не берёт.
+	return { textEditor->viewport() };
+}
+
+bool CodeBlockWidget::hasSelectableText() const {
+	return !content.text.isEmpty();
+}
+
+QString CodeBlockWidget::selectableText() const {
+	// Строки разделены '\n' — так же, как их отдаёт `PagedTextEditor::text()`
+	// и как они стыкуются с соседними блоками карточки.
+	return content.text;
+}
+
+int CodeBlockWidget::positionAt(const QPoint& point) const {
+	// Редактор стоит в блоке со сдвигом на отступ, а карточка передаёт точку
+	// в координатах блока: переводим в координаты области просмотра.
+	const QPoint local = point - QPoint(0, kBlockMargin)
+		- textEditor->geometry().topLeft();
+	return textEditor->offsetAt(local);
+}
+
+QString CodeBlockWidget::selectedText(int from, int to) const {
+	const QString text = content.text;
+	from = qBound(0, from, text.size());
+	to = qBound(0, to, text.size());
+	if (from >= to) {
+		return QString();
+	}
+
+	// Кусок кода уходит в буфер в ограждении markdown: без него вставка
+	// потеряла бы язык и превратилась бы в обычный текст. Ограждение
+	// добавляется только к непустому куску.
+	const QString part = text.mid(from, to - from);
+	return QStringLiteral("```%1\n%2\n```").arg(content.language, part);
+}
+
+void CodeBlockWidget::setSelectionRange(int from, int to) {
+	// Подсветку рисует редактор сам: он знает раскладку с переносом строк.
+	textEditor->setSelectionOffsets(from, to);
 }
 
 void CodeBlockWidget::resizeEvent(QResizeEvent* event) {

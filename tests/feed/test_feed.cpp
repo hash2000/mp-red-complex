@@ -151,6 +151,8 @@ private slots:
 	void cardSelectsTableAcrossGesture();
 	void codeBlockHeightFitsItsLines();
 	void codeBlockIsFrozen();
+	void codeBlockTakesPartInCardSelection();
+	void cardSelectsCodeByMouseDrag();
 	void feedScrollsOverFrozenCode();
 };
 
@@ -820,6 +822,102 @@ void TestFeed::codeBlockIsFrozen() {
 	QCOMPARE(code->editor()->verticalScrollBar()->value(), scroll);
 	// Then: раскладка карточки не сломалась — высота блока та же.
 	QCOMPARE(code->heightForWidth(300), height);
+}
+
+void TestFeed::codeBlockTakesPartInCardSelection() {
+	// Given: карточка из абзаца и блока кода.
+	Feed::BlockContext context;
+	context.theme.codeFont = QFont(QStringLiteral("Courier New"), 12);
+	Feed::Card card;
+	card.id = QStringLiteral("code-select");
+	card.style.padding = QMargins(8, 6, 8, 6);
+	card.blocks = Markdown::parse(QStringLiteral(
+		"текст\n```cpp\nint a = 1;\nint b = 2;\n```"));
+
+	Feed::CardWidget widget(card, context);
+	widget.resize(300, widget.heightForWidth(300));
+	widget.placeParts(300);
+
+	// Then: блок кода — часть выделяемого текста карточки, как таблица и
+	// список.
+	Feed::CodeBlockWidget* code = nullptr;
+	for (auto* block : widget.findChildren<Feed::BlockWidget*>()) {
+		if (auto* candidate = dynamic_cast<Feed::CodeBlockWidget*>(block)) {
+			code = candidate;
+		}
+	}
+	QVERIFY(code != nullptr);
+	QVERIFY(code->hasSelectableText());
+	QCOMPARE(code->selectableText(), QStringLiteral("int a = 1;\nint b = 2;"));
+
+	// When: всё содержимое карточки выделено с клавиатуры.
+	widget.show();
+	widget.setFocus();
+	QCoreApplication::processEvents();
+	QTest::keyClick(&widget, Qt::Key_A, Qt::ControlModifier);
+	QCoreApplication::processEvents();
+
+	// Then: код входит в выделение в ограждении markdown — так он вставится
+	// обратно блоком кода, а не строкой без языка.
+	QVERIFY(widget.hasSelectedText());
+	QCOMPARE(widget.selectedText(), QStringLiteral(
+		"текст\n```cpp\nint a = 1;\nint b = 2;\n```"));
+
+	// When: выделен только кусок кода.
+	const QString text = code->selectableText();
+	const int from = text.indexOf(QStringLiteral("int b"));
+	code->setSelectionRange(from, text.size());
+
+	// Then: кусок тоже уходит с ограждением и языком блока.
+	QCOMPARE(code->selectedText(from, text.size()),
+		QStringLiteral("```cpp\nint b = 2;\n```"));
+
+	// Then: поведение редактора согласовано с карточкой: своё выделение
+	// мышью и автопрокрутка выключены, иначе жест не дошёл бы до карточки.
+	QVERIFY(!code->editor()->isMouseSelectionEnabled());
+	QVERIFY(!code->editor()->isSelectionAutoScrollEnabled());
+}
+
+void TestFeed::cardSelectsCodeByMouseDrag() {
+	// Given: карточка только с блоком кода, показанная на экране.
+	Feed::BlockContext context;
+	context.theme.codeFont = QFont(QStringLiteral("Courier New"), 12);
+	Feed::Card card;
+	card.id = QStringLiteral("code-drag");
+	card.style.padding = QMargins(8, 6, 8, 6);
+	card.blocks = Markdown::parse(QStringLiteral(
+		"```\nfirst line\nsecond line\n```"));
+
+	Feed::CardWidget widget(card, context);
+	widget.resize(300, widget.heightForWidth(300));
+	widget.placeParts(300);
+	widget.show();
+	QCoreApplication::processEvents();
+
+	auto* code = dynamic_cast<Feed::CodeBlockWidget*>(
+		widget.findChild<Feed::BlockWidget*>());
+	QVERIFY(code != nullptr);
+	QTRY_VERIFY_WITH_TIMEOUT(!code->editor()->isIndexing(), 10000);
+	QCoreApplication::processEvents();
+
+	// When: протяжка мышью по тексту кода — событие приходит в область
+	// редактора, а выделение ведёт карточка.
+	QWidget* target = code->editor()->viewport();
+	const QPoint start = target->mapFrom(&widget, QPoint(10, code->geometry().top() + 8));
+	const QPoint finish = target->mapFrom(&widget,
+		QPoint(10, code->geometry().top() + code->height() - 4));
+	QTest::mousePress(target, Qt::LeftButton, Qt::NoModifier, start);
+	QTest::mouseMove(target, finish);
+	QTest::mouseRelease(target, Qt::LeftButton, Qt::NoModifier, finish);
+	QCoreApplication::processEvents();
+
+	// Then: выделение появилось и содержит код с ограждением.
+	QVERIFY(widget.hasSelectedText());
+	QVERIFY(widget.selectedText().contains(QStringLiteral("first line")));
+	QVERIFY(widget.selectedText().startsWith(QStringLiteral("```")));
+
+	// Then: вид не уехал — автопрокрутка выделения выключена.
+	QCOMPARE(code->editor()->verticalScrollBar()->value(), 0);
 }
 
 void TestFeed::feedScrollsOverFrozenCode() {

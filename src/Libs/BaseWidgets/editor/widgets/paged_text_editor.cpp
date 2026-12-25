@@ -124,6 +124,11 @@ struct PagedTextEditor::Private {
 	bool readOnly = false;
 	/// Заморозка: читать можно, менять масштаб и прокручивать — нет.
 	bool frozen = false;
+	/// Мышь ставит курсор и выделяет текст; у встроенного редактора это
+	/// решает владелец.
+	bool mouseSelectionEnabled = true;
+	/// Автопрокрутка при выделении за краем области.
+	bool selectionAutoScrollEnabled = true;
 	bool cursorLineHighlightEnabled = true;
 	QString error;
 
@@ -266,6 +271,10 @@ struct PagedTextEditor::Private {
 	/// Отступы содержимого, которые редактор применит при заданной ширине:
 	/// отступы темы плюс центрирование колонки.
 	QMargins marginsForWidth(int width) const;
+	/// Позиция (строка, колонка) в общем тексте: строки разделены '\n'.
+	int offsetOf(int line, int column) const;
+	/// Обратный перевод позиции в общем тексте в строку и колонку.
+	void lineColumnAt(int offset, int& line, int& column) const;
 	bool hasSelection() const;
 	void normalizedSelection(int& startLine, int& startColumn,
 		int& endLine, int& endColumn) const;
@@ -621,6 +630,49 @@ QMargins PagedTextEditor::Private::marginsForWidth(int width) const {
 	}
 
 	return margins;
+}
+
+int PagedTextEditor::Private::offsetOf(int line, int column) const {
+	if (lines <= 0) {
+		return 0;
+	}
+
+	if (line <= 0) {
+		return qBound(0, column, lineAt(0).size());
+	}
+
+	int offset = 0;
+	const int stop = qBound(0, line, lines);
+	for (int current = 0; current < stop; current++) {
+		offset += lineAt(current).size() + 1;
+	}
+
+	return offset + qBound(0, column, lineAt(stop < lines ? stop : lines - 1).size());
+}
+
+void PagedTextEditor::Private::lineColumnAt(int offset, int& line,
+	int& column) const {
+	line = 0;
+	column = 0;
+	if (lines <= 0) {
+		return;
+	}
+
+	int remaining = qMax(0, offset);
+	for (int current = 0; current < lines; current++) {
+		const int length = lineAt(current).size();
+		if (remaining <= length) {
+			line = current;
+			column = remaining;
+			return;
+		}
+
+		remaining -= length + 1;
+	}
+
+	// За концом текста: конец последней строки.
+	line = lines - 1;
+	column = lineAt(line).size();
 }
 
 int PagedTextEditor::Private::lineHeight() const {
@@ -2587,7 +2639,11 @@ void PagedTextEditor::Private::applyGutterCursor(int line) {
 	QVector<PagedCursorState> cursors = gutterCursors;
 	cursors.append(cursor);
 	applyCursorSet(cursors);
-	ensureCursorVisible();
+	// Без автопрокрутки вид остаётся на месте: встроенный редактор не
+	// должен уезжать под рукой, пока выделение ведёт владелец.
+	if (selectionAutoScrollEnabled) {
+		ensureCursorVisible();
+	}
 	updateCurrentForCursor();
 	q->viewport()->update();
 	emit q->cursorPositionChanged(cursorLine, cursorColumn);
@@ -4458,6 +4514,91 @@ void PagedTextEditor::setFrozen(bool frozen) {
 	d->frozen = frozen;
 }
 
+bool PagedTextEditor::isMouseSelectionEnabled() const {
+	return d->mouseSelectionEnabled;
+}
+
+void PagedTextEditor::setMouseSelectionEnabled(bool enabled) {
+	if (d->mouseSelectionEnabled == enabled) {
+		return;
+	}
+
+	d->mouseSelectionEnabled = enabled;
+	if (!enabled) {
+		// Начатый жест не должен продолжиться после выключения.
+		d->selecting = false;
+		d->blockSelecting = false;
+		d->gutterSelecting = false;
+	}
+}
+
+bool PagedTextEditor::isSelectionAutoScrollEnabled() const {
+	return d->selectionAutoScrollEnabled;
+}
+
+void PagedTextEditor::setSelectionAutoScrollEnabled(bool enabled) {
+	d->selectionAutoScrollEnabled = enabled;
+}
+
+int PagedTextEditor::offsetAt(const QPoint& point) const {
+	if (!d->ready) {
+		return 0;
+	}
+
+	// Точка выше или ниже текста не даёт позиции: тогда место — его начало
+	// или конец. Так протяжка за край области выделяет всё до конца, не
+	// теряя выделение на непришедшей раскладке.
+	if (d->lines <= 0) {
+		return 0;
+	}
+
+	int line = 0;
+	int column = 0;
+	if (d->positionAt(point.x(), point.y(), line, column)) {
+		return d->offsetOf(line, column);
+	}
+
+	return point.y() < 0
+		? 0 : d->offsetOf(d->lines - 1, d->lineAt(d->lines - 1).size());
+}
+
+void PagedTextEditor::setSelectionOffsets(int from, int to) {
+	if (!d->ready) {
+		return;
+	}
+
+	if (from > to) {
+		qSwap(from, to);
+	}
+
+	// Длину берём без сборки всего текста: карточка зовёт этот метод на
+	// каждом движении мыши, а блок кода бывает очень длинным.
+	const int length = d->lines > 0
+		? d->offsetOf(d->lines - 1, d->lineAt(d->lines - 1).size()) : 0;
+	from = qBound(0, from, length);
+	to = qBound(0, to, length);
+
+	int startLine = 0;
+	int startColumn = 0;
+	d->lineColumnAt(from, startLine, startColumn);
+	int endLine = 0;
+	int endColumn = 0;
+	d->lineColumnAt(to, endLine, endColumn);
+
+	// Прокрутку не трогаем: выделение задаёт владелец, и сдвиг вида под
+	// его рукой выглядел бы причудой. Курсор остаётся в конце диапазона,
+	// поэтому `selectedText()` и копирование работают как обычно.
+	d->clearExtraCursors();
+	d->clearBlockState();
+	d->anchorLine = startLine;
+	d->anchorColumn = startColumn;
+	d->cursorLine = endLine;
+	d->cursorColumn = endColumn;
+	d->searchSelectionActive = false;
+	d->updateCurrentForCursor();
+	viewport()->update();
+}
+
 QByteArray PagedTextEditor::exportBufferState() const {
 	return d->buffer ? d->buffer->exportState() : QByteArray();
 }
@@ -5806,9 +5947,10 @@ void PagedTextEditor::wheelEvent(QWheelEvent* event) {
 }
 
 void PagedTextEditor::mousePressEvent(QMouseEvent* event) {
-	// Заморозка: щелчок не ставит курсор и не забирает фокус. Событие остаётся
-	// необработанным и уходит родителю — в ленте жест ведёт карточка.
-	if (d->frozen) {
+	// Выделение мышью выключено (встроенный редактор): щелчок не ставит
+	// курсор и не забирает фокус — событие уходит владельцу, в ленте жест
+	// ведёт карточка.
+	if (!d->mouseSelectionEnabled) {
 		event->ignore();
 		return;
 	}
@@ -5905,9 +6047,8 @@ void PagedTextEditor::mousePressEvent(QMouseEvent* event) {
 }
 
 void PagedTextEditor::mouseMoveEvent(QMouseEvent* event) {
-	// Заморозка: нет ни выделения мышью, ни прокрутки за его краем — событие
-	// уходит родителю.
-	if (d->frozen) {
+	// Выделение мышью выключено: событие уходит владельцу.
+	if (!d->mouseSelectionEnabled) {
 		event->ignore();
 		return;
 	}
@@ -5928,11 +6069,13 @@ void PagedTextEditor::mouseMoveEvent(QMouseEvent* event) {
 	// горизонтальная координата не важна, поэтому тянем даже за полосу.
 	if (d->gutterSelecting) {
 		const int y = int(event->position().y());
-		if (y < 0 && verticalScrollBar()->value() > 0) {
-			verticalScrollBar()->setValue(verticalScrollBar()->value() - 1);
-		}
-		else if (y > viewport()->height()) {
-			verticalScrollBar()->setValue(verticalScrollBar()->value() + 1);
+		if (d->selectionAutoScrollEnabled) {
+			if (y < 0 && verticalScrollBar()->value() > 0) {
+				verticalScrollBar()->setValue(verticalScrollBar()->value() - 1);
+			}
+			else if (y > viewport()->height()) {
+				verticalScrollBar()->setValue(verticalScrollBar()->value() + 1);
+			}
 		}
 
 		const int clampedY = qBound(0, y, qMax(0, viewport()->height() - 1));
@@ -5961,14 +6104,30 @@ void PagedTextEditor::mouseMoveEvent(QMouseEvent* event) {
 		return;
 	}
 
-	if (event->position().y() < 0 && verticalScrollBar()->value() > 0) {
-		verticalScrollBar()->setValue(verticalScrollBar()->value() - 1);
+	// Автопрокрутка при протяжке за краем — отдельный режим: встроенному
+	// редактору без своей полосы она не нужна и даже вредна, потому что
+	// прокручивается вложивший его виджет, а не текст.
+	if (d->selectionAutoScrollEnabled) {
+		if (event->position().y() < 0 && verticalScrollBar()->value() > 0) {
+			verticalScrollBar()->setValue(verticalScrollBar()->value() - 1);
+		}
+		else if (event->position().y() > viewport()->height()) {
+			verticalScrollBar()->setValue(verticalScrollBar()->value() + 1);
+		}
+
+		setCursorPosition(line, column, true);
 	}
-	else if (event->position().y() > viewport()->height()) {
-		verticalScrollBar()->setValue(verticalScrollBar()->value() + 1);
+	else {
+		// Без автопрокрутки вид остаётся на месте, но курсор уходит
+		// туда, куда его ведут: `setCursorPosition` трогает прокрутку
+		// через `ensureCursorVisible`, поэтому ставим состояние сами.
+		d->cursorLine = line;
+		d->cursorColumn = column;
+		d->updateCurrentForCursor();
+		viewport()->update();
+		emit cursorPositionChanged(line, column);
 	}
 
-	setCursorPosition(line, column, true);
 	event->accept();
 }
 
@@ -5981,8 +6140,8 @@ void PagedTextEditor::leaveEvent(QEvent* event) {
 }
 
 void PagedTextEditor::mouseReleaseEvent(QMouseEvent* event) {
-	// Заморозка: курсора и выделения не было — событие отдаём родителю.
-	if (d->frozen) {
+	// Выделения мышью не было — событие отдаём владельцу.
+	if (!d->mouseSelectionEnabled) {
 		event->ignore();
 		return;
 	}
@@ -5995,8 +6154,8 @@ void PagedTextEditor::mouseReleaseEvent(QMouseEvent* event) {
 }
 
 void PagedTextEditor::mouseDoubleClickEvent(QMouseEvent* event) {
-	// Заморозка: ни курсора, ни выделения — событие уходит родителю.
-	if (d->frozen) {
+	// Выделение мышью выключено — событие уходит владельцу.
+	if (!d->mouseSelectionEnabled) {
 		event->ignore();
 		return;
 	}
