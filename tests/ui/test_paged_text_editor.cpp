@@ -66,6 +66,8 @@ private slots:
 	void exposesSearchProperties();
 	void fontSizeAndWordWrap();
 	void frozenEditorKeepsFontSizeAndScroll();
+	void frozenEditorIgnoresMouseGestures();
+	void contentHeightCountsContentMargins();
 	void gutterClickSelectsLine();
 	void longLineLoadsHorizontally();
 	void gutterStaysOutsideHorizontalScroll();
@@ -592,6 +594,95 @@ void TestPagedTextEditor::frozenEditorKeepsFontSizeAndScroll() {
 
 	// Then: размер шрифта снова меняется колесом.
 	QCOMPARE(editor.fontSize(), before + 1);
+}
+
+void TestPagedTextEditor::frozenEditorIgnoresMouseGestures() {
+	// Given: замороженный редактор с длинным текстом и нулевой прокруткой
+	// (как код в карточке: высота равна содержимому).
+	QTemporaryDir dir;
+	QVERIFY(dir.isValid());
+	const auto path = dir.filePath(QStringLiteral("frozen_mouse.txt"));
+	QFile file(path);
+	QVERIFY(file.open(QIODevice::WriteOnly));
+	QStringList lines;
+	for (int index = 0; index < 60; index++) {
+		lines.append(QStringLiteral("строка %1 с текстом").arg(index));
+	}
+	file.write(lines.join(QLatin1Char('\n')).toUtf8());
+	file.close();
+
+	PagedTextEditor editor;
+	editor.resize(420, 3000);
+	editor.openFile(path);
+	QTRY_VERIFY_WITH_TIMEOUT(!editor.isIndexing(), 10000);
+	editor.setReadOnly(true);
+	editor.setFrozen(true);
+	editor.show();
+	QApplication::processEvents();
+
+	const int cursorLine = editor.cursorLine();
+	const int cursorColumn = editor.cursorColumn();
+	const int scroll = editor.verticalScrollBar()->value();
+
+	// When: щелчок мышью по тексту.
+	QMouseEvent press(QEvent::MouseButtonPress, QPointF(60, 40),
+		QPointF(60, 40), editor.viewport()->mapToGlobal(QPointF(60, 40)),
+		Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+	QApplication::sendEvent(editor.viewport(), &press);
+
+	// Then: курсор не переставился и выделения нет — жест не наш.
+	QCOMPARE(editor.cursorLine(), cursorLine);
+	QCOMPARE(editor.cursorColumn(), cursorColumn);
+	QVERIFY(!editor.hasSelection());
+
+	// When: протяжка вниз за пределы области (автоскролл выделения).
+	QMouseEvent move(QEvent::MouseMove, QPointF(60, -200),
+		QPointF(60, -200), editor.viewport()->mapToGlobal(QPointF(60, -200)),
+		Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+	QApplication::sendEvent(editor.viewport(), &move);
+	QApplication::processEvents();
+
+	// Then: текст не прокрутился и выделения не появилось.
+	QCOMPARE(editor.verticalScrollBar()->value(), scroll);
+	QVERIFY(!editor.hasSelection());
+}
+
+void TestPagedTextEditor::contentHeightCountsContentMargins() {
+	// Given: встроенный редактор с отступами содержимого, как блок кода в
+	// карточке ленты.
+	PagedTextEditor editor;
+	editor.resize(400, 2000);
+	editor.setWordWrap(true);
+	editor.setLineNumbersVisible(true);
+	editor.setContentMargins(QMargins(6, 4, 6, 4));
+	editor.show();
+	QApplication::processEvents();
+
+	QStringList lines;
+	for (int index = 0; index < 20; index++) {
+		lines.append(QStringLiteral("строка кода %1").arg(index));
+	}
+	QVERIFY(editor.setText(lines.join(QLatin1Char('\n'))));
+	QTRY_VERIFY_WITH_TIMEOUT(!editor.isIndexing(), 10000);
+	QApplication::processEvents();
+
+	// Then: высота содержимого включает верхний и нижний отступы: иначе
+	// первая и последняя строки срезаны.
+	const int height = editor.contentHeightForWidth(400);
+	const int lineHeight = QFontMetrics(editor.font()).height();
+	QVERIFY(height >= lineHeight * 20);
+	QVERIFY(height >= lineHeight * 20 + 8);
+
+	// Then: растущее число строк увеличивает высоту ровно на строку.
+	const int single = editor.contentHeightForWidth(400);
+	QVERIFY(editor.setText(QStringLiteral("одна строка")));
+	QApplication::processEvents();
+	const int one = editor.contentHeightForWidth(400);
+	QVERIFY(single > one);
+	QCOMPARE(one, lineHeight + 8);
+
+	// Then: ширина уже — перенос и большая высота.
+	QVERIFY(editor.contentHeightForWidth(80) >= one);
 }
 
 void TestPagedTextEditor::gutterClickSelectsLine() {

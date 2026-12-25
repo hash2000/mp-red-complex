@@ -149,6 +149,7 @@ private slots:
 	void listBlockKeepsCheckboxAndArrowWorking();
 	void cardSelectsTableHeaderAcrossGesture();
 	void cardSelectsTableAcrossGesture();
+	void codeBlockHeightFitsItsLines();
 	void codeBlockIsFrozen();
 	void feedScrollsOverFrozenCode();
 };
@@ -734,6 +735,48 @@ void TestFeed::cardSelectsTableAcrossGesture() {
 	// Then: выделение появилось, и это строки таблицы в markdown.
 	QVERIFY(widget.hasSelectedText());
 	QVERIFY(widget.selectedText().contains(QStringLiteral("| 1 | 2 |")));
+}
+
+void TestFeed::codeBlockHeightFitsItsLines() {
+	// Given: карточка с длинным блоком кода без переносов под ширину.
+	Feed::BlockContext context;
+	Feed::Card card;
+	card.id = QStringLiteral("height#card");
+	card.style.padding = QMargins(8, 6, 8, 6);
+	QStringList lines;
+	for (int index = 0; index < 30; index++) {
+		lines.append(QStringLiteral("int value%1 = %1;").arg(index));
+	}
+	card.blocks = Markdown::parse(QStringLiteral("```cpp\n")
+		+ lines.join(QLatin1Char('\n')) + QStringLiteral("\n```"));
+
+	Feed::CardWidget widget(card, context);
+	auto* code = dynamic_cast<Feed::CodeBlockWidget*>(
+		widget.findChild<Feed::BlockWidget*>());
+	QVERIFY(code != nullptr);
+	PagedTextEditor* editor = code->editor();
+	QVERIFY(editor != nullptr);
+
+	const int width = 320;
+	widget.resize(width, widget.heightForWidth(width));
+	widget.placeParts(width);
+	widget.show();
+	QCoreApplication::processEvents();
+	QTRY_VERIFY_WITH_TIMEOUT(!editor->isIndexing(), 10000);
+	QCoreApplication::processEvents();
+
+	// Then: высота блока включает отступы содержимого редактора, а не
+	// только строки: 30 строк по одному интервалу плюс 4 px сверху и снизу.
+	// Без них последняя строка срезана, а карточка ниже нужного.
+	const int editorHeight = editor->height();
+	const int lineSpacing = QFontMetrics(editor->font()).lineSpacing();
+	QVERIFY2(editorHeight >= 30 * lineSpacing + 8,
+		qPrintable(QStringLiteral("editor %1, expected lines %2 + 8")
+			.arg(editorHeight).arg(30 * lineSpacing)));
+
+	// Then: блок и карточка вмещают редактор целиком, без обрезки.
+	QVERIFY(code->height() >= editorHeight);
+	QVERIFY(widget.height() >= code->height());
 }
 
 void TestFeed::codeBlockIsFrozen() {

@@ -263,6 +263,9 @@ struct PagedTextEditor::Private {
 	void updateScrollBars();
 
 	int lineHeight() const;
+	/// Отступы содержимого, которые редактор применит при заданной ширине:
+	/// отступы темы плюс центрирование колонки.
+	QMargins marginsForWidth(int width) const;
 	bool hasSelection() const;
 	void normalizedSelection(int& startLine, int& startColumn,
 		int& endLine, int& endColumn) const;
@@ -601,6 +604,23 @@ void PagedTextEditor::Private::maybeLoadMoreHorizontally() {
 		updateScrollBars();
 		q->viewport()->update();
 	}
+}
+
+QMargins PagedTextEditor::Private::marginsForWidth(int width) const {
+	// Сначала отступы темы, затем центрирование колонки: freeSpace — то, что
+	// осталось сверх максимальной ширины. Остаток от деления отдаём правой
+	// стороне, чтобы колонка не смещалась больше чем на пиксель.
+	QMargins margins = contentMargins;
+	if (contentMaxWidth > 0) {
+		const int freeSpace = width - contentMaxWidth;
+		if (freeSpace > 0) {
+			const int leftSide = freeSpace / 2;
+			margins.setLeft(margins.left() + leftSide);
+			margins.setRight(margins.right() + (freeSpace - leftSide));
+		}
+	}
+
+	return margins;
 }
 
 int PagedTextEditor::Private::lineHeight() const {
@@ -4067,10 +4087,14 @@ int PagedTextEditor::contentHeightForWidth(int width) const {
 		return d->ready ? d->lineHeight() : 0;
 	}
 
-	// Раскладка повторяет проверку попадания мыши: те же отступы области,
-	// та же ширина текста и та же сетка экранных строк.
+	// Встроенный редактор считает высоту до первой раскладки, поэтому
+	// берём те отступы, которые будут применены, а не уже применённые.
+	const QMargins margins = d->marginsForWidth(qMax(1, width));
+
+	// Раскладка повторяет проверку попадания мыши: та же ширина текста и
+	// та же сетка экранных строк.
 	const int layoutWidth = qMax(1, qMax(1, width)
-		- d->appliedViewportMargins.left() - d->appliedViewportMargins.right()
+		- margins.left() - margins.right()
 		- d->gutterWidth() - 8);
 
 	int total = 0;
@@ -4085,7 +4109,9 @@ int PagedTextEditor::contentHeightForWidth(int width) const {
 		}
 	}
 
-	return qMax(d->lineHeight(), total);
+	// Верхний и нижний отступы — тоже высота: без них блок отрезает
+	// первую и последнюю строку, а карточка получает заниженную высоту.
+	return qMax(d->lineHeight(), total) + margins.top() + margins.bottom();
 }
 
 bool PagedTextEditor::setText(const QString& text) {
@@ -5739,19 +5765,7 @@ void PagedTextEditor::updateViewportMargins() {
 		return;
 	}
 
-	// Сначала отступы темы, затем центрирование колонки: freeSpace — то, что
-	// осталось сверх максимальной ширины. Остаток от деления отдаём правой
-	// стороне, чтобы колонка не смещалась больше чем на пиксель.
-	QMargins margins = d->contentMargins;
-	if (d->contentMaxWidth > 0) {
-		const int freeSpace = width() - d->contentMaxWidth;
-		if (freeSpace > 0) {
-			const int leftSide = freeSpace / 2;
-			margins.setLeft(margins.left() + leftSide);
-			margins.setRight(margins.right() + (freeSpace - leftSide));
-		}
-	}
-
+	const QMargins margins = d->marginsForWidth(width());
 	if (margins == d->appliedViewportMargins) {
 		return;
 	}
@@ -5792,6 +5806,13 @@ void PagedTextEditor::wheelEvent(QWheelEvent* event) {
 }
 
 void PagedTextEditor::mousePressEvent(QMouseEvent* event) {
+	// Заморозка: щелчок не ставит курсор и не забирает фокус. Событие остаётся
+	// необработанным и уходит родителю — в ленте жест ведёт карточка.
+	if (d->frozen) {
+		event->ignore();
+		return;
+	}
+
 	if (event->button() != Qt::LeftButton || !d->ready) {
 		QAbstractScrollArea::mousePressEvent(event);
 		return;
@@ -5884,6 +5905,13 @@ void PagedTextEditor::mousePressEvent(QMouseEvent* event) {
 }
 
 void PagedTextEditor::mouseMoveEvent(QMouseEvent* event) {
+	// Заморозка: нет ни выделения мышью, ни прокрутки за его краем — событие
+	// уходит родителю.
+	if (d->frozen) {
+		event->ignore();
+		return;
+	}
+
 	if (!d->ready) {
 		QAbstractScrollArea::mouseMoveEvent(event);
 		return;
@@ -5953,6 +5981,12 @@ void PagedTextEditor::leaveEvent(QEvent* event) {
 }
 
 void PagedTextEditor::mouseReleaseEvent(QMouseEvent* event) {
+	// Заморозка: курсора и выделения не было — событие отдаём родителю.
+	if (d->frozen) {
+		event->ignore();
+		return;
+	}
+
 	d->selecting = false;
 	d->blockSelecting = false;
 	d->gutterSelecting = false;
@@ -5961,6 +5995,12 @@ void PagedTextEditor::mouseReleaseEvent(QMouseEvent* event) {
 }
 
 void PagedTextEditor::mouseDoubleClickEvent(QMouseEvent* event) {
+	// Заморозка: ни курсора, ни выделения — событие уходит родителю.
+	if (d->frozen) {
+		event->ignore();
+		return;
+	}
+
 	if (event->button() != Qt::LeftButton || !d->ready) {
 		QAbstractScrollArea::mouseDoubleClickEvent(event);
 		return;
