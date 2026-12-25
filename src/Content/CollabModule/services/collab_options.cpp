@@ -118,4 +118,44 @@ void registerCollabSystemOptions(SystemOptionsRegistry& registry) {
 			QString::fromLatin1(SystemOptions::kCollabFanoutRelayTree) },
 		{ QStringLiteral("Звезда"), QStringLiteral("Дерево ретрансляторов") },
 		QString::fromLatin1(SystemOptions::kCollabFanoutStar));
+
+	registerCollabIntOption(registry, SystemOptions::kChatMediaMaxBytes,
+		QStringLiteral("Квота медиа-хранилища, байт"),
+		QStringLiteral("Общий предел базы медиа-кеша (тип collab_media, по умолчанию "
+			"512 МиБ). При превышении удаляются самые давно не используемые файлы."),
+		SystemOptions::kChatMediaMaxBytesDefault,
+		SystemOptions::kChatMediaMaxBytesMinimum, 2147483647);
+
+	registerCollabIntOption(registry, SystemOptions::kChatMediaCacheDays,
+		QStringLiteral("Срок жизни медиа в кеше, дней"),
+		QStringLiteral("Файлы медиа-хранилища, которые не открывались дольше этого "
+			"срока, удаляются при очистке кеша (по умолчанию 30 дней)."),
+		SystemOptions::kChatMediaCacheDaysDefault, 1, 3650);
+
+	registerCollabIntOption(registry, SystemOptions::kChatAttachmentMaxBytes,
+		QStringLiteral("Максимальный размер вложения, байт"),
+		QStringLiteral("Предел размера одной картинки или видео, добавляемого в чат "
+			"(по умолчанию 16 МиБ). Большие файлы отклоняются до сохранения."),
+		SystemOptions::kChatAttachmentMaxBytesDefault,
+		SystemOptions::kChatAttachmentMaxBytesMinimum,
+		SystemOptions::kChatAttachmentMaxBytesMaximum);
+
+	registerCollabIntOption(registry, SystemOptions::kChatHistoryMaxBytes,
+		QStringLiteral("Квота истории чата, байт"),
+		QStringLiteral("Целевая квота локальной истории сообщений вместе со "
+			"связанными метаданными (по умолчанию 64 МиБ)."),
+		SystemOptions::kChatHistoryMaxBytesDefault, 1048576, 2147483647);
+
+	registerCollabOption(registry, SystemOptions::kChatMediaAutoDownload,
+		QStringLiteral("Загружать недостающие медиа по сети"),
+		QStringLiteral("Если картинки, видео или стикера нет в локальном кеше медиа, "
+			"запрашивать его у участников комнаты при открытии сообщения."),
+		SystemOptionType::Boolean, true);
+
+	registerCollabOption(registry, SystemOptions::kChatMediaDbAlias,
+		QStringLiteral("База медиа-хранилища (алиас)"),
+		QStringLiteral("Имя базы типа collab_media из реестра баз (по умолчанию "
+			"collab_media — база data/collab_media.db профиля)."),
+		SystemOptionType::Text,
+		QString::fromLatin1(SystemOptions::kChatMediaDbAliasDefault));
 }

@@ -1,0 +1,18 @@
+# Медиа-хранилище Collab (картинки, видео, стикеры): content-addressed кеш sha256
+# с дедупликацией, квотой и LRU-очисткой по глобальным параметрам chat.media.*.
+# Не шифруется: стикер-паки и вложения доступны в том числе в открытом профиле
+# default, где зашифрованные базы запрещены. Файл существующей SQLCipher-базы
+# конвертируется в открытый при первом обращении CollabMediaStore.
+name: collab_media
+description: Медиа-хранилище вложений чата и стикеров (sha256, квоты, LRU)
+encrypted: false
+
+wal:
+  checkInterval: 60000
+  maxSizeMb: 32
+
+migrations:
+  - version: 20261225120000
+    description: Initialize media storage
+    up: database_types/migrations/collab_media/20261225120000-up-Initialize-media.sql
+    down: database_types/migrations/collab_media/20261225120000-down.sql

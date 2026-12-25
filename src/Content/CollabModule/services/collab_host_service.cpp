@@ -1,7 +1,9 @@
 #include "Content/CollabModule/services/collab_host_service.h"
 #include "Content/CollabModule/services/chat_journal.h"
+#include "Content/CollabModule/services/sticker_pack_service.h"
 #include "Content/CollabModule/storage/board_database_storage.h"
 #include "Content/CollabModule/storage/collab_replica_storage.h"
+#include "Content/CollabModule/storage/collab_media_store.h"
 #include "Content/CollabModule/services/collab_network_service.h"
 #include "Content/CollabModule/services/collab_names_service.h"
 #include "Content/UsersModule/services/users_service.h"
@@ -45,7 +47,30 @@
 namespace {
 
 constexpr ChannelId kControlChannel = 0;
+constexpr ChannelId kAssetsChannel = 2;
+constexpr qint64 kMediaChunkRawBytes = 32 * 1024;
+constexpr qint64 kMediaPushImageMaxBytes = 512 * 1024;
+constexpr qint64 kHistoryMediaPushBudget = 8 * 1024 * 1024;
+constexpr qint64 kMediaTransferTtlMs = 120000;
+constexpr qint64 kMediaRequestThrottleMs = 3000;
 constexpr const char* kGuestChatService = "__guest-room__";
+
+QString cleanMediaMime(const QString& value) {
+	if (value.size() < 3 || value.size() > 80) {
+		return QStringLiteral("application/octet-stream");
+	}
+	for (const QChar ch : value) {
+		const bool ok = (ch >= QLatin1Char('a') && ch <= QLatin1Char('z'))
+			|| (ch >= QLatin1Char('A') && ch <= QLatin1Char('Z'))
+			|| (ch >= QLatin1Char('0') && ch <= QLatin1Char('9'))
+			|| ch == QLatin1Char('/') || ch == QLatin1Char('+')
+			|| ch == QLatin1Char('-') || ch == QLatin1Char('.');
+		if (!ok) {
+			return QStringLiteral("application/octet-stream");
+		}
+	}
+	return value.toLower();
+}
 
 QString disconnectReasonName(DisconnectReason reason) {
 	switch (reason) {
@@ -102,6 +127,17 @@ public:
 		qint64 receivedAtMs = 0;
 	};
 
+	struct IncomingMedia {
+		QString mime;
+		qint64 totalSize = 0;
+		int count = 0;
+		QVector<QByteArray> parts;
+		QVector<bool> received;
+		int receivedCount = 0;
+		qint64 receivedBytes = 0;
+		qint64 updatedAtMs = 0;
+	};
+
 	Private(CollabHostService* q, CollabNetworkService* network, UsersService* users,
 		std::unique_ptr<ICollabStorage> storage, CollabNamesService* names,
 		DatabasesService* databases)
@@ -137,6 +173,12 @@ public:
 	QHash<QString, QHash<PeerId, PresenceEntry>> presences;
 	QHash<QString, quint64> localPresenceSeq;
 	LockRegistry lockRegistry;
+	CollabMediaStore* mediaStore = nullptr;
+	QPointer<StickerPackService> stickerPacks;
+	mutable std::unique_ptr<CollabMediaStore> ownedMediaStore;
+	QHash<QString, IncomingMedia> incomingMedia;
+	QHash<QString, qint64> lastMediaRequests;
+	QHash<QString, qint64> lastMediaServes;
 	QHash<QString, quint64> localLockSeq;
 	QHash<QString, AuthorityState> authorityStates;
 	QHash<QString, ServiceDescriptor> standbyDescriptors;
@@ -1046,6 +1088,251 @@ public:
 			replica.state()));
 	}
 
+	CollabMediaStore* ensureMediaStore() const {
+		if (mediaStore) {
+			return mediaStore;
+		}
+		if (!ownedMediaStore) {
+			const std::shared_ptr<CommandContext> global = network
+				? network->globalContext() : nullptr;
+			ownedMediaStore = std::make_unique<CollabMediaStore>(databases,
+				global, nullptr);
+		}
+		return ownedMediaStore.get();
+	}
+
+	ChannelId mediaChannelFor(const PeerId& peer) const {
+		if (!network) {
+			return kControlChannel;
+		}
+		return network->channel(peer, kAssetsChannel)
+			? kAssetsChannel : kControlChannel;
+	}
+
+	bool sendMediaEnvelope(const PeerId& peer, QJsonObject object) {
+		if (!network || !network->isRunning()) {
+			return false;
+		}
+		object.insert(QStringLiteral("v"), 1);
+		const QByteArray payload = QJsonDocument(object).toJson(
+			QJsonDocument::Compact);
+		QString error;
+		const ChannelId channel = mediaChannelFor(peer);
+		if (network->send(peer, channel, payload, &error)) {
+			return true;
+		}
+		// Канал assets не согласован с частью клиентов — fallback на control.
+		return channel != kControlChannel
+			&& network->send(peer, kControlChannel, payload, &error);
+	}
+
+	bool pushMediaToPeer(const PeerId& peer, const QString& hash, QString* error) {
+		auto* store = ensureMediaStore();
+		if (!store) {
+			if (error) {
+				*error = QStringLiteral("Медиа-хранилище недоступно.");
+			}
+			return false;
+		}
+		const QByteArray data = store->get(hash);
+		if (data.isEmpty()) {
+			if (error) {
+				*error = QStringLiteral("Медиа-объект не найден в локальном кеше.");
+			}
+			return false;
+		}
+		QString mime = QStringLiteral("application/octet-stream");
+		if (const auto info = store->info(hash)) {
+			mime = info->mime;
+		}
+		const qint64 totalSize = data.size();
+		const int count = qMax(1,
+			static_cast<int>((totalSize + kMediaChunkRawBytes - 1)
+				/ kMediaChunkRawBytes));
+		for (int index = 0; index < count; index++) {
+			const QByteArray chunk = data.mid(
+				static_cast<int>(index * kMediaChunkRawBytes),
+				static_cast<int>(kMediaChunkRawBytes));
+			QJsonObject object;
+			object.insert(QStringLiteral("type"), QStringLiteral("media-chunk"));
+			object.insert(QStringLiteral("hash"), hash);
+			object.insert(QStringLiteral("mime"), mime);
+			object.insert(QStringLiteral("size"), totalSize);
+			object.insert(QStringLiteral("index"), index);
+			object.insert(QStringLiteral("count"), count);
+			object.insert(QStringLiteral("data"),
+				QString::fromLatin1(chunk.toBase64()));
+			if (!sendMediaEnvelope(peer, object)) {
+				if (error) {
+					*error = QStringLiteral("Не удалось передать чанк медиа пиру.");
+				}
+				return false;
+			}
+		}
+		return true;
+	}
+
+	QJsonArray messageAttachments(const QString& text) {
+		QJsonArray list;
+		QSet<QString> seen;
+		auto* store = ensureMediaStore();
+		if (!store) {
+			return list;
+		}
+		for (const auto& info : store->attachmentsForText(text)) {
+			seen.insert(info.hash);
+			list.append(info.toJson());
+		}
+		if (stickerPacks) {
+			static const QRegularExpression tokenPattern(
+				QStringLiteral(":([A-Za-z0-9_./+\\-]{1,120}):"));
+			auto matchIt = tokenPattern.globalMatch(text);
+			while (matchIt.hasNext()) {
+				const QString inner = matchIt.next().captured(1);
+				const auto sticker = stickerPacks->findSticker(inner);
+				if (!sticker || seen.contains(sticker->mediaHash)) {
+					continue;
+				}
+				if (const auto info = store->info(sticker->mediaHash)) {
+					QJsonObject object = info->toJson();
+					object.insert(QStringLiteral("name"), inner);
+					list.append(object);
+					seen.insert(info->hash);
+				}
+			}
+		}
+		return list;
+	}
+
+	void pushSmallImagesForMessage(const PeerId& peer,
+		const ChatMessage& message, qint64* budget = nullptr) {
+		auto* store = ensureMediaStore();
+		if (!store) {
+			return;
+		}
+		QVector<QString> hashes = CollabMediaStore::hashesInText(message.text);
+		QSet<QString> seen(hashes.begin(), hashes.end());
+		for (const auto& value : message.attachments) {
+			const QString hash = value.toObject()
+				.value(QStringLiteral("hash")).toString().toLower();
+			if (CollabMediaStore::isHexHash(hash) && !seen.contains(hash)) {
+				seen.insert(hash);
+				hashes.append(hash);
+			}
+		}
+		for (const auto& hash : hashes) {
+			if (!store->has(hash)) {
+				continue;
+			}
+			const auto info = store->info(hash);
+			if (!info || info->size <= 0
+				|| info->size > kMediaPushImageMaxBytes) {
+				continue;
+			}
+			// Видео и gif целиком без запроса не передаются: только по media-request.
+			if (!info->mime.startsWith(QStringLiteral("image/"))
+				|| info->mime == QLatin1String("image/gif")) {
+				continue;
+			}
+			if (budget && *budget < info->size) {
+				continue;
+			}
+			if (pushMediaToPeer(peer, hash, nullptr) && budget) {
+				*budget -= info->size;
+			}
+		}
+	}
+
+	void handleMediaMessage(const PeerId& peer, const QString& type,
+		const QJsonObject& body) {
+		auto* store = ensureMediaStore();
+		if (!store) {
+			return;
+		}
+		const QString hash = body.value(QStringLiteral("hash")).toString().toLower();
+		if (!CollabMediaStore::isHexHash(hash)) {
+			return;
+		}
+
+		if (type == QLatin1String("media-request")) {
+			if (!store->has(hash)) {
+				return;
+			}
+			const QString serveKey = QString::fromLatin1(peer.toHex()) + QLatin1Char(':') + hash;
+			const qint64 now = QDateTime::currentMSecsSinceEpoch();
+			if (lastMediaServes.value(serveKey, 0) + 500 > now) {
+				return;
+			}
+			lastMediaServes.insert(serveKey, now);
+			pushMediaToPeer(peer, hash, nullptr);
+			return;
+		}
+
+		const int count = body.value(QStringLiteral("count")).toInt(0);
+		const int index = body.value(QStringLiteral("index")).toInt(-1);
+		const qint64 totalSize = body.value(QStringLiteral("size")).toInteger(0);
+		if (count <= 0 || count > 100000 || index < 0 || index >= count
+			|| totalSize <= 0 || totalSize > store->maxAttachmentBytes()) {
+			return;
+		}
+		const QByteArray chunk = QByteArray::fromBase64(
+			body.value(QStringLiteral("data")).toString().toLatin1());
+		if (chunk.isEmpty() || chunk.size() > kMediaChunkRawBytes * 2) {
+			return;
+		}
+
+		const qint64 now = QDateTime::currentMSecsSinceEpoch();
+		for (auto it = incomingMedia.begin(); it != incomingMedia.end();) {
+			if (now - it.value().updatedAtMs > kMediaTransferTtlMs) {
+				it = incomingMedia.erase(it);
+			}
+			else {
+				++it;
+			}
+		}
+
+		const QString key = QString::fromLatin1(peer.toHex()) + QLatin1Char(':') + hash;
+		auto it = incomingMedia.find(key);
+		if (it == incomingMedia.end() || it->count != count
+			|| it->totalSize != totalSize) {
+			IncomingMedia fresh;
+			fresh.mime = cleanMediaMime(body.value(QStringLiteral("mime")).toString());
+			fresh.totalSize = totalSize;
+			fresh.count = count;
+			fresh.parts.resize(count);
+			fresh.received.fill(false, count);
+			fresh.updatedAtMs = now;
+			it = incomingMedia.insert(key, fresh);
+		}
+		IncomingMedia& entry = it.value();
+		entry.updatedAtMs = now;
+		if (!entry.received.at(index)) {
+			entry.received[index] = true;
+			entry.parts[index] = chunk;
+			entry.receivedCount++;
+			entry.receivedBytes += chunk.size();
+		}
+		if (entry.receivedCount < entry.count) {
+			return;
+		}
+
+		QByteArray assembled;
+		assembled.reserve(static_cast<int>(totalSize));
+		for (const auto& part : entry.parts) {
+			assembled.append(part);
+		}
+		const QString mime = entry.mime;
+		incomingMedia.erase(it);
+
+		// Хеш из сообщения не доверенный: сверяем sha256 собранных байтов.
+		if (assembled.size() != totalSize
+			|| CollabMediaStore::hashForData(assembled) != hash) {
+			qWarning() << "CollabHostService: media hash mismatch, dropped" << hash;
+			return;
+		}
+		store->put(assembled, mime, 0, nullptr);
+	}
+
 	void sendChatHistory(const PeerId& peer, const QString& serviceId) {
 		if (!q || serviceId.isEmpty()) {
 			return;
@@ -1054,6 +1341,12 @@ public:
 		for (int i = history.size() - 1; i >= 0; i--) {
 			sendToChannel(peer, kControlChannel,
 				ChatMessages::encode(history.at(i)));
+		}
+		// Снапшот истории несёт мелкие статичные картинки сразу; видео и gif
+		// получатель запрашивает отдельно по media-request.
+		qint64 budget = kHistoryMediaPushBudget;
+		for (int i = history.size() - 1; i >= 0 && budget > 0; i--) {
+			pushSmallImagesForMessage(peer, history.at(i), &budget);
 		}
 	}
 
@@ -1174,6 +1467,15 @@ public:
 		}
 		else {
 			message->storageId = chatStorageId(message->serviceId);
+		}
+		if (auto* store = ensureMediaStore(); store && store->autoDownload()) {
+			for (const auto& value : message->attachments) {
+				const QString hash = value.toObject()
+					.value(QStringLiteral("hash")).toString();
+				if (CollabMediaStore::isHexHash(hash) && !store->has(hash)) {
+					q->requestMedia(hash, message->serviceId, nullptr);
+				}
+			}
 		}
 		emit q->chatMessageReceived(message->serviceId, *message);
 	}
@@ -3291,6 +3593,11 @@ bool CollabHostService::sendChat(const QString& serviceId, const QString& text,
 		? d->users->identityCard()->displayName : QString();
 	message.text = body;
 	message.timestampMs = QDateTime::currentMSecsSinceEpoch();
+	const QJsonArray attachments = d->messageAttachments(body);
+	if (!attachments.isEmpty()) {
+		message.attachments = attachments;
+		message.kind = QStringLiteral("media");
+	}
 	// Цвет назначает ведущий: у гостя номер в палитре проставит сервер,
 	// иначе при переподключении цвет разошёлся бы с профилем узла.
 	if (runtime->hosting) {
@@ -3300,6 +3607,7 @@ bool CollabHostService::sendChat(const QString& serviceId, const QString& text,
 		}
 		for (const auto& peer : runtime->peers) {
 			d->sendToChannel(peer, kControlChannel, ChatMessages::encode(message));
+			d->pushSmallImagesForMessage(peer, message);
 		}
 		emit chatMessageReceived(serviceId, message);
 		return true;
@@ -3310,8 +3618,12 @@ bool CollabHostService::sendChat(const QString& serviceId, const QString& text,
 		}
 		return false;
 	}
-	return d->network && d->network->send(runtime->hostPeer, kControlChannel,
-		ChatMessages::encode(message), error);
+	const bool sent = d->network && d->network->send(runtime->hostPeer,
+		kControlChannel, ChatMessages::encode(message), error);
+	if (sent) {
+		d->pushSmallImagesForMessage(runtime->hostPeer, message);
+	}
+	return sent;
 }
 
 bool CollabHostService::sendGuestChat(const PeerId& peer, const QString& text,
@@ -3526,11 +3838,108 @@ bool CollabHostService::appendLocalChat(const QString& chatId,
 	message.text = body;
 	message.timestampMs = QDateTime::currentMSecsSinceEpoch();
 	message.color = d->participantColor(message.author);
+	const QJsonArray attachments = d->messageAttachments(body);
+	if (!attachments.isEmpty()) {
+		message.attachments = attachments;
+		message.kind = QStringLiteral("media");
+	}
 	if (auto* journal = d->chatJournalFor(chatId)) {
 		journal->append(message, nullptr);
 	}
 	emit chatMessageReceived(chatId, message);
 	return true;
+}
+
+CollabMediaStore* CollabHostService::mediaStore() const {
+	return d->ensureMediaStore();
+}
+
+void CollabHostService::setMediaStore(CollabMediaStore* store) {
+	d->mediaStore = store;
+}
+
+void CollabHostService::setStickerPackService(StickerPackService* service) {
+	d->stickerPacks = service;
+}
+
+bool CollabHostService::sendMediaToPeer(const PeerId& peer, const QString& hash,
+	QString* error) {
+	const QString key = hash.toLower();
+	if (!CollabMediaStore::isHexHash(key)) {
+		if (error) {
+			*error = QStringLiteral("Некорректный хеш медиа.");
+		}
+		return false;
+	}
+	return d->pushMediaToPeer(peer, key, error);
+}
+
+bool CollabHostService::requestMedia(const QString& hash,
+	const QString& serviceId, QString* error) {
+	const QString key = hash.toLower();
+	if (!CollabMediaStore::isHexHash(key)) {
+		if (error) {
+			*error = QStringLiteral("Некорректный хеш медиа.");
+		}
+		return false;
+	}
+	auto* store = d->ensureMediaStore();
+	if (store && store->has(key)) {
+		return true;
+	}
+	const qint64 now = QDateTime::currentMSecsSinceEpoch();
+	const auto last = d->lastMediaRequests.constFind(key);
+	if (last != d->lastMediaRequests.constEnd()
+		&& last.value() + kMediaRequestThrottleMs > now) {
+		return true;
+	}
+	d->lastMediaRequests.insert(key, now);
+
+	QVector<PeerId> targets;
+	QSet<PeerId> seen;
+	if (!serviceId.isEmpty()) {
+		if (auto* runtime = d->runtimeFor(serviceId)) {
+			if (!runtime->hosting && !runtime->hostPeer.isEmpty()
+				&& !seen.contains(runtime->hostPeer)) {
+				seen.insert(runtime->hostPeer);
+				targets.append(runtime->hostPeer);
+			}
+			for (const auto& peer : runtime->peers) {
+				if (!seen.contains(peer)) {
+					seen.insert(peer);
+					targets.append(peer);
+				}
+			}
+		}
+	}
+	if (targets.isEmpty() && d->network) {
+		for (const auto& session : d->network->peers()) {
+			if (!seen.contains(session.id)) {
+				seen.insert(session.id);
+				targets.append(session.id);
+			}
+		}
+	}
+	if (targets.isEmpty()) {
+		if (error) {
+			*error = QStringLiteral("Нет пиров для запроса медиа.");
+		}
+		return false;
+	}
+
+	QJsonObject request;
+	request.insert(QStringLiteral("type"), QStringLiteral("media-request"));
+	request.insert(QStringLiteral("hash"), key);
+	int sent = 0;
+	for (const auto& peer : targets) {
+		if (d->sendMediaEnvelope(peer, request)) {
+			sent++;
+		}
+	}
+	if (sent == 0 && error) {
+		*error = QStringLiteral("Не удалось отправить запрос медиа.");
+	}
+	return sent > 0;
 }
 
 bool CollabHostService::canEditAllRules(const QString& serviceId,
@@ -4201,12 +4610,17 @@ void CollabHostService::onMessageReceived(const PeerId& peer, ChannelId channel,
 		onPresenceMessage(peer, payload);
 		return;
 	}
-	if (channel != kControlChannel) {
+	if (channel != kControlChannel && channel != kAssetsChannel) {
 		return;
 	}
 	QString error;
 	const auto message = CollabMessages::decode(payload, &error);
 	if (!message) {
+		return;
+	}
+	if (message->type == QStringLiteral("media-request")
+		|| message->type == QStringLiteral("media-chunk")) {
+		d->handleMediaMessage(peer, message->type, message->body);
 		return;
 	}
 	if (message->type == QStringLiteral("service-leave")) {

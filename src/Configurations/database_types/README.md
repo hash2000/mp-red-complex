@@ -11,8 +11,10 @@ database-types:
   items:
     - accounts
     - board
+    - collab_media
     - documents
     - fetch_api
+    - stickers
     - game
     - messages
     - system_router
@@ -34,6 +36,10 @@ database-types:
 `text_chunks` с правилами частей текста, `text_editor` с кешем редакторов или
 `documents` с тегами и сессиями документов) работают после обновления
 приложения без `--system-check-reset`.
+
+Тип `collab_media` (`encrypted: false`) — content-addressed медиа-хранилище
+вложений чата и стикеров (`media_items` по `sha256`), а `stickers` — единая
+база стикер-паков (`packs`/`stickers`, ссылки на `media_hash`).
 
 Тип `documents` хранит общие сведения о документах: теги классов
 (`document_tags`, по ним фильтруется диалог создания и выбирается редактор

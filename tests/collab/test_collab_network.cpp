@@ -1,6 +1,19 @@
 #include <QtTest/QtTest>
 
 #include "Content/CollabModule/chat/chat_theme.h"
+#include "Content/CollabModule/chat/chat_input.h"
+#include "Content/CollabModule/storage/collab_media_store.h"
+#include "Content/CollabModule/services/sticker_pack_service.h"
+#include "Content/CollabModule/services/collab_options.h"
+#include "Content/CollabModule/documents/sticker_pack_document.h"
+#include "Content/CollabModule/documents/sticker_pack_document/new_sticker_pack_dialog.h"
+#include "Content/CollabModule/documents/sticker_pack_document/rename_sticker_dialog.h"
+#include "Libs/BaseWidgets/ribbon/document_ribbon.h"
+#include "Libs/BaseWidgets/ribbon/ribbon_button.h"
+#include "Libs/Engine/scripting/system_options/system_options_registry.h"
+#include "Libs/Engine/scripting/system_options/system_option.h"
+#include "Libs/BaseWidgets/editor/widgets/paged_text_editor.h"
+#include "Libs/Engine/scripting/parser/markdown/markdown.h"
 #include "Content/CollabModule/services/collab_network_service.h"
 #include "Content/CollabModule/services/collab_host_service.h"
 #include "Content/CollabModule/services/collab_e2e.h"
@@ -34,12 +47,35 @@
 #include "Libs/Net/i_peer_channel.h"
 #include "Libs/Resources/resources.h"
 
+#include <QApplication>
+#include <QBuffer>
+#include <QClipboard>
+#include <QComboBox>
+#include <QContextMenuEvent>
 #include <QDir>
 #include <QFile>
 #include <QHostAddress>
+#include <QImage>
 #include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QKeyEvent>
+#include <QListWidget>
+#include <QMessageBox>
+#include <QShortcut>
+#include <QMenu>
+#include <QMimeData>
+#include <QDropEvent>
+#include <QDragEnterEvent>
+#include <QPointer>
+#include <QPushButton>
 #include <QSignalSpy>
 #include <QTemporaryDir>
+#include <QTabWidget>
+#include <QThread>
+#include <QTimer>
+#include <QToolButton>
+#include <QUrl>
 
 #include <memory>
 
@@ -307,6 +343,7 @@ std::unique_ptr<CollabNetworkService> makeService(TestController& controller,
 		config.channels = {
 			{ 0, QStringLiteral("control"), Reliability::ReliableOrdered, 64 * 1024 },
 			{ 1, QStringLiteral("document"), Reliability::ReliableOrdered, 256 * 1024 },
+			{ 2, QStringLiteral("assets"), Reliability::Reliable, 64 * 1024 },
 			{ 7, QStringLiteral("presence"), Reliability::Unreliable, 16 * 1024 },
 		};
 		return true;
@@ -323,6 +360,51 @@ std::unique_ptr<CollabNetworkService> makeService(TestController& controller,
 			return std::make_unique<LoopbackTransport>(&network);
 		},
 		configFactory, std::move(crypto));
+}
+
+std::shared_ptr<CommandContext> addDbTypeToScope(
+	const std::shared_ptr<CommandContext>& types, const QString& typeName,
+	const QString& upRel, const QString& downRel, bool encrypted) {
+	if (!types) {
+		return nullptr;
+	}
+	auto type = types->createScopedContext(typeName);
+	type->setVariable(QStringLiteral("description"), QStringLiteral("test"));
+	type->setVariable(QStringLiteral("encrypted"), encrypted);
+	type->setVariable(QStringLiteral("wal.checkInterval"), 60000);
+	type->setVariable(QStringLiteral("wal.maxSizeMb"), 20);
+
+	QFile up(QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR)
+		+ QStringLiteral("/database_types/migrations/") + upRel);
+	QFile down(QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR)
+		+ QStringLiteral("/database_types/migrations/") + downRel);
+	if (!up.open(QIODevice::ReadOnly | QIODevice::Text)
+		|| !down.open(QIODevice::ReadOnly | QIODevice::Text)) {
+		return nullptr;
+	}
+	QVariantMap migration;
+	migration.insert(QStringLiteral("version"), QVariant::fromValue<qint64>(20261225120000));
+	migration.insert(QStringLiteral("description"), typeName);
+	migration.insert(QStringLiteral("up"), QString::fromUtf8(up.readAll()));
+	migration.insert(QStringLiteral("down"), QString::fromUtf8(down.readAll()));
+	type->setVariable(QStringLiteral("migrations"), QVariantList{ migration });
+	return type;
+}
+
+std::shared_ptr<CommandContext> makeTypesScope(
+	const std::shared_ptr<CommandContext>& global) {
+	auto db = global->createScopedContext(QStringLiteral("database"));
+	return db->createScopedContext(QStringLiteral("types"));
+}
+
+QByteArray makePngBytes(const QColor& color, int width = 40, int height = 32) {
+	QImage image(width, height, QImage::Format_ARGB32);
+	image.fill(color);
+	QByteArray bytes;
+	QBuffer buffer(&bytes);
+	buffer.open(QIODevice::WriteOnly);
+	image.save(&buffer, "PNG");
+	return bytes;
 }
 
 } // namespace
@@ -372,6 +454,13 @@ private slots:
 	void testBoardCrdt_ConnectionAddIsIdempotent();
 	void testBoardCrdt_OrderChangesZOrder();
 	void testChatTheme_CardLinesAndFill();
+	void testMediaStore_QuotasDedupAndOptions();
+	void testStickers_PackCrudZipAndDocument();
+	void testStickers_PersistenceAcrossRestart();
+	void testStickers_RibbonSelectionKeysAndOpenDatabase();
+	void testStickers_UnencryptedMediaMigrationAndRename();
+	void testChatInput_MediaPasteDragDropAndPicker();
+	void testChatMedia_NetworkChunksAndHashVerification();
 };
 
 void TestCollabNetwork::testNetwork_DisabledByDefault() {
@@ -2568,6 +2657,908 @@ void TestCollabNetwork::testChatTheme_CardLinesAndFill() {
 	QCOMPARE(darkHeader.left.color, accent);
 	QVERIFY(darkHeader.left.width > 0);
 	QVERIFY(dark.bubbleStyle(true).bottom.isVisible());
+}
+
+void TestCollabNetwork::testMediaStore_QuotasDedupAndOptions() {
+	SystemOptionsRegistry options;
+	registerCollabSystemOptions(options);
+	QVERIFY(options.option(QString::fromLatin1(SystemOptions::kChatMediaMaxBytes)).has_value());
+	QVERIFY(options.option(QString::fromLatin1(SystemOptions::kChatMediaCacheDays)).has_value());
+	QVERIFY(options.option(QString::fromLatin1(SystemOptions::kChatAttachmentMaxBytes)).has_value());
+	QVERIFY(options.option(QString::fromLatin1(SystemOptions::kChatHistoryMaxBytes)).has_value());
+	QVERIFY(options.option(QString::fromLatin1(SystemOptions::kChatMediaAutoDownload)).has_value());
+	QVERIFY(options.option(QString::fromLatin1(SystemOptions::kChatMediaDbAlias)).has_value());
+	QCOMPARE(options.defaultValue(QString::fromLatin1(SystemOptions::kChatMediaMaxBytes)).toInt(),
+		SystemOptions::kChatMediaMaxBytesDefault);
+
+	QTemporaryDir dir;
+	QVERIFY(dir.isValid());
+	Resources resources;
+	resources.Directories.set(QStringLiteral("path.databases"), QDir(dir.path()));
+	TestController controller;
+	const auto types = makeTypesScope(controller.globalContext());
+	const auto mediaType = addDbTypeToScope(types, QStringLiteral("collab_media"),
+		QStringLiteral("collab_media/20261225120000-up-Initialize-media.sql"),
+		QStringLiteral("collab_media/20261225120000-down.sql"), false);
+	QVERIFY(mediaType != nullptr);
+
+	auto global = controller.globalContext();
+	global->setVariable(QString::fromLatin1(SystemOptions::kChatAttachmentMaxBytes), 4096);
+	global->setVariable(QString::fromLatin1(SystemOptions::kChatMediaMaxBytes), 8192);
+	global->setVariable(QString::fromLatin1(SystemOptions::kChatMediaCacheDays), 30);
+	global->setVariable(QString::fromLatin1(SystemOptions::kChatMediaDbAlias),
+		QStringLiteral("collab_media"));
+
+	{
+		DatabasesService databases(&resources, global);
+		CollabMediaStore store(&databases, global);
+		QSignalSpy available(&store, &CollabMediaStore::mediaAvailable);
+
+		QByteArray first(2500, '\x11');
+		QString error;
+		const QString h1 = store.put(first, QStringLiteral("image/png"), 0, &error);
+		QVERIFY2(!h1.isEmpty(), qPrintable(error));
+		QCOMPARE(h1.size(), 64);
+		QVERIFY(CollabMediaStore::isHexHash(h1));
+		QCOMPARE(store.get(h1), first);
+		QCOMPARE(store.dataForSource(CollabMediaStore::sourceForHash(h1)), first);
+		QVERIFY(store.has(h1));
+		QCOMPARE(available.count(), 1);
+
+		QCOMPARE(store.put(first, QStringLiteral("image/png")), h1);
+		QCOMPARE(available.count(), 1);
+		QCOMPARE(store.totalStoredBytes(), qint64(first.size()));
+
+		const QString tooBig = store.put(QByteArray(5000, 'x'),
+			QStringLiteral("video/mp4"), 0, &error);
+		QVERIFY(tooBig.isEmpty());
+		QVERIFY(!error.isEmpty());
+		QCOMPARE(store.maxAttachmentBytes(), qint64(4096));
+
+		QString lastHash = h1;
+		for (int i = 2; i <= 5; i++) {
+			QThread::msleep(5);
+			lastHash = store.put(QByteArray(2500, char('a' + i)),
+				QStringLiteral("image/png"));
+			QVERIFY(!lastHash.isEmpty());
+		}
+		QVERIFY(store.totalStoredBytes() <= 8192);
+		QVERIFY(store.has(lastHash));
+
+		CollabMediaStore readerStore(&databases, global);
+		QCOMPARE(readerStore.get(lastHash).size(), 2500);
+		const auto info = readerStore.info(lastHash);
+		QVERIFY(info.has_value());
+		QCOMPARE(info->mime, QStringLiteral("image/png"));
+
+		const QString text = QStringLiteral("a media:%1 b media:%1")
+			.arg(lastHash);
+		QCOMPARE(CollabMediaStore::hashesInText(text).size(), 1);
+		QCOMPARE(store.attachmentsForText(text).size(), 1);
+	}
+}
+
+void TestCollabNetwork::testStickers_PackCrudZipAndDocument() {
+	QTemporaryDir dir;
+	QVERIFY(dir.isValid());
+	Resources resources;
+	resources.Directories.set(QStringLiteral("path.databases"), QDir(dir.path()));
+	TestController controller;
+	const auto types = makeTypesScope(controller.globalContext());
+	const auto stickersType = addDbTypeToScope(types, QStringLiteral("stickers"),
+		QStringLiteral("stickers/20261225121000-up-Initialize-stickers.sql"),
+		QStringLiteral("stickers/20261225121000-down.sql"), false);
+	const auto mediaType = addDbTypeToScope(types, QStringLiteral("collab_media"),
+		QStringLiteral("collab_media/20261225120000-up-Initialize-media.sql"),
+		QStringLiteral("collab_media/20261225120000-down.sql"), false);
+	QVERIFY(stickersType != nullptr && mediaType != nullptr);
+	controller.globalContext()->setVariable(
+		QString::fromLatin1(SystemOptions::kChatMediaDbAlias),
+		QStringLiteral("collab_media"));
+
+	{
+		DatabasesService databases(&resources, controller.globalContext());
+		CollabMediaStore media(&databases, controller.globalContext());
+		StickerPackService stickers(&databases, &media);
+
+		QString error;
+		const QString packId = stickers.createPack(QStringLiteral("fun_pack"),
+			QStringLiteral("Fun Pack"), {}, &error);
+		QVERIFY2(!packId.isEmpty(), qPrintable(error));
+		QVERIFY(stickers.createPack(QStringLiteral("плохой код!"),
+			QStringLiteral("bad"), {}, &error).isEmpty());
+		QVERIFY(stickers.createPack(QStringLiteral("fun_pack"),
+			QStringLiteral("dup"), {}, &error).isEmpty());
+
+		const QByteArray png = makePngBytes(Qt::green);
+		const auto s1 = stickers.addStickerFromData(packId, png,
+			QStringLiteral("image/png"), QStringLiteral("cat"), QString(), &error);
+		QVERIFY2(s1.has_value(), qPrintable(error));
+		QCOMPARE(s1->name, QStringLiteral("cat"));
+		QCOMPARE(s1->mediaHash, CollabMediaStore::hashForData(png));
+		QCOMPARE(stickers.addStickerFromData(packId, png,
+			QStringLiteral("image/png"), QStringLiteral("cat")).value().name,
+			QStringLiteral("cat_2"));
+		const auto cyrillic = stickers.addStickerFromData(packId, png,
+			QStringLiteral("image/png"), QStringLiteral("Моя картинка"));
+		QVERIFY(cyrillic.has_value());
+		QVERIFY(!cyrillic->name.contains(QLatin1Char(' ')));
+
+		QCOMPARE(StickerPackService::markdownToken(QStringLiteral("fun_pack"),
+			QStringLiteral("cat")), QStringLiteral(":fun_pack/cat:"));
+		const auto found = stickers.findSticker(QStringLiteral("fun_pack/cat"));
+		QVERIFY(found.has_value());
+		QCOMPARE(found->mediaHash, s1->mediaHash);
+		QVERIFY(!stickers.stickerPixmap(QStringLiteral(":fun_pack/cat:")).isNull());
+
+		const QString pngPath = dir.filePath(QStringLiteral("source.png"));
+		QFile pngFile(pngPath);
+		QVERIFY(pngFile.open(QIODevice::WriteOnly));
+		QVERIFY(pngFile.write(png) == png.size());
+		pngFile.close();
+		QVERIFY(stickers.addStickerFromFile(packId, pngPath).has_value());
+		QCOMPARE(stickers.packStickers(packId).size(), 4);
+
+		const qint64 bytesBeforeExport = media.totalStoredBytes();
+		const QString zipPath = dir.filePath(QStringLiteral("pack.zip"));
+		QVERIFY2(stickers.exportPack(packId, zipPath, &error), qPrintable(error));
+		QVERIFY(QFileInfo(zipPath).size() > 0);
+
+		const auto importedId = stickers.importPack(zipPath, &error);
+		QVERIFY2(importedId.has_value(), qPrintable(error));
+		QVERIFY(*importedId != packId);
+		QCOMPARE(stickers.packStickers(*importedId).size(), 4);
+		QCOMPARE(media.totalStoredBytes(), bytesBeforeExport);
+
+		QVERIFY(stickers.updateSticker(s1->id, QStringLiteral("renamed"),
+			QStringLiteral("😀"), &error));
+		QVERIFY(stickers.findSticker(QStringLiteral("fun_pack/renamed")).has_value());
+
+		// Диалог параметров нового пака проверяет код до закрытия.
+		NewStickerPackDialog dialog;
+		dialog.setParams(QStringLiteral("bad code!"), QString(), QString());
+		dialog.accept();
+		QCOMPARE(dialog.result(), int(QDialog::Rejected));
+		dialog.setParams(QStringLiteral("ok_pack"), QStringLiteral("OK"), QString());
+		dialog.accept();
+		QCOMPARE(dialog.result(), int(QDialog::Accepted));
+		QCOMPARE(dialog.packCode(), QStringLiteral("ok_pack"));
+
+		{
+			StickerPackDocument doc(&stickers);
+			doc.resize(480, 600);
+			QVERIFY(doc.findChild<DocumentRibbon*>(QStringLiteral("StickerPackRibbon")));
+			QVERIFY(doc.createNewPack(QStringLiteral("doc_pack"),
+				QStringLiteral("Doc Pack"), QString()));
+			QVERIFY(doc.currentPackId().isEmpty());
+			QVERIFY(doc.isModified());
+			QVERIFY(doc.addStickerFiles({ pngPath }));
+			// Изменения ещё не в базе: модель рабочая, до нажатия «Сохранить».
+			QVERIFY(doc.isModified());
+			QVERIFY(!stickers.findPack(QStringLiteral("doc_pack")).has_value());
+
+			// Закрытие с «Cancel» оставляет документ открытым с правками.
+			QTimer::singleShot(20, &doc, [] {
+				if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+					box->button(QMessageBox::Cancel)->click();
+				}
+			});
+			QVERIFY(!doc.maybeClose());
+			QVERIFY(doc.isModified());
+
+			// Закрытие с «Save» вызывает save() и записывает пак в базу.
+			QTimer::singleShot(20, &doc, [] {
+				if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+					box->button(QMessageBox::Save)->click();
+				}
+			});
+			QVERIFY(doc.maybeClose());
+			QVERIFY(!doc.isModified());
+			const auto savedPack = stickers.findPack(QStringLiteral("doc_pack"));
+			QVERIFY(savedPack.has_value());
+			QCOMPARE(stickers.packStickers(savedPack->id).size(), 1);
+			QVERIFY(doc.exportToArchive(dir.filePath(QStringLiteral("doc.zip"))));
+		}
+
+		QVERIFY(stickers.removePack(packId, &error));
+		QVERIFY(!stickers.findPack(packId).has_value());
+		QVERIFY(stickers.packStickers(packId).isEmpty());
+	}
+}
+
+void TestCollabNetwork::testStickers_PersistenceAcrossRestart() {
+	QTemporaryDir dir;
+	QVERIFY(dir.isValid());
+	Resources resources;
+	resources.Directories.set(QStringLiteral("path.databases"), QDir(dir.path()));
+	TestController controller;
+	const auto types = makeTypesScope(controller.globalContext());
+	const auto stickersType = addDbTypeToScope(types, QStringLiteral("stickers"),
+		QStringLiteral("stickers/20261225121000-up-Initialize-stickers.sql"),
+		QStringLiteral("stickers/20261225121000-down.sql"), false);
+	const auto mediaType = addDbTypeToScope(types, QStringLiteral("collab_media"),
+		QStringLiteral("collab_media/20261225120000-up-Initialize-media.sql"),
+		QStringLiteral("collab_media/20261225120000-down.sql"), false);
+	QVERIFY(stickersType && mediaType);
+
+	const QByteArray png = makePngBytes(Qt::magenta, 48, 48);
+	QString mediaHash;
+	QString stickerName;
+	{
+		DatabasesService db1(&resources, controller.globalContext());
+		CollabMediaStore media1(&db1, controller.globalContext());
+		StickerPackService stickers1(&db1, &media1);
+		QString error;
+		const QString packId = stickers1.createPack(QStringLiteral("persist_pack"),
+			QStringLiteral("Persist"), {}, &error);
+		QVERIFY2(!packId.isEmpty(), qPrintable(error));
+		const auto s = stickers1.addStickerFromData(packId, png,
+			QStringLiteral("image/png"), QStringLiteral("cat"), QString(), &error);
+		QVERIFY2(s.has_value(), qPrintable(error));
+		mediaHash = s->mediaHash;
+		stickerName = s->name;
+		// Сбрасываем память хранилища перед выходом из блока: читаем уже из БД.
+		QCOMPARE(media1.get(mediaHash), png);
+	}
+
+	// Полностью новый набор сервисов (как после перезапуска приложения).
+	{
+		DatabasesService db2(&resources, controller.globalContext());
+		CollabMediaStore media2(&db2, controller.globalContext());
+		StickerPackService stickers2(&db2, &media2);
+		QCOMPARE(media2.get(mediaHash), png);
+		const QString token = QStringLiteral("persist_pack/") + stickerName;
+		QCOMPARE(stickers2.stickerData(token), png);
+		QVERIFY(!stickers2.stickerPixmap(token).isNull());
+
+		StickerPackDocument doc(&stickers2);
+		auto* list = doc.findChild<QListWidget*>(QStringLiteral("StickerPackList"));
+		QVERIFY(list);
+		QCOMPARE(list->count(), 1);
+		QVERIFY(!list->item(0)->icon().isNull());
+		QVERIFY(!list->item(0)->icon().availableSizes().isEmpty());
+
+		// Удаление меняет рабочий список сразу, но базу — только после save().
+		list->item(0)->setSelected(true);
+		QVERIFY(doc.removeSelectedStickers());
+		QVERIFY(doc.isModified());
+		QCOMPARE(list->count(), 0);
+		QCOMPARE(stickers2.packStickers(doc.currentPackId()).size(), 1);
+		QVERIFY(doc.save());
+		QVERIFY(!doc.isModified());
+		QCOMPARE(stickers2.packStickers(doc.currentPackId()).size(), 0);
+	}
+}
+
+void TestCollabNetwork::testStickers_RibbonSelectionKeysAndOpenDatabase() {
+	QTemporaryDir dir;
+	QVERIFY(dir.isValid());
+	Resources resources;
+	resources.Directories.set(QStringLiteral("path.databases"), QDir(dir.path()));
+	TestController controller;
+	const auto types = makeTypesScope(controller.globalContext());
+	const auto stickersType = addDbTypeToScope(types, QStringLiteral("stickers"),
+		QStringLiteral("stickers/20261225121000-up-Initialize-stickers.sql"),
+		QStringLiteral("stickers/20261225121000-down.sql"), false);
+	const auto mediaType = addDbTypeToScope(types, QStringLiteral("collab_media"),
+		QStringLiteral("collab_media/20261225120000-up-Initialize-media.sql"),
+		QStringLiteral("collab_media/20261225120000-down.sql"), false);
+	QVERIFY(stickersType && mediaType);
+
+	{
+		DatabasesService databases(&resources, controller.globalContext());
+		CollabMediaStore media(&databases, controller.globalContext());
+		StickerPackService sharedStickers(&databases, &media);
+
+		QStringList paths;
+		const QList<QColor> colors = { Qt::red, Qt::green, Qt::blue };
+		for (int i = 0; i < colors.size(); i++) {
+			const QString path = dir.filePath(QStringLiteral("s%1.png").arg(i));
+			QFile f(path);
+			QVERIFY(f.open(QIODevice::WriteOnly));
+			f.write(makePngBytes(colors.at(i), 32 + i, 32));
+			f.close();
+			paths.append(path);
+		}
+
+		StickerPackDocument doc(&sharedStickers);
+		doc.resize(520, 640);
+		auto* list = doc.findChild<QListWidget*>(QStringLiteral("StickerPackList"));
+		QVERIFY(list);
+		QCOMPARE(list->selectionMode(), QAbstractItemView::ExtendedSelection);
+		QVERIFY(list->isSelectionRectVisible());
+
+		// На риббоне нет старых QPushButton — там RibbonButton и комбо паков.
+		QVERIFY(qobject_cast<QPushButton*>(
+			doc.findChild<QWidget*>(QStringLiteral("StickerPackSaveButton"))) == nullptr);
+		for (const char* name : { "StickerPackNewButton", "StickerPackOpenButton",
+			"StickerPackSaveButton", "StickerPackAddButton", "StickerPackPasteButton",
+			"StickerPackDeleteButton", "StickerPackExportButton", "StickerPackImportButton" }) {
+			QVERIFY(doc.findChild<RibbonButton*>(QString::fromLatin1(name)) != nullptr);
+		}
+		QVERIFY(doc.findChild<QComboBox*>(QStringLiteral("StickerPackSelector")) != nullptr);
+
+		QVERIFY(doc.createNewPack(QStringLiteral("keys_pack"),
+			QStringLiteral("Keys"), QString()));
+		QVERIFY(doc.addStickerFiles(paths));
+		QCOMPARE(list->count(), 3);
+		QVERIFY(doc.isModified());
+
+		auto* saveBtn = doc.findChild<RibbonButton*>(QStringLiteral("StickerPackSaveButton"));
+		emit saveBtn->clicked();
+		QVERIFY(!doc.isModified());
+		QCOMPARE(sharedStickers.packStickers(doc.currentPackId()).size(), 3);
+
+		// Мультивыделение и удаление по горячей клавише Delete через QShortcut.
+		list->clearSelection();
+		list->item(0)->setSelected(true);
+		list->item(2)->setSelected(true);
+		QCOMPARE(list->selectedItems().size(), 2);
+		QShortcut* deleteShortcut = nullptr;
+		QShortcut* cutShortcut = nullptr;
+		QShortcut* pasteShortcut = nullptr;
+		for (auto* sc : doc.findChildren<QShortcut*>()) {
+			if (sc->key() == QKeySequence(QKeySequence::Delete)) {
+				deleteShortcut = sc;
+			}
+			if (sc->key() == QKeySequence(QKeySequence::Cut)) {
+				cutShortcut = sc;
+			}
+			if (sc->key() == QKeySequence(QKeySequence::Paste)) {
+				pasteShortcut = sc;
+			}
+		}
+		QVERIFY(deleteShortcut && cutShortcut && pasteShortcut);
+		emit deleteShortcut->activated();
+		QCOMPARE(list->count(), 1);
+		QVERIFY(doc.isModified());
+		QCOMPARE(sharedStickers.packStickers(doc.currentPackId()).size(), 3);
+
+		// Ctrl+X вырезает в буфер и удаляет из списка, Ctrl+V вставляет обратно.
+		list->item(0)->setSelected(true);
+		emit cutShortcut->activated();
+		QCOMPARE(list->count(), 0);
+		QVERIFY(QGuiApplication::clipboard()->mimeData()->hasFormat(
+			QStringLiteral("application/x-redcomplex-stickers+json")));
+		emit pasteShortcut->activated();
+		QCOMPARE(list->count(), 1);
+
+		// Вставка картинки из буфера обмена в пак.
+		QImage yellow(24, 24, QImage::Format_RGB32);
+		yellow.fill(Qt::yellow);
+		QGuiApplication::clipboard()->setImage(yellow);
+		QVERIFY(doc.pasteFromClipboard());
+		QCOMPARE(list->count(), 2);
+
+		// Экспорт выделенного (1) и всего (2), затем импорт через сервис базы.
+		QVERIFY(doc.save());
+		list->clearSelection();
+		list->item(0)->setSelected(true);
+		const QString selectedZip = dir.filePath(QStringLiteral("selected.zip"));
+		const QString allZip = dir.filePath(QStringLiteral("all.zip"));
+		QVERIFY(doc.exportToArchive(selectedZip));
+		list->clearSelection();
+		QVERIFY(doc.exportToArchive(allZip));
+		const auto p1 = sharedStickers.importPack(selectedZip);
+		const auto p2 = sharedStickers.importPack(allZip);
+		QVERIFY(p1 && p2);
+		QCOMPARE(sharedStickers.packStickers(*p1).size(), 1);
+		QCOMPARE(sharedStickers.packStickers(*p2).size(), 2);
+
+		// Открытие другой базы: сохранение идёт в неё, стандартная база чата не меняется.
+		const QString customDb = dir.filePath(QStringLiteral("custom_stickers.db"));
+		QString customPackId;
+		{
+			StickerPackService customService(&databases, &media, nullptr, customDb);
+			QString error;
+			QVERIFY(customService.verifyDatabase(&error));
+			customPackId = customService.createPack(QStringLiteral("custom_only"),
+				QStringLiteral("Custom"), {}, &error);
+			QVERIFY2(!customPackId.isEmpty(), qPrintable(error));
+		}
+		QVERIFY(doc.openDatabase(customDb));
+		QCOMPARE(doc.currentDatabasePath(), QFileInfo(customDb).absoluteFilePath());
+		QCOMPARE(doc.currentPackId(), customPackId);
+		QVERIFY(doc.addStickerFiles({ paths.first() }));
+		QVERIFY(doc.save());
+		{
+			StickerPackService customCheck(&databases, &media, nullptr, customDb);
+			QCOMPARE(customCheck.packStickers(customPackId).size(), 1);
+		}
+		QVERIFY(!sharedStickers.findPack(QStringLiteral("custom_only")).has_value());
+		QVERIFY(sharedStickers.databasePath().isEmpty());
+
+		QVERIFY(doc.openDatabase(QString()));
+		QVERIFY(doc.currentDatabasePath().isEmpty());
+	}
+	QGuiApplication::clipboard()->clear();
+}
+
+void TestCollabNetwork::testStickers_UnencryptedMediaMigrationAndRename() {
+	// 1. Старая зашифрованная collab_media.db конвертируется в открытую через ключ.
+	{
+		QTemporaryDir dir;
+		QVERIFY(dir.isValid());
+		Resources resources;
+		resources.Directories.set(QStringLiteral("path.databases"), QDir(dir.path()));
+		TestController controller;
+		const auto types = makeTypesScope(controller.globalContext());
+		const auto mediaType = addDbTypeToScope(types, QStringLiteral("collab_media"),
+			QStringLiteral("collab_media/20261225120000-up-Initialize-media.sql"),
+			QStringLiteral("collab_media/20261225120000-down.sql"), false);
+		QVERIFY(mediaType != nullptr);
+		controller.globalContext()->setVariable(
+			QString::fromLatin1(SystemOptions::kChatMediaDbAlias),
+			QStringLiteral("collab_media"));
+
+		const QString path = QDir(dir.path()).filePath(QStringLiteral("collab_media.db"));
+		const QByteArray key(32, 'k');
+		{
+			SQLiteConnection legacy;
+			QVERIFY(legacy.open(QStringLiteral("file=%1;token=%2;")
+				.arg(path, QString::fromLatin1(key.toHex()))));
+			QVERIFY(legacy.execute(QStringLiteral(
+				"CREATE TABLE legacy_marker (v TEXT);"
+				"INSERT INTO legacy_marker (v) VALUES ('secret');")));
+			legacy.close();
+		}
+		// Убеждаемся, что файл действительно не plaintext SQLite.
+		QFile rawCheck(path);
+		QVERIFY(rawCheck.open(QIODevice::ReadOnly));
+		QVERIFY(!rawCheck.read(16).startsWith("SQLite format 3"));
+		rawCheck.close();
+
+		{
+			DatabasesService databases(&resources, controller.globalContext());
+			databases.setEncryptionKey(key);
+			CollabMediaStore media(&databases, controller.globalContext());
+			const QByteArray png = makePngBytes(Qt::cyan);
+			QString error;
+			const QString hash = media.put(png, QStringLiteral("image/png"), 0, &error);
+			QVERIFY2(!hash.isEmpty(), qPrintable(error));
+			QCOMPARE(media.get(hash), png);
+		}
+
+		QFile converted(path);
+		QVERIFY(converted.open(QIODevice::ReadOnly));
+		QVERIFY(converted.read(16).startsWith("SQLite format 3"));
+		converted.close();
+		QVERIFY(QFileInfo::exists(path + QStringLiteral(".encrypted.bak")));
+	}
+
+	// 2. Профиль без ключа (default): старый шифрованный файл откладывается в
+	// .bak, новая открытая база работает без ошибки доступа к шифрованной БД.
+	{
+		QTemporaryDir dir;
+		QVERIFY(dir.isValid());
+		Resources resources;
+		resources.Directories.set(QStringLiteral("path.databases"), QDir(dir.path()));
+		TestController controller;
+		const auto types = makeTypesScope(controller.globalContext());
+		const auto mediaType = addDbTypeToScope(types, QStringLiteral("collab_media"),
+			QStringLiteral("collab_media/20261225120000-up-Initialize-media.sql"),
+			QStringLiteral("collab_media/20261225120000-down.sql"), false);
+		const auto stickersType = addDbTypeToScope(types, QStringLiteral("stickers"),
+			QStringLiteral("stickers/20261225121000-up-Initialize-stickers.sql"),
+			QStringLiteral("stickers/20261225121000-down.sql"), false);
+		QVERIFY(mediaType && stickersType);
+		controller.globalContext()->setVariable(
+			QString::fromLatin1(SystemOptions::kChatMediaDbAlias),
+			QStringLiteral("collab_media"));
+
+		const QString path = QDir(dir.path()).filePath(QStringLiteral("collab_media.db"));
+		{
+			SQLiteConnection legacy;
+			QVERIFY(legacy.open(QStringLiteral("file=%1;token=%2;")
+				.arg(path, QString(64, QLatin1Char('a')))));
+			legacy.close();
+		}
+
+		DatabasesService databases(&resources, controller.globalContext());
+		// Ключ намеренно не задаётся — как в открытом профиле default.
+		CollabMediaStore media(&databases, controller.globalContext());
+		const QByteArray png = makePngBytes(Qt::darkGreen);
+		QString error;
+		const QString hash = media.put(png, QStringLiteral("image/png"), 0, &error);
+		QVERIFY2(!hash.isEmpty(), qPrintable(error));
+		QVERIFY(QFileInfo::exists(path + QStringLiteral(".encrypted.bak")));
+
+		// Сохраняем стикер с этим медиа и перечитываем с диска новыми объектами.
+		StickerPackService stickers(&databases, &media);
+		const QString packId = stickers.createPack(QStringLiteral("rename_pack"),
+			QStringLiteral("Rename"), {}, &error);
+		QVERIFY2(!packId.isEmpty(), qPrintable(error));
+		QFile pngFile(dir.filePath(QStringLiteral("one.png")));
+		QVERIFY(pngFile.open(QIODevice::WriteOnly));
+		pngFile.write(png);
+		pngFile.close();
+		const auto added1 = stickers.addStickerFromFile(packId, pngFile.fileName(), QStringLiteral("first"), &error);
+		QVERIFY2(added1.has_value(), qPrintable(error));
+
+		{
+			StickerPackDocument doc(&stickers);
+			auto* list = doc.findChild<QListWidget*>(QStringLiteral("StickerPackList"));
+			QVERIFY(list);
+			QVERIFY(!list->item(0)->icon().isNull());
+
+			RenameStickerDialog dlg;
+			dlg.setName(QString());
+			dlg.accept();
+			QVERIFY(dlg.result() != int(QDialog::Accepted));
+			dlg.setName(QStringLiteral("ok_name"));
+			dlg.accept();
+			QCOMPARE(dlg.stickerName(), QStringLiteral("ok_name"));
+
+			// Прямое переименование через API модели (до save() в базе старое имя).
+			QVERIFY(doc.renameSticker(added1->id, QStringLiteral("second_name")));
+			QVERIFY(doc.isModified());
+			QVERIFY(list->item(0)->text().contains(QStringLiteral(":second_name:")));
+			QVERIFY(!stickers.findSticker(QStringLiteral("rename_pack/second_name")).has_value());
+
+			// Диалог через кнопку «Переименовать» риббона.
+			auto* renameBtn = doc.findChild<RibbonButton*>(
+				QStringLiteral("StickerPackRenameButton"));
+			QVERIFY(renameBtn);
+			QTimer::singleShot(20, &doc, [] {
+				if (auto* dlg = qobject_cast<RenameStickerDialog*>(
+					QApplication::activeModalWidget())) {
+					dlg->setName(QStringLiteral("via_ribbon"));
+					dlg->accept();
+				}
+			});
+			emit renameBtn->clicked();
+			QVERIFY(list->item(0)->text().contains(QStringLiteral(":via_ribbon:")));
+
+			// Диалог по сигналу двойного щелчка списка.
+			QTimer::singleShot(20, &doc, [] {
+				if (auto* dlg = qobject_cast<RenameStickerDialog*>(
+					QApplication::activeModalWidget())) {
+					dlg->setName(QStringLiteral("via_dblclick"));
+					dlg->accept();
+				}
+			});
+			emit list->itemDoubleClicked(list->item(0));
+			QVERIFY(list->item(0)->text().contains(QStringLiteral(":via_dblclick:")));
+
+			// Контекстное меню содержит активный пункт «Переименовать».
+			auto menuChecked = std::make_shared<bool>(false);
+			QTimer::singleShot(20, &doc, [menuChecked] {
+				auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+				if (!menu) {
+					return;
+				}
+				for (auto* action : menu->actions()) {
+					if (action->objectName() == QLatin1String("StickerMenuRename")) {
+						*menuChecked = action->isEnabled();
+					}
+				}
+				menu->close();
+			});
+			doc.showStickerContextMenu(doc.mapToGlobal(QPoint(10, 10)));
+			QVERIFY(*menuChecked);
+
+			QVERIFY(doc.save());
+			QVERIFY(stickers.findSticker(QStringLiteral("rename_pack/via_dblclick")).has_value());
+		}
+	}
+}
+
+void TestCollabNetwork::testChatInput_MediaPasteDragDropAndPicker() {
+
+	QTemporaryDir dir;
+	QVERIFY(dir.isValid());
+	const QString pngPath = dir.filePath(QStringLiteral("pic.png"));
+	QFile pngFile(pngPath);
+	QVERIFY(pngFile.open(QIODevice::WriteOnly));
+	pngFile.write(makePngBytes(Qt::blue));
+	pngFile.close();
+	const QString videoPath = dir.filePath(QStringLiteral("clip.mp4"));
+	QFile videoFile(videoPath);
+	QVERIFY(videoFile.open(QIODevice::WriteOnly));
+	videoFile.write("dummy-video-bytes");
+	videoFile.close();
+
+	ChatInput input;
+	input.setText(QString());
+	auto imagePastes = std::make_shared<int>(0);
+	const QString imageHash(64, QLatin1Char('a'));
+	const QString videoHash(64, QLatin1Char('b'));
+	const QString pasteHash(64, QLatin1Char('c'));
+
+	input.setMediaHandlers(
+		[imageHash, videoHash](const QString& path, QString*) -> QString {
+			if (path.endsWith(QLatin1String(".mp4"))) {
+				return QStringLiteral("!video[clip](media:%1)").arg(videoHash);
+			}
+			return QStringLiteral("![pic](media:%1)").arg(imageHash);
+		},
+		[imagePastes, pasteHash](const QImage&, QString*) -> QString {
+			(*imagePastes)++;
+			return QStringLiteral("![paste](media:%1)").arg(pasteHash);
+		});
+	input.setStickerPacksLoader([]() {
+		ChatStickerChoice sticker;
+		sticker.name = QStringLiteral("cat");
+		sticker.token = QStringLiteral(":fun/cat:");
+		ChatStickerPackChoice pack;
+		pack.id = QStringLiteral("p1");
+		pack.name = QStringLiteral("fun");
+		pack.title = QStringLiteral("Fun");
+		pack.stickers.append(sticker);
+		return QVector<ChatStickerPackChoice>{ pack };
+	});
+
+	QVERIFY(input.insertFileMedia(pngPath));
+	QVERIFY(input.text().contains(QStringLiteral("media:") + imageHash));
+	bool hasImageBlock = false;
+	for (const auto& block : Markdown::parse(input.text())) {
+		if (std::get_if<Markdown::ImageBlock>(&block.content)) {
+			hasImageBlock = true;
+		}
+	}
+	QVERIFY(hasImageBlock);
+
+	QWidget* editor = input.findChild<QWidget*>(QStringLiteral("ChatInputEditor"));
+	QVERIFY(editor);
+
+	QMimeData urlsMime;
+	urlsMime.setUrls({ QUrl::fromLocalFile(videoPath) });
+	QVERIFY(input.canDropMedia(&urlsMime));
+	QVERIFY(input.dropMedia(&urlsMime));
+	bool hasVideoBlock = false;
+	for (const auto& block : Markdown::parse(input.text())) {
+		if (std::get_if<Markdown::VideoBlock>(&block.content)) {
+			hasVideoBlock = true;
+		}
+	}
+	QVERIFY(hasVideoBlock);
+
+	QImage blue(20, 20, QImage::Format_RGB32);
+	blue.fill(Qt::blue);
+	QGuiApplication::clipboard()->setImage(blue);
+	QVERIFY(input.canPasteFromClipboard());
+
+	// Ctrl+V идёт через ChatInputEditor::keyPressEvent и вставляет картинку.
+	const int beforeHotkey = *imagePastes;
+	QKeyEvent keyV(QEvent::KeyPress, Qt::Key_V, Qt::ControlModifier);
+	QCoreApplication::sendEvent(editor, &keyV);
+	QCOMPARE(*imagePastes, beforeHotkey + 1);
+
+	// Контекстное меню «Вставить» активно для картинки буфера и вставляет её.
+	auto contextMenuOk = std::make_shared<bool>(false);
+	auto contextHandled = std::make_shared<bool>(false);
+	const int beforeContext = *imagePastes;
+	QTimer::singleShot(30, &input,
+		[contextMenuOk, contextHandled, imagePastes, beforeContext] {
+			auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+			if (!menu) {
+				return;
+			}
+			*contextHandled = true;
+			QAction* paste = nullptr;
+			for (auto* action : menu->actions()) {
+				if (action->text() == QStringLiteral("Вставить")) {
+					paste = action;
+				}
+			}
+			*contextMenuOk = paste && paste->isEnabled();
+			if (paste) {
+				paste->trigger();
+			}
+			menu->close();
+		});
+	QTimer::singleShot(600, &input, [contextHandled] {
+		if (!*contextHandled) {
+			if (auto* popup = QApplication::activePopupWidget()) {
+				popup->close();
+			}
+		}
+	});
+	input.showContextMenu(input.mapToGlobal(QPoint(20, 20)));
+	QVERIFY(*contextMenuOk);
+	QCOMPARE(*imagePastes, beforeContext + 1);
+
+	// Меню «＋» содержит пункты картинки, видео и вставки.
+	auto addMenuOk = std::make_shared<bool>(false);
+	auto addMenuHandled = std::make_shared<bool>(false);
+	const int beforeMenuPaste = *imagePastes;
+	QTimer::singleShot(30, &input,
+		[addMenuOk, addMenuHandled, imagePastes, beforeMenuPaste] {
+			auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+			if (!menu) {
+				return;
+			}
+			*addMenuHandled = true;
+			QAction* paste = nullptr;
+			bool hasImage = false;
+			bool hasVideo = false;
+			for (auto* action : menu->actions()) {
+				if (action->text() == QStringLiteral("Изображение…")) {
+					hasImage = true;
+				}
+				else if (action->text() == QStringLiteral("Видео…")) {
+					hasVideo = true;
+				}
+				else if (action->text() == QStringLiteral("Вставить")) {
+					paste = action;
+				}
+			}
+			*addMenuOk = hasImage && hasVideo && paste && paste->isEnabled();
+			if (paste) {
+				paste->trigger();
+			}
+			menu->close();
+		});
+	QTimer::singleShot(600, &input, [addMenuHandled] {
+		if (!*addMenuHandled) {
+			if (auto* popup = QApplication::activePopupWidget()) {
+				popup->close();
+			}
+		}
+	});
+	auto* menuButton = input.findChild<QToolButton*>(
+		QStringLiteral("ChatInputMenuButton"));
+	QVERIFY(menuButton);
+	// Прямая эмиссия clicked синхронна, в отличие от анимированного click().
+	emit menuButton->clicked();
+	QVERIFY(*addMenuOk);
+	QCOMPARE(*imagePastes, beforeMenuPaste + 1);
+
+	// Пикер эмодзи и стикеров вставляет в текст выбранный элемент.
+	auto findPicker = []() -> QWidget* {
+		for (QWidget* widget : QApplication::topLevelWidgets()) {
+			if (widget->objectName() == QLatin1String("ChatEmojiStickerPicker")) {
+				return widget;
+			}
+		}
+		return nullptr;
+	};
+	input.setText(QString());
+	input.openEmojiStickerPicker();
+	QWidget* picker = findPicker();
+	QVERIFY(picker);
+	for (auto* button : picker->findChildren<QToolButton*>()) {
+		if (button->property("chatEmoji").toString() == QStringLiteral("😀")) {
+			button->click();
+			break;
+		}
+	}
+	QVERIFY(input.text().contains(QStringLiteral("😀")));
+
+	input.openEmojiStickerPicker();
+	picker = findPicker();
+	QVERIFY(picker);
+	auto* tabs = picker->findChild<QTabWidget*>();
+	QVERIFY(tabs);
+	tabs->setCurrentIndex(1);
+	for (auto* button : picker->findChildren<QToolButton*>()) {
+		if (button->property("chatStickerToken").toString()
+			== QLatin1String(":fun/cat:")) {
+			button->click();
+			break;
+		}
+	}
+	QVERIFY(input.text().contains(QStringLiteral(":fun/cat:")));
+
+	QGuiApplication::clipboard()->clear();
+}
+
+void TestCollabNetwork::testChatMedia_NetworkChunksAndHashVerification() {
+	LoopbackNetwork network;
+	TestController aliceController;
+	TestController bobController;
+	auto aliceNetwork = makeService(aliceController, network, 241,
+		QStringLiteral("Alice"));
+	auto bobNetwork = makeService(bobController, network, 242,
+		QStringLiteral("Bob"));
+	QVERIFY(aliceNetwork && bobNetwork);
+
+	QTemporaryDir dirA;
+	QTemporaryDir dirB;
+	QVERIFY(dirA.isValid() && dirB.isValid());
+	Resources resA;
+	Resources resB;
+	resA.Directories.set(QStringLiteral("path.databases"), QDir(dirA.path()));
+	resB.Directories.set(QStringLiteral("path.databases"), QDir(dirB.path()));
+
+	const QString upRel = QStringLiteral(
+		"collab_media/20261225120000-up-Initialize-media.sql");
+	const QString downRel = QStringLiteral(
+		"collab_media/20261225120000-down.sql");
+	const auto aliceTypes = makeTypesScope(aliceController.globalContext());
+	const auto bobTypes = makeTypesScope(bobController.globalContext());
+	const auto aliceType = addDbTypeToScope(aliceTypes,
+		QStringLiteral("collab_media"), upRel, downRel, false);
+	const auto bobType = addDbTypeToScope(bobTypes,
+		QStringLiteral("collab_media"), upRel, downRel, false);
+	QVERIFY(aliceType != nullptr && bobType != nullptr);
+
+	{
+		DatabasesService dbA(&resA, aliceController.globalContext());
+		DatabasesService dbB(&resB, bobController.globalContext());
+		CollabMediaStore aliceStore(&dbA, aliceController.globalContext());
+		CollabMediaStore bobStore(&dbB, bobController.globalContext());
+
+		CollabHostService aliceHost(aliceNetwork.get(), nullptr,
+			std::make_unique<MemoryStorage>());
+		CollabHostService bobHost(bobNetwork.get(), nullptr,
+			std::make_unique<MemoryStorage>());
+		aliceHost.setMediaStore(&aliceStore);
+		bobHost.setMediaStore(&bobStore);
+
+		QString error;
+		QVERIFY2(aliceNetwork->setEnabled(true, &error), qPrintable(error));
+		QVERIFY2(bobNetwork->setEnabled(true, &error), qPrintable(error));
+		QTRY_VERIFY_WITH_TIMEOUT(!bobNetwork->discoveredPeers().isEmpty(), 3000);
+		QVERIFY(bobNetwork->connectTo(QHostAddress::LocalHost,
+			aliceNetwork->localPort(), QString(), &error));
+		QTRY_COMPARE_WITH_TIMEOUT(aliceNetwork->peers().size(), 1, 3000);
+		QTRY_COMPARE_WITH_TIMEOUT(bobNetwork->peers().size(), 1, 3000);
+		const PeerId bobPeer = bobNetwork->localPeerId();
+		QTRY_VERIFY_WITH_TIMEOUT(
+			aliceNetwork->channel(bobPeer, 2) != nullptr, 3000);
+
+		// Байты заведомо больше трёх чанков (32 КиБ каждый), mime видео.
+		QByteArray videoBytes(100000, '\0');
+		for (int i = 0; i < videoBytes.size(); i++) {
+			videoBytes[i] = char((i * 31 + (i >> 4)) & 0xff);
+		}
+		const QString hash = aliceStore.put(videoBytes,
+			QStringLiteral("video/mp4"), 5000, &error);
+		QVERIFY2(!hash.isEmpty(), qPrintable(error));
+		QVERIFY(!bobStore.has(hash));
+
+		QVERIFY2(aliceHost.sendMediaToPeer(bobPeer, hash, &error),
+			qPrintable(error));
+		QTRY_VERIFY_WITH_TIMEOUT(bobStore.has(hash), 5000);
+		QCOMPARE(bobStore.get(hash), videoBytes);
+		const auto receivedInfo = bobStore.info(hash);
+		QVERIFY(receivedInfo.has_value());
+		QCOMPARE(receivedInfo->mime, QStringLiteral("video/mp4"));
+		const QString materialized = bobStore.materializeFile(hash);
+		QVERIFY(!materialized.isEmpty());
+		QVERIFY(materialized.endsWith(QStringLiteral(".mp4")));
+		QFile matFile(materialized);
+		QVERIFY(matFile.open(QIODevice::ReadOnly));
+		QCOMPARE(matFile.readAll(), videoBytes);
+		matFile.close();
+
+		// Запрос по хешу от отсутствующего объекта: получатель просит у сети.
+		const QByteArray otherBytes(45000, 'Q');
+		const QString hash2 = aliceStore.put(otherBytes,
+			QStringLiteral("application/octet-stream"));
+		QVERIFY(!bobStore.has(hash2));
+		QVERIFY2(bobHost.requestMedia(hash2, QString(), &error), qPrintable(error));
+		QTRY_VERIFY_WITH_TIMEOUT(bobStore.has(hash2), 5000);
+		QCOMPARE(bobStore.get(hash2), otherBytes);
+
+		// Подменённые байты с чужим хешем отбрасываются и не попадают в кеш.
+		const QByteArray honest = QByteArray("honest-payload");
+		const QString expectedHash = CollabMediaStore::hashForData(honest);
+		QJsonObject fake;
+		fake.insert(QStringLiteral("v"), 1);
+		fake.insert(QStringLiteral("type"), QStringLiteral("media-chunk"));
+		fake.insert(QStringLiteral("hash"), expectedHash);
+		fake.insert(QStringLiteral("mime"), QStringLiteral("image/png"));
+		fake.insert(QStringLiteral("size"), qint64(honest.size()));
+		fake.insert(QStringLiteral("index"), 0);
+		fake.insert(QStringLiteral("count"), 1);
+		fake.insert(QStringLiteral("data"), QString::fromLatin1(
+			QByteArray("tampered-bytes!").toBase64()));
+		const QByteArray fakeJson = QJsonDocument(fake).toJson(QJsonDocument::Compact);
+		QVERIFY(aliceNetwork->send(bobPeer, 2, fakeJson, &error));
+		QTest::qWait(200);
+		QVERIFY(!bobStore.has(expectedHash));
+
+		// Отправка сообщения с media:<hash> формирует attachments и kind.
+		QVERIFY2(aliceHost.appendLocalChat(QStringLiteral("local-chat"),
+			QStringLiteral("![pic](media:%1)").arg(hash), &error), qPrintable(error));
+		const auto localHistory = aliceHost.localChatHistory(
+			QStringLiteral("local-chat"), 5);
+		QVERIFY(!localHistory.isEmpty());
+		QCOMPARE(localHistory.first().kind, QStringLiteral("media"));
+		QCOMPARE(localHistory.first().attachments.size(), 1);
+	}
 }
 
 QTEST_MAIN(TestCollabNetwork)

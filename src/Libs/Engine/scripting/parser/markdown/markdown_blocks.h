@@ -62,14 +62,24 @@ struct TableBlock {
 	QVector<QStringList> rows;
 };
 
-/// Картинка. `source` — путь к файлу или идентификатор медиа; `data` —
-/// готовое содержимое, если оно уже известно.
+/// Картинка. `source` — путь к файлу или идентификатор медиа (`media:<sha256>`);
+/// `data` — готовое содержимое, если оно уже известно.
 struct ImageBlock {
 	QString source;
 	QString alt;
 	QByteArray data;
 	/// gif: картинка проигрывается, а не показывается кадром.
 	bool animated = false;
+};
+
+/// Видео. `source` — идентификатор медиа (`media:<sha256>`) или путь/URL;
+/// `mime` — mime-тип, если известен; `data` — уже полученные байты.
+/// Разметка: `!video[подпись](источник)` на отдельной строке.
+struct VideoBlock {
+	QString source;
+	QString alt;
+	QByteArray data;
+	QString mime;
 };
 
 /// Строка списка: нумерованного, маркированного или чек-листа.
@@ -90,7 +100,7 @@ struct ListBlock {
 };
 
 using Content = std::variant<TextBlock, CodeBlock, TableBlock, ImageBlock,
-	ListBlock>;
+	VideoBlock, ListBlock>;
 
 struct Block {
 	Content content;

@@ -140,6 +140,10 @@ const Feed::BlockContext& ChatWidget::blockContext() const {
 	return d->context;
 }
 
+ChatInput* ChatWidget::inputWidget() const {
+	return d->input;
+}
+
 int ChatWidget::preferredHeight() const {
 	return d->history->minimumHeight() + d->input->preferredHeight();
 }

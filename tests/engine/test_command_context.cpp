@@ -763,7 +763,7 @@ void TestEngine::testContext_ReferenceBootstrap() {
 	QCOMPARE(config.appearance.themeName, QStringLiteral("dark"));
 	QCOMPARE(config.appearance.application.name, QStringLiteral("base"));
 	QCOMPARE(config.appearance.application.viewport, QStringLiteral("BaseViewport"));
-	QCOMPARE(config.databaseTypes.size(), size_t(11));
+	QCOMPARE(config.databaseTypes.size(), size_t(13));
 	QVERIFY(config.databases.empty());
 
 	const auto findStore = [&config](const QString& name) -> const BootstrapConfig::DatabaseType* {
@@ -813,11 +813,26 @@ void TestEngine::testContext_ReferenceBootstrap() {
 
 	const auto* chat = findStore(QStringLiteral("collab_chat"));
 	QVERIFY(chat);
+	QVERIFY(chat->encrypted);
 	QCOMPARE(chat->migrations.size(), size_t(1));
 	QVERIFY(chat->migrations.front().up.contains(
 		QStringLiteral("chat_messages")));
 	QVERIFY(chat->migrations.front().up.contains(
 		QStringLiteral("collab_replica_ops")));
+
+	const auto* media = findStore(QStringLiteral("collab_media"));
+	QVERIFY(media);
+	QVERIFY(!media->encrypted);
+	QCOMPARE(media->migrations.size(), size_t(1));
+	QVERIFY(media->migrations.front().up.contains(
+		QStringLiteral("media_items")));
+
+	const auto* stickers = findStore(QStringLiteral("stickers"));
+	QVERIFY(stickers);
+	QVERIFY(!stickers->encrypted);
+	QCOMPARE(stickers->migrations.size(), size_t(1));
+	QVERIFY(stickers->migrations.front().up.contains(QStringLiteral("packs")));
+	QVERIFY(stickers->migrations.front().up.contains(QStringLiteral("stickers")));
 
 	// Тип базы правил частей текста: языки и простые правила start/end,
 	// миграции с seed-данными.

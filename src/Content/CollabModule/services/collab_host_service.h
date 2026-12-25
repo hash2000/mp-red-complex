@@ -26,6 +26,8 @@
 class CollabNetworkService;
 class CollabNamesService;
 class ChatJournal;
+class StickerPackService;
+class CollabMediaStore;
 class DatabasesService;
 class TextReplica;
 class UsersService;
@@ -195,6 +197,20 @@ public:
 	QVector<ChatMessage> localChatHistory(const QString& chatId,
 		int limit = 200) const;
 	bool appendLocalChat(const QString& chatId, const QString& text,
+		QString* error = nullptr);
+
+	/// Общее медиа-хранилище вложений (sha256, тип БД collab_media). Если
+	/// владелец не подключил внешнее, создаёт собственный экземпляр при первом обращении.
+	CollabMediaStore* mediaStore() const;
+	void setMediaStore(CollabMediaStore* store);
+	void setStickerPackService(StickerPackService* service);
+	/// Отправить объект медиа конкретному пиру чанками (по каналу assets, при
+	/// его отсутствии — по control). Перед отправкой целостность известна хранилищу.
+	bool sendMediaToPeer(const PeerId& peer, const QString& hash,
+		QString* error = nullptr);
+	/// Запросить недостающий медиа-объект у пиров комнаты `serviceId` (или у всех
+	/// подключённых пиров, если комната не задана). Повторные запросы троттлятся.
+	bool requestMedia(const QString& hash, const QString& serviceId = {},
 		QString* error = nullptr);
 	bool canEditAllRules(const QString& serviceId,
 		const QString& subject = {}) const;

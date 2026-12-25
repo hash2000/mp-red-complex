@@ -19,6 +19,8 @@
 #include "Content/CollabModule/documents/collab_service_document.h"
 #include "Content/CollabModule/documents/collab_guest_room_document.h"
 #include "Content/CollabModule/documents/collab_chat_document.h"
+#include "Content/CollabModule/documents/sticker_pack_document.h"
+#include "Content/CollabModule/services/sticker_pack_service.h"
 #include "Content/CollabModule/documents/collab_audit_document.h"
 #include "Content/CollabModule/documents/collab_lobby_document.h"
 #include "Content/CollabModule/documents/collab_devtools_document.h"
@@ -425,9 +427,21 @@ void WidgetsBuilder::Private::registerAll() {
 				? handler.context->variable(QStringLiteral("chat.id"),
 					handler.name).toString()
 				: handler.name;
-			return host
+			auto* doc = host
 				? new CollabChatDocument(host, chatId, serviceId, languages,
 					handler.parent)
+				: nullptr;
+			if (doc && services) {
+				doc->setStickerService(services->get<StickerPackService>());
+			}
+			return doc;
+		});
+	registry->registerFactory({ "Content.Collab.StickerPackDocument",
+		"collab-sticker-pack", /*singletone*/ false, QStringLiteral("Стикер-пак") },
+		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
+			auto* service = requiredService<StickerPackService>(
+				servicesFor(type, handler), type, "StickerPackService");
+			return service ? new StickerPackDocument(service, handler.parent)
 				: nullptr;
 		});
 	registry->registerFactory({ "Content.Collab.CollabAuditDocument",

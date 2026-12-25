@@ -40,7 +40,14 @@ ReplicaOp ChatJournal::toOperation(const ChatMessage& message) {
 		{ QStringLiteral("service"), message.serviceId },
 		{ QStringLiteral("text"), message.text },
 		{ QStringLiteral("timestampMs"), message.timestampMs },
+		{ QStringLiteral("color"), message.color },
 	};
+	if (message.kind != QLatin1String("text")) {
+		op.payload.insert(QStringLiteral("kind"), message.kind);
+	}
+	if (!message.attachments.isEmpty()) {
+		op.payload.insert(QStringLiteral("attachments"), message.attachments);
+	}
 	return op;
 }
 
@@ -53,6 +60,13 @@ ChatMessage ChatJournal::toMessage(const ReplicaOp& op) {
 	message.authorName = op.payload.value(QStringLiteral("authorName")).toString();
 	message.text = op.payload.value(QStringLiteral("text")).toString();
 	message.timestampMs = op.payload.value(QStringLiteral("timestampMs")).toInteger();
+	message.color = op.payload.value(QStringLiteral("color")).toInt(-1);
+	if (op.payload.value(QStringLiteral("kind")).isString()) {
+		message.kind = op.payload.value(QStringLiteral("kind")).toString();
+	}
+	if (op.payload.value(QStringLiteral("attachments")).isArray()) {
+		message.attachments = op.payload.value(QStringLiteral("attachments")).toArray();
+	}
 	return message;
 }
 

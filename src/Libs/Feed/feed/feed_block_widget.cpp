@@ -5,6 +5,7 @@
 #include "Libs/Feed/feed/feed_blocks/feed_list_block_widget.h"
 #include "Libs/Feed/feed/feed_blocks/feed_table_block_widget.h"
 #include "Libs/Feed/feed/feed_blocks/feed_text_block_widget.h"
+#include "Libs/Feed/feed/feed_blocks/feed_video_block_widget.h"
 
 namespace Feed {
 
@@ -97,6 +98,9 @@ BlockWidget* createBlockWidget(const Markdown::Block& block,
 	}
 	if (const auto* image = std::get_if<Markdown::ImageBlock>(&block.content)) {
 		return new ImageBlockWidget(block, *image, context, parent);
+	}
+	if (const auto* video = std::get_if<Markdown::VideoBlock>(&block.content)) {
+		return new VideoBlockWidget(block, *video, context, parent);
 	}
 	if (const auto* list = std::get_if<Markdown::ListBlock>(&block.content)) {
 		return new ListBlockWidget(block, *list, context, parent);

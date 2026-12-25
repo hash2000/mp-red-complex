@@ -1,18 +1,39 @@
 #include "Content/CollabModule/widgets/collab_chat_widget.h"
 #include "Content/CollabModule/chat/chat_entry_builder.h"
+#include "Content/CollabModule/chat/chat_input.h"
 #include "Content/CollabModule/chat/chat_theme.h"
 #include "Content/CollabModule/chat/chat_widget.h"
 #include "Content/CollabModule/chat/collab_chat_message.h"
 #include "Content/CollabModule/services/collab_host_service.h"
+#include "Content/CollabModule/services/sticker_pack_service.h"
 #include "Content/CollabModule/storage/collab_chat_storage.h"
+#include "Content/CollabModule/storage/collab_media_store.h"
 #include "Libs/BaseWidgets/editor/languages/language_service.h"
 #include "Libs/Collab/chat/chat_message.h"
 #include "Libs/Feed/model/feed_model.h"
 
+#include <QBuffer>
+#include <QDesktopServices>
+#include <QFileInfo>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QPixmap>
+#include <QPointer>
 #include <QPushButton>
+#include <QUrl>
 #include <QVBoxLayout>
+
+namespace {
+
+QString safeAlt(const QString& text) {
+	QString alt = text;
+	alt.replace(QLatin1Char('['), QLatin1Char('('));
+	alt.replace(QLatin1Char(']'), QLatin1Char(')'));
+	alt.remove(QLatin1Char('\n'));
+	return alt;
+}
+
+} // namespace
 
 class CollabChatWidget::Private {
 public:
@@ -26,6 +47,9 @@ public:
 	ChatWidget* chat = nullptr;
 	Feed::Model* model = nullptr;
 	ChatTheme theme;
+	QPointer<StickerPackService> stickerPacks;
+	QHash<QString, QString> remoteStickerHashes;
+	bool mediaSignalConnected = false;
 
 	bool isPersonal() const {
 		return serviceId.isEmpty();
@@ -34,6 +58,10 @@ public:
 	/// Идентификатор комнаты: у личного чата — chatId, у сервиса — сервис.
 	QString roomId() const {
 		return isPersonal() ? chatId : serviceId;
+	}
+
+	CollabMediaStore* media() const {
+		return host ? host->mediaStore() : nullptr;
 	}
 
 	/// Хранилище истории: журнал коллаборации под контрактом ленты.
@@ -47,6 +75,39 @@ public:
 	void updateTitle();
 	void attachIncoming();
 	void sendMessage(const QString& text);
+	void applyMediaWiring();
+	void refreshFeedContext();
+	void registerMessageAttachments(const QJsonArray& attachments);
+	QPixmap stickerPixmapFor(const QString& token) const;
+	void openMediaSource(const QString& source);
+
+	QVector<ChatStickerPackChoice> buildStickerChoices() const {
+		QVector<ChatStickerPackChoice> result;
+		if (!stickerPacks) {
+			return result;
+		}
+		for (const auto& pack : stickerPacks->packs()) {
+			ChatStickerPackChoice choice;
+			choice.id = pack.id;
+			choice.name = pack.name;
+			choice.title = pack.title;
+			for (const auto& sticker : stickerPacks->packStickers(pack.id)) {
+				ChatStickerChoice item;
+				item.name = sticker.name;
+				item.emoji = sticker.emoji;
+				item.token = StickerPackService::markdownToken(pack.name,
+					sticker.name);
+				QPixmap preview;
+				if (media()) {
+					preview.loadFromData(media()->get(sticker.mediaHash));
+				}
+				item.preview = preview;
+				choice.stickers.append(item);
+			}
+			result.append(choice);
+		}
+		return result;
+	}
 };
 
 void CollabChatWidget::Private::applyTheme() {
@@ -57,9 +118,164 @@ void CollabChatWidget::Private::applyTheme() {
 	// Документ отдаёт тему виджету целиком: библиотека ленты не знает ни о
 	// профиле, ни о путях конфигурации.
 	chat->setTheme(theme);
+	applyMediaWiring();
+}
+
+void CollabChatWidget::Private::applyMediaWiring() {
+	if (!chat || !chat->inputWidget()) {
+		return;
+	}
+	auto* input = chat->inputWidget();
+	const QString room = roomId();
+	QPointer<CollabHostService> hostGuard = host;
+
+	input->setMediaHandlers(
+		[hostGuard](const QString& filePath, QString* error) -> QString {
+			if (!hostGuard) {
+				if (error) {
+					*error = QStringLiteral("Служба чата недоступна.");
+				}
+				return {};
+			}
+			auto* store = hostGuard->mediaStore();
+			bool isVideo = false;
+			const QString source = store->importFileSource(filePath, &isVideo, error);
+			if (source.isEmpty()) {
+				return {};
+			}
+			const QString alt = safeAlt(QFileInfo(filePath).completeBaseName());
+			return isVideo
+				? QStringLiteral("!video[%1](%2)").arg(alt, source)
+				: QStringLiteral("![%1](%2)").arg(alt, source);
+		},
+		[hostGuard](const QImage& image, QString* error) -> QString {
+			if (!hostGuard || image.isNull()) {
+				return {};
+			}
+			QByteArray bytes;
+			QBuffer buffer(&bytes);
+			buffer.open(QIODevice::WriteOnly);
+			if (!image.save(&buffer, "PNG")) {
+				if (error) {
+					*error = QStringLiteral("Не удалось упаковать картинку в PNG.");
+				}
+				return {};
+			}
+			auto* store = hostGuard->mediaStore();
+			const QString hash = store->put(bytes, QStringLiteral("image/png"),
+				0, error);
+			return hash.isEmpty() ? QString()
+				: QStringLiteral("![%1](%2)").arg(QStringLiteral("image"),
+					CollabMediaStore::sourceForHash(hash));
+		});
+	input->setStickerPacksLoader(
+		[this]() -> QVector<ChatStickerPackChoice> {
+			return buildStickerChoices();
+		});
+
+	Feed::BlockContext context = chat->blockContext();
+	context.languages = languages;
+	context.media = [hostGuard, room](const QString& source) -> QByteArray {
+		if (!hostGuard) {
+			return {};
+		}
+		auto* store = hostGuard->mediaStore();
+		const auto hash = CollabMediaStore::hashFromSource(source);
+		if (!hash || !store) {
+			return {};
+		}
+		const QByteArray data = store->get(*hash);
+		if (data.isEmpty() && store->autoDownload()) {
+			hostGuard->requestMedia(*hash, room, nullptr);
+		}
+		return data;
+	};
+	context.stickers = [this](const QString& token) -> QPixmap {
+		return stickerPixmapFor(token);
+	};
+	context.openMedia = [this](const QString& source) {
+		openMediaSource(source);
+	};
+	chat->setBlockContext(context);
+
+	if (auto* store = media(); store && !mediaSignalConnected) {
+		mediaSignalConnected = true;
+		QObject::connect(store, &CollabMediaStore::mediaAvailable, q,
+			[this](const QString&) {
+				refreshFeedContext();
+			});
+	}
+}
+
+void CollabChatWidget::Private::refreshFeedContext() {
+	if (!chat) {
+		return;
+	}
 	Feed::BlockContext context = chat->blockContext();
 	context.languages = languages;
 	chat->setBlockContext(context);
+}
+
+void CollabChatWidget::Private::registerMessageAttachments(
+	const QJsonArray& attachments) {
+	for (const auto& value : attachments) {
+		const QJsonObject item = value.toObject();
+		const QString hash = item.value(QStringLiteral("hash")).toString().toLower();
+		const QString name = item.value(QStringLiteral("name")).toString();
+		if (!name.isEmpty() && CollabMediaStore::isHexHash(hash)) {
+			remoteStickerHashes.insert(name, hash);
+		}
+	}
+}
+
+QPixmap CollabChatWidget::Private::stickerPixmapFor(const QString& token) const {
+	if (stickerPacks) {
+		const QPixmap local = stickerPacks->stickerPixmap(token);
+		if (!local.isNull()) {
+			return local;
+		}
+	}
+	QString clean = token.trimmed();
+	if (clean.startsWith(QLatin1Char(':')) && clean.endsWith(QLatin1Char(':'))
+		&& clean.size() >= 2) {
+		clean = clean.mid(1, clean.size() - 2);
+	}
+	const QString hash = remoteStickerHashes.value(clean);
+	auto* store = media();
+	if (hash.isEmpty() || !store) {
+		return {};
+	}
+	QPixmap pixmap;
+	pixmap.loadFromData(store->get(hash));
+	if (pixmap.isNull() && host && store->autoDownload()) {
+		const_cast<CollabHostService*>(host)->requestMedia(hash, roomId(), nullptr);
+	}
+	return pixmap;
+}
+
+void CollabChatWidget::Private::openMediaSource(const QString& source) {
+	auto* store = media();
+	if (const auto hash = CollabMediaStore::hashFromSource(source)) {
+		if (store) {
+			const QString path = store->materializeFile(*hash);
+			if (!path.isEmpty()) {
+				QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+				return;
+			}
+		}
+		if (host && store && store->autoDownload()) {
+			host->requestMedia(*hash, roomId(), nullptr);
+		}
+		emit q->statusMessage(
+			QStringLiteral("Медиа пока недоступно: запрошено у участников."), true);
+		return;
+	}
+	if (source.contains(QStringLiteral("://"))) {
+		QDesktopServices::openUrl(QUrl(source));
+	}
+	else {
+		QDesktopServices::openUrl(QUrl::fromLocalFile(source));
+	}
 }
 
 void CollabChatWidget::Private::updateTitle() {
@@ -81,8 +297,6 @@ void CollabChatWidget::Private::attachIncoming() {
 		return;
 	}
 
-	// Своё сообщение журнал сообщает как входящее, поэтому подписка
-	// проверяет, что оно относится к этой комнате: чужие чаты сюда не идут.
 	QObject::connect(host, &CollabHostService::chatMessageReceived, q,
 		[this](const QString& service, const ChatMessage& message) {
 			if (service != roomId() || !model) {
@@ -92,6 +306,7 @@ void CollabChatWidget::Private::attachIncoming() {
 				return;
 			}
 
+			registerMessageAttachments(message.attachments);
 			CollabChatMessage incoming;
 			incoming.id = message.id;
 			incoming.author = message.author;
@@ -134,8 +349,6 @@ void CollabChatWidget::Private::sendMessage(const QString& text) {
 		return;
 	}
 
-	// Поле очищается только после успешной отправки: при ошибке текст
-	// остаётся у пользователя.
 	chat->clearInput();
 }
 
@@ -184,6 +397,12 @@ CollabChatWidget::CollabChatWidget(CollabHostService* host,
 	if (languages) {
 		d->chat->setLanguageService(languages);
 	}
+	connect(d->chat->inputWidget(), &ChatInput::mediaError, this,
+		[this](const QString& message) {
+			emit statusMessage(message, true);
+		});
+	connect(d->chat->inputWidget(), &ChatInput::manageStickerPacksRequested, this,
+		&CollabChatWidget::manageStickerPacksRequested);
 	d->applyTheme();
 	d->attachIncoming();
 
@@ -204,6 +423,15 @@ CollabChatWidget::CollabChatWidget(CollabHostService* host,
 }
 
 CollabChatWidget::~CollabChatWidget() = default;
+
+void CollabChatWidget::setStickerService(StickerPackService* service) {
+	d->stickerPacks = service;
+	d->applyMediaWiring();
+}
+
+StickerPackService* CollabChatWidget::stickerService() const {
+	return d->stickerPacks.data();
+}
 
 void CollabChatWidget::refresh() {
 	d->updateTitle();

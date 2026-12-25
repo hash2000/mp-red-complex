@@ -1,5 +1,6 @@
 #pragma once
 #include <QByteArray>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QString>
 
@@ -19,6 +20,11 @@ struct ChatMessage {
 	/// цвет не меняется от подключения к подключению. -1 — не назначен
 	/// (старое сообщение или чат без ведущего).
 	int color = -1;
+	/// Тип содержимого: `text` или `media` (вложения описаны в attachments[]).
+	QString kind = QStringLiteral("text");
+	/// Метаданные медиа: `{ hash, mime, size, width, height, durationMs }`.
+	/// Сами байты передаются отдельно чанками и проверяются по sha256.
+	QJsonArray attachments;
 
 	QJsonObject toJson() const;
 	static std::optional<ChatMessage> fromJson(const QJsonObject& object,

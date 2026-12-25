@@ -49,6 +49,8 @@ private slots:
 	void fencedCode();
 	void table();
 	void imageAndGif();
+	void videoBlock();
+	void packStickerToken();
 	void unorderedList();
 	void orderedList();
 	void nestedList();
@@ -376,6 +378,51 @@ void TestMarkdown::markdownCardFormatCodeRange() {
 	QCOMPARE(format.serializeCodeRange(code, 5, 5), QString());
 	QCOMPARE(format.serializeCodeRange(code, -10, 200),
 		QStringLiteral("```cpp\nint a = 1;\nint b = 2;\n```"));
+}
+
+void TestMarkdown::videoBlock() {
+	const QString hash(64, QLatin1Char('a'));
+	const QString source = QStringLiteral("media:") + hash;
+	const auto blocks = parse(QStringLiteral("!video[%1](%2)\n\nтекст")
+		.arg(QStringLiteral("ролик"), source));
+	QCOMPARE(blocks.size(), 2);
+	const auto* video = std::get_if<VideoBlock>(&blocks.first().content);
+	QVERIFY(video);
+	QCOMPARE(video->alt, QStringLiteral("ролик"));
+	QCOMPARE(video->source, source);
+
+	const QString serialized = toMarkdown(blocks);
+	QVERIFY(serialized.contains(QStringLiteral("!video[ролик](media:")));
+	const auto again = parse(serialized);
+	QCOMPARE(again.size(), 2);
+	QVERIFY(std::get_if<VideoBlock>(&again.first().content) != nullptr);
+
+	// Встроенная ссылка внутри абзаца остаётся текстом — блок требует своей строки.
+	const auto inlineText = parse(QStringLiteral("смотри !video[v](media:") + hash + QStringLiteral(")"));
+	QVERIFY(firstAs<VideoBlock>(inlineText) == nullptr);
+}
+
+void TestMarkdown::packStickerToken() {
+	const auto runs = parseInline(QStringLiteral("привет :fun_pack/cat_1: и :plain:"));
+	bool foundPack = false;
+	bool foundPlain = false;
+	for (const auto& run : runs) {
+		if (run.stickerId == QLatin1String("fun_pack/cat_1")) {
+			foundPack = true;
+		}
+		if (run.stickerId == QLatin1String("plain")) {
+			foundPlain = true;
+		}
+	}
+	QVERIFY(foundPack);
+	QVERIFY(foundPlain);
+
+	const auto blocks = parse(QStringLiteral("стикер :fun_pack/cat_1:"));
+	const auto* text = firstAs<TextBlock>(blocks);
+	QVERIFY(text);
+	const QString md = toMarkdown(blocks);
+	QVERIFY(md.contains(QStringLiteral(":fun_pack/cat_1:")));
+	QCOMPARE(parse(md).size(), 1);
 }
 
 QTEST_MAIN(TestMarkdown)

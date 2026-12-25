@@ -205,6 +205,48 @@ undo/redo и контент карточек реализованы в `Libs/Boa
   быть много, каждый можно опубликовать как сервис. Без боковой панели
   каналов: история, сообщения и поле ввода. Standalone-чат хранит историю по
   `chat.id`, расшаренный — по `storageRef` единственного документа сервиса.
+  В меню «＋» строки ввода — вставка «Изображение…» и «Видео…» (в ленте
+  рисуется сама картинка/превью-видео, а не путь), картинки и видео
+  добавляются перетаскиванием файлов в поле ввода (DnD), картинка из буфера
+  обмена вставляется `Ctrl+V`/`Shift+Insert` и пунктом «Вставить» контекстного
+  меню. Кнопка `😊` (`ChatInputEmojiButton`) открывает пикер эмодзи и
+  стикеров: эмодзи и токены `:пак/имя:` вставляются в текст на месте курсора,
+  кнопка «Стикер-паки…» открывает `StickerPackDocument`.
+- Медиа и стикеры (2026-12-25):
+  - тип базы `collab_media` (`encrypted: false`, таблица `media_items`; старый
+    SQLCipher-файл конвертируется или откладывается в `.encrypted.bak`) и
+    `storage/collab_media_store.*` (`CollabMediaStore`): sha256-хеши,
+    `media:<hash>` ссылки, дедупликация, лимит `chat.attachment.maxBytes`,
+    квота `chat.media.maxBytes`, срок `chat.media.cacheDays`, LRU-очистка;
+    при недоступной БД — сеансовый кеш в памяти. Сервис в `ServicesFactory`.
+  - глобальные параметры (`services/collab_options.*`, константы в
+    `SystemOptions`): `chat.media.maxBytes`, `chat.media.cacheDays`,
+    `chat.attachment.maxBytes`, `chat.history.maxBytes`,
+    `chat.media.autoDownload`, `chat.media.dbAlias`.
+  - передача медиа в `CollabHostService`: `media-request`/`media-chunk` по
+    32 КиБ на канале `assets` (2, fallback `control` 0), сборка с проверкой
+    `sha256` (`sendMediaToPeer`, `requestMedia`), пуш мелких статичных
+    картинок с сообщением и снимком истории; `ChatMessage` хранит `kind` и
+    `attachments[]`, журнал сохраняет их и `color`.
+  - тип базы `stickers` (`packs`, `stickers`) и
+    `services/sticker_pack_service.*` (`StickerPackService`): CRUD паков и
+    стикеров, добавление из файла/байтов, токены `:пак/имя:`, экспорт и импорт
+    ZIP (`storage/zip_archive.*`, zlib CRC32/deflate). Картинки стикеров
+    хранятся в `CollabMediaStore`.
+  - `documents/sticker_pack_document.*` — `StickerPackDocument`
+    (`xtype collab-sticker-pack`, класс `Content.Collab.StickerPackDocument`):
+    управление через `DocumentRibbon` (новый пак через `NewStickerPackDialog`,
+    открытие любой незашифрованной базы `stickers` или стандартной, сохранение в
+    открытую или стандартную базу, комбо паков, группа «Стикеры» и «Обмен»).
+    Документ владеет отдельным экземпляром `StickerPackService` для открытой БД,
+    а чат всегда использует общий сервис стандартной базы `stickers`. Правки
+    хранятся в рабочей модели до `save()`, закрытие изменённого документа
+    предлагает сохранить; выделение Ctrl/рамкой, удаление Del/Backspace/Ctrl+X/меню,
+    вставка Ctrl+V/Shift+Insert/меню («Вставить», «Вставить…»), переименование
+    стикера диалогом `RenameStickerDialog` (двойной щелчок, меню или кнопка риббона). Экспорт берёт
+    выделенные стикеры или все при пустом выделении. Информация и предупреждения
+    выводятся через `controller->print*`, параметры пака также в «Свойствах».
+    Теги `collab`, `collab-sticker-pack`, `collab-settings` (миграция `documents`).
 - Видимость комнаты в коридоре — `ServiceDescriptor::visibleInLobby`
   (миграция `visible_in_lobby`). «Выгнать всех» исключает участников, кроме
   owner/admin/moderator, и не трогает их подключения.

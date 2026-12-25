@@ -46,6 +46,9 @@ public:
 	void setBlockContext(const Feed::BlockContext& context);
 	const Feed::BlockContext& blockContext() const;
 
+	/// Строка ввода (для подключения медиа-обработчиков и пикеров снаружи).
+	ChatInput* inputWidget() const;
+
 	/// Высота, которую виджет хотел бы занять целиком.
 	int preferredHeight() const;
 

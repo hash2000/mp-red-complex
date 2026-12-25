@@ -3,6 +3,7 @@
 #include "Libs/Engine/scripting/parser/markdown/markdown_blocks.h"
 #include "Libs/Feed/feed/feed_theme.h"
 
+#include <QByteArray>
 #include <QPixmap>
 #include <QVector>
 #include <QWidget>
@@ -24,6 +25,14 @@ class IFeedCardFormat;
 /// поэтому имя стикера однозначно.
 using StickerProvider = std::function<QPixmap(const QString&)>;
 
+/// Байты медиа по источнику (`media:<hash>`, путь и т.п.). Лента не знает, где
+/// лежат файлы; поставщик может инициировать фоновую сетевую подгрузку.
+using MediaProvider = std::function<QByteArray(const QString& source)>;
+
+/// Открыть видео по явному запросу пользователя (например, системным
+/// проигрывателем). Без обработчика блок открывает `source` через QDesktopServices.
+using MediaOpenHandler = std::function<void(const QString& source)>;
+
 /// Общее окружение отрисовки блоков: оформление, подсветка и стикеры.
 ///
 /// Собирается один раз для ленты и передаётся каждому блоку: так чат, журнал
@@ -33,6 +42,8 @@ struct BlockContext {
 	const HighlightTheme* highlightTheme = nullptr;
 	const LanguageService* languages = nullptr;
 	StickerProvider stickers;
+	MediaProvider media;
+	MediaOpenHandler openMedia;
 	/// Формат получения данных карточки наружу (копирование, сериализация
 	/// выделения). Не владеет указателем: формат живёт дольше виджетов.
 	/// Формата по умолчанию в библиотеке нет: `nullptr` отдаёт простой текст.

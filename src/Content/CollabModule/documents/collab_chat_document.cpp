@@ -1,6 +1,7 @@
 #include "Content/CollabModule/documents/collab_chat_document.h"
 #include "Content/CollabModule/chat/chat_theme.h"
 #include "Content/CollabModule/services/collab_host_service.h"
+#include "Content/CollabModule/services/sticker_pack_service.h"
 #include "Content/CollabModule/storage/collab_chat_storage.h"
 #include "Content/CollabModule/widgets/collab_chat_widget.h"
 #include "Libs/Collab/chat/chat_message.h"
@@ -29,6 +30,8 @@ struct CollabChatDocument::Private {
 	/// Внешний редактор длинного сообщения: один на документ.
 	QPointer<DocumentWidget> editor;
 	std::shared_ptr<ContextBuffer> editorBuffer;
+	QPointer<StickerPackService> stickerService;
+	QPointer<DocumentWidget> stickerManager;
 
 	bool isPersonal() const {
 		return serviceId.isEmpty();
@@ -39,6 +42,7 @@ struct CollabChatDocument::Private {
 	void openEditor(const QString& text);
 	void applyEditorState(const std::shared_ptr<CommandContext>& editorContext,
 		const std::shared_ptr<ContextBuffer>& buffer);
+	void openStickerPackManager();
 };
 
 namespace {
@@ -88,9 +92,68 @@ CollabChatDocument::CollabChatDocument(CollabHostService* host,
 		[this](const QString& text) {
 			d->openEditor(text);
 		});
+	connect(d->widget, &CollabChatWidget::manageStickerPacksRequested, this,
+		[this] { d->openStickerPackManager(); });
 }
 
 CollabChatDocument::~CollabChatDocument() = default;
+
+void CollabChatDocument::setStickerService(StickerPackService* service) {
+	d->stickerService = service;
+	d->widget->setStickerService(service);
+}
+
+void CollabChatDocument::Private::openStickerPackManager() {
+	if (!stickerService || !q->context()) {
+		return;
+	}
+	auto* ui = DocumentsUiController::from(q->context());
+	auto* registry = ui ? ui->widgets() : nullptr;
+	auto* window = ui ? ui->mainWindow() : nullptr;
+	if (!registry || !window) {
+		return;
+	}
+	if (stickerManager) {
+		const QString id = stickerManager->property("document.id").toString();
+		if (!id.isEmpty()) {
+			window->showWidget(id);
+			return;
+		}
+	}
+
+	const QString type = QStringLiteral("collab-sticker-pack");
+	const auto info = registry->typeInfo(type);
+	if (!info) {
+		qWarning() << "CollabChatDocument: collab-sticker-pack is not registered";
+		return;
+	}
+	const QString documentId = registry->documentId(type,
+		QUuid::createUuid().toString(QUuid::WithoutBraces));
+
+	WidgetBuildHandler handler;
+	handler.className = info->className;
+	handler.xtype = info->xtype;
+	handler.name = documentId;
+	handler.title = QObject::tr("Стикер-пак");
+	handler.singletone = info->singletone;
+	handler.parent = window;
+	handler.context = q->context();
+
+	QVariantMap variables;
+	const QString packId = stickerService->packs().isEmpty()
+		? QString() : stickerService->packs().first().id;
+	variables.insert(QStringLiteral("sticker.pack"), packId);
+	auto* document = window->createWidget(documentId,
+		MainWindow::WidgetKind::Document, handler.title, QString(),
+		[registry, type, handler]() { return registry->build(type, handler); },
+		QString(), type, q->context(), variables);
+	auto* result = qobject_cast<DocumentWidget*>(document);
+	if (result) {
+		result->setProperty("document.id", documentId);
+		result->setRestorable(false);
+		stickerManager = result;
+	}
+}
 
 void CollabChatDocument::Private::loadTheme() {
 	ChatTheme theme;

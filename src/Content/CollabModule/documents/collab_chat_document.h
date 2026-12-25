@@ -6,6 +6,7 @@
 
 class CollabHostService;
 class LanguageService;
+class StickerPackService;
 
 /// Документ чата сервиса (xtype collab-chat).
 ///
@@ -21,6 +22,7 @@ public:
 		LanguageService* languages = nullptr, QWidget* parent = nullptr);
 	~CollabChatDocument() override;
 
+	void setStickerService(StickerPackService* service);
 	void refresh() override;
 
 protected:

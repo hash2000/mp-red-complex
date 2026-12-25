@@ -1,30 +1,61 @@
 #pragma once
 #include "Content/CollabModule/chat/chat_theme.h"
 
+#include <QImage>
+#include <QPixmap>
 #include <QString>
+#include <QVector>
 #include <QWidget>
 
+#include <functional>
 #include <memory>
 
 class HighlightLanguage;
 class LanguageService;
 class PagedTextEditor;
+class QMimeData;
 class QResizeEvent;
+
+/// Стикер для пикера строки ввода (данные и превью готовит потребитель).
+struct ChatStickerChoice {
+	QString name;
+	/// Markdown-токен для вставки в текст, например `:pack/name:`.
+	QString token;
+	QString emoji;
+	QPixmap preview;
+};
+
+/// Стикер-пак для пикера строки ввода.
+struct ChatStickerPackChoice {
+	QString id;
+	QString name;
+	QString title;
+	QVector<ChatStickerChoice> stickers;
+};
 
 /// Строка ввода сообщения чата.
 ///
 /// Ввод — многострочный редактор markdown, который начинает с одной строки и
 /// растёт по мере набора. Enter отправляет, Shift+Enter и Ctrl+Enter переносят
-/// на новую строку. Слева от редактора — кнопка с меню, ведущим вверх: через
-/// неё сообщение уходит в отдельный документ `text-editor`, где удобно писать
-/// длинный текст.
+/// на новую строку. Слева — кнопка меню «＋» (изображение, видео, редактирование,
+/// вставка) и кнопка эмодзи/стикеров; справа — кнопка отправки.
 ///
-/// Виджет не отправляет сообщения сам: он публикует `submitRequested`, а
-/// решение принимает потребитель — у виджета нет ни сети, ни хранилища.
+/// Виджет не знает ни сети, ни баз данных: импорт файла или картинки буфера в
+/// медиа-хранилище делает внешний обработчик, который возвращает готовую строку
+/// markdown со ссылкой `media:<sha256>` (не путь к локальному файлу). Без
+/// обработчика вставляется локальная ссылка на путь файла.
 class ChatInput : public QWidget {
 	Q_OBJECT
 
 public:
+	/// Возвращает markdown-блок (`![alt](media:...)`) для файла или пусто с ошибкой.
+	using FileMediaHandler = std::function<QString(const QString& filePath,
+		QString* error)>;
+	/// Возвращает markdown-блок для картинки из буфера или пусто с ошибкой.
+	using ClipboardImageHandler = std::function<QString(const QImage& image,
+		QString* error)>;
+	using StickerPacksLoader = std::function<QVector<ChatStickerPackChoice>()>;
+
 	explicit ChatInput(QWidget* parent = nullptr);
 	~ChatInput() override;
 
@@ -51,6 +82,31 @@ public:
 	/// Текущая высота поля ввода (для внешней раскладки).
 	int preferredHeight() const;
 
+	void setMediaHandlers(FileMediaHandler fileHandler,
+		ClipboardImageHandler imageHandler);
+	void setStickerPacksLoader(StickerPacksLoader loader);
+
+	/// Импортировать файл (картинка или видео) через обработчик и вставить
+	/// markdown-блок в позицию курсора на отдельной строке.
+	bool insertFileMedia(const QString& filePath);
+	/// Вставить markdown-блок на отдельной строке относительно позиции курсора.
+	void insertMediaMarkdown(const QString& snippet);
+
+	/// Единая вставка из буфера обмена: картинка → блок картинки, файлы
+	/// картинок/видео → блоки медиа, иначе обычный текст редактора.
+	bool pasteFromClipboard();
+	bool canPasteFromClipboard() const;
+
+	/// Открыть всплывающий пикер эмодзи и стикер-паков.
+	void openEmojiStickerPicker();
+	/// Показать контекстное меню редактора (включая «Вставить» с картинкой).
+	void showContextMenu(const QPoint& globalPos);
+
+	/// Поддерживает ли строка ввода перетаскиваемые данные (картинки/видео).
+	bool canDropMedia(const QMimeData* mime) const;
+	/// Обработать перетаскивание файлов медиа или картинки из DnD.
+	bool dropMedia(const QMimeData* mime);
+
 signals:
 	/// Enter нажат: текст готов к отправке.
 	void submitRequested(const QString& text);
@@ -58,9 +114,12 @@ signals:
 	void editRequested(const QString& text);
 	/// Поле растянулось или сжалось — родителю нужно пересчитать раскладку.
 	void heightChanged(int height);
+	/// Пользователь попросил открыть управление стикер-паками.
+	void manageStickerPacksRequested();
+	/// Ошибка импорта или вставки медиа (размер, формат, доступность БД).
+	void mediaError(const QString& message);
 
 protected:
-	bool eventFilter(QObject* watched, QEvent* event) override;
 	void resizeEvent(QResizeEvent* event) override;
 
 private:

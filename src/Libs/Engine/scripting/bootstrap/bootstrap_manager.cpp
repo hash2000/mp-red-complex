@@ -90,6 +90,9 @@ bool BootstrapManager::reload() {
 				// У существующего типа в профиле может быть только часть
 				// миграций: описание осталось от предыдущей версии. Добавляем
 				// отсутствующие миграции из эталона, не меняя уже настроенные.
+				// Признак шифрования — свойство схемы типа: синхронизируем его
+				// из эталона (иначе старый yaml профиля навсегда держал бы старое
+				// значение даже после смены формата хранилища в приложении).
 				for (auto& type : d->config.databaseTypes) {
 					const BootstrapConfig::DatabaseType* referenceType = nullptr;
 					for (const auto& candidate : reference.databaseTypes) {
@@ -100,6 +103,11 @@ bool BootstrapManager::reload() {
 					}
 					if (!referenceType) {
 						continue;
+					}
+					if (type.encrypted != referenceType->encrypted) {
+						type.encrypted = referenceType->encrypted;
+						qInfo() << "Encryption flag of database type" << type.name
+							<< "updated from reference:" << type.encrypted;
 					}
 
 					QSet<qint64> versions;

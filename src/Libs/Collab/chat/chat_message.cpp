@@ -3,7 +3,7 @@
 #include <QJsonDocument>
 
 QJsonObject ChatMessage::toJson() const {
-	return QJsonObject{
+	QJsonObject object{
 		{ QStringLiteral("id"), id },
 		{ QStringLiteral("service"), serviceId },
 		{ QStringLiteral("author"), author },
@@ -12,6 +12,13 @@ QJsonObject ChatMessage::toJson() const {
 		{ QStringLiteral("timestampMs"), timestampMs },
 		{ QStringLiteral("color"), color },
 	};
+	if (kind != QLatin1String("text")) {
+		object.insert(QStringLiteral("kind"), kind);
+	}
+	if (!attachments.isEmpty()) {
+		object.insert(QStringLiteral("attachments"), attachments);
+	}
+	return object;
 }
 
 std::optional<ChatMessage> ChatMessage::fromJson(const QJsonObject& object,
@@ -27,6 +34,12 @@ std::optional<ChatMessage> ChatMessage::fromJson(const QJsonObject& object,
 	// Номер цвета необязателен: сообщения до выбора палитры приходят без него.
 	if (object.contains(QStringLiteral("color"))) {
 		message.color = object.value(QStringLiteral("color")).toInt(-1);
+	}
+	if (object.contains(QStringLiteral("kind"))) {
+		message.kind = object.value(QStringLiteral("kind")).toString();
+	}
+	if (object.value(QStringLiteral("attachments")).isArray()) {
+		message.attachments = object.value(QStringLiteral("attachments")).toArray();
 	}
 	if (message.id.isEmpty() || message.serviceId.isEmpty()
 		|| message.text.trimmed().isEmpty()

@@ -6,15 +6,21 @@
 #include "Libs/Feed/feed/feed_blocks/feed_code_block_widget.h"
 #include "Libs/Feed/feed/feed_blocks/feed_list_block_widget.h"
 #include "Libs/Feed/feed/feed_blocks/feed_table_block_widget.h"
+#include "Libs/Feed/feed/feed_blocks/feed_image_block_widget.h"
+#include "Libs/Feed/feed/feed_blocks/feed_video_block_widget.h"
 #include "Libs/Feed/feed/feed_entry_widget.h"
 #include "Libs/Feed/feed/feed_view.h"
 #include "Libs/Feed/model/feed_model.h"
 #include "Libs/Feed/storage/feed_storage.h"
 
 #include <QApplication>
+#include <QBuffer>
 #include <QClipboard>
+#include <QPushButton>
 #include <QFile>
 #include <QHeaderView>
+#include <QLabel>
+#include <QResizeEvent>
 #include <QScrollBar>
 #include <QSignalSpy>
 #include <QTableWidget>
@@ -157,6 +163,8 @@ private slots:
 	void cardSelectsCodeByMouseDrag();
 	void feedScrollsOverFrozenCode();
 	void cardUsesCustomDataFormat();
+	void imageBlockUsesMediaProviderBytes();
+	void videoBlockOpensOnlyOnRequest();
 };
 
 void TestFeed::reloadLoadsNewestPage() {
@@ -1101,6 +1109,71 @@ void TestFeed::cardUsesCustomDataFormat() {
 	plainCard.blocks = Markdown::parse(QStringLiteral("текст **жирный**"));
 	Feed::CardWidget plainWidget(plainCard, context);
 	QCOMPARE(plainWidget.markdownText(), QStringLiteral("текст жирный"));
+}
+
+void TestFeed::imageBlockUsesMediaProviderBytes() {
+	QImage source(64, 32, QImage::Format_RGB32);
+	source.fill(Qt::red);
+	QByteArray png;
+	QBuffer buffer(&png);
+	buffer.open(QIODevice::WriteOnly);
+	QVERIFY(source.save(&buffer, "PNG"));
+
+	const QString hash = QString(64, QLatin1Char('a'));
+	const QString mediaSource = QStringLiteral("media:") + hash;
+	Feed::BlockContext context;
+	int providerCalls = 0;
+	context.media = [&](const QString& url) -> QByteArray {
+		providerCalls++;
+		return url == mediaSource ? png : QByteArray();
+	};
+
+	Markdown::Block block;
+	Markdown::ImageBlock image;
+	image.source = mediaSource;
+	image.alt = QStringLiteral("картинка");
+	block.content = image;
+	QWidget host;
+	Feed::ImageBlockWidget widget(block, image, context, &host);
+
+	QVERIFY(providerCalls >= 1);
+	QCOMPARE(widget.imageSize(), QSize(64, 32));
+	// Крупная картинка уменьшается под ширину карточки, а не обрезается.
+	widget.setGeometry(0, 0, 32, widget.heightForWidth(32));
+	QResizeEvent resizeEvent(widget.size(), QSize(640, 480));
+	QCoreApplication::sendEvent(&widget, &resizeEvent);
+	QCOMPARE(widget.width(), 32);
+	QCOMPARE(widget.heightForWidth(32), 16 + 2 * Feed::kBlockMargin);
+	auto* imageLabel = widget.findChild<QLabel*>(QStringLiteral("FeedImage"));
+	QVERIFY(imageLabel);
+	QVERIFY(!imageLabel->pixmap().isNull());
+	QCOMPARE(qRound(imageLabel->pixmap().deviceIndependentSize().width()), 32);
+}
+
+void TestFeed::videoBlockOpensOnlyOnRequest() {
+	Markdown::Block block;
+	Markdown::VideoBlock video;
+	video.source = QStringLiteral("media:") + QString(64, QLatin1Char('b'));
+	video.alt = QStringLiteral("видео");
+	block.content = video;
+
+	QString openedSource;
+	Feed::BlockContext context;
+	context.openMedia = [&](const QString& source) {
+		openedSource = source;
+	};
+
+	Feed::VideoBlockWidget widget(block, video, context);
+	widget.resize(320, widget.heightForWidth(320));
+	QVERIFY(widget.heightForWidth(320) >= 120);
+	QCOMPARE(widget.hasSelectableText(), false);
+	QCOMPARE(openedSource, QString());
+
+	auto* button = widget.findChild<QPushButton*>(
+		QStringLiteral("FeedVideoOpenButton"));
+	QVERIFY(button);
+	button->click();
+	QCOMPARE(openedSource, video.source);
 }
 
 QTEST_MAIN(TestFeed)

@@ -8,6 +8,7 @@
 
 class CollabHostService;
 class LanguageService;
+class StickerPackService;
 
 /// Чат сервиса: виджет `ChatWidget` с сетевой начинкой.
 ///
@@ -36,10 +37,16 @@ public:
 	/// Дописать текст к тому, что уже набрано в строке ввода.
 	void appendMessageText(const QString& text);
 
+	/// Подключить сервис стикер-паков (пикер стикеров и отрисовка `:пак/имя:`).
+	void setStickerService(StickerPackService* service);
+	StickerPackService* stickerService() const;
+
 signals:
 	void statusMessage(const QString& message, bool error);
 	/// Пользователь просит открыть внешний редактор сообщения.
 	void editRequested(const QString& text);
+	/// Пользователь просит открыть документ управления стикер-паками.
+	void manageStickerPacksRequested();
 
 private:
 	void shareChat();

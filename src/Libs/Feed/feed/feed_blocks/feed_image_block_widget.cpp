@@ -11,6 +11,14 @@ ImageBlockWidget::ImageBlockWidget(const Markdown::Block& block,
 	QWidget* parent)
 	: BlockWidget(block, context, parent)
 	, content(content) {
+	if (this->content.data.isEmpty() && !this->content.source.isEmpty()
+		&& context.media) {
+		this->content.data = context.media(this->content.source);
+	}
+	if (!this->content.animated
+		&& this->content.data.startsWith(QByteArrayLiteral("GIF8"))) {
+		this->content.animated = true;
+	}
 	label = new QLabel(this);
 	label->setObjectName(QStringLiteral("FeedImage"));
 	label->setAlignment(Qt::AlignLeft | Qt::AlignTop);
@@ -19,7 +27,7 @@ ImageBlockWidget::ImageBlockWidget(const Markdown::Block& block,
 
 	device.setData(QByteArray());
 	pixmap = loadPixmap();
-	if (content.animated) {
+	if (this->content.animated) {
 		movie = loadMovie();
 	}
 
@@ -42,6 +50,7 @@ ImageBlockWidget::ImageBlockWidget(const Markdown::Block& block,
 	}
 
 	setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+	applySize();
 }
 
 ImageBlockWidget::~ImageBlockWidget() {
@@ -87,8 +96,16 @@ void ImageBlockWidget::resizeEvent(QResizeEvent* event) {
 }
 
 void ImageBlockWidget::applySize() {
+	const QSize size = imageSize();
 	label->setGeometry(0, kBlockMargin, width(),
 		qMax(1, heightForWidth(width()) - 2 * kBlockMargin));
+	if (!movie && !pixmap.isNull() && !size.isEmpty() && width() > 0) {
+		const int targetWidth = qMax(1, qMin(width(), size.width()));
+		const int targetHeight = qMax(1,
+			qRound(size.height() * double(targetWidth) / qMax(1, size.width())));
+		label->setPixmap(pixmap.scaled(targetWidth, targetHeight,
+			Qt::KeepAspectRatio, Qt::SmoothTransformation));
+	}
 }
 
 QPixmap ImageBlockWidget::loadPixmap() const {

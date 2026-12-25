@@ -1,0 +1,17 @@
+# Стикер-паки: одна база на все паки с таблицами packs и stickers.
+# Сами картинки лежат в медиа-хранилище по media_hash; здесь — каталог паков и
+# привязка имён стикеров к хешам. База незашифрованная: паки — разделяемый
+# контент, а не личные данные профиля, и должны быть доступны до входа.
+name: stickers
+description: Стикер-паки и их стикеры (картинки — в медиа-хранилище collab_media)
+encrypted: false
+
+wal:
+  checkInterval: 60000
+  maxSizeMb: 20
+
+migrations:
+  - version: 20261225121000
+    description: Initialize stickers database
+    up: database_types/migrations/stickers/20261225121000-up-Initialize-stickers.sql
+    down: database_types/migrations/stickers/20261225121000-down.sql

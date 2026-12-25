@@ -246,9 +246,9 @@ QVector<TextRun> parseInline(const QString& text) {
 			continue;
 		}
 		if (symbol == QLatin1Char(':')) {
-			// Стикер: `:имя:` — картинку по имени отдаёт поставщик ленты.
+			// Стикер: `:имя:` или `:пак/имя:` — картинку отдаёт поставщик ленты.
 			static const QRegularExpression stickerPattern(
-				QStringLiteral("^:([A-Za-z0-9_+\\-]{1,48}):"));
+				QStringLiteral("^:([A-Za-z0-9_./+\\-]{1,120}):"));
 			const auto match = stickerPattern.match(text.mid(index));
 			if (match.hasMatch()) {
 				flush();
@@ -364,6 +364,24 @@ BlockList parse(const QString& text) {
 				index++;
 				continue;
 			}
+		}
+
+		static const QRegularExpression videoPattern(
+			QStringLiteral("^!video\\[([^\\]]*)\\]\\(([^\\)]+)\\)$"),
+			QRegularExpression::CaseInsensitiveOption);
+		const auto videoMatch = videoPattern.match(trimmed);
+		if (videoMatch.hasMatch()) {
+			flushParagraph();
+			flushList();
+
+			VideoBlock video;
+			video.alt = videoMatch.captured(1);
+			video.source = videoMatch.captured(2).trimmed();
+			Block block;
+			block.content = video;
+			blocks.append(block);
+			index++;
+			continue;
 		}
 
 		static const QRegularExpression imagePattern(
@@ -492,6 +510,11 @@ QString toPlainText(const BlockList& blocks) {
 				.arg(image->alt, image->source));
 			continue;
 		}
+		if (const auto* video = std::get_if<VideoBlock>(&block.content)) {
+			lines.append(QStringLiteral("!video[%1](%2)")
+				.arg(video->alt, video->source));
+			continue;
+		}
 		if (const auto* list = std::get_if<ListBlock>(&block.content)) {
 			for (const auto& entry : list->entries) {
 				QString prefix = entry.ordered
@@ -609,6 +632,12 @@ QString toMarkdown(const BlockList& blocks) {
 		if (const auto* image = std::get_if<ImageBlock>(&block.content)) {
 			lines.append(QStringLiteral("![%1](%2)")
 				.arg(image->alt, image->source));
+			lines.append(QString());
+			continue;
+		}
+		if (const auto* video = std::get_if<VideoBlock>(&block.content)) {
+			lines.append(QStringLiteral("!video[%1](%2)")
+				.arg(video->alt, video->source));
 			lines.append(QString());
 			continue;
 		}
