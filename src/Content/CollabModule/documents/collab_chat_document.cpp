@@ -185,14 +185,15 @@ void CollabChatDocument::Private::openEditor(const QString& text) {
 	handler.parent = window;
 	handler.context = documentContext;
 
-	// Текст живёт в общем буфере контекста чата: редактор правит его на
-	// месте, и после сохранения мы забираем результат в строку ввода.
+	// Текст живёт в общем буфере `data` контекста чата — так его находит
+	// `PagedTextDocument` и другие редакторы с тегом `buffer-editor`.
+	// После сохранения забираем результат в строку ввода.
 	if (!documentContext) {
 		return;
 	}
 	auto buffer = std::make_shared<ContextBuffer>(text);
 	buffer->setMimeTypes({ QStringLiteral("text/markdown") });
-	if (!documentContext->setBuffer(QStringLiteral("chat.message"), buffer)) {
+	if (!documentContext->setBuffer(QStringLiteral("data"), buffer)) {
 		return;
 	}
 	editorBuffer = buffer;
@@ -203,7 +204,7 @@ void CollabChatDocument::Private::openEditor(const QString& text) {
 		QString(), type, documentContext, messageEditorVariables(text));
 	auto* result = qobject_cast<DocumentWidget*>(document);
 	if (!result) {
-		documentContext->removeBuffer(QStringLiteral("chat.message"));
+		documentContext->removeBuffer(QStringLiteral("data"));
 		editorBuffer.reset();
 		return;
 	}
@@ -224,10 +225,6 @@ void CollabChatDocument::Private::openEditor(const QString& text) {
 				return;
 			}
 			applyEditorState(weakContext.lock(), weakBuffer.lock());
-			if (widget) {
-				widget->appendMessageText(
-					weakBuffer.lock() ? weakBuffer.lock()->text() : QString());
-			}
 		});
 }
 
@@ -246,6 +243,6 @@ void CollabChatDocument::Private::applyEditorState(
 	if (!q->context()) {
 		return;
 	}
-	q->context()->removeBuffer(QStringLiteral("chat.message"));
+	q->context()->removeBuffer(QStringLiteral("data"));
 	editorBuffer.reset();
 }

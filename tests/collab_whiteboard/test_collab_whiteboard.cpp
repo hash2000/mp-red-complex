@@ -1,7 +1,21 @@
 #include <QtTest/QtTest>
 
+#include "Content/CollabModule/chat/chat_widget.h"
+#include "Content/CollabModule/documents/collab_chat_document.h"
 #include "Content/CollabModule/documents/collab_whiteboard_document.h"
 #include "Content/CollabModule/services/board_recent_files_service.h"
+#include "Content/TextEditorModule/data_providers/language_db_provider.h"
+#include "Content/TextEditorModule/documents/paged_text_document.h"
+#include "Libs/BaseWidgets/editor/formatters/formatter_plugin_manager.h"
+#include "Libs/BaseWidgets/editor/highlights/highlight_language.h"
+#include "Libs/BaseWidgets/editor/languages/language_service.h"
+#include "Libs/BaseWidgets/editor/widgets/paged_text_editor.h"
+#include "Libs/DocumentsUI/documents_ui_controller.h"
+#include "Libs/DocumentsUI/scripting/widgets/widget_registry.h"
+#include "Libs/DocumentsUI/ui/main_window.h"
+#include "Libs/Engine/scripting/command_context/context_buffer.h"
+#include "Libs/Engine/services/services_registry.h"
+#include "basewidgets/test_language_database.h"
 #include "Content/CollabModule/storage/board_buffer_storage.h"
 #include "Content/CollabModule/storage/board_database_storage.h"
 #include "Content/DatabaseModule/services/databases_service.h"
@@ -59,6 +73,7 @@ private slots:
 	void databaseStorageRoundTrip();
 	void documentStoresTitleAndView();
 	void propertiesEditorReflectsSelection();
+	void chatMessageExternalEditorUsesDataBufferAndMarkdown();
 };
 
 void TestCollabWhiteboard::databaseStorageRoundTrip() {
@@ -323,6 +338,124 @@ void TestCollabWhiteboard::propertiesEditorReflectsSelection() {
 	QCOMPARE(lineStyle->count(), 2);
 	QCOMPARE(startStyle->count(), 4);
 	QCOMPARE(endStyle->count(), 4);
+}
+
+namespace {
+
+class ChatEditorServices : public ServicesRegistry {
+public:
+	template<typename T>
+	void put(std::unique_ptr<T> service) {
+		registerService<T>(std::move(service));
+	}
+};
+
+class ChatEditorController : public DocumentsUiController {
+public:
+	ChatEditorController(Resources* resources, ServicesRegistry* services)
+		: DocumentsUiController(resources), _services(services) {
+	}
+
+	CommandProcessor* commandProcessor() const override {
+		return nullptr;
+	}
+
+	ServicesRegistry* services() const override {
+		return _services;
+	}
+
+private:
+	void initContext() override {
+	}
+
+	ServicesRegistry* _services;
+};
+
+} // namespace
+
+void TestCollabWhiteboard::chatMessageExternalEditorUsesDataBufferAndMarkdown() {
+	TestLanguageDatabase database;
+	QVERIFY2(database.isValid(), qPrintable(database.error()));
+
+	Resources resources;
+	resources.Directories.set(QStringLiteral("path.theme"),
+		QDir(QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR "/assets/themes/dark")));
+
+	auto languages = std::make_unique<LanguageService>(&resources);
+	languages->setDefinitionProvider(std::make_unique<LanguageDbProvider>(
+		database.databasesService()));
+	auto* languagesPtr = languages.get();
+
+	auto services = std::make_unique<ChatEditorServices>();
+	services->put<LanguageService>(std::move(languages));
+	services->put<FormatterPluginManager>(
+		std::make_unique<FormatterPluginManager>(&resources));
+
+	ChatEditorController controller(&resources, services.get());
+	MainWindow window(controller.globalContext(), nullptr, false);
+	auto* registry = controller.widgets();
+	registry->registerFactory({ "Content.TextEditor.PagedText", "text-editor", false,
+		QStringLiteral("Текстовый редактор") },
+		[&](const QString&, const WidgetBuildHandler& h) -> QWidget* {
+			return new PagedTextDocument(languagesPtr,
+				services->get<FormatterPluginManager>(), h.parent);
+		});
+	registry->registerFactory({ "Content.Collab.Chat", "collab-chat", false,
+		QStringLiteral("Чат") },
+		[languagesPtr](const QString&, const WidgetBuildHandler& h) -> QWidget* {
+			return new CollabChatDocument(nullptr, QStringLiteral("room-1"),
+				QString(), languagesPtr, h.parent);
+		});
+
+	auto* chatDoc = qobject_cast<CollabChatDocument*>(window.createWidget(
+		QStringLiteral("chat-doc"), MainWindow::WidgetKind::Document,
+		QStringLiteral("Чат"), QString(), [registry] {
+			WidgetBuildHandler h;
+			return registry->build(QStringLiteral("collab-chat"), h);
+		}, QString(), QStringLiteral("collab-chat")));
+	QVERIFY(chatDoc != nullptr);
+	auto* innerChat = chatDoc->findChild<ChatWidget*>();
+	QVERIFY(innerChat != nullptr);
+
+	const QString message = QStringLiteral("# Заголовок\nтекст сообщения");
+	QVERIFY(QMetaObject::invokeMethod(innerChat, "editRequested",
+		Qt::DirectConnection, Q_ARG(QString, message)));
+
+	PagedTextDocument* editorDoc = nullptr;
+	for (const auto& id : window.widgetIds(MainWindow::WidgetKind::Document)) {
+		if (auto* doc = qobject_cast<PagedTextDocument*>(window.document(id))) {
+			editorDoc = doc;
+		}
+	}
+	QVERIFY2(editorDoc != nullptr, "внешний text-editor чата не создан");
+
+	const auto editorContext = editorDoc->context();
+	QVERIFY(editorContext != nullptr);
+	QCOMPARE(editorContext->variable(QStringLiteral("language")).toString(),
+		QStringLiteral("markdown"));
+	QVERIFY(editorDoc->editor()->highlightingLanguage() != nullptr);
+	QCOMPARE(editorDoc->editor()->highlightingLanguage()->info.id,
+		QStringLiteral("markdown"));
+	QVERIFY(editorDoc->editor()->wordWrap());
+	QVERIFY(editorDoc->editor()->lineNumbersVisible());
+
+	const auto sharedBuffer = chatDoc->context()->buffer(QStringLiteral("data"));
+	QVERIFY(sharedBuffer != nullptr);
+	QCOMPARE(editorContext->buffer(QStringLiteral("data")), sharedBuffer);
+	QVERIFY(editorDoc->editor()->hasAttachedBuffer());
+	QVERIFY(editorDoc->editor()->hasBufferWriteAccess());
+	QCOMPARE(editorDoc->editor()->text(), message);
+
+	editorDoc->editor()->setCursorPosition(0, 0);
+	QVERIFY(editorDoc->editor()->insertText(QStringLiteral("> ")));
+	const QString edited = editorDoc->editor()->text();
+	QVERIFY(edited != message);
+	QVERIFY(editorDoc->save());
+
+	// В строку ввода чата текст возвращается ровно один раз из общего буфера.
+	QCOMPARE(innerChat->inputText(), edited);
+	QCOMPARE(innerChat->inputText(), QStringLiteral("> ") + message);
+	QVERIFY(!chatDoc->context()->hasBuffer(QStringLiteral("data")));
 }
 
 QTEST_MAIN(TestCollabWhiteboard)
