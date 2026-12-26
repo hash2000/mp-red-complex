@@ -53,8 +53,8 @@ public:
 	CollabMediaStore* mediaStore() const;
 	DatabasesService* databasesService() const;
 
-	/// Файл базы `stickers` этого сервиса: пустая строка — стандартная база
-	/// профиля (`data/stickers.db`), непустая — открытый пользователем файл.
+	/// Файл базы `stickers` этого сервиса: пустая строка — общая база
+	/// (`<path.profile>/data/stickers.db`), непустая — открытый пользователем файл.
 	/// Базы типа `stickers` никогда не шифруются (`encrypted: false`).
 	QString databasePath() const;
 	void setDatabasePath(const QString& path);

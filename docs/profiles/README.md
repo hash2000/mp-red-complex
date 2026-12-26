@@ -77,11 +77,14 @@ documents.text.block.highlight: true
 ```text
 <path.profile>/
   data/accounts.db                 общий локальный реестр: имя → user hash
+  data/system_router.db            общий маршрутизатор по умолчанию (открытый)
+  data/stickers.db                 общий каталог стикеров (открытый)
+  databases.yaml                   общий реестр общих дополнительных баз
   users/<user hash>/
     auth.enc                       seed-фраза под паролем
     identity.json                  публичная карточка (ключи, имя, подпись)
     data/                          приватные базы пользователя (SQLCipher)
-    databases.yaml                 реестр баз пользователя
+    databases.yaml                 реестр личных баз пользователя
   profiles/<user hash>/
     appearance.yaml                оформление
     options.yaml                   системные параметры
@@ -89,9 +92,15 @@ documents.text.block.highlight: true
 
 - `accounts.db` не шифруется: он нужен до ввода пароля, чтобы найти `user hash`
   по имени. В нём нет seed и ключей.
+- `system_router.db` и `stickers.db` тоже не шифруются и всегда берутся из
+  общего `data/` (явные пути `path.databases.<имя>.file`), поэтому остаются
+  общими до и после входа. Дополнительные базы типа `system_router` могут быть
+  общими (в общем `data/` и общем реестре) или личными (зашифрованными в
+  `users/<hash>/data` с `encrypted: true` в личном `databases.yaml`).
 - Ключ SQLCipher выводится из seed-фразы, поэтому базы в `users/<hash>/data`
   открываются только под этим пользователем.
-- Выход возвращает профиль `default` и общий каталог `data/`.
+- Выход возвращает профиль `default` и общий каталог `data/` (личные базы при
+  этом недоступны).
 
 ### Интерфейс
 

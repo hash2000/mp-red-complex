@@ -2,6 +2,9 @@
 # Тип загружается, пока его имя есть в database-types.items в bootstrap.yaml.
 name: system_router
 description: Маршруты и параметры системного маршрутизатора
+# База по умолчанию и общие базы не шифруются; личные дополнительные базы
+# задают encrypted: true в реестре баз пользователя.
+encrypted: false
 
 wal:
   checkInterval: 60000

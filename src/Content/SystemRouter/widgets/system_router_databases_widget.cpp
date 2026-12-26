@@ -2,11 +2,12 @@
 #include "Content/SystemRouter/data_providers/system_router_db.h"
 #include "Content/DatabaseModule/models/database_info.h"
 #include "Content/DatabaseModule/services/databases_service.h"
+#include "Libs/BaseWidgets/widgets/glyph_tool_button.h"
+#include "Libs/Resources/resources.h"
 
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
-#include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QHBoxLayout>
@@ -15,7 +16,7 @@
 #include <QLineEdit>
 #include <QLocale>
 #include <QMessageBox>
-#include <QPushButton>
+#include <QRadioButton>
 #include <QSignalBlocker>
 #include <QStyle>
 #include <QTreeWidget>
@@ -24,12 +25,12 @@
 
 namespace {
 
-/// Диалог имени и пути новой базы. Путь можно не указывать — тогда файл
-/// создаётся по умолчанию: data/<имя>.db в профиле приложения.
+/// Диалог имени и области хранения новой базы. Произвольный путь не задаётся:
+/// файл всегда получает имя <имя>.db в общем или в личном каталоге data.
 class DatabaseNameDialog final : public QDialog {
 public:
 	DatabaseNameDialog(const QString& title, const QString& initialName,
-		const QString& initialPath, QWidget* parent = nullptr)
+		bool allowPersonal, bool defaultPersonal, QWidget* parent = nullptr)
 		: QDialog(parent) {
 		setObjectName(QStringLiteral("SystemRouterDatabaseDialog"));
 		setWindowTitle(title);
@@ -42,30 +43,33 @@ public:
 		nameEdit->setObjectName(QStringLiteral("SystemRouterDatabaseName"));
 		nameEdit->setPlaceholderText(tr("например, router_2"));
 		form->addRow(tr("Имя базы:"), nameEdit);
-
-		auto* pathRow = new QWidget(this);
-		auto* pathLayout = new QHBoxLayout(pathRow);
-		pathLayout->setContentsMargins(0, 0, 0, 0);
-		pathLayout->setSpacing(4);
-		pathEdit = new QLineEdit(initialPath, pathRow);
-		pathEdit->setObjectName(QStringLiteral("SystemRouterDatabasePath"));
-		pathEdit->setPlaceholderText(tr("пусто — data/<имя>.db; можно указать полный путь"));
-		pathLayout->addWidget(pathEdit, 1);
-		auto* browse = new QPushButton(tr("Обзор…"), pathRow);
-		browse->setObjectName(QStringLiteral("SystemRouterDatabaseBrowse"));
-		pathLayout->addWidget(browse);
-		form->addRow(tr("Файл базы:"), pathRow);
-
 		layout->addLayout(form);
 
-		auto* hint = new QLabel(tr("Относительный путь создаётся в каталоге data профиля."),
-			this);
+		sharedRadio = new QRadioButton(
+			tr("Общая — незашифрованная, в общем каталоге data"), this);
+		sharedRadio->setObjectName(QStringLiteral("SystemRouterDatabaseScopeShared"));
+		sharedRadio->setChecked(!defaultPersonal || !allowPersonal);
+		layout->addWidget(sharedRadio);
+
+		personalRadio = new QRadioButton(
+			tr("Личная — зашифрованная, в каталоге пользователя"), this);
+		personalRadio->setObjectName(QStringLiteral("SystemRouterDatabaseScopePersonal"));
+		personalRadio->setChecked(allowPersonal && defaultPersonal);
+		personalRadio->setVisible(allowPersonal);
+		layout->addWidget(personalRadio);
+
+		auto* hint = new QLabel(allowPersonal
+			? tr("Общую базу увидят все пользователи. Персональная база шифруется ключом "
+				"текущего пользователя. Имя файла — <имя>.db.")
+			: tr("До входа пользователя создаются только общие незашифрованные базы "
+				"в общем каталоге data. Личные базы доступны после входа."), this);
 		hint->setWordWrap(true);
 		hint->setObjectName(QStringLiteral("SystemRouterDatabasesHint"));
 		layout->addWidget(hint);
 
 		auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel,
 			this);
+		buttons->setObjectName(QStringLiteral("SystemRouterDatabaseButtons"));
 		layout->addWidget(buttons);
 
 		connect(buttons, &QDialogButtonBox::accepted, this, [this] {
@@ -76,26 +80,20 @@ public:
 			accept();
 		});
 		connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
-		connect(browse, &QPushButton::clicked, this, [this] {
-			const auto selected = QFileDialog::getSaveFileName(this, tr("Файл базы данных"),
-				pathEdit->text(), tr("Базы SQLite (*.db);;Все файлы (*)"));
-			if (!selected.isEmpty()) {
-				pathEdit->setText(QDir::toNativeSeparators(selected));
-			}
-		});
 	}
 
 	QString name() const {
 		return nameEdit->text().trimmed();
 	}
 
-	QString path() const {
-		return pathEdit->text().trimmed();
+	bool isShared() const {
+		return !personalRadio || !personalRadio->isChecked();
 	}
 
 private:
 	QLineEdit* nameEdit = nullptr;
-	QLineEdit* pathEdit = nullptr;
+	QRadioButton* sharedRadio = nullptr;
+	QRadioButton* personalRadio = nullptr;
 };
 
 } // namespace
@@ -115,10 +113,10 @@ public:
 
 	QTreeWidget* list = nullptr;
 	QLabel* statusLabel = nullptr;
-	QPushButton* createButton = nullptr;
-	QPushButton* copyButton = nullptr;
-	QPushButton* deleteButton = nullptr;
-	QPushButton* refreshButton = nullptr;
+	GlyphToolButton* createButton = nullptr;
+	GlyphToolButton* copyButton = nullptr;
+	GlyphToolButton* deleteButton = nullptr;
+	GlyphToolButton* refreshButton = nullptr;
 	QString lastSelected;
 
 	void buildUi();
@@ -192,24 +190,24 @@ void SystemRouterDatabasesWidget::Private::buildUi() {
 	buttons->setContentsMargins(0, 0, 0, 0);
 	buttons->setSpacing(6);
 
-	createButton = new QPushButton(tr("Создать"), q);
-	createButton->setObjectName(QStringLiteral("SystemRouterDatabasesCreate"));
-	createButton->setToolTip(tr("Создать новую пустую базу со схемой system_router"));
+	createButton = new GlyphToolButton(QStringLiteral("＋"),
+		tr("Создать новую пустую базу со схемой system_router"), q,
+		"SystemRouterDatabasesCreate");
 	buttons->addWidget(createButton);
 
-	copyButton = new QPushButton(tr("Копировать"), q);
-	copyButton->setObjectName(QStringLiteral("SystemRouterDatabasesCopy"));
-	copyButton->setToolTip(tr("Создать копию выбранной базы вместе с данными"));
+	copyButton = new GlyphToolButton(QStringLiteral("⧉"),
+		tr("Создать копию выбранной базы вместе с данными"), q,
+		"SystemRouterDatabasesCopy");
 	buttons->addWidget(copyButton);
 
-	deleteButton = new QPushButton(tr("Удалить"), q);
-	deleteButton->setObjectName(QStringLiteral("SystemRouterDatabasesDelete"));
-	deleteButton->setToolTip(tr("Удалить выбранную базу из списка и с диска"));
+	deleteButton = new GlyphToolButton(QString::fromUtf8("🗑"),
+		tr("Удалить выбранную базу из списка и с диска"), q,
+		"SystemRouterDatabasesDelete");
 	buttons->addWidget(deleteButton);
 
 	buttons->addStretch(1);
-	refreshButton = new QPushButton(tr("Обновить"), q);
-	refreshButton->setObjectName(QStringLiteral("SystemRouterDatabasesRefresh"));
+	refreshButton = new GlyphToolButton(QStringLiteral("⟳"),
+		tr("Обновить список баз"), q, "SystemRouterDatabasesRefresh");
 	buttons->addWidget(refreshButton);
 	layout->addLayout(buttons);
 
@@ -219,13 +217,13 @@ void SystemRouterDatabasesWidget::Private::buildUi() {
 	statusLabel->setProperty("state", QString());
 	layout->addWidget(statusLabel);
 
-	QObject::connect(createButton, &QPushButton::clicked, q,
+	QObject::connect(createButton, &GlyphToolButton::clicked, q,
 		&SystemRouterDatabasesWidget::createDatabase);
-	QObject::connect(copyButton, &QPushButton::clicked, q,
+	QObject::connect(copyButton, &GlyphToolButton::clicked, q,
 		&SystemRouterDatabasesWidget::copySelectedDatabase);
-	QObject::connect(deleteButton, &QPushButton::clicked, q,
+	QObject::connect(deleteButton, &GlyphToolButton::clicked, q,
 		&SystemRouterDatabasesWidget::deleteSelectedDatabase);
-	QObject::connect(refreshButton, &QPushButton::clicked, q,
+	QObject::connect(refreshButton, &GlyphToolButton::clicked, q,
 		&SystemRouterDatabasesWidget::refresh);
 	QObject::connect(list, &QTreeWidget::currentItemChanged, q,
 		[this](QTreeWidgetItem* current, QTreeWidgetItem*) {
@@ -254,9 +252,14 @@ void SystemRouterDatabasesWidget::Private::reload() {
 		auto* item = new QTreeWidgetItem(list);
 		item->setData(0, Qt::UserRole, info.name);
 		item->setData(0, Qt::UserRole + 1, info.isDefault);
-		item->setText(0, info.isDefault
+		auto title = info.isDefault
 			? tr("%1 (по умолчанию)").arg(info.name)
-			: info.name);
+			: info.name;
+		if (info.encrypted) {
+			title = tr("%1 🔒").arg(title);
+		}
+		item->setText(0, title);
+		item->setToolTip(0, info.shared ? tr("Общая база") : tr("Личная база"));
 		item->setText(1, QDir::toNativeSeparators(info.resolvedPath));
 		item->setToolTip(1, info.resolvedPath);
 		const auto state = !info.fileExists
@@ -367,14 +370,19 @@ void SystemRouterDatabasesWidget::createDatabase() {
 		return;
 	}
 
-	DatabaseNameDialog dialog(tr("Новая база маршрутизации"), QString(), QString(), this);
+	const bool allowPersonal = d->databases->resources()
+		&& d->databases->resources()->allowsEncryptedStores();
+	DatabaseNameDialog dialog(tr("Новая база маршрутизации"), QString(), allowPersonal,
+		/*defaultPersonal*/ false, this);
 	if (dialog.exec() != QDialog::Accepted) {
 		return;
 	}
 
+	const bool shared = dialog.isShared();
 	QString error;
 	if (!d->databases->createDatabase(dialog.name(),
-		QString::fromLatin1(SystemRouterDb::kType), dialog.path(), &error)) {
+		QString::fromLatin1(SystemRouterDb::kType), {}, &error,
+		!shared, shared)) {
 		d->setStatus(error, QStringLiteral("error"));
 		emit errorOccurred(error);
 		return;
@@ -392,14 +400,20 @@ void SystemRouterDatabasesWidget::copySelectedDatabase() {
 		return;
 	}
 
+	const bool allowPersonal = d->databases->resources()
+		&& d->databases->resources()->allowsEncryptedStores();
+	const auto sourceInfo = d->databases->database(source);
+	const bool defaultPersonal = allowPersonal && sourceInfo && !sourceInfo->shared;
 	DatabaseNameDialog dialog(tr("Копия базы маршрутизации"), source + QStringLiteral("_copy"),
-		QString(), this);
+		allowPersonal, defaultPersonal, this);
 	if (dialog.exec() != QDialog::Accepted) {
 		return;
 	}
 
+	const bool shared = dialog.isShared();
 	QString error;
-	if (!d->databases->copyDatabase(source, dialog.name(), dialog.path(), &error)) {
+	if (!d->databases->copyDatabase(source, dialog.name(), {}, &error,
+		!shared, shared)) {
 		d->setStatus(error, QStringLiteral("error"));
 		emit errorOccurred(error);
 		return;

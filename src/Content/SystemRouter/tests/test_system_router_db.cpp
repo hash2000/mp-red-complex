@@ -7,6 +7,7 @@
 #include "Content/SystemRouter/services/system_router_document_state_clipboard.h"
 #include "Content/SystemRouter/services/system_router_service.h"
 #include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_widget.h"
+#include "Libs/BaseWidgets/widgets/glyph_tool_button.h"
 #include "Libs/Engine/services/services_registry.h"
 #include "Libs/Resources/db/sqlite/sqlite_connection.h"
 #include "Libs/Resources/db/sqlite/sqlite_reader.h"
@@ -14,10 +15,16 @@
 #include "Libs/Engine/scripting/command_controller.h"
 #include "Libs/Resources/resources.h"
 
+#include <QApplication>
 #include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QFile>
+#include <QLineEdit>
 #include <QPushButton>
+#include <QRadioButton>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QToolButton>
 #include <QTreeWidget>
 #include <QtTest/QtTest>
@@ -90,6 +97,7 @@ private slots:
 	void switchesDatabases();
 	void treeDocumentSelectsDatabase();
 	void databasesWidgetListsRouterDatabases();
+	void databasesWidgetUsesGlyphButtonsAndScopeDialog();
 
 private:
 	std::unique_ptr<QTemporaryDir> _directory;
@@ -338,13 +346,130 @@ void TestSystemRouterDb::databasesWidgetListsRouterDatabases() {
 	QVERIFY(list);
 	QCOMPARE(list->topLevelItemCount(), 2);
 
-	auto* deleteButton = widget.findChild<QPushButton*>(
+	auto* deleteButton = widget.findChild<GlyphToolButton*>(
 		QStringLiteral("SystemRouterDatabasesDelete"));
 	QVERIFY(deleteButton);
+	const QList<QPair<QString, QString>> buttonNames = {
+		{ QStringLiteral("SystemRouterDatabasesCreate"), QStringLiteral("Создать") },
+		{ QStringLiteral("SystemRouterDatabasesCopy"), QStringLiteral("Копировать") },
+		{ QStringLiteral("SystemRouterDatabasesDelete"), QStringLiteral("Удалить") },
+		{ QStringLiteral("SystemRouterDatabasesRefresh"), QStringLiteral("Обновить") },
+	};
+	for (const auto& [objectName, label] : buttonNames) {
+		auto* button = widget.findChild<GlyphToolButton*>(objectName);
+		QVERIFY2(button, qPrintable(objectName));
+		QVERIFY(!button->text().isEmpty());
+		QVERIFY(button->text() != label);
+		QVERIFY(!button->toolTip().isEmpty());
+	}
+
 	QVERIFY(widget.selectDatabase(QStringLiteral("system_router")));
 	QVERIFY(!deleteButton->isEnabled());
 	QVERIFY(widget.selectDatabase(QStringLiteral("router_2")));
 	QVERIFY(deleteButton->isEnabled());
+}
+
+void TestSystemRouterDb::databasesWidgetUsesGlyphButtonsAndScopeDialog() {
+	const QString personalDir = QDir(_directory->path()).filePath(QStringLiteral("personal_data"));
+	const QString sharedDir = QDir(_directory->path()).filePath(QStringLiteral("shared_data"));
+	_resources->Directories.set(QStringLiteral("path.databases"), personalDir);
+	_resources->Directories.set(QStringLiteral("path.databases.shared"), sharedDir);
+	_resources->Directories.set(QStringLiteral("path.databases.registry"),
+		QDir(_directory->path()).filePath(QStringLiteral("user/databases.yaml")));
+	_resources->Directories.set(QStringLiteral("path.databases.system_router.file"),
+		QDir(sharedDir).filePath(QStringLiteral("system_router.db")));
+	_resources->Directories.set(QStringLiteral("path.profiles"),
+		QDir(_directory->path()).filePath(QStringLiteral("profiles")));
+	QVERIFY(_resources->selectProfile(QStringLiteral("userhash")));
+	_databases->setEncryptionKey(QByteArray(32, 'k'));
+
+	SystemRouterDatabasesWidget widget(_databases.get());
+
+	struct DialogSnapshot {
+		bool found = false;
+		bool hasPathEdit = false;
+		bool hasBrowse = false;
+		bool personalHidden = true;
+		bool personalChecked = false;
+	};
+	const auto runDialog = [&](const QString& name, bool personal) {
+		DialogSnapshot snapshot;
+		QTimer::singleShot(0, [&] {
+			auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+			if (!dialog) {
+				return;
+			}
+			snapshot.found = true;
+			snapshot.hasPathEdit = dialog->findChild<QLineEdit*>(
+				QStringLiteral("SystemRouterDatabasePath")) != nullptr;
+			snapshot.hasBrowse = dialog->findChild<QWidget*>(
+				QStringLiteral("SystemRouterDatabaseBrowse")) != nullptr;
+			auto* personalButton = dialog->findChild<QRadioButton*>(
+				QStringLiteral("SystemRouterDatabaseScopePersonal"));
+			if (personalButton) {
+				snapshot.personalHidden = personalButton->isHidden();
+				if (personal) {
+					personalButton->click();
+				}
+				snapshot.personalChecked = personalButton->isChecked();
+			}
+			auto* nameEdit = dialog->findChild<QLineEdit*>(QStringLiteral("SystemRouterDatabaseName"));
+			if (nameEdit) {
+				nameEdit->setText(name);
+			}
+			if (!personal) {
+				auto* sharedButton = dialog->findChild<QRadioButton*>(
+					QStringLiteral("SystemRouterDatabaseScopeShared"));
+				if (sharedButton) {
+					sharedButton->click();
+				}
+			}
+			auto* buttons = dialog->findChild<QDialogButtonBox*>(
+				QStringLiteral("SystemRouterDatabaseButtons"));
+			if (buttons) {
+				buttons->button(QDialogButtonBox::Ok)->click();
+			}
+		});
+		widget.createDatabase();
+		return snapshot;
+	};
+
+	const auto personalDialog = runDialog(QStringLiteral("router_personal"), true);
+	QVERIFY(personalDialog.found);
+	QVERIFY(!personalDialog.hasPathEdit);
+	QVERIFY(!personalDialog.hasBrowse);
+	QVERIFY(!personalDialog.personalHidden);
+	QVERIFY(personalDialog.personalChecked);
+
+	const auto personalInfo = _databases->database(QStringLiteral("router_personal"));
+	QVERIFY(personalInfo);
+	QVERIFY(personalInfo->encrypted && !personalInfo->shared);
+	QVERIFY(QFileInfo(personalInfo->resolvedPath).absolutePath()
+		== QFileInfo(personalDir).absoluteFilePath());
+	QFile personalFile(personalInfo->resolvedPath);
+	QVERIFY(personalFile.open(QIODevice::ReadOnly));
+	QVERIFY(personalFile.read(16) != QByteArray("SQLite format 3\0", 16));
+	personalFile.close();
+
+	const auto sharedDialog = runDialog(QStringLiteral("router_common"), false);
+	QVERIFY(sharedDialog.found);
+	QVERIFY(!sharedDialog.personalChecked);
+	const auto sharedInfo = _databases->database(QStringLiteral("router_common"));
+	QVERIFY(sharedInfo);
+	QVERIFY(!sharedInfo->encrypted && sharedInfo->shared);
+	QVERIFY(QFileInfo(sharedInfo->resolvedPath).absolutePath()
+		== QFileInfo(sharedDir).absoluteFilePath());
+
+	// До входа выбор личной базы скрыт, создаётся только общая незашифрованная.
+	QVERIFY(_resources->selectProfile(QStringLiteral("default")));
+	const auto guestDialog = runDialog(QStringLiteral("router_guest"), false);
+	QVERIFY(guestDialog.found);
+	QVERIFY(guestDialog.personalHidden);
+	const auto guestInfo = _databases->database(QStringLiteral("router_guest"));
+	QVERIFY(guestInfo && guestInfo->shared && !guestInfo->encrypted);
+	QVERIFY(QFileInfo(guestInfo->resolvedPath).absolutePath()
+		== QFileInfo(sharedDir).absoluteFilePath());
+	_databases->cleadEncryptionKey();
 }
 
 QTEST_MAIN(TestSystemRouterDb)
