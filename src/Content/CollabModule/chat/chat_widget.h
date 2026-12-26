@@ -62,6 +62,8 @@ public:
 signals:
 	/// Пользователь отправил сообщение: текст уже проверен и обрезан.
 	void messageSubmitted(const QString& text);
+	/// Пользователь выбрал стикер для немедленной отправки отдельным сообщением.
+	void stickerSubmitted(const QString& token);
 	/// Пользователь просит открыть внешний редактор с этим текстом.
 	void editRequested(const QString& text);
 	/// Подгрузка истории вглубь по прокрутке.

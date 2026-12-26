@@ -33,6 +33,18 @@ using MediaProvider = std::function<QByteArray(const QString& source)>;
 /// проигрывателем). Без обработчика блок открывает `source` через QDesktopServices.
 using MediaOpenHandler = std::function<void(const QString& source)>;
 
+/// Данные медиа-стикера (картинка, gif или короткое видео) из базы паков.
+struct StickerMedia {
+	QByteArray data;
+	QString mime;
+	QString packName;
+	QString name;
+};
+
+/// Полный медиа-контент стикера (для gif-анимации и видео, а не только кадра).
+using StickerMediaProvider = std::function<StickerMedia(const QString& token)>;
+using StickerOpenHandler = std::function<void(const StickerMedia& media)>;
+
 /// Общее окружение отрисовки блоков: оформление, подсветка и стикеры.
 ///
 /// Собирается один раз для ленты и передаётся каждому блоку: так чат, журнал
@@ -42,8 +54,16 @@ struct BlockContext {
 	const HighlightTheme* highlightTheme = nullptr;
 	const LanguageService* languages = nullptr;
 	StickerProvider stickers;
+	StickerMediaProvider stickerMedia;
+	StickerOpenHandler openStickerMedia;
 	MediaProvider media;
 	MediaOpenHandler openMedia;
+	/// Размеры блочного стикера (`Markdown::StickerBlock`) в пикселях: предел
+	/// ширины и высоты самой картинки (сохраняет пропорции) и высота заглушки,
+	/// пока картинка недоступна. Задаёт потребитель (у чата — `chat.yaml`).
+	int stickerMaxWidth = 200;
+	int stickerMaxHeight = 200;
+	int stickerPlaceholderHeight = 120;
 	/// Формат получения данных карточки наружу (копирование, сериализация
 	/// выделения). Не владеет указателем: формат живёт дольше виджетов.
 	/// Формата по умолчанию в библиотеке нет: `nullptr` отдаёт простой текст.

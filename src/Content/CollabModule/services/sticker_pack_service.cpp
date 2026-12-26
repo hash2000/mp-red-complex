@@ -7,11 +7,11 @@
 #include "Libs/Resources/db/sqlite/sqlite_reader.h"
 
 #include <QDateTime>
+#include <QCryptographicHash>
 #include <QFile>
 #include <QFileInfo>
 #include <QHash>
 #include <QImage>
-#include <QImageReader>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -30,6 +30,64 @@ void setError(QString* error, const QString& message) {
 	}
 }
 
+QString sha256Hex(const QByteArray& data) {
+	return QString::fromLatin1(QCryptographicHash::hash(data,
+		QCryptographicHash::Sha256).toHex());
+}
+
+bool isHex64(const QString& hash) {
+	if (hash.size() != 64) {
+		return false;
+	}
+	for (const QChar ch : hash) {
+		if (!((ch >= QLatin1Char('0') && ch <= QLatin1Char('9'))
+			|| (ch >= QLatin1Char('a') && ch <= QLatin1Char('f'))
+			|| (ch >= QLatin1Char('A') && ch <= QLatin1Char('F')))) {
+			return false;
+		}
+	}
+	return true;
+}
+
+QString mimeForStickerFile(const QString& path) {
+	const QString suffix = QFileInfo(path).suffix().toLower();
+	static const QHash<QString, QString> known = {
+		{ QStringLiteral("gif"), QStringLiteral("image/gif") },
+		{ QStringLiteral("png"), QStringLiteral("image/png") },
+		{ QStringLiteral("jpg"), QStringLiteral("image/jpeg") },
+		{ QStringLiteral("jpeg"), QStringLiteral("image/jpeg") },
+		{ QStringLiteral("webp"), QStringLiteral("image/webp") },
+		{ QStringLiteral("bmp"), QStringLiteral("image/bmp") },
+		{ QStringLiteral("svg"), QStringLiteral("image/svg+xml") },
+		{ QStringLiteral("mp4"), QStringLiteral("video/mp4") },
+		{ QStringLiteral("m4v"), QStringLiteral("video/mp4") },
+		{ QStringLiteral("webm"), QStringLiteral("video/webm") },
+		{ QStringLiteral("mkv"), QStringLiteral("video/x-matroska") },
+		{ QStringLiteral("mov"), QStringLiteral("video/quicktime") },
+	};
+	if (const auto it = known.constFind(suffix); it != known.constEnd()) {
+		return it.value();
+	}
+	const QString detected = QMimeDatabase().mimeTypeForFile(path).name();
+	return detected.isEmpty() ? QStringLiteral("application/octet-stream") : detected;
+}
+
+QString extensionForStickerMime(const QString& mime) {
+	static const QHash<QString, QString> map = {
+		{ QStringLiteral("image/png"), QStringLiteral("png") },
+		{ QStringLiteral("image/jpeg"), QStringLiteral("jpg") },
+		{ QStringLiteral("image/gif"), QStringLiteral("gif") },
+		{ QStringLiteral("image/webp"), QStringLiteral("webp") },
+		{ QStringLiteral("image/bmp"), QStringLiteral("bmp") },
+		{ QStringLiteral("image/svg+xml"), QStringLiteral("svg") },
+		{ QStringLiteral("video/mp4"), QStringLiteral("mp4") },
+		{ QStringLiteral("video/webm"), QStringLiteral("webm") },
+		{ QStringLiteral("video/x-matroska"), QStringLiteral("mkv") },
+		{ QStringLiteral("video/quicktime"), QStringLiteral("mov") },
+	};
+	return map.value(mime, QStringLiteral("bin"));
+}
+
 QByteArray readFileBytes(const QString& path, QString* error) {
 	QFile file(path);
 	if (!file.open(QIODevice::ReadOnly)) {
@@ -39,49 +97,123 @@ QByteArray readFileBytes(const QString& path, QString* error) {
 	return file.readAll();
 }
 
-QImage decodeImage(const QByteArray& bytes) {
-	return QImage::fromData(bytes);
+StickerInfo readStickerRow(SQLiteReader& reader, bool includeData) {
+	StickerInfo s;
+	s.id = reader.value(0).toString();
+	s.packId = reader.value(1).toString();
+	s.name = reader.value(2).toString();
+	s.emoji = reader.value(3).toString();
+	s.mediaHash = reader.value(4).toString();
+	s.mime = reader.value(5).toString();
+	s.width = reader.value(6).toInt();
+	s.height = reader.value(7).toInt();
+	s.durationMs = reader.value(8).toLongLong();
+	s.sortOrder = reader.value(9).toInt();
+	if (includeData) {
+		s.data = reader.value(10).toByteArray();
+	}
+	return s;
 }
 
-QString packExtensionForMime(const QString& mime) {
-	static const QHash<QString, QString> map = {
-		{ QStringLiteral("image/png"), QStringLiteral("png") },
-		{ QStringLiteral("image/jpeg"), QStringLiteral("jpg") },
-		{ QStringLiteral("image/gif"), QStringLiteral("gif") },
-		{ QStringLiteral("image/webp"), QStringLiteral("webp") },
-		{ QStringLiteral("image/bmp"), QStringLiteral("bmp") },
-		{ QStringLiteral("image/svg+xml"), QStringLiteral("svg") },
-	};
-	return map.value(mime, QStringLiteral("img"));
+QString stickerColumns(bool includeData) {
+	return QStringLiteral("id, pack_id, name, emoji, media_hash, mime, width,"
+		" height, duration_ms, sort_order") + (includeData ? QStringLiteral(", data")
+		: QString());
 }
 
 } // namespace
 
+const char* StickerPackService::kDownloadsPackId = "downloads";
+
 StickerPackService::StickerPackService(DatabasesService* databases,
-	CollabMediaStore* mediaStore, QObject* parent, const QString& databasePath)
+	CollabMediaStore* legacyMediaStore, QObject* parent, const QString& databasePath)
 	: QObject(parent)
 	, databases(databases)
-	, media(mediaStore)
+	, legacyMedia(legacyMediaStore)
 	, targetPath(databasePath) {
+	if (legacyMediaStore) {
+		legacyLookup = [store = legacyMediaStore](const QString& hash) {
+			return store->get(hash);
+		};
+	}
 }
 
 StickerPackService::~StickerPackService() = default;
 
 void StickerPackService::setMediaStore(CollabMediaStore* store) {
-	media = store;
+	legacyMedia = store;
+	if (store) {
+		legacyLookup = [store](const QString& hash) {
+			return store->get(hash);
+		};
+		backfillChecked = false;
+	}
+	else {
+		legacyLookup = {};
+	}
 }
 
 CollabMediaStore* StickerPackService::mediaStore() const {
-	return media;
+	return legacyMedia;
 }
 
 SQLiteConnection* StickerPackService::connection() const {
 	if (!databases) {
 		return nullptr;
 	}
-	return targetPath.isEmpty()
+	SQLiteConnection* db = targetPath.isEmpty()
 		? databases->connection(QStringLiteral("stickers"))
 		: databases->connection(QStringLiteral("stickers"), targetPath);
+	if (db && !backfillChecked) {
+		backfillChecked = true;
+		backfillLegacyBlobs(db);
+	}
+	return db;
+}
+
+void StickerPackService::backfillLegacyBlobs(SQLiteConnection* db) const {
+	if (!db || !legacyLookup) {
+		return;
+	}
+	QVector<QPair<QString, QString>> missing;
+	{
+		auto reader = db->executeQuery(QStringLiteral(
+			"SELECT id, media_hash FROM stickers WHERE data IS NULL OR length(data) = 0"));
+		if (reader) {
+			while (reader->next()) {
+				missing.append({ reader->value(0).toString(),
+					reader->value(1).toString() });
+			}
+		}
+	}
+	if (missing.isEmpty()) {
+		return;
+	}
+	for (const auto& [id, oldHash] : missing) {
+		const QByteArray bytes = legacyLookup(oldHash);
+		if (bytes.isEmpty()) {
+			continue;
+		}
+		QString mime = QMimeDatabase().mimeTypeForData(bytes).name();
+		if (mime.isEmpty()) {
+			mime = QStringLiteral("image/png");
+		}
+		const QImage image = QImage::fromData(bytes);
+		auto update = db->prepare(QStringLiteral(
+			"UPDATE stickers SET data = :data, mime = :mime, width = :w,"
+			" height = :h, media_hash = :hash WHERE id = :id"));
+		if (update) {
+			update->bindValues({
+				{ QStringLiteral(":data"), bytes },
+				{ QStringLiteral(":mime"), mime },
+				{ QStringLiteral(":w"), image.isNull() ? 0 : image.width() },
+				{ QStringLiteral(":h"), image.isNull() ? 0 : image.height() },
+				{ QStringLiteral(":hash"), oldHash.isEmpty() ? sha256Hex(bytes) : oldHash },
+				{ QStringLiteral(":id"), id },
+			});
+			update->exec();
+		}
+	}
 }
 
 DatabasesService* StickerPackService::databasesService() const {
@@ -94,6 +226,7 @@ QString StickerPackService::databasePath() const {
 
 void StickerPackService::setDatabasePath(const QString& path) {
 	targetPath = path.trimmed();
+	backfillChecked = false;
 }
 
 bool StickerPackService::verifyDatabase(QString* error) const {
@@ -135,6 +268,12 @@ QString StickerPackService::sanitizeStickerName(const QString& raw) {
 		result = QStringLiteral("sticker");
 	}
 	return result.left(48);
+}
+
+bool StickerPackService::isSupportedStickerFile(const QString& filePath) {
+	const QString mime = mimeForStickerFile(filePath);
+	return mime.startsWith(QStringLiteral("image/"))
+		|| mime.startsWith(QStringLiteral("video/"));
 }
 
 QVector<StickerPackInfo> StickerPackService::packs() const {
@@ -197,33 +336,110 @@ std::optional<StickerPackInfo> StickerPackService::findPack(
 	return pack;
 }
 
-QVector<StickerInfo> StickerPackService::packStickers(
-	const QString& packId) const {
+QVector<StickerInfo> StickerPackService::packStickers(const QString& packId,
+	bool includeData) const {
 	QVector<StickerInfo> result;
 	SQLiteConnection* db = connection();
 	if (!db || packId.isEmpty()) {
 		return result;
 	}
-	auto reader = db->prepare(QStringLiteral(
-		"SELECT id, pack_id, name, emoji, media_hash, width, height, sort_order"
-		" FROM stickers WHERE pack_id = :pack"
-		" ORDER BY sort_order ASC, name COLLATE NOCASE ASC"));
+	auto reader = db->prepare(QStringLiteral("SELECT ")
+		+ stickerColumns(includeData) + QStringLiteral(
+			" FROM stickers WHERE pack_id = :pack"
+			" ORDER BY sort_order ASC, name COLLATE NOCASE ASC"));
 	if (!reader) {
 		return result;
 	}
 	reader->bindValues({ { QStringLiteral(":pack"), packId } });
 	while (reader->next()) {
-		StickerInfo item;
-		item.id = reader->value(0).toString();
-		item.packId = reader->value(1).toString();
-		item.name = reader->value(2).toString();
-		item.emoji = reader->value(3).toString();
-		item.mediaHash = reader->value(4).toString();
-		item.width = reader->value(5).toInt();
-		item.height = reader->value(6).toInt();
-		item.sortOrder = reader->value(7).toInt();
-		result.append(item);
+		result.append(readStickerRow(*reader, includeData));
 	}
+	return result;
+}
+
+std::optional<StickerInfo> StickerPackService::findSticker(
+	const QString& token) const {
+	QString clean = token.trimmed();
+	if (clean.startsWith(QLatin1Char(':')) && clean.endsWith(QLatin1Char(':'))
+		&& clean.size() >= 2) {
+		clean = clean.mid(1, clean.size() - 2);
+	}
+	SQLiteConnection* db = connection();
+	if (!db || clean.isEmpty()) {
+		return std::nullopt;
+	}
+
+	auto readMeta = [&](SQLiteReader& reader, const QString& innerToken) {
+		StickerInfo s;
+		s.id = reader.value(0).toString();
+		s.packId = reader.value(1).toString();
+		s.name = reader.value(2).toString();
+		s.mediaHash = reader.value(3).toString();
+		s.mime = reader.value(4).toString();
+		if (innerToken.contains(QLatin1Char('/'))) {
+			s.name = innerToken.section(QLatin1Char('/'), -1);
+		}
+		return s;
+	};
+
+	if (clean.contains(QLatin1Char('/'))) {
+		const QString packPart = clean.section(QLatin1Char('/'), 0, 0);
+		const QString namePart = clean.section(QLatin1Char('/'), 1);
+		auto reader = db->prepare(QStringLiteral(
+			"SELECT s.id, s.pack_id, s.name, s.media_hash, s.mime FROM stickers s"
+			" JOIN packs p ON p.id = s.pack_id"
+			" WHERE (p.name = :pack OR p.id = :pack) AND s.name = :name LIMIT 1"));
+		if (reader) {
+			reader->bindValues({
+				{ QStringLiteral(":pack"), packPart },
+				{ QStringLiteral(":name"), namePart },
+			});
+			if (reader->next()) {
+				return readMeta(*reader, clean);
+			}
+		}
+	}
+	else {
+		auto reader = db->prepare(QStringLiteral(
+			"SELECT s.id, s.pack_id, s.name, s.media_hash, s.mime FROM stickers s"
+			" JOIN packs p ON p.id = s.pack_id"
+			" WHERE s.name = :name OR s.emoji = :name"
+			" ORDER BY p.updated_at DESC LIMIT 1"));
+		if (reader) {
+			reader->bindValues({ { QStringLiteral(":name"), clean } });
+			if (reader->next()) {
+				return readMeta(*reader, clean);
+			}
+		}
+	}
+	return std::nullopt;
+}
+
+std::optional<StickerInfo> StickerPackService::stickerMedia(
+	const QString& token) const {
+	const auto meta = findSticker(token);
+	if (!meta) {
+		return std::nullopt;
+	}
+	SQLiteConnection* db = connection();
+	if (!db) {
+		return std::nullopt;
+	}
+	auto reader = db->prepare(QStringLiteral(
+		"SELECT data, mime, width, height, duration_ms FROM stickers WHERE id = :id"));
+	if (!reader) {
+		return std::nullopt;
+	}
+	reader->bindValues({ { QStringLiteral(":id"), meta->id } });
+	if (!reader->next()) {
+		return std::nullopt;
+	}
+	StickerInfo result = *meta;
+	result.data = reader->value(0).toByteArray();
+	result.mime = reader->value(1).toString();
+	result.width = reader->value(2).toInt();
+	result.height = reader->value(3).toInt();
+	result.durationMs = reader->value(4).toLongLong();
 	return result;
 }
 
@@ -294,31 +510,35 @@ bool StickerPackService::savePack(const QString& packId, const QString& name,
 		setError(error, QStringLiteral("Открытый пак больше не найден в базе."));
 		return false;
 	}
-	if (!media) {
-		setError(error, QStringLiteral("Медиа-хранилище недоступно."));
-		return false;
-	}
 
 	QVector<StickerInfo> normalized;
 	normalized.reserve(stickers.size());
 	QSet<QString> usedNames;
 	for (const auto& source : stickers) {
-		if (source.mediaHash.isEmpty() || !media->has(source.mediaHash)) {
-			setError(error, QStringLiteral("Картинка стикера «%1» отсутствует в медиа-хранилище.")
+		if (source.data.isEmpty()) {
+			setError(error, QStringLiteral("Стикер «%1» не содержит данных медиа.")
 				.arg(source.name));
 			return false;
 		}
 		QString candidate = sanitizeStickerName(source.name);
 		int suffix = 2;
+		const QString base = candidate;
 		while (usedNames.contains(candidate.toLower())) {
 			const QString suffixText = QStringLiteral("_%1").arg(suffix++);
-			candidate = sanitizeStickerName(source.name).left(48 - suffixText.size())
-				+ suffixText;
+			candidate = base.left(48 - suffixText.size()) + suffixText;
 		}
 		usedNames.insert(candidate.toLower());
 
 		StickerInfo item = source;
 		item.name = candidate;
+		item.mime = source.mime.isEmpty()
+			? QMimeDatabase().mimeTypeForData(source.data).name() : source.mime;
+		if (item.mime.isEmpty()) {
+			item.mime = QStringLiteral("image/png");
+		}
+		if (item.mediaHash.isEmpty()) {
+			item.mediaHash = sha256Hex(source.data);
+		}
 		if (item.id.isEmpty()) {
 			item.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
 		}
@@ -383,8 +603,9 @@ bool StickerPackService::savePack(const QString& packId, const QString& name,
 		const auto& item = normalized.at(index);
 		auto insert = db->prepare(QStringLiteral(
 			"INSERT INTO stickers (id, pack_id, name, emoji, media_hash, width,"
-			" height, sort_order, created_at) VALUES (:id, :pack, :name, :emoji,"
-			" :hash, :w, :h, :ord, :now)"));
+			" height, sort_order, created_at, mime, data, duration_ms, last_used_at)"
+			" VALUES (:id, :pack, :name, :emoji, :hash, :w, :h, :ord, :now,"
+			" :mime, :data, :dur, :now)"));
 		if (!insert) {
 			ok = false;
 			break;
@@ -399,6 +620,9 @@ bool StickerPackService::savePack(const QString& packId, const QString& name,
 			{ QStringLiteral(":h"), item.height },
 			{ QStringLiteral(":ord"), index },
 			{ QStringLiteral(":now"), now },
+			{ QStringLiteral(":mime"), item.mime },
+			{ QStringLiteral(":data"), item.data },
+			{ QStringLiteral(":dur"), item.durationMs },
 		});
 		ok = insert->exec();
 	}
@@ -493,42 +717,62 @@ std::optional<StickerInfo> StickerPackService::addStickerFromFile(
 	const QByteArray data = readFileBytes(filePath, error);
 	if (data.isEmpty()) {
 		if (error && error->isEmpty()) {
-			*error = QStringLiteral("Файл картинки пуст: %1").arg(filePath);
+			*error = QStringLiteral("Файл стикера пуст: %1").arg(filePath);
 		}
 		return std::nullopt;
 	}
-	const QString mime = CollabMediaStore::mimeForFile(filePath);
 	QString baseName = name.trimmed();
 	if (baseName.isEmpty()) {
 		baseName = QFileInfo(filePath).completeBaseName();
 	}
-	return addStickerFromData(packId, data, mime, baseName, {}, error);
+	return addStickerFromData(packId, data, mimeForStickerFile(filePath),
+		baseName, {}, error, 0);
 }
 
 std::optional<StickerInfo> StickerPackService::addStickerFromData(
 	const QString& packId, const QByteArray& data, const QString& mime,
-	const QString& name, const QString& emoji, QString* error) {
+	const QString& name, const QString& emoji, QString* error, qint64 durationMs) {
 	SQLiteConnection* db = connection();
 	if (!db || packId.isEmpty() || !findPack(packId)) {
 		setError(error, QStringLiteral("Пак не найден или база недоступна."));
 		return std::nullopt;
 	}
-	if (!media) {
-		setError(error, QStringLiteral("Медиа-хранилище недоступно."));
+	if (data.isEmpty()) {
+		setError(error, QStringLiteral("Файл стикера пуст."));
 		return std::nullopt;
 	}
-	const QImage image = decodeImage(data);
-	if (image.isNull()) {
-		setError(error, QStringLiteral("Файл не является поддерживаемой картинкой."));
+	if (data.size() > kMaxStickerBytes) {
+		setError(error, QStringLiteral("Стикер слишком большой (%1 МиБ при пределе %2 МиБ).")
+			.arg(QString::number(data.size() / (1024.0 * 1024.0), 'f', 1),
+				QString::number(kMaxStickerBytes / (1024.0 * 1024.0), 'f', 1)));
 		return std::nullopt;
 	}
-	const QString mediaHash = media->put(data, mime, 0, error);
-	if (mediaHash.isEmpty()) {
+
+	QString cleanMime = mime.trimmed().toLower();
+	if (cleanMime.isEmpty() || cleanMime == QLatin1String("application/octet-stream")) {
+		cleanMime = QMimeDatabase().mimeTypeForData(data).name();
+	}
+	int width = 0;
+	int height = 0;
+	if (cleanMime.startsWith(QStringLiteral("image/"))) {
+		const QImage image = QImage::fromData(data);
+		if (image.isNull() && cleanMime != QLatin1String("image/svg+xml")) {
+			setError(error, QStringLiteral("Файл не является поддерживаемой картинкой."));
+			return std::nullopt;
+		}
+		width = image.width();
+		height = image.height();
+	}
+	else if (!cleanMime.startsWith(QStringLiteral("video/"))) {
+		setError(error, QStringLiteral("Стикер должен быть картинкой, gif или видео."));
 		return std::nullopt;
 	}
+
+	const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces);
 	const QString stickerName = uniqueStickerName(packId,
 		sanitizeStickerName(name));
-	const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+	const QString mediaHash = sha256Hex(data);
+	const qint64 now = QDateTime::currentMSecsSinceEpoch();
 
 	auto maxOrder = db->prepare(QStringLiteral(
 		"SELECT COALESCE(MAX(sort_order), 0) + 1 FROM stickers WHERE pack_id = :pack"));
@@ -542,8 +786,9 @@ std::optional<StickerInfo> StickerPackService::addStickerFromData(
 
 	auto insert = db->prepare(QStringLiteral(
 		"INSERT INTO stickers (id, pack_id, name, emoji, media_hash, width,"
-		" height, sort_order, created_at) VALUES (:id, :pack, :name, :emoji,"
-		" :hash, :w, :h, :ord, :now)"));
+		" height, sort_order, created_at, mime, data, duration_ms, last_used_at)"
+		" VALUES (:id, :pack, :name, :emoji, :hash, :w, :h, :ord, :now,"
+		" :mime, :data, :dur, :now)"));
 	if (!insert) {
 		setError(error, QStringLiteral("Не удалось подготовить запись стикера."));
 		return std::nullopt;
@@ -554,10 +799,13 @@ std::optional<StickerInfo> StickerPackService::addStickerFromData(
 		{ QStringLiteral(":name"), stickerName },
 		{ QStringLiteral(":emoji"), emoji },
 		{ QStringLiteral(":hash"), mediaHash },
-		{ QStringLiteral(":w"), image.width() },
-		{ QStringLiteral(":h"), image.height() },
+		{ QStringLiteral(":w"), width },
+		{ QStringLiteral(":h"), height },
 		{ QStringLiteral(":ord"), sortOrder },
-		{ QStringLiteral(":now"), QDateTime::currentMSecsSinceEpoch() },
+		{ QStringLiteral(":now"), now },
+		{ QStringLiteral(":mime"), cleanMime },
+		{ QStringLiteral(":data"), data },
+		{ QStringLiteral(":dur"), durationMs },
 	});
 	if (!insert->exec()) {
 		setError(error, QStringLiteral("Не удалось сохранить стикер: %1").arg(db->lastError()));
@@ -568,7 +816,7 @@ std::optional<StickerInfo> StickerPackService::addStickerFromData(
 		"UPDATE packs SET updated_at = :now WHERE id = :pack"));
 	if (touchPack) {
 		touchPack->bindValues({
-			{ QStringLiteral(":now"), QDateTime::currentMSecsSinceEpoch() },
+			{ QStringLiteral(":now"), now },
 			{ QStringLiteral(":pack"), packId },
 		});
 		touchPack->exec();
@@ -580,24 +828,37 @@ std::optional<StickerInfo> StickerPackService::addStickerFromData(
 	result.name = stickerName;
 	result.emoji = emoji;
 	result.mediaHash = mediaHash;
-	result.width = image.width();
-	result.height = image.height();
+	result.mime = cleanMime;
+	result.durationMs = durationMs;
+	result.width = width;
+	result.height = height;
 	result.sortOrder = sortOrder;
+	result.data = data;
 	emit packsChanged();
 	return result;
 }
 
 QString StickerPackService::uniqueStickerName(const QString& packId,
-	const QString& base) const {
+	const QString& base, const QString& excludeId) const {
 	QSet<QString> taken;
-	for (const auto& item : packStickers(packId)) {
-		taken.insert(item.name.toLower());
+	SQLiteConnection* db = connection();
+	if (db) {
+		auto reader = db->prepare(QStringLiteral(
+			"SELECT name FROM stickers WHERE pack_id = :pack"));
+		if (reader) {
+			reader->bindValues({ { QStringLiteral(":pack"), packId } });
+			while (reader->next()) {
+				taken.insert(reader->value(0).toString().toLower());
+			}
+		}
 	}
+	(void)excludeId;
 	if (!taken.contains(base.toLower())) {
 		return base;
 	}
 	for (int suffix = 2; suffix < 100000; suffix++) {
-		const QString candidate = QStringLiteral("%1_%2").arg(base).arg(suffix);
+		const QString suffixText = QStringLiteral("_%1").arg(suffix);
+		const QString candidate = base.left(48 - suffixText.size()) + suffixText;
 		if (!taken.contains(candidate.toLower())) {
 			return candidate;
 		}
@@ -610,7 +871,7 @@ bool StickerPackService::updateSticker(const QString& stickerId,
 	const QString& name, const QString& emoji, QString* error) {
 	SQLiteConnection* db = connection();
 	const QString clean = sanitizeStickerName(name);
-	if (!db || stickerId.isEmpty() || clean.isEmpty()) {
+	if (!db || stickerId.isEmpty() || name.trimmed().isEmpty() || clean.isEmpty()) {
 		setError(error, QStringLiteral("Некорректное имя стикера."));
 		return false;
 	}
@@ -669,68 +930,207 @@ bool StickerPackService::removeSticker(const QString& stickerId, QString* error)
 	return ok;
 }
 
+QString StickerPackService::ensureDownloadsPack() {
+	SQLiteConnection* db = connection();
+	if (!db) {
+		return {};
+	}
+	{
+		auto reader = db->prepare(QStringLiteral(
+			"SELECT id FROM packs WHERE id = :id OR name = 'downloads' LIMIT 1"));
+		if (reader) {
+			reader->bindValues({ { QStringLiteral(":id"),
+				QString::fromLatin1(kDownloadsPackId) } });
+			if (reader->next()) {
+				return reader->value(0).toString();
+			}
+		}
+	}
+	const qint64 now = QDateTime::currentMSecsSinceEpoch();
+	auto insert = db->prepare(QStringLiteral(
+		"INSERT INTO packs (id, name, title, description, author, created_at,"
+		" updated_at) VALUES (:id, 'downloads', :title, :desc, '', :now, :now)"));
+	if (!insert) {
+		return {};
+	}
+	insert->bindValues({
+		{ QStringLiteral(":id"), QString::fromLatin1(kDownloadsPackId) },
+		{ QStringLiteral(":title"), QStringLiteral("Downloads") },
+		{ QStringLiteral(":desc"), QStringLiteral("Стикеры, полученные от других пользователей") },
+		{ QStringLiteral(":now"), now },
+	});
+	if (!insert->exec()) {
+		return {};
+	}
+	emit packsChanged();
+	return QString::fromLatin1(kDownloadsPackId);
+}
+
+std::optional<StickerInfo> StickerPackService::saveDownloadedSticker(
+	const QByteArray& data, const QString& mime, const QString& name,
+	const QString& emoji, qint64 durationMs, const QString& verifiedHash,
+	QString* error) {
+	SQLiteConnection* db = connection();
+	if (!db) {
+		setError(error, QStringLiteral("База стикер-паков недоступна."));
+		return std::nullopt;
+	}
+	if (data.isEmpty() || data.size() > kMaxStickerBytes) {
+		setError(error, QStringLiteral("Некорректный размер полученного стикера."));
+		return std::nullopt;
+	}
+
+	// Хеш считается один раз при приёме; при дальнейших проверках дубликатов
+	// используется индекс по столбцу media_hash (вычисление не повторяется).
+	const QString hash = isHex64(verifiedHash)
+		? verifiedHash.toLower() : sha256Hex(data);
+
+	const QString downloadsId = ensureDownloadsPack();
+	if (downloadsId.isEmpty()) {
+		setError(error, QStringLiteral("Не удалось создать пак downloads."));
+		return std::nullopt;
+	}
+	const qint64 now = QDateTime::currentMSecsSinceEpoch();
+
+	// Дедупликация: тот же хеш в downloads уже есть — копию не создаём.
+	{
+		auto existing = db->prepare(QStringLiteral(
+			"SELECT id, name FROM stickers WHERE pack_id = :pack"
+			" AND media_hash = :hash LIMIT 1"));
+		if (existing) {
+			existing->bindValues({
+				{ QStringLiteral(":pack"), downloadsId },
+				{ QStringLiteral(":hash"), hash },
+			});
+			if (existing->next()) {
+				const QString existingId = existing->value(0).toString();
+				auto touch = db->prepare(QStringLiteral(
+					"UPDATE stickers SET last_used_at = :now WHERE id = :id"));
+				if (touch) {
+					touch->bindValues({
+						{ QStringLiteral(":now"), now },
+						{ QStringLiteral(":id"), existingId },
+					});
+					touch->exec();
+				}
+				if (const auto full = stickerMedia(QStringLiteral("downloads/")
+					+ existing->value(1).toString())) {
+					return full;
+				}
+			}
+		}
+	}
+
+	QString cleanMime = mime.trimmed().toLower();
+	if (cleanMime.isEmpty()) {
+		cleanMime = QMimeDatabase().mimeTypeForData(data).name();
+	}
+	int width = 0;
+	int height = 0;
+	if (cleanMime.startsWith(QStringLiteral("image/"))) {
+		const QImage image = QImage::fromData(data);
+		if (image.isNull() && cleanMime != QLatin1String("image/svg+xml")) {
+			setError(error, QStringLiteral("Полученные байты не являются картинкой."));
+			return std::nullopt;
+		}
+		width = image.width();
+		height = image.height();
+	}
+
+	const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+	const QString stickerName = uniqueStickerName(downloadsId,
+		sanitizeStickerName(name.isEmpty() ? QStringLiteral("sticker") : name));
+	auto insert = db->prepare(QStringLiteral(
+		"INSERT INTO stickers (id, pack_id, name, emoji, media_hash, width,"
+		" height, sort_order, created_at, mime, data, duration_ms, last_used_at)"
+		" VALUES (:id, :pack, :name, :emoji, :hash, :w, :h, 0, :now,"
+		" :mime, :data, :dur, :now)"));
+	if (!insert) {
+		return std::nullopt;
+	}
+	insert->bindValues({
+		{ QStringLiteral(":id"), id },
+		{ QStringLiteral(":pack"), downloadsId },
+		{ QStringLiteral(":name"), stickerName },
+		{ QStringLiteral(":emoji"), emoji },
+		{ QStringLiteral(":hash"), hash },
+		{ QStringLiteral(":w"), width },
+		{ QStringLiteral(":h"), height },
+		{ QStringLiteral(":now"), now },
+		{ QStringLiteral(":mime"), cleanMime },
+		{ QStringLiteral(":data"), data },
+		{ QStringLiteral(":dur"), durationMs },
+	});
+	if (!insert->exec()) {
+		setError(error, QStringLiteral("Не удалось сохранить стикер в downloads: %1")
+			.arg(db->lastError()));
+		return std::nullopt;
+	}
+
+	// LRU-ограничение пака downloads: старые невостребованные стикеры
+	// вытесняются, пользовательские паки не затрагиваются.
+	{
+		auto countReader = db->prepare(QStringLiteral(
+			"SELECT COUNT(*) FROM stickers WHERE pack_id = :pack"));
+		int count = 0;
+		if (countReader) {
+			countReader->bindValues({ { QStringLiteral(":pack"), downloadsId } });
+			if (countReader->next()) {
+				count = countReader->value(0).toInt();
+			}
+		}
+		const int excess = count - kDownloadsMaxStickers;
+		if (excess > 0) {
+			auto oldOnes = db->prepare(QStringLiteral(
+				"SELECT id FROM stickers WHERE pack_id = :pack"
+				" ORDER BY last_used_at ASC LIMIT :lim"));
+			QStringList idsToRemove;
+			if (oldOnes) {
+				oldOnes->bindValues({
+					{ QStringLiteral(":pack"), downloadsId },
+					{ QStringLiteral(":lim"), excess },
+				});
+				while (oldOnes->next()) {
+					idsToRemove.append(oldOnes->value(0).toString());
+				}
+			}
+			for (const auto& oldId : idsToRemove) {
+				auto del = db->prepare(QStringLiteral(
+					"DELETE FROM stickers WHERE id = :id"));
+				if (del) {
+					del->bindValues({ { QStringLiteral(":id"), oldId } });
+					del->exec();
+				}
+			}
+		}
+	}
+
+	emit packsChanged();
+	StickerInfo result;
+	result.id = id;
+	result.packId = downloadsId;
+	result.name = stickerName;
+	result.emoji = emoji;
+	result.mediaHash = hash;
+	result.mime = cleanMime;
+	result.durationMs = durationMs;
+	result.width = width;
+	result.height = height;
+	result.data = data;
+	return result;
+}
+
 QString StickerPackService::markdownToken(const QString& packName,
 	const QString& stickerName) {
 	return QStringLiteral(":") + packName + QLatin1Char('/') + stickerName
 		+ QLatin1Char(':');
 }
 
-std::optional<StickerInfo> StickerPackService::findSticker(
-	const QString& token) const {
-	QString clean = token.trimmed();
-	if (clean.startsWith(QLatin1Char(':')) && clean.endsWith(QLatin1Char(':'))
-		&& clean.size() >= 2) {
-		clean = clean.mid(1, clean.size() - 2);
-	}
-	SQLiteConnection* db = connection();
-	if (!db || clean.isEmpty()) {
-		return std::nullopt;
-	}
-
-	QString hash;
-	if (clean.contains(QLatin1Char('/'))) {
-		const QString packPart = clean.section(QLatin1Char('/'), 0, 0);
-		const QString namePart = clean.section(QLatin1Char('/'), 1);
-		auto reader = db->prepare(QStringLiteral(
-			"SELECT s.media_hash FROM stickers s JOIN packs p ON p.id = s.pack_id"
-			" WHERE (p.name = :pack OR p.id = :pack) AND s.name = :name LIMIT 1"));
-		if (reader) {
-			reader->bindValues({
-				{ QStringLiteral(":pack"), packPart },
-				{ QStringLiteral(":name"), namePart },
-			});
-			if (reader->next()) {
-				hash = reader->value(0).toString();
-			}
-		}
-	}
-	else {
-		auto reader = db->prepare(QStringLiteral(
-			"SELECT s.media_hash FROM stickers s JOIN packs p ON p.id = s.pack_id"
-			" WHERE s.name = :name OR s.emoji = :name"
-			" ORDER BY p.updated_at DESC LIMIT 1"));
-		if (reader) {
-			reader->bindValues({ { QStringLiteral(":name"), clean } });
-			if (reader->next()) {
-				hash = reader->value(0).toString();
-			}
-		}
-	}
-	if (hash.isEmpty()) {
-		return std::nullopt;
-	}
-	StickerInfo result;
-	result.name = clean.section(QLatin1Char('/'), -1);
-	result.mediaHash = hash;
-	return result;
-}
-
 QByteArray StickerPackService::stickerData(const QString& token) const {
-	if (!media) {
-		return {};
+	if (const auto media = stickerMedia(token)) {
+		return media->data;
 	}
-	const auto sticker = findSticker(token);
-	return sticker ? media->get(sticker->mediaHash) : QByteArray();
+	return {};
 }
 
 QPixmap StickerPackService::stickerPixmap(const QString& token) const {
@@ -750,31 +1150,29 @@ bool StickerPackService::exportPack(const QString& packId,
 		return false;
 	}
 	return exportStickerItems(pack->name, pack->title, pack->description,
-		packStickers(packId), zipPath, error);
+		packStickers(packId, true), zipPath, error);
 }
 
 bool StickerPackService::exportStickerItems(const QString& packName,
 	const QString& title, const QString& description,
 	const QVector<StickerInfo>& stickers, const QString& zipPath,
 	QString* error) const {
-	if (!media) {
-		setError(error, QStringLiteral("Медиа-хранилище недоступно."));
-		return false;
-	}
 	QHash<QString, ZipArchive::Entry> mediaFiles;
 	QJsonArray stickersJson;
 	for (const auto& sticker : stickers) {
-		const QByteArray bytes = media->get(sticker.mediaHash);
+		const QByteArray bytes = !sticker.data.isEmpty()
+			? sticker.data : stickerData(markdownToken(sticker.packId, sticker.name));
 		if (bytes.isEmpty()) {
 			continue;
 		}
-		QString mime = QMimeDatabase().mimeTypeForData(bytes).name();
-		if (const auto info = media->info(sticker.mediaHash)) {
-			mime = info->mime;
+		QString mime = sticker.mime;
+		if (mime.isEmpty()) {
+			mime = QMimeDatabase().mimeTypeForData(bytes).name();
 		}
-		const QString ext = packExtensionForMime(mime);
-		const QString fileName = QStringLiteral("media/%1.%2")
-			.arg(sticker.mediaHash, ext);
+		const QString hash = sticker.mediaHash.isEmpty()
+			? sha256Hex(bytes) : sticker.mediaHash;
+		const QString ext = extensionForStickerMime(mime);
+		const QString fileName = QStringLiteral("media/%1.%2").arg(hash, ext);
 		mediaFiles.insert(fileName, { fileName, bytes });
 
 		QJsonObject item;
@@ -782,6 +1180,7 @@ bool StickerPackService::exportStickerItems(const QString& packName,
 		item.insert(QStringLiteral("emoji"), sticker.emoji);
 		item.insert(QStringLiteral("file"), fileName);
 		item.insert(QStringLiteral("mime"), mime);
+		item.insert(QStringLiteral("durationMs"), sticker.durationMs);
 		item.insert(QStringLiteral("width"), sticker.width);
 		item.insert(QStringLiteral("height"), sticker.height);
 		stickersJson.append(item);
@@ -867,7 +1266,8 @@ std::optional<QString> StickerPackService::importPack(const QString& zipPath,
 		}
 		const auto sticker = addStickerFromData(id, bytes, mime,
 			item.value(QStringLiteral("name")).toString(),
-			item.value(QStringLiteral("emoji")).toString(), nullptr);
+			item.value(QStringLiteral("emoji")).toString(), nullptr,
+			item.value(QStringLiteral("durationMs")).toInteger(0));
 		if (sticker) {
 			added++;
 		}

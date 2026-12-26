@@ -82,6 +82,16 @@ struct VideoBlock {
 	QString mime;
 };
 
+/// Стикер отдельным блоком: строка markdown, состоящая только из токена
+/// `:имя:` или `:пак/имя:`. Рисуется как полноразмерный стикер сообщения,
+/// а не иконка внутри строки текста.
+struct StickerBlock {
+	/// Ключ для поставщика стикеров (`пак/имя` или `имя`).
+	QString stickerId;
+	QString name;
+	QString packName;
+};
+
 /// Строка списка: нумерованного, маркированного или чек-листа.
 struct ListEntry {
 	/// Уровень вложенности: 0 — верхний, дальше вложенные списки.
@@ -100,7 +110,7 @@ struct ListBlock {
 };
 
 using Content = std::variant<TextBlock, CodeBlock, TableBlock, ImageBlock,
-	VideoBlock, ListBlock>;
+	VideoBlock, StickerBlock, ListBlock>;
 
 struct Block {
 	Content content;

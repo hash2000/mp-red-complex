@@ -133,6 +133,12 @@ struct ChatTheme {
 	int bubbleSpacing = 8;
 	/// Скругление углов карточки и шапки.
 	int cornerRadius = 6;
+	/// Максимальная ширина стикера отдельного сообщения в истории, пиксели.
+	int stickerMaxWidth = 200;
+	/// Максимальная высота стикера отдельного сообщения в истории, пиксели.
+	int stickerMaxHeight = 200;
+	/// Высота рамки-заглушки стикера, пока его картинка не загружена, пиксели.
+	int stickerPlaceholderHeight = 120;
 
 	/// Цвет участника по порядку: одинаковый номер даёт одинаковый цвет.
 	QColor participantColor(int index) const;

@@ -51,6 +51,7 @@ private slots:
 	void imageAndGif();
 	void videoBlock();
 	void packStickerToken();
+	void stickerBlockLine();
 	void unorderedList();
 	void orderedList();
 	void nestedList();
@@ -423,6 +424,27 @@ void TestMarkdown::packStickerToken() {
 	const QString md = toMarkdown(blocks);
 	QVERIFY(md.contains(QStringLiteral(":fun_pack/cat_1:")));
 	QCOMPARE(parse(md).size(), 1);
+}
+
+void TestMarkdown::stickerBlockLine() {
+	const auto blocks = parse(QStringLiteral(":fun_pack/cat_1:"));
+	QCOMPARE(blocks.size(), 1);
+	const auto* sticker = std::get_if<StickerBlock>(&blocks.first().content);
+	QVERIFY(sticker != nullptr);
+	QCOMPARE(sticker->stickerId, QStringLiteral("fun_pack/cat_1"));
+	QCOMPARE(sticker->packName, QStringLiteral("fun_pack"));
+	QCOMPARE(sticker->name, QStringLiteral("cat_1"));
+
+	const QString md = toMarkdown(blocks);
+	QVERIFY(md.contains(QStringLiteral(":fun_pack/cat_1:")));
+	const auto again = parse(md);
+	QCOMPARE(again.size(), 1);
+	QVERIFY(std::get_if<StickerBlock>(&again.first().content) != nullptr);
+
+	// Токен внутри фразы остаётся внутристрочным элементом текста.
+	const auto mixed = parse(QStringLiteral(":fun_pack/cat_1: привет"));
+	QCOMPARE(mixed.size(), 1);
+	QVERIFY(std::get_if<TextBlock>(&mixed.first().content) != nullptr);
 }
 
 QTEST_MAIN(TestMarkdown)

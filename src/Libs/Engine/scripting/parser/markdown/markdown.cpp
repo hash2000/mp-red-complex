@@ -366,6 +366,31 @@ BlockList parse(const QString& text) {
 			}
 		}
 
+		// Строка целиком из одного токена `:пак/имя:` — самостоятельный стикер,
+		// а не внутристрочный фрагмент с уменьшением под шрифт.
+		static const QRegularExpression stickerLinePattern(
+			QStringLiteral("^:([A-Za-z0-9_./+\\-]{1,120}):$"));
+		const auto stickerMatch = stickerLinePattern.match(trimmed);
+		if (stickerMatch.hasMatch()) {
+			flushParagraph();
+			flushList();
+
+			StickerBlock sticker;
+			sticker.stickerId = stickerMatch.captured(1);
+			if (sticker.stickerId.contains(QLatin1Char('/'))) {
+				sticker.packName = sticker.stickerId.section(QLatin1Char('/'), 0, 0);
+				sticker.name = sticker.stickerId.section(QLatin1Char('/'), 1);
+			}
+			else {
+				sticker.name = sticker.stickerId;
+			}
+			Block block;
+			block.content = sticker;
+			blocks.append(block);
+			index++;
+			continue;
+		}
+
 		static const QRegularExpression videoPattern(
 			QStringLiteral("^!video\\[([^\\]]*)\\]\\(([^\\)]+)\\)$"),
 			QRegularExpression::CaseInsensitiveOption);
@@ -515,6 +540,10 @@ QString toPlainText(const BlockList& blocks) {
 				.arg(video->alt, video->source));
 			continue;
 		}
+		if (const auto* sticker = std::get_if<StickerBlock>(&block.content)) {
+			lines.append(QStringLiteral(":%1:").arg(sticker->stickerId));
+			continue;
+		}
 		if (const auto* list = std::get_if<ListBlock>(&block.content)) {
 			for (const auto& entry : list->entries) {
 				QString prefix = entry.ordered
@@ -638,6 +667,11 @@ QString toMarkdown(const BlockList& blocks) {
 		if (const auto* video = std::get_if<VideoBlock>(&block.content)) {
 			lines.append(QStringLiteral("!video[%1](%2)")
 				.arg(video->alt, video->source));
+			lines.append(QString());
+			continue;
+		}
+		if (const auto* sticker = std::get_if<StickerBlock>(&block.content)) {
+			lines.append(QStringLiteral(":%1:").arg(sticker->stickerId));
 			lines.append(QString());
 			continue;
 		}

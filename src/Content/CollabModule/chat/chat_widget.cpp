@@ -53,6 +53,8 @@ ChatWidget::ChatWidget(QWidget* parent)
 	layout->addWidget(d->input, 0);
 
 	connect(d->input, &ChatInput::submitRequested, this, &ChatWidget::submit);
+	connect(d->input, &ChatInput::stickerSendRequested, this,
+		&ChatWidget::stickerSubmitted);
 	connect(d->input, &ChatInput::editRequested, this,
 		&ChatWidget::editRequested);
 	connect(d->history, &ChatFeedView::olderRequested, this,

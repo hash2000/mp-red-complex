@@ -1,5 +1,6 @@
 #pragma once
 #include <QDateTime>
+#include <QJsonArray>
 #include <QMetaType>
 #include <QString>
 
@@ -20,6 +21,9 @@ struct CollabChatMessage {
 	int color = -1;
 	/// Автор сообщения — текущий пользователь.
 	bool own = false;
+	/// Вложения сообщения (`hash`, `mime`, `name`, `kind` и т.п.): нужны, чтобы
+	/// восстановить стикеры из истории до их появления в локальном паке.
+	QJsonArray attachments;
 };
 
 // Сообщение кладётся в данные записи ленты: общая лента не знает о чате, а

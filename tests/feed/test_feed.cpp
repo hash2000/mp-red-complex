@@ -1,3 +1,4 @@
+#include <QtTest/QtTest>
 #include "Libs/BaseWidgets/editor/widgets/paged_text_editor.h"
 #include "Libs/Engine/scripting/parser/markdown/markdown.h"
 #include "Libs/Feed/formats/feed_card_format.h"
@@ -7,6 +8,7 @@
 #include "Libs/Feed/feed/feed_blocks/feed_list_block_widget.h"
 #include "Libs/Feed/feed/feed_blocks/feed_table_block_widget.h"
 #include "Libs/Feed/feed/feed_blocks/feed_image_block_widget.h"
+#include "Libs/Feed/feed/feed_blocks/feed_sticker_block_widget.h"
 #include "Libs/Feed/feed/feed_blocks/feed_video_block_widget.h"
 #include "Libs/Feed/feed/feed_entry_widget.h"
 #include "Libs/Feed/feed/feed_view.h"
@@ -165,6 +167,7 @@ private slots:
 	void cardUsesCustomDataFormat();
 	void imageBlockUsesMediaProviderBytes();
 	void videoBlockOpensOnlyOnRequest();
+	void stickerBlockUsesThemeSizeAndDrawsImage();
 };
 
 void TestFeed::reloadLoadsNewestPage() {
@@ -1174,6 +1177,81 @@ void TestFeed::videoBlockOpensOnlyOnRequest() {
 	QVERIFY(button);
 	button->click();
 	QCOMPARE(openedSource, video.source);
+}
+
+void TestFeed::stickerBlockUsesThemeSizeAndDrawsImage() {
+	QPixmap source(100, 80);
+	source.fill(Qt::blue);
+
+	Feed::BlockContext context;
+	context.stickers = [source](const QString& id) -> QPixmap {
+		return id == QLatin1String("fun/cat") ? source : QPixmap();
+	};
+	context.stickerMaxWidth = 180;
+	context.stickerMaxHeight = 150;
+	context.stickerPlaceholderHeight = 100;
+
+	Markdown::StickerBlock sticker;
+	sticker.stickerId = QStringLiteral("fun/cat");
+	sticker.name = QStringLiteral("cat");
+	sticker.packName = QStringLiteral("fun");
+	Markdown::Block block;
+	block.content = sticker;
+
+	Feed::StickerBlockWidget widget(block, sticker, context);
+	QCOMPARE(widget.targetSize(400), QSize(180, 144));
+	QCOMPARE(widget.heightForWidth(400), 144 + 2 * Feed::kBlockMargin);
+	QCOMPARE(widget.hasSelectableText(), false);
+	QVERIFY(widget.heightForWidth(400) > 120);
+
+	QImage canvas(widget.width() > 0 ? 200 : 200,
+		widget.heightForWidth(200), QImage::Format_RGB32);
+	canvas.fill(Qt::black);
+	widget.setGeometry(0, 0, 200, widget.heightForWidth(200));
+	widget.render(&canvas);
+	QCOMPARE(canvas.pixelColor(10, 10), QColor(Qt::blue));
+
+	// Недоступный стикер даёт аккуратную рамку-заглушку заданной высоты.
+	Markdown::StickerBlock missing;
+	missing.stickerId = QStringLiteral("unknown/nope");
+	missing.name = QStringLiteral("nope");
+	Markdown::Block missingBlock;
+	missingBlock.content = missing;
+	Feed::StickerBlockWidget placeholder(missingBlock, missing, context);
+	QCOMPARE(placeholder.targetSize(400).height(), 100);
+	QVERIFY(placeholder.heightForWidth(400) > 100);
+
+	// Видео-стикер: плей-карточка из stickerMedia и обработчик клика.
+	int openedCount = 0;
+	Feed::StickerMedia openedMedia;
+	context.stickerMedia = [](const QString& id) -> Feed::StickerMedia {
+		Feed::StickerMedia m;
+		if (id == QLatin1String("fun/clip")) {
+			m.data = QByteArray("video-bytes", 11);
+			m.mime = QStringLiteral("video/mp4");
+			m.name = QStringLiteral("clip");
+		}
+		return m;
+	};
+	context.openStickerMedia = [&openedCount, &openedMedia](
+		const Feed::StickerMedia& m) {
+		openedCount++;
+		openedMedia = m;
+	};
+	Markdown::StickerBlock vid;
+	vid.stickerId = QStringLiteral("fun/clip");
+	vid.name = QStringLiteral("clip");
+	vid.packName = QStringLiteral("fun");
+	Markdown::Block vidBlock;
+	vidBlock.content = vid;
+	Feed::StickerBlockWidget videoWidget(vidBlock, vid, context);
+	videoWidget.setGeometry(0, 0, 200, videoWidget.heightForWidth(200));
+	const QSize vsize = videoWidget.targetSize(400);
+	QVERIFY(vsize.width() == 180);
+	QTest::mouseClick(&videoWidget, Qt::LeftButton, Qt::NoModifier,
+		QPoint(Feed::kBlockMargin + 4, Feed::kBlockMargin + 4));
+	QCOMPARE(openedCount, 1);
+	QCOMPARE(openedMedia.mime, QStringLiteral("video/mp4"));
 }
 
 QTEST_MAIN(TestFeed)

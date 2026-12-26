@@ -72,6 +72,12 @@ QString cleanMediaMime(const QString& value) {
 	return value.toLower();
 }
 
+bool isStickerOnlyText(const QString& text) {
+	static const QRegularExpression pattern(
+		QStringLiteral("^:([A-Za-z0-9_./+\\-]{1,120}):$"));
+	return pattern.match(text.trimmed()).hasMatch();
+}
+
 QString disconnectReasonName(DisconnectReason reason) {
 	switch (reason) {
 	case DisconnectReason::LocalRequest:
@@ -179,6 +185,11 @@ public:
 	QHash<QString, IncomingMedia> incomingMedia;
 	QHash<QString, qint64> lastMediaRequests;
 	QHash<QString, qint64> lastMediaServes;
+	/// Ожидающие скачивания чужие стикеры (sha256 -> вложение сообщения) для
+	/// сохранения в пак downloads после прихода медиа-чанков.
+	mutable QHash<QString, QJsonObject> pendingDownloadStickers;
+	mutable QSet<QString> downloadStickerChecked;
+	mutable QPointer<CollabMediaStore> watchedMediaStore;
 	QHash<QString, quint64> localLockSeq;
 	QHash<QString, AuthorityState> authorityStates;
 	QHash<QString, ServiceDescriptor> standbyDescriptors;
@@ -1088,8 +1099,23 @@ public:
 			replica.state()));
 	}
 
+	void attachMediaStoreSignals(CollabMediaStore* store) const {
+		if (!store || watchedMediaStore == store) {
+			return;
+		}
+		watchedMediaStore = store;
+		QObject::connect(store, &CollabMediaStore::mediaAvailable, q,
+			[this](const QString& hash) {
+				const QString key = hash.toLower();
+				if (pendingDownloadStickers.contains(key)) {
+					trySavePendingSticker(key);
+				}
+			});
+	}
+
 	CollabMediaStore* ensureMediaStore() const {
 		if (mediaStore) {
+			attachMediaStoreSignals(mediaStore);
 			return mediaStore;
 		}
 		if (!ownedMediaStore) {
@@ -1098,7 +1124,83 @@ public:
 			ownedMediaStore = std::make_unique<CollabMediaStore>(databases,
 				global, nullptr);
 		}
+		attachMediaStoreSignals(ownedMediaStore.get());
 		return ownedMediaStore.get();
+	}
+
+	/// Сохранить скачанный стикер в пак downloads, если байты уже в кеше медиа.
+	/// Хеш уже проверен транспортом (sha256 собранных чанков) либо ключом
+	/// локального content-addressed кеша, поэтому передаётся как verifiedHash
+	/// и повторно не пересчитывается.
+	bool trySavePendingSticker(const QString& hash) const {
+		const auto it = pendingDownloadStickers.constFind(hash);
+		if (it == pendingDownloadStickers.constEnd() || !stickerPacks) {
+			return false;
+		}
+		auto* store = ensureMediaStore();
+		if (!store) {
+			return false;
+		}
+		const QByteArray bytes = store->get(hash);
+		if (bytes.isEmpty()) {
+			return false;
+		}
+		const QJsonObject obj = it.value();
+		QString mime = obj.value(QStringLiteral("mime")).toString();
+		if (mime.isEmpty()) {
+			if (const auto info = store->info(hash)) {
+				mime = info->mime;
+			}
+		}
+		if (mime.isEmpty()) {
+			mime = QStringLiteral("image/png");
+		}
+		QString name = obj.value(QStringLiteral("name")).toString();
+		if (name.contains(QLatin1Char('/'))) {
+			name = name.section(QLatin1Char('/'), -1);
+		}
+		const qint64 durationMs = static_cast<qint64>(
+			obj.value(QStringLiteral("durationMs")).toDouble());
+		stickerPacks->saveDownloadedSticker(bytes, mime, name, QString(),
+			durationMs, hash, nullptr);
+		pendingDownloadStickers.remove(hash);
+		downloadStickerChecked.insert(hash);
+		if (downloadStickerChecked.size() > 10000) {
+			downloadStickerChecked.clear();
+			downloadStickerChecked.insert(hash);
+		}
+		return true;
+	}
+
+	/// Стикер приходит как обычное медиа с пометкой kind="sticker": получатель
+	/// скачивает его через общий механизм медиа и кладёт в пак downloads.
+	void collectIncomingStickers(const ChatMessage& message) const {
+		if (!stickerPacks || message.author == localSubject()) {
+			return;
+		}
+		auto* store = ensureMediaStore();
+		for (const auto& value : message.attachments) {
+			const QJsonObject obj = value.toObject();
+			const bool markedSticker = obj.value(QStringLiteral("kind")).toString()
+				== QLatin1String("sticker")
+				|| message.kind == QLatin1String("sticker");
+			if (!markedSticker) {
+				continue;
+			}
+			const QString hash = obj.value(QStringLiteral("hash")).toString()
+				.toLower();
+			if (!CollabMediaStore::isHexHash(hash)
+				|| downloadStickerChecked.contains(hash)) {
+				continue;
+			}
+			pendingDownloadStickers.insert(hash, obj);
+			if (trySavePendingSticker(hash)) {
+				continue;
+			}
+			if (!store || !store->has(hash)) {
+				q->requestMedia(hash, message.serviceId, nullptr);
+			}
+		}
 	}
 
 	ChannelId mediaChannelFor(const PeerId& peer) const {
@@ -1176,12 +1278,11 @@ public:
 		QJsonArray list;
 		QSet<QString> seen;
 		auto* store = ensureMediaStore();
-		if (!store) {
-			return list;
-		}
-		for (const auto& info : store->attachmentsForText(text)) {
-			seen.insert(info.hash);
-			list.append(info.toJson());
+		if (store) {
+			for (const auto& info : store->attachmentsForText(text)) {
+				seen.insert(info.hash);
+				list.append(info.toJson());
+			}
 		}
 		if (stickerPacks) {
 			static const QRegularExpression tokenPattern(
@@ -1189,16 +1290,33 @@ public:
 			auto matchIt = tokenPattern.globalMatch(text);
 			while (matchIt.hasNext()) {
 				const QString inner = matchIt.next().captured(1);
-				const auto sticker = stickerPacks->findSticker(inner);
-				if (!sticker || seen.contains(sticker->mediaHash)) {
+				const auto st = stickerPacks->stickerMedia(inner);
+				if (!st || st->data.isEmpty()) {
 					continue;
 				}
-				if (const auto info = store->info(sticker->mediaHash)) {
-					QJsonObject object = info->toJson();
-					object.insert(QStringLiteral("name"), inner);
-					list.append(object);
-					seen.insert(info->hash);
+				QString hash = st->mediaHash.toLower();
+				if (!CollabMediaStore::isHexHash(hash)) {
+					hash = CollabMediaStore::hashForData(st->data);
 				}
+				if (seen.contains(hash)) {
+					continue;
+				}
+				// Байты кладутся в транспортный медиа-кеш, чтобы их могли
+				// скачать пиры по media-request; сам пак хранит их в себе.
+				if (store && !store->has(hash)) {
+					store->put(st->data, st->mime, st->durationMs, nullptr);
+				}
+				QJsonObject object;
+				object.insert(QStringLiteral("hash"), hash);
+				object.insert(QStringLiteral("mime"), st->mime);
+				object.insert(QStringLiteral("size"), static_cast<double>(st->data.size()));
+				object.insert(QStringLiteral("width"), st->width);
+				object.insert(QStringLiteral("height"), st->height);
+				object.insert(QStringLiteral("durationMs"), static_cast<double>(st->durationMs));
+				object.insert(QStringLiteral("name"), inner);
+				object.insert(QStringLiteral("kind"), QStringLiteral("sticker"));
+				list.append(object);
+				seen.insert(hash);
 			}
 		}
 		return list;
@@ -1477,6 +1595,7 @@ public:
 				}
 			}
 		}
+		collectIncomingStickers(*message);
 		emit q->chatMessageReceived(message->serviceId, *message);
 	}
 
@@ -3596,7 +3715,8 @@ bool CollabHostService::sendChat(const QString& serviceId, const QString& text,
 	const QJsonArray attachments = d->messageAttachments(body);
 	if (!attachments.isEmpty()) {
 		message.attachments = attachments;
-		message.kind = QStringLiteral("media");
+		message.kind = isStickerOnlyText(body)
+			? QStringLiteral("sticker") : QStringLiteral("media");
 	}
 	// Цвет назначает ведущий: у гостя номер в палитре проставит сервер,
 	// иначе при переподключении цвет разошёлся бы с профилем узла.
@@ -3841,7 +3961,8 @@ bool CollabHostService::appendLocalChat(const QString& chatId,
 	const QJsonArray attachments = d->messageAttachments(body);
 	if (!attachments.isEmpty()) {
 		message.attachments = attachments;
-		message.kind = QStringLiteral("media");
+		message.kind = isStickerOnlyText(body)
+			? QStringLiteral("sticker") : QStringLiteral("media");
 	}
 	if (auto* journal = d->chatJournalFor(chatId)) {
 		journal->append(message, nullptr);
@@ -3856,6 +3977,7 @@ CollabMediaStore* CollabHostService::mediaStore() const {
 
 void CollabHostService::setMediaStore(CollabMediaStore* store) {
 	d->mediaStore = store;
+	d->attachMediaStoreSignals(store);
 }
 
 void CollabHostService::setStickerPackService(StickerPackService* service) {

@@ -3,7 +3,7 @@
 #include "Content/CollabModule/documents/sticker_pack_document/new_sticker_pack_dialog.h"
 #include "Content/CollabModule/documents/sticker_pack_document/rename_sticker_dialog.h"
 #include "Content/CollabModule/services/sticker_pack_service.h"
-#include "Content/CollabModule/storage/collab_media_store.h"
+
 #include "Content/DatabaseModule/services/databases_service.h"
 #include "Libs/BaseWidgets/ribbon/document_ribbon.h"
 #include "Libs/BaseWidgets/ribbon/ribbon_button.h"
@@ -13,6 +13,7 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QCryptographicHash>
 #include <QBuffer>
 #include <QClipboard>
 #include <QComboBox>
@@ -64,7 +65,7 @@ QStringList localImagePaths(const QMimeData* mime) {
 			continue;
 		}
 		const QString path = url.toLocalFile();
-		if (CollabMediaStore::isImageFile(path)) {
+		if (StickerPackService::isSupportedStickerFile(path)) {
 			result.append(path);
 		}
 	}
@@ -83,6 +84,40 @@ QPixmap makePreview(const QByteArray& bytes) {
 	return pixmap;
 }
 
+QPixmap videoPlaceholderPixmap() {
+	static const QPixmap cached = []() {
+		QPixmap p(kPreviewSize, kPreviewSize);
+		p.fill(Qt::transparent);
+		QPainter painter(&p);
+		painter.setRenderHint(QPainter::Antialiasing, true);
+		painter.setPen(Qt::NoPen);
+		painter.setBrush(QColor(38, 42, 50));
+		painter.drawRoundedRect(QRectF(4, 8, kPreviewSize - 8, kPreviewSize - 16), 8, 8);
+		painter.setBrush(QColor(97, 175, 239));
+		QPolygonF tri;
+		tri << QPointF(40, 30) << QPointF(68, 48) << QPointF(40, 66);
+		painter.drawPolygon(tri);
+		return p;
+	}();
+	return cached;
+}
+
+QString mimeForStickerPath(const QString& path) {
+	const QString suffix = QFileInfo(path).suffix().toLower();
+	static const QHash<QString, QString> map = {
+		{ QStringLiteral("mp4"), QStringLiteral("video/mp4") },
+		{ QStringLiteral("m4v"), QStringLiteral("video/mp4") },
+		{ QStringLiteral("webm"), QStringLiteral("video/webm") },
+		{ QStringLiteral("mkv"), QStringLiteral("video/x-matroska") },
+		{ QStringLiteral("mov"), QStringLiteral("video/quicktime") },
+		{ QStringLiteral("gif"), QStringLiteral("image/gif") },
+		{ QStringLiteral("png"), QStringLiteral("image/png") },
+		{ QStringLiteral("jpg"), QStringLiteral("image/jpeg") },
+		{ QStringLiteral("jpeg"), QStringLiteral("image/jpeg") },
+	};
+	return map.value(suffix, QMimeDatabase().mimeTypeForFile(path).name());
+}
+
 bool lineEditHasFocus() {
 	const QWidget* focus = QApplication::focusWidget();
 	return focus && (qobject_cast<const QLineEdit*>(focus) != nullptr);
@@ -96,6 +131,8 @@ struct StickerPackDocument::Private {
 		QString name;
 		QString emoji;
 		QString mediaHash;
+		QString mime = QStringLiteral("image/png");
+		qint64 durationMs = 0;
 		int width = 0;
 		int height = 0;
 		QByteArray bytes;
@@ -104,7 +141,6 @@ struct StickerPackDocument::Private {
 
 	StickerPackDocument* q = nullptr;
 	std::unique_ptr<StickerPackService> service;
-	CollabMediaStore* media = nullptr;
 	DatabasesService* databases = nullptr;
 
 	DocumentRibbon* ribbon = nullptr;
@@ -406,7 +442,7 @@ struct StickerPackDocument::Private {
 	void openAddFilesDialog() {
 		const QStringList files = QFileDialog::getOpenFileNames(q,
 			QStringLiteral("Добавить картинки в стикер-пак"), QString(),
-			QStringLiteral("Изображения (*.png *.jpg *.jpeg *.bmp *.gif *.webp *.svg);;Все файлы (*.*)"));
+			QStringLiteral("Стикеры — картинки, gif и видео (*.png *.jpg *.jpeg *.bmp *.gif *.webp *.svg *.mp4 *.m4v *.webm *.mkv *.mov);;Все файлы (*.*)"));
 		if (!files.isEmpty()) {
 			q->addStickerFiles(files);
 		}
@@ -444,7 +480,9 @@ struct StickerPackDocument::Private {
 			if (!sticker.emoji.isEmpty()) {
 				label = sticker.emoji + QLatin1Char(' ') + label;
 			}
-			auto* item = new QListWidgetItem(QIcon(sticker.preview), label,
+			const QPixmap iconPixmap = sticker.preview.isNull()
+				? videoPlaceholderPixmap() : sticker.preview;
+			auto* item = new QListWidgetItem(QIcon(iconPixmap), label,
 				stickersList);
 			item->setData(Qt::UserRole, sticker.id);
 			item->setToolTip(QStringLiteral(":%1:").arg(sticker.name));
@@ -493,7 +531,7 @@ struct StickerPackDocument::Private {
 		packDescription = pack->description;
 		items.clear();
 
-		const auto stickers = service->packStickers(pack->id);
+		const auto stickers = service->packStickers(pack->id, true);
 		items.reserve(stickers.size());
 		for (const auto& s : stickers) {
 			WorkingSticker item;
@@ -501,10 +539,13 @@ struct StickerPackDocument::Private {
 			item.name = s.name;
 			item.emoji = s.emoji;
 			item.mediaHash = s.mediaHash;
+			item.mime = s.mime;
+			item.durationMs = s.durationMs;
 			item.width = s.width;
 			item.height = s.height;
-			item.bytes = media ? media->get(s.mediaHash) : QByteArray();
-			item.preview = makePreview(item.bytes);
+			item.bytes = s.data;
+			item.preview = s.mime.startsWith(QStringLiteral("video/"))
+				? videoPlaceholderPixmap() : makePreview(item.bytes);
 			items.append(item);
 		}
 		refreshCombo(pack->id);
@@ -543,10 +584,8 @@ struct StickerPackDocument::Private {
 			if (!sticker.preview.isNull()) {
 				continue;
 			}
-			if (sticker.bytes.isEmpty() && media) {
-				sticker.bytes = media->get(sticker.mediaHash);
-			}
-			sticker.preview = makePreview(sticker.bytes);
+			sticker.preview = sticker.mime.startsWith(QStringLiteral("video/"))
+				? videoPlaceholderPixmap() : makePreview(sticker.bytes);
 			if (sticker.preview.isNull()) {
 				missing++;
 			}
@@ -575,32 +614,47 @@ struct StickerPackDocument::Private {
 
 	bool addStickerBytes(const QByteArray& bytes, const QString& mime,
 		const QString& suggestedName, const QString& emoji, WorkingSticker* out) {
-		if (!media || bytes.isEmpty()) {
-			printError(QStringLiteral("Медиа-хранилище недоступно или файл картинки пуст."));
+		if (bytes.isEmpty() || bytes.size() > StickerPackService::kMaxStickerBytes) {
+			printError(QStringLiteral("Файл стикера пуст или превышает допустимый размер."));
 			return false;
 		}
-		const QImage image = QImage::fromData(bytes);
-		if (image.isNull()) {
-			printWarning(QStringLiteral("Пропущен файл: формат не является поддерживаемой картинкой (%1).")
-				.arg(suggestedName));
-			return false;
+		QString cleanMime = mime.trimmed().toLower();
+		if (cleanMime.isEmpty()) {
+			cleanMime = QMimeDatabase().mimeTypeForData(bytes).name();
 		}
-		QString error;
-		const QString hash = media->put(bytes, mime, 0, &error);
-		if (hash.isEmpty()) {
-			printError(error.isEmpty()
-				? QStringLiteral("Не удалось сохранить картинку в медиа-хранилище.") : error);
+		int width = 0;
+		int height = 0;
+		QPixmap preview;
+		if (cleanMime.startsWith(QStringLiteral("image/"))) {
+			const QImage image = QImage::fromData(bytes);
+			if (image.isNull() && cleanMime != QLatin1String("image/svg+xml")) {
+				printWarning(QStringLiteral("Пропущен файл: формат не является картинкой (%1).")
+					.arg(suggestedName));
+				return false;
+			}
+			width = image.width();
+			height = image.height();
+			preview = makePreview(bytes);
+		}
+		else if (cleanMime.startsWith(QStringLiteral("video/"))) {
+			preview = videoPlaceholderPixmap();
+		}
+		else {
+			printWarning(QStringLiteral("Стикер должен быть картинкой, gif или видео: %1").arg(suggestedName));
 			return false;
 		}
 		WorkingSticker item;
 		item.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
 		item.name = uniqueWorkingName(StickerPackService::sanitizeStickerName(suggestedName));
 		item.emoji = emoji;
-		item.mediaHash = hash;
-		item.width = image.width();
-		item.height = image.height();
+		// Хеш считается один раз при добавлении и переиспользуется при save().
+		item.mediaHash = QString::fromLatin1(QCryptographicHash::hash(bytes,
+			QCryptographicHash::Sha256).toHex());
+		item.mime = cleanMime;
+		item.width = width;
+		item.height = height;
 		item.bytes = bytes;
-		item.preview = makePreview(bytes);
+		item.preview = preview;
 		if (out) {
 			*out = item;
 		}
@@ -633,7 +687,6 @@ StickerPackDocument::StickerPackDocument(StickerPackService* service,
 		// продолжает пользоваться общим сервисом стандартной базы.
 		d->service = std::make_unique<StickerPackService>(service->databasesService(),
 			service->mediaStore(), nullptr, QString());
-		d->media = service->mediaStore();
 		d->databases = service->databasesService();
 	}
 
@@ -679,10 +732,7 @@ StickerPackDocument::StickerPackDocument(StickerPackService* service,
 			const QString keep = d->currentPackId;
 			d->refreshCombo(keep);
 		});
-		if (d->media) {
-			connect(d->media, &CollabMediaStore::mediaAvailable, this,
-				[this](const QString&) { d->ensureThumbnailsLoaded(); });
-		}
+
 		if (d->databases) {
 			connect(d->databases, &DatabasesService::openDatabasesChanged, this,
 				[this] { d->ensureThumbnailsLoaded(); });
@@ -750,8 +800,11 @@ bool StickerPackDocument::save() {
 		info.name = item.name;
 		info.emoji = item.emoji;
 		info.mediaHash = item.mediaHash;
+		info.mime = item.mime;
+		info.durationMs = item.durationMs;
 		info.width = item.width;
 		info.height = item.height;
+		info.data = item.bytes;
 		list.append(info);
 	}
 
@@ -885,17 +938,17 @@ bool StickerPackDocument::addStickerFiles(const QStringList& filePaths) {
 	QSet<QString> addedIds;
 	int added = 0;
 	for (const auto& path : filePaths) {
-		if (!CollabMediaStore::isImageFile(path)) {
+		if (!StickerPackService::isSupportedStickerFile(path)) {
 			d->printWarning(QStringLiteral("Пропущен неподдерживаемый файл: %1").arg(path));
 			continue;
 		}
 		QFile file(path);
 		if (!file.open(QIODevice::ReadOnly)) {
-			d->printWarning(QStringLiteral("Не удалось прочитать файл картинки: %1").arg(path));
+			d->printWarning(QStringLiteral("Не удалось прочитать файл стикера: %1").arg(path));
 			continue;
 		}
 		const QByteArray bytes = file.readAll();
-		const QString mime = CollabMediaStore::mimeForFile(path);
+		const QString mime = mimeForStickerPath(path);
 		Private::WorkingSticker created;
 		const QString baseName = QFileInfo(path).completeBaseName();
 		if (d->addStickerBytes(bytes, mime, baseName, QString(), &created)) {
@@ -994,8 +1047,7 @@ bool StickerPackDocument::cutSelectedStickers() {
 	remaining.reserve(d->items.size());
 	for (const auto& item : d->items) {
 		if (selected.contains(item.id)) {
-			QByteArray bytes = item.bytes.isEmpty() && d->media
-				? d->media->get(item.mediaHash) : item.bytes;
+			const QByteArray bytes = item.bytes;
 			QImage image;
 			image.loadFromData(bytes);
 			if (count == 0 && !image.isNull()) {
@@ -1004,7 +1056,8 @@ bool StickerPackDocument::cutSelectedStickers() {
 			QJsonObject obj;
 			obj.insert(QStringLiteral("name"), item.name);
 			obj.insert(QStringLiteral("emoji"), item.emoji);
-			QString mimeType = QMimeDatabase().mimeTypeForData(bytes).name();
+			QString mimeType = item.mime.isEmpty()
+				? QMimeDatabase().mimeTypeForData(bytes).name() : item.mime;
 			if (mimeType.isEmpty()) {
 				mimeType = QStringLiteral("image/png");
 			}
@@ -1134,8 +1187,11 @@ bool StickerPackDocument::exportToArchive(const QString& zipPath) {
 			info.name = item.name;
 			info.emoji = item.emoji;
 			info.mediaHash = item.mediaHash;
+			info.mime = item.mime;
+			info.durationMs = item.durationMs;
 			info.width = item.width;
 			info.height = item.height;
+			info.data = item.bytes;
 			exportList.append(info);
 		}
 	}

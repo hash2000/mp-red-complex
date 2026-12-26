@@ -336,18 +336,23 @@ SQLiteConnection* CollabMediaStore::connection() const {
 		return nullptr;
 	}
 	if (!formatChecked) {
-		formatChecked = true;
 		ensurePlaintextDatabaseFile();
 	}
 	const QString alias = databaseAlias();
-	if (auto* db = databases->connection(alias)) {
-		return db;
-	}
-	if (alias != QLatin1String(SystemOptions::kChatMediaDbAliasDefault)) {
-		return databases->connection(
+	SQLiteConnection* db = databases->connection(alias);
+	if (!db && alias != QLatin1String(SystemOptions::kChatMediaDbAliasDefault)) {
+		db = databases->connection(
 			QString::fromLatin1(SystemOptions::kChatMediaDbAliasDefault));
 	}
-	return nullptr;
+	if (db) {
+		formatChecked = true;
+	}
+	else {
+		// При следующем обращении повторим проверку формата файла (например,
+		// после смены профиля или появления ключа для старого SQLCipher-файла).
+		formatChecked = false;
+	}
+	return db;
 }
 
 QString CollabMediaStore::put(const QByteArray& data, const QString& mime,

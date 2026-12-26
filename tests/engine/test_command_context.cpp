@@ -830,7 +830,7 @@ void TestEngine::testContext_ReferenceBootstrap() {
 	const auto* stickers = findStore(QStringLiteral("stickers"));
 	QVERIFY(stickers);
 	QVERIFY(!stickers->encrypted);
-	QCOMPARE(stickers->migrations.size(), size_t(1));
+	QCOMPARE(stickers->migrations.size(), size_t(2));
 	QVERIFY(stickers->migrations.front().up.contains(QStringLiteral("packs")));
 	QVERIFY(stickers->migrations.front().up.contains(QStringLiteral("stickers")));
 

@@ -37,9 +37,12 @@ database-types:
 `documents` с тегами и сессиями документов) работают после обновления
 приложения без `--system-check-reset`.
 
-Тип `collab_media` (`encrypted: false`) — content-addressed медиа-хранилище
-вложений чата и стикеров (`media_items` по `sha256`), а `stickers` — единая
-база стикер-паков (`packs`/`stickers`, ссылки на `media_hash`).
+Тип `collab_media` (`encrypted: false`, файл в `path.databases` текущего профиля) —
+content-addressed медиа-кеш личных вложений чата (`media_items` по `sha256`),
+передаваемых между пользователями и через сеть. Тип `stickers` — самодостаточная
+база стикер-паков (`packs`/`stickers`): картинки, gif и короткие видео лежат в BLOB
+`stickers.data` с `mime` и `duration_ms`, `media_hash` хранит sha256 содержимого
+для дедупликации и никакой внешней медиа-БД не требуется.
 
 Тип `documents` хранит общие сведения о документах: теги классов
 (`document_tags`, по ним фильтруется диалог создания и выбирается редактор

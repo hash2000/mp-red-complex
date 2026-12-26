@@ -517,6 +517,14 @@ ChatTheme ChatTheme::loadFromFile(const QString& filePath) {
 			theme.headerPadding, filePath, "headerPadding");
 		theme.cornerRadius = readInt(field(metrics, "cornerRadius"),
 			theme.cornerRadius, filePath, "cornerRadius");
+		theme.stickerMaxWidth = qBound(32, readInt(field(metrics, "stickerMaxWidth"),
+			theme.stickerMaxWidth, filePath, "stickerMaxWidth"), 1024);
+		theme.stickerMaxHeight = qBound(32, readInt(field(metrics, "stickerMaxHeight"),
+			theme.stickerMaxHeight, filePath, "stickerMaxHeight"), 1024);
+		theme.stickerPlaceholderHeight = qBound(32,
+			readInt(field(metrics, "stickerPlaceholderHeight"),
+				theme.stickerPlaceholderHeight, filePath, "stickerPlaceholderHeight"),
+			1024);
 
 		// Карточки: заливка, четыре линии, отступы и скругление отдельно для
 		// шапки и тела. Ключи `cards` важнее старых `colors`/`metrics`: так

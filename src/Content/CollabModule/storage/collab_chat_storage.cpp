@@ -28,6 +28,7 @@ CollabChatMessage toChatMessage(const ChatMessage& message,
 	result.color = message.color;
 	// Своё сообщение подписано ключом текущего пользователя.
 	result.own = !ownSubject.isEmpty() && message.author == ownSubject;
+	result.attachments = message.attachments;
 	return result;
 }
 

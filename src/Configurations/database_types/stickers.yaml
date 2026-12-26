@@ -1,9 +1,9 @@
-# Стикер-паки: одна база на все паки с таблицами packs и stickers.
-# Сами картинки лежат в медиа-хранилище по media_hash; здесь — каталог паков и
-# привязка имён стикеров к хешам. База незашифрованная: паки — разделяемый
-# контент, а не личные данные профиля, и должны быть доступны до входа.
+# Стикер-паки: самодостаточная база с таблицами packs и stickers.
+# Байты картинок, gif и коротких видео хранятся прямо в таблице stickers (data),
+# никаких ссылок на внешнее медиа-хранилище — паки можно свободно переносить и
+# обмениваться ими. База незашифрованная (encrypted: false).
 name: stickers
-description: Стикер-паки и их стикеры (картинки — в медиа-хранилище collab_media)
+description: Самодостаточные стикер-паки (картинки, gif и короткие видео в BLOB базы)
 encrypted: false
 
 wal:
@@ -15,3 +15,7 @@ migrations:
     description: Initialize stickers database
     up: database_types/migrations/stickers/20261225121000-up-Initialize-stickers.sql
     down: database_types/migrations/stickers/20261225121000-down.sql
+  - version: 20261226120000
+    description: Store sticker media inside stickers database
+    up: database_types/migrations/stickers/20261226120000-up-Add-self-contained-media.sql
+    down: database_types/migrations/stickers/20261226120000-down.sql

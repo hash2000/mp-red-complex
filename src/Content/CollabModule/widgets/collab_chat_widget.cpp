@@ -4,6 +4,7 @@
 #include "Content/CollabModule/chat/chat_theme.h"
 #include "Content/CollabModule/chat/chat_widget.h"
 #include "Content/CollabModule/chat/collab_chat_message.h"
+#include "Libs/Feed/feed/feed_block_widget.h"
 #include "Content/CollabModule/services/collab_host_service.h"
 #include "Content/CollabModule/services/sticker_pack_service.h"
 #include "Content/CollabModule/storage/collab_chat_storage.h"
@@ -14,13 +15,20 @@
 
 #include <QBuffer>
 #include <QDesktopServices>
+#include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QMimeDatabase>
+#include <QMimeType>
 #include <QPixmap>
 #include <QPointer>
 #include <QPushButton>
+#include <QRegularExpression>
+#include <QStandardPaths>
 #include <QUrl>
+#include <QUuid>
 #include <QVBoxLayout>
 
 namespace {
@@ -31,6 +39,15 @@ QString safeAlt(const QString& text) {
 	alt.replace(QLatin1Char(']'), QLatin1Char(')'));
 	alt.remove(QLatin1Char('\n'));
 	return alt;
+}
+
+QString cleanStickerToken(const QString& token) {
+	QString clean = token.trimmed();
+	if (clean.startsWith(QLatin1Char(':')) && clean.endsWith(QLatin1Char(':'))
+		&& clean.size() >= 2) {
+		clean = clean.mid(1, clean.size() - 2);
+	}
+	return clean;
 }
 
 } // namespace
@@ -50,6 +67,7 @@ public:
 	QPointer<StickerPackService> stickerPacks;
 	QHash<QString, QString> remoteStickerHashes;
 	bool mediaSignalConnected = false;
+	bool modelAttachmentsScanned = false;
 
 	bool isPersonal() const {
 		return serviceId.isEmpty();
@@ -75,11 +93,15 @@ public:
 	void updateTitle();
 	void attachIncoming();
 	void sendMessage(const QString& text);
+	void sendSticker(const QString& token);
 	void applyMediaWiring();
 	void refreshFeedContext();
 	void registerMessageAttachments(const QJsonArray& attachments);
-	QPixmap stickerPixmapFor(const QString& token) const;
+	void registerModelAttachments();
+	Feed::StickerMedia stickerMediaFor(const QString& token);
+	QPixmap stickerPixmapFor(const QString& token);
 	void openMediaSource(const QString& source);
+	void openStickerMediaData(const Feed::StickerMedia& mediaData);
 
 	QVector<ChatStickerPackChoice> buildStickerChoices() const {
 		QVector<ChatStickerPackChoice> result;
@@ -91,15 +113,17 @@ public:
 			choice.id = pack.id;
 			choice.name = pack.name;
 			choice.title = pack.title;
-			for (const auto& sticker : stickerPacks->packStickers(pack.id)) {
+			for (const auto& sticker : stickerPacks->packStickers(pack.id, true)) {
 				ChatStickerChoice item;
 				item.name = sticker.name;
 				item.emoji = sticker.emoji;
-				item.token = StickerPackService::markdownToken(pack.name,
+				// В токене используется UUID пака, а не отображаемое имя:
+				// у разных пользователей могут быть одноимённые паки.
+				item.token = StickerPackService::markdownToken(pack.id,
 					sticker.name);
 				QPixmap preview;
-				if (media()) {
-					preview.loadFromData(media()->get(sticker.mediaHash));
+				if (!sticker.mime.startsWith(QStringLiteral("video/"))) {
+					preview.loadFromData(sticker.data);
 				}
 				item.preview = preview;
 				choice.stickers.append(item);
@@ -193,6 +217,15 @@ void CollabChatWidget::Private::applyMediaWiring() {
 	context.stickers = [this](const QString& token) -> QPixmap {
 		return stickerPixmapFor(token);
 	};
+	context.stickerMedia = [this](const QString& token) -> Feed::StickerMedia {
+		return stickerMediaFor(token);
+	};
+	context.openStickerMedia = [this](const Feed::StickerMedia& mediaData) {
+		openStickerMediaData(mediaData);
+	};
+	context.stickerMaxWidth = theme.stickerMaxWidth;
+	context.stickerMaxHeight = theme.stickerMaxHeight;
+	context.stickerPlaceholderHeight = theme.stickerPlaceholderHeight;
 	context.openMedia = [this](const QString& source) {
 		openMediaSource(source);
 	};
@@ -228,17 +261,73 @@ void CollabChatWidget::Private::registerMessageAttachments(
 	}
 }
 
-QPixmap CollabChatWidget::Private::stickerPixmapFor(const QString& token) const {
+void CollabChatWidget::Private::registerModelAttachments() {
+	if (modelAttachmentsScanned || !model) {
+		return;
+	}
+	modelAttachmentsScanned = true;
+	for (const auto& entry : model->entries()) {
+		if (entry.data.canConvert<CollabChatMessage>()) {
+			registerMessageAttachments(
+				entry.data.value<CollabChatMessage>().attachments);
+		}
+	}
+}
+
+Feed::StickerMedia CollabChatWidget::Private::stickerMediaFor(
+	const QString& token) {
+	Feed::StickerMedia result;
+	const QString clean = cleanStickerToken(token);
+	if (stickerPacks) {
+		if (const auto info = stickerPacks->stickerMedia(token)) {
+			QString packTitle;
+			if (const auto pack = stickerPacks->findPack(info->packId)) {
+				packTitle = pack->title.isEmpty() ? pack->name : pack->title;
+			}
+			result.data = info->data;
+			result.mime = info->mime.isEmpty()
+				? QStringLiteral("image/png") : info->mime;
+			result.packName = packTitle;
+			result.name = info->name;
+			return result;
+		}
+	}
+
+	if (!remoteStickerHashes.contains(clean)) {
+		registerModelAttachments();
+	}
+	const QString hash = remoteStickerHashes.value(clean);
+	auto* store = media();
+	if (hash.isEmpty() || !store) {
+		return result;
+	}
+	result.data = store->get(hash);
+	if (const auto mi = store->info(hash)) {
+		result.mime = mi->mime;
+	}
+	if (result.mime.isEmpty()) {
+		result.mime = QStringLiteral("image/png");
+	}
+	if (result.data.isEmpty() && host) {
+		const_cast<CollabHostService*>(host)->requestMedia(hash, roomId(), nullptr);
+	}
+	if (clean.contains(QLatin1Char('/'))) {
+		result.packName = clean.section(QLatin1Char('/'), 0, 0);
+	}
+	result.name = clean.section(QLatin1Char('/'), -1);
+	return result;
+}
+
+QPixmap CollabChatWidget::Private::stickerPixmapFor(const QString& token) {
 	if (stickerPacks) {
 		const QPixmap local = stickerPacks->stickerPixmap(token);
 		if (!local.isNull()) {
 			return local;
 		}
 	}
-	QString clean = token.trimmed();
-	if (clean.startsWith(QLatin1Char(':')) && clean.endsWith(QLatin1Char(':'))
-		&& clean.size() >= 2) {
-		clean = clean.mid(1, clean.size() - 2);
+	const QString clean = cleanStickerToken(token);
+	if (!remoteStickerHashes.contains(clean)) {
+		registerModelAttachments();
 	}
 	const QString hash = remoteStickerHashes.value(clean);
 	auto* store = media();
@@ -247,10 +336,36 @@ QPixmap CollabChatWidget::Private::stickerPixmapFor(const QString& token) const 
 	}
 	QPixmap pixmap;
 	pixmap.loadFromData(store->get(hash));
-	if (pixmap.isNull() && host && store->autoDownload()) {
+	if (pixmap.isNull() && host) {
 		const_cast<CollabHostService*>(host)->requestMedia(hash, roomId(), nullptr);
 	}
 	return pixmap;
+}
+
+void CollabChatWidget::Private::openStickerMediaData(
+	const Feed::StickerMedia& mediaData) {
+	if (mediaData.data.isEmpty()) {
+		return;
+	}
+	QString suffix = QMimeDatabase().mimeTypeForName(mediaData.mime)
+		.preferredSuffix().toLower();
+	static const QRegularExpression safeExt(
+		QStringLiteral("^[a-z0-9]{1,8}$"));
+	if (!safeExt.match(suffix).hasMatch()) {
+		suffix = QStringLiteral("bin");
+	}
+	const QString dirPath = QStandardPaths::writableLocation(
+		QStandardPaths::TempLocation) + QStringLiteral("/redcomplex-stickers");
+	QDir().mkpath(dirPath);
+	const QString filePath = dirPath + QLatin1Char('/')
+		+ QUuid::createUuid().toString(QUuid::WithoutBraces)
+		+ QLatin1Char('.') + suffix;
+	QFile file(filePath);
+	if (file.open(QIODevice::WriteOnly)) {
+		file.write(mediaData.data);
+		file.close();
+		QDesktopServices::openUrl(QUrl::fromLocalFile(filePath));
+	}
 }
 
 void CollabChatWidget::Private::openMediaSource(const QString& source) {
@@ -316,6 +431,7 @@ void CollabChatWidget::Private::attachIncoming() {
 			incoming.color = message.color;
 			incoming.own = !message.author.isEmpty()
 				&& message.author == (host ? host->localSubject() : QString());
+			incoming.attachments = message.attachments;
 
 			// Запись несёт сообщение в данных: карточки соберёт вид чата по
 			// текущей теме, а модель останется равнодушной к оформлению.
@@ -325,6 +441,26 @@ void CollabChatWidget::Private::attachIncoming() {
 			entry.data = QVariant::fromValue(incoming);
 			model->append(entry);
 		});
+}
+
+void CollabChatWidget::Private::sendSticker(const QString& token) {
+	const QString body = token.trimmed();
+	if (!chat || body.isEmpty() || chat->inputWidget()->isReadOnly()) {
+		return;
+	}
+	auto* storage = model
+		? dynamic_cast<CollabChatStorage*>(model->storage()) : nullptr;
+	if (!storage) {
+		emit q->statusMessage(CollabChatWidget::tr("История чата недоступна."), true);
+		return;
+	}
+	// Стикер уходит сразу отдельным сообщением; набранный черновик в строке
+	// ввода остаётся нетронутым (в отличие от sendMessage).
+	QString error;
+	if (!storage->append(body, &error)) {
+		emit q->statusMessage(error.isEmpty()
+			? QStringLiteral("Не удалось отправить стикер.") : error, true);
+	}
 }
 
 void CollabChatWidget::Private::sendMessage(const QString& text) {
@@ -412,6 +548,8 @@ CollabChatWidget::CollabChatWidget(CollabHostService* host,
 		&CollabChatWidget::statusMessage);
 	connect(d->chat, &ChatWidget::messageSubmitted, this,
 		[this](const QString& text) { d->sendMessage(text); });
+	connect(d->chat, &ChatWidget::stickerSubmitted, this,
+		[this](const QString& token) { d->sendSticker(token); });
 	connect(d->model, &Feed::Model::statusMessage, this,
 		&CollabChatWidget::statusMessage);
 	connect(d->model, &Feed::Model::appended, this, [this](const Feed::Entry&) {
@@ -435,6 +573,7 @@ StickerPackService* CollabChatWidget::stickerService() const {
 
 void CollabChatWidget::refresh() {
 	d->updateTitle();
+	d->modelAttachmentsScanned = false;
 	if (d->model) {
 		d->model->reload();
 	}

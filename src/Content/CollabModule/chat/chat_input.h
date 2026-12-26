@@ -115,6 +115,9 @@ signals:
 	/// Поле растянулось или сжалось — родителю нужно пересчитать раскладку.
 	void heightChanged(int height);
 	/// Пользователь попросил открыть управление стикер-паками.
+	/// Пользователь выбрал стикер в пикере: стикер отправляется сразу отдельным
+	/// сообщением и НЕ вставляется в строку ввода.
+	void stickerSendRequested(const QString& token);
 	void manageStickerPacksRequested();
 	/// Ошибка импорта или вставки медиа (размер, формат, доступность БД).
 	void mediaError(const QString& message);

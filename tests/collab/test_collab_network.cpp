@@ -2,6 +2,9 @@
 
 #include "Content/CollabModule/chat/chat_theme.h"
 #include "Content/CollabModule/chat/chat_input.h"
+#include "Content/CollabModule/chat/chat_widget.h"
+#include "Content/CollabModule/widgets/collab_chat_widget.h"
+#include "Libs/Feed/feed/feed_blocks/feed_sticker_block_widget.h"
 #include "Content/CollabModule/storage/collab_media_store.h"
 #include "Content/CollabModule/services/sticker_pack_service.h"
 #include "Content/CollabModule/services/collab_options.h"
@@ -374,20 +377,38 @@ std::shared_ptr<CommandContext> addDbTypeToScope(
 	type->setVariable(QStringLiteral("wal.checkInterval"), 60000);
 	type->setVariable(QStringLiteral("wal.maxSizeMb"), 20);
 
-	QFile up(QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR)
-		+ QStringLiteral("/database_types/migrations/") + upRel);
-	QFile down(QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR)
-		+ QStringLiteral("/database_types/migrations/") + downRel);
-	if (!up.open(QIODevice::ReadOnly | QIODevice::Text)
-		|| !down.open(QIODevice::ReadOnly | QIODevice::Text)) {
+	Q_UNUSED(upRel);
+	Q_UNUSED(downRel);
+	const QString migDir = QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR)
+		+ QStringLiteral("/database_types/migrations/") + typeName;
+	const QStringList upFiles = QDir(migDir).entryList(
+		QStringList{ QStringLiteral("*-up-*.sql") }, QDir::Files, QDir::Name);
+	QVariantList migrations;
+	for (const QString& upName : upFiles) {
+		const QString versionStr = upName.section(QLatin1Char('-'), 0, 0);
+		bool ok = false;
+		const qint64 version = versionStr.toLongLong(&ok);
+		if (!ok) {
+			continue;
+		}
+		QFile upFile(migDir + QLatin1Char('/') + upName);
+		QFile downFile(migDir + QLatin1Char('/') + versionStr
+			+ QStringLiteral("-down.sql"));
+		if (!upFile.open(QIODevice::ReadOnly | QIODevice::Text)
+			|| !downFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
+			return nullptr;
+		}
+		QVariantMap migration;
+		migration.insert(QStringLiteral("version"), QVariant::fromValue<qint64>(version));
+		migration.insert(QStringLiteral("description"), upName);
+		migration.insert(QStringLiteral("up"), QString::fromUtf8(upFile.readAll()));
+		migration.insert(QStringLiteral("down"), QString::fromUtf8(downFile.readAll()));
+		migrations.append(migration);
+	}
+	if (migrations.isEmpty()) {
 		return nullptr;
 	}
-	QVariantMap migration;
-	migration.insert(QStringLiteral("version"), QVariant::fromValue<qint64>(20261225120000));
-	migration.insert(QStringLiteral("description"), typeName);
-	migration.insert(QStringLiteral("up"), QString::fromUtf8(up.readAll()));
-	migration.insert(QStringLiteral("down"), QString::fromUtf8(down.readAll()));
-	type->setVariable(QStringLiteral("migrations"), QVariantList{ migration });
+	type->setVariable(QStringLiteral("migrations"), migrations);
 	return type;
 }
 
@@ -459,6 +480,9 @@ private slots:
 	void testStickers_PersistenceAcrossRestart();
 	void testStickers_RibbonSelectionKeysAndOpenDatabase();
 	void testStickers_UnencryptedMediaMigrationAndRename();
+	void testChat_StickerImmediateSendAndHistoryBlock();
+	void testStickers_SelfContainedAndDownloadsPack();
+	void testStickers_NetworkDeliveryToDownloads();
 	void testChatInput_MediaPasteDragDropAndPicker();
 	void testChatMedia_NetworkChunksAndHashVerification();
 };
@@ -2799,7 +2823,9 @@ void TestCollabNetwork::testStickers_PackCrudZipAndDocument() {
 		QVERIFY(stickers.addStickerFromFile(packId, pngPath).has_value());
 		QCOMPARE(stickers.packStickers(packId).size(), 4);
 
+		// Пак хранит байты в своей БД и вообще не пишет в collab_media.
 		const qint64 bytesBeforeExport = media.totalStoredBytes();
+		QCOMPARE(bytesBeforeExport, qint64(0));
 		const QString zipPath = dir.filePath(QStringLiteral("pack.zip"));
 		QVERIFY2(stickers.exportPack(packId, zipPath, &error), qPrintable(error));
 		QVERIFY(QFileInfo(zipPath).size() > 0);
@@ -2897,8 +2923,8 @@ void TestCollabNetwork::testStickers_PersistenceAcrossRestart() {
 		QVERIFY2(s.has_value(), qPrintable(error));
 		mediaHash = s->mediaHash;
 		stickerName = s->name;
-		// Сбрасываем память хранилища перед выходом из блока: читаем уже из БД.
-		QCOMPARE(media1.get(mediaHash), png);
+		// Стикер лежит в BLOB базы паков, а в медиа-кеш вообще не писался.
+		QVERIFY(media1.get(mediaHash).isEmpty());
 	}
 
 	// Полностью новый набор сервисов (как после перезапуска приложения).
@@ -2906,8 +2932,12 @@ void TestCollabNetwork::testStickers_PersistenceAcrossRestart() {
 		DatabasesService db2(&resources, controller.globalContext());
 		CollabMediaStore media2(&db2, controller.globalContext());
 		StickerPackService stickers2(&db2, &media2);
-		QCOMPARE(media2.get(mediaHash), png);
+		QVERIFY(media2.get(mediaHash).isEmpty());
 		const QString token = QStringLiteral("persist_pack/") + stickerName;
+		const auto persisted = stickers2.stickerMedia(token);
+		QVERIFY(persisted.has_value());
+		QCOMPARE(persisted->data, png);
+		QCOMPARE(persisted->mime, QStringLiteral("image/png"));
 		QCOMPARE(stickers2.stickerData(token), png);
 		QVERIFY(!stickers2.stickerPixmap(token).isNull());
 
@@ -3277,14 +3307,19 @@ void TestCollabNetwork::testChatInput_MediaPasteDragDropAndPicker() {
 			return QStringLiteral("![paste](media:%1)").arg(pasteHash);
 		});
 	input.setStickerPacksLoader([]() {
-		ChatStickerChoice sticker;
-		sticker.name = QStringLiteral("cat");
-		sticker.token = QStringLiteral(":fun/cat:");
 		ChatStickerPackChoice pack;
 		pack.id = QStringLiteral("p1");
 		pack.name = QStringLiteral("fun");
 		pack.title = QStringLiteral("Fun");
-		pack.stickers.append(sticker);
+		const QStringList tokens = { QStringLiteral(":fun/cat:"),
+			QStringLiteral(":fun/s1:"), QStringLiteral(":fun/s2:"),
+			QStringLiteral(":fun/s3:"), QStringLiteral(":fun/s4:") };
+		for (const auto& tok : tokens) {
+			ChatStickerChoice sticker;
+			sticker.token = tok;
+			sticker.name = tok.section(QLatin1Char('/'), 1).section(QLatin1Char(':'), 0, 0);
+			pack.stickers.append(sticker);
+		}
 		return QVector<ChatStickerPackChoice>{ pack };
 	});
 
@@ -3404,10 +3439,11 @@ void TestCollabNetwork::testChatInput_MediaPasteDragDropAndPicker() {
 	QVERIFY(*addMenuOk);
 	QCOMPARE(*imagePastes, beforeMenuPaste + 1);
 
-	// Пикер эмодзи и стикеров вставляет в текст выбранный элемент.
+	// Пикер эмодзи вставляет эмодзи в текст, а стикер — только отправляет.
 	auto findPicker = []() -> QWidget* {
 		for (QWidget* widget : QApplication::topLevelWidgets()) {
-			if (widget->objectName() == QLatin1String("ChatEmojiStickerPicker")) {
+			if (widget->objectName() == QLatin1String("ChatEmojiStickerPicker")
+				&& widget->isVisible()) {
 				return widget;
 			}
 		}
@@ -3425,23 +3461,455 @@ void TestCollabNetwork::testChatInput_MediaPasteDragDropAndPicker() {
 	}
 	QVERIFY(input.text().contains(QStringLiteral("😀")));
 
+	input.setText(QStringLiteral("черновик"));
 	input.openEmojiStickerPicker();
 	picker = findPicker();
 	QVERIFY(picker);
 	auto* tabs = picker->findChild<QTabWidget*>();
 	QVERIFY(tabs);
 	tabs->setCurrentIndex(1);
-	for (auto* button : picker->findChildren<QToolButton*>()) {
-		if (button->property("chatStickerToken").toString()
-			== QLatin1String(":fun/cat:")) {
-			button->click();
-			break;
+	QApplication::processEvents();
+
+	const QStringList wantedTokens = { QStringLiteral(":fun/cat:"),
+		QStringLiteral(":fun/s1:"), QStringLiteral(":fun/s2:"),
+		QStringLiteral(":fun/s3:"), QStringLiteral(":fun/s4:") };
+	QVector<QToolButton*> ordered;
+	for (const auto& tok : wantedTokens) {
+		for (auto* button : picker->findChildren<QToolButton*>()) {
+			if (button->property("chatStickerToken").toString() == tok) {
+				ordered.append(button);
+				break;
+			}
 		}
 	}
-	QVERIFY(input.text().contains(QStringLiteral(":fun/cat:")));
+	QCOMPARE(ordered.size(), 5);
+
+	// Слева направо и сверху вниз: первая строка слева, следующие ниже.
+	const QPoint p0 = ordered.at(0)->pos();
+	const QPoint p1 = ordered.at(1)->pos();
+	const QPoint p4 = ordered.at(4)->pos();
+	QCOMPARE(p0.y(), p1.y());
+	QVERIFY(p1.x() > p0.x());
+	QVERIFY(p0.x() <= 20);
+	QVERIFY(p4.y() > p0.y());
+	QCOMPARE(qAbs(p4.x() - p0.x()), 0);
+
+	QSignalSpy stickerSend(&input, &ChatInput::stickerSendRequested);
+	ordered.at(0)->click();
+	QCOMPARE(stickerSend.count(), 1);
+	QCOMPARE(stickerSend.first().at(0).toString(), QStringLiteral(":fun/cat:"));
+	// Текст в строке ввода не вставлен и черновик не изменён.
+	QCOMPARE(input.text(), QStringLiteral("черновик"));
+
+	// ChatWidget пробрасывает сигнал немедленной отправки стикера наружу.
+	ChatWidget composite;
+	composite.setInputText(QStringLiteral("текст"));
+	QSignalSpy forwarded(&composite, &ChatWidget::stickerSubmitted);
+	emit composite.inputWidget()->stickerSendRequested(QStringLiteral(":fun/cat:"));
+	QCOMPARE(forwarded.count(), 1);
+	QCOMPARE(composite.inputText(), QStringLiteral("текст"));
 
 	QGuiApplication::clipboard()->clear();
 }
+
+void TestCollabNetwork::testChat_StickerImmediateSendAndHistoryBlock() {
+	const QString shippedTheme = QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR)
+		+ QStringLiteral("/assets/themes/dark/chat.yaml");
+	const ChatTheme dark = ChatTheme::loadFromFile(shippedTheme);
+	QCOMPARE(dark.stickerMaxWidth, 200);
+	QCOMPARE(dark.stickerMaxHeight, 200);
+	QCOMPARE(dark.stickerPlaceholderHeight, 120);
+
+	QTemporaryDir dir;
+	QVERIFY(dir.isValid());
+	const QString customYamlPath = dir.filePath(QStringLiteral("chat_custom.yaml"));
+	QFile customYaml(customYamlPath);
+	QVERIFY(customYaml.open(QIODevice::WriteOnly | QIODevice::Text));
+	customYaml.write("chat:\n  metrics:\n    stickerMaxWidth: 240\n"
+		"    stickerMaxHeight: 180\n    stickerPlaceholderHeight: 90\n");
+	customYaml.close();
+	const ChatTheme customTheme = ChatTheme::loadFromFile(customYamlPath);
+	QCOMPARE(customTheme.stickerMaxWidth, 240);
+	QCOMPARE(customTheme.stickerMaxHeight, 180);
+	QCOMPARE(customTheme.stickerPlaceholderHeight, 90);
+
+	Resources resources;
+	resources.Directories.set(QStringLiteral("path.databases"), QDir(dir.path()));
+	TestController controller;
+	const auto types = makeTypesScope(controller.globalContext());
+	const auto stickersType = addDbTypeToScope(types, QStringLiteral("stickers"),
+		QStringLiteral("stickers/20261225121000-up-Initialize-stickers.sql"),
+		QStringLiteral("stickers/20261225121000-down.sql"), false);
+	const auto mediaType = addDbTypeToScope(types, QStringLiteral("collab_media"),
+		QStringLiteral("collab_media/20261225120000-up-Initialize-media.sql"),
+		QStringLiteral("collab_media/20261225120000-down.sql"), false);
+	QVERIFY(stickersType && mediaType);
+
+	{
+		DatabasesService databases(&resources, controller.globalContext());
+		CollabMediaStore media(&databases, controller.globalContext());
+		StickerPackService stickers(&databases, &media);
+		QString error;
+		const QString packId = stickers.createPack(QStringLiteral("fun"),
+			QStringLiteral("Fun"), {}, &error);
+		QVERIFY2(!packId.isEmpty(), qPrintable(error));
+		const QByteArray png = makePngBytes(Qt::darkBlue, 120, 80);
+		QFile f(dir.filePath(QStringLiteral("cat.png")));
+		QVERIFY(f.open(QIODevice::WriteOnly));
+		f.write(png);
+		f.close();
+		const auto added = stickers.addStickerFromFile(packId, f.fileName(),
+			QStringLiteral("cat"), &error);
+		QVERIFY2(added.has_value(), qPrintable(error));
+
+		CollabHostService host(nullptr, nullptr,
+			std::make_unique<MemoryStorage>());
+		host.setMediaStore(&media);
+		host.setStickerPackService(&stickers);
+
+		CollabChatWidget widget(&host, QString(), QStringLiteral("local-stickers"),
+			nullptr);
+		widget.resize(520, 640);
+		widget.setStickerService(&stickers);
+		widget.setTheme(customTheme);
+		widget.show();
+
+		auto* chat = widget.findChild<ChatWidget*>();
+		QVERIFY(chat);
+		QCOMPARE(chat->blockContext().stickerMaxWidth, 240);
+		QCOMPARE(chat->blockContext().stickerMaxHeight, 180);
+		QCOMPARE(chat->blockContext().stickerPlaceholderHeight, 90);
+
+		// Черновик в строке ввода заранее, стикер выбираем из пикера кнопкой.
+		widget.setInputText(QStringLiteral("мой черновик"));
+		chat->inputWidget()->setFocus(Qt::OtherFocusReason);
+		chat->inputWidget()->openEmojiStickerPicker();
+		QWidget* picker = nullptr;
+		for (QWidget* top : QApplication::topLevelWidgets()) {
+			if (top->objectName() == QLatin1String("ChatEmojiStickerPicker")
+				&& top->isVisible()) {
+				picker = top;
+			}
+		}
+		QVERIFY(picker);
+		auto* tabs = picker->findChild<QTabWidget*>();
+		QVERIFY(tabs);
+		tabs->setCurrentIndex(1);
+		QApplication::processEvents();
+		const QString expectedToken = StickerPackService::markdownToken(packId,
+			QStringLiteral("cat"));
+		QToolButton* stickerButton = nullptr;
+		for (auto* b : picker->findChildren<QToolButton*>()) {
+			if (b->property("chatStickerToken").toString() == expectedToken) {
+				stickerButton = b;
+				break;
+			}
+		}
+		QVERIFY(stickerButton);
+		stickerButton->click();
+		QApplication::processEvents();
+
+		// Стикер сразу отправлен в историю, а черновик не очищен и не изменён.
+		QCOMPARE(chat->inputText(), QStringLiteral("мой черновик"));
+		const auto history = host.localChatHistory(
+			QStringLiteral("local-stickers"), 10);
+		QVERIFY(!history.isEmpty());
+		QCOMPARE(history.first().text, expectedToken);
+		QCOMPARE(history.first().kind, QStringLiteral("sticker"));
+		QCOMPARE(history.first().attachments.size(), 1);
+		const QJsonObject att = history.first().attachments.first().toObject();
+		QCOMPARE(att.value(QStringLiteral("kind")).toString(),
+			QStringLiteral("sticker"));
+		QCOMPARE(att.value(QStringLiteral("name")).toString(),
+			packId + QStringLiteral("/cat"));
+		// И в истории блок стикера находит байты и в паке, и через вложения.
+		QCOMPARE(chat->blockContext().stickerMedia(expectedToken).data, png);
+
+		QWidget* stickerWidget = widget.findChild<QWidget*>(
+			QStringLiteral("FeedStickerBlock"));
+		QVERIFY(stickerWidget != nullptr);
+		auto* sw = static_cast<Feed::StickerBlockWidget*>(stickerWidget);
+		QVERIFY(!sw->hasSelectableText());
+		// 120x80 в пределах 240x180 масштабируется до ширины 240 (высота 160).
+		QCOMPARE(sw->targetSize(400), QSize(240, 160));
+		QCOMPARE(sw->heightForWidth(400), 160 + 2 * Feed::kBlockMargin);
+
+		// Блок стикера есть в дереве ленты, а не только в данных модели.
+		QVERIFY(widget.findChildren<QWidget*>(
+			QStringLiteral("FeedStickerBlock")).size() == 1);
+		widget.close();
+	}
+}
+
+void TestCollabNetwork::testStickers_SelfContainedAndDownloadsPack() {
+	QTemporaryDir dir;
+	QVERIFY(dir.isValid());
+	Resources resources;
+	resources.Directories.set(QStringLiteral("path.databases"), QDir(dir.path()));
+	TestController controller;
+	const auto types = makeTypesScope(controller.globalContext());
+	// Намеренно регистрируем ТОЛЬКО тип stickers: типа collab_media в контексте
+	// нет вообще — любая скрытая зависимость паков от медиа-БД проявится сразу.
+	const auto stickersType = addDbTypeToScope(types, QStringLiteral("stickers"),
+		QString(), QString(), false);
+	QVERIFY(stickersType != nullptr);
+
+	const QByteArray png = makePngBytes(Qt::darkCyan, 64, 40);
+	const QByteArray gif = QByteArray::fromHex(
+		"47494638396101000100800000000000FFFFFF21F90401000000002C00000000010001000002024401003B");
+	QVERIFY(!QImage::fromData(gif).isNull());
+	const QByteArray video("fake-video-clip-bytes", 21);
+
+	QString packId;
+	QString exportedIdPack;
+	{
+		DatabasesService databases(&resources, controller.globalContext());
+		StickerPackService stickers(&databases, nullptr);
+		QString error;
+		QVERIFY(stickers.verifyDatabase(&error));
+		packId = stickers.createPack(QStringLiteral("self_pack"),
+			QStringLiteral("Self Contained"), {}, &error);
+		QVERIFY2(!packId.isEmpty(), qPrintable(error));
+
+		const auto sPng = stickers.addStickerFromData(packId, png,
+			QStringLiteral("image/png"), QStringLiteral("cat"), QString(), &error);
+		QVERIFY2(sPng.has_value(), qPrintable(error));
+		const auto sGif = stickers.addStickerFromData(packId, gif,
+			QStringLiteral("image/gif"), QStringLiteral("anim"), QString(), &error);
+		QVERIFY2(sGif.has_value(), qPrintable(error));
+		const auto sVideo = stickers.addStickerFromData(packId, video,
+			QStringLiteral("video/mp4"), QStringLiteral("clip"), QString(), &error, 2500);
+		QVERIFY2(sVideo.has_value(), qPrintable(error));
+
+		const QString gifToken = StickerPackService::markdownToken(packId,
+			sGif->name);
+		const auto gifMedia = stickers.stickerMedia(gifToken);
+		QVERIFY(gifMedia.has_value());
+		QCOMPARE(gifMedia->data, gif);
+		QCOMPARE(gifMedia->mime, QStringLiteral("image/gif"));
+
+		const QString videoToken = StickerPackService::markdownToken(packId,
+			sVideo->name);
+		const auto vidMedia = stickers.stickerMedia(videoToken);
+		QVERIFY(vidMedia.has_value());
+		QCOMPARE(vidMedia->data, video);
+		QCOMPARE(vidMedia->mime, QStringLiteral("video/mp4"));
+		QCOMPARE(vidMedia->durationMs, 2500);
+		// Видео-стикер не даёт QPixmap кадра, но байты и mime доступны.
+		QVERIFY(!stickers.stickerData(videoToken).isEmpty());
+
+		// Токен по UUID пака тоже разрешается (устойчивость к одноимённым пакам).
+		QVERIFY(stickers.stickerMedia(StickerPackService::markdownToken(packId,
+			sPng->name)).has_value());
+
+		const QString zipPath = dir.filePath(QStringLiteral("self_pack.zip"));
+		QVERIFY2(stickers.exportPack(packId, zipPath, &error), qPrintable(error));
+		const auto importedId = stickers.importPack(zipPath, &error);
+		QVERIFY2(importedId.has_value(), qPrintable(error));
+		exportedIdPack = *importedId;
+		const auto importedStickers = stickers.packStickers(*importedId, true);
+		QCOMPARE(importedStickers.size(), 3);
+		for (const auto& s : importedStickers) {
+			if (s.mime == QLatin1String("image/gif")) {
+				QCOMPARE(s.data, gif);
+			}
+			else if (s.mime == QLatin1String("video/mp4")) {
+				QCOMPARE(s.data, video);
+				QCOMPARE(s.durationMs, 2500);
+			}
+			else {
+				QCOMPARE(s.data, png);
+			}
+		}
+
+		// Пак downloads: дедупликация по sha256 (с verifiedHash и без него) и
+		// обновление last_used_at без создания копий.
+		const QString downloadsId = stickers.ensureDownloadsPack();
+		QCOMPARE(downloadsId, QString::fromLatin1(StickerPackService::kDownloadsPackId));
+		const QString hashA = CollabMediaStore::hashForData(png);
+		const auto d1 = stickers.saveDownloadedSticker(png,
+			QStringLiteral("image/png"), QStringLiteral("one"), QString(), 0,
+			QString(), &error);
+		QVERIFY2(d1.has_value(), qPrintable(error));
+		QCOMPARE(d1->mediaHash, hashA);
+		const auto d2 = stickers.saveDownloadedSticker(png,
+			QStringLiteral("image/png"), QStringLiteral("two"), QString(), 0,
+			hashA, &error);
+		QVERIFY2(d2.has_value(), qPrintable(error));
+		QCOMPARE(d2->id, d1->id);
+		QCOMPARE(stickers.packStickers(downloadsId).size(), 1);
+
+		const auto d3 = stickers.saveDownloadedSticker(video,
+			QStringLiteral("video/mp4"), QStringLiteral("vclip"), QString(), 700,
+			QString(), &error);
+		QVERIFY2(d3.has_value(), qPrintable(error));
+		QCOMPARE(stickers.packStickers(downloadsId).size(), 2);
+		QVERIFY(!stickers.packStickers(packId).isEmpty());
+	}
+
+	// Новые объекты сервиса на том же файле базы: байты читаются из BLOB и
+	// отображаются в документе без участия collab_media.
+	{
+		DatabasesService databases2(&resources, controller.globalContext());
+		StickerPackService stickers2(&databases2, nullptr);
+		StickerPackDocument doc(&stickers2);
+		auto* list = doc.findChild<QListWidget*>(QStringLiteral("StickerPackList"));
+		QVERIFY(list);
+		auto* combo = doc.findChild<QComboBox*>(QStringLiteral("StickerPackSelector"));
+		QVERIFY(combo);
+		const int packIdx = combo->findData(packId);
+		QVERIFY(packIdx >= 0);
+		combo->setCurrentIndex(packIdx);
+		combo->activated(packIdx);
+		QApplication::processEvents();
+		QCOMPARE(list->count(), 3);
+		for (int i = 0; i < list->count(); ++i) {
+			QVERIFY(!list->item(i)->icon().isNull());
+			QVERIFY(!list->item(i)->icon().availableSizes().isEmpty());
+		}
+		QVERIFY(stickers2.findPack(exportedIdPack).has_value());
+	}
+}
+
+void TestCollabNetwork::testStickers_NetworkDeliveryToDownloads() {
+	LoopbackNetwork network;
+	TestController aliceController;
+	TestController bobController;
+	auto aliceNetwork = makeService(aliceController, network, 251,
+		QStringLiteral("Alice"), true);
+	auto bobNetwork = makeService(bobController, network, 252,
+		QStringLiteral("Bob"), true);
+	QVERIFY(aliceNetwork && bobNetwork);
+
+	QTemporaryDir dirA;
+	QTemporaryDir dirB;
+	QVERIFY(dirA.isValid() && dirB.isValid());
+	Resources resA;
+	Resources resB;
+	resA.Directories.set(QStringLiteral("path.databases"), QDir(dirA.path()));
+	resB.Directories.set(QStringLiteral("path.databases"), QDir(dirB.path()));
+
+	const auto typesA = makeTypesScope(aliceController.globalContext());
+	const auto typesB = makeTypesScope(bobController.globalContext());
+	// Удерживаем сильные ссылки на контексты типов: дерево контекстов слабое.
+	const auto typeSA = addDbTypeToScope(typesA, QStringLiteral("stickers"), {}, {}, false);
+	const auto typeSB = addDbTypeToScope(typesB, QStringLiteral("stickers"), {}, {}, false);
+	const auto typeMA = addDbTypeToScope(typesA, QStringLiteral("collab_media"), {}, {}, false);
+	const auto typeMB = addDbTypeToScope(typesB, QStringLiteral("collab_media"), {}, {}, false);
+	QVERIFY(typeSA && typeSB && typeMA && typeMB);
+
+	{
+		DatabasesService dbA(&resA, aliceController.globalContext());
+		DatabasesService dbB(&resB, bobController.globalContext());
+		CollabMediaStore aliceMedia(&dbA, aliceController.globalContext());
+		CollabMediaStore bobMedia(&dbB, bobController.globalContext());
+		StickerPackService aliceStickers(&dbA, &aliceMedia);
+		StickerPackService bobStickers(&dbB, &bobMedia);
+
+		QString error;
+		const QString bobPack = bobStickers.createPack(QStringLiteral("bob_pack"),
+			QStringLiteral("Bob Pack"), {}, &error);
+		QVERIFY2(!bobPack.isEmpty(), qPrintable(error));
+		const QByteArray smallPng = makePngBytes(Qt::red, 32, 24);
+		const auto smallSt = bobStickers.addStickerFromData(bobPack, smallPng,
+			QStringLiteral("image/png"), QStringLiteral("cat"), QString(), &error);
+		QVERIFY2(smallSt.has_value(), qPrintable(error));
+
+		// Шумная картинка > 512 КиБ: не пушится с сообщением, скачивается по запросу.
+		QImage noise(480, 480, QImage::Format_RGB32);
+		for (int y = 0; y < noise.height(); ++y) {
+			for (int x = 0; x < noise.width(); ++x) {
+				noise.setPixel(x, y, int(((quint32(x) * 2654435761u) ^ (quint32(y) * 2246822519u) ^ (quint32(x + y) * 3266489917u)) & 0xffffffu));
+			}
+		}
+		QByteArray bigPng;
+		{
+			QBuffer buffer(&bigPng);
+			buffer.open(QIODevice::WriteOnly);
+			QVERIFY(noise.save(&buffer, "PNG"));
+		}
+		QVERIFY(bigPng.size() > 512 * 1024);
+		const auto bigSt = bobStickers.addStickerFromData(bobPack, bigPng,
+			QStringLiteral("image/png"), QStringLiteral("dog"), QString(), &error);
+		QVERIFY2(bigSt.has_value(), qPrintable(error));
+
+		auto aliceHost = std::make_unique<CollabHostService>(aliceNetwork.get(),
+			nullptr, std::make_unique<MemoryStorage>());
+		auto bobHost = std::make_unique<CollabHostService>(bobNetwork.get(),
+			nullptr, std::make_unique<MemoryStorage>());
+		aliceHost->setMediaStore(&aliceMedia);
+		bobHost->setMediaStore(&bobMedia);
+		aliceHost->setStickerPackService(&aliceStickers);
+		bobHost->setStickerPackService(&bobStickers);
+
+		QVERIFY2(aliceHost->createService(makeServiceDescriptor(
+			QStringLiteral("svc-stickers"), QStringLiteral("alice")), &error),
+			qPrintable(error));
+		QVERIFY2(aliceNetwork->setEnabled(true, &error), qPrintable(error));
+		QVERIFY2(bobNetwork->setEnabled(true, &error), qPrintable(error));
+		QTRY_VERIFY_WITH_TIMEOUT(!bobNetwork->discoveredPeers().isEmpty(), 3000);
+		QVERIFY(bobNetwork->connectTo(QHostAddress::LocalHost,
+			aliceNetwork->localPort(), QString(), &error));
+		QTRY_COMPARE_WITH_TIMEOUT(aliceNetwork->peers().size(), 1, 3000);
+		QTRY_COMPARE_WITH_TIMEOUT(bobNetwork->peers().size(), 1, 3000);
+		const PeerId alicePeer = aliceNetwork->localPeerId();
+		QTRY_VERIFY_WITH_TIMEOUT(
+			bobHost->remoteCatalog(alicePeer).has_value()
+			&& bobHost->remoteCatalog(alicePeer)->service(QStringLiteral("svc-stickers")).has_value(),
+			3000);
+		QVERIFY(bobHost->joinService(alicePeer, QStringLiteral("svc-stickers"),
+			QStringLiteral("board-1"), &error));
+		QTRY_VERIFY_WITH_TIMEOUT(bobHost->isServiceJoined(QStringLiteral("svc-stickers")), 3000);
+
+		const QString token1 = StickerPackService::markdownToken(bobPack,
+			smallSt->name);
+		const QString token2 = StickerPackService::markdownToken(bobPack,
+			bigSt->name);
+		QVERIFY2(bobHost->sendChat(QStringLiteral("svc-stickers"), token1, &error),
+			qPrintable(error));
+		QVERIFY2(bobHost->sendChat(QStringLiteral("svc-stickers"), token2, &error),
+			qPrintable(error));
+
+		// Получатель получает стикер как помеченное медиа и складывает его в
+		// свой пак downloads (байты совпадают, mime и токены на месте).
+		QTRY_VERIFY_WITH_TIMEOUT(!aliceHost->chatHistory(
+			QStringLiteral("svc-stickers"), 10).isEmpty(), 3000);
+		const auto aliceHistory = aliceHost->chatHistory(
+			QStringLiteral("svc-stickers"), 10);
+		QCOMPARE(aliceHistory.size(), 2);
+		bool sawStickerKind = false;
+		for (const auto& m : aliceHistory) {
+			if (m.kind == QLatin1String("sticker")) {
+				sawStickerKind = true;
+			}
+		}
+		QVERIFY(sawStickerKind);
+
+		const QString aliceDownloads = aliceStickers.ensureDownloadsPack();
+		QTRY_COMPARE_WITH_TIMEOUT(
+			aliceStickers.packStickers(aliceDownloads).size(), 2, 8000);
+		const auto received = aliceStickers.packStickers(aliceDownloads, true);
+		bool foundSmall = false;
+		bool foundBig = false;
+		for (const auto& s : received) {
+			if (s.data == smallPng) {
+				foundSmall = true;
+			}
+			if (s.data == bigPng) {
+				foundBig = true;
+			}
+		}
+		QVERIFY(foundSmall);
+		QVERIFY(foundBig);
+
+		// Повторная отправка того же стикера не создаёт копию в downloads.
+		QVERIFY2(bobHost->sendChat(QStringLiteral("svc-stickers"), token1, &error),
+			qPrintable(error));
+		QTest::qWait(600);
+		QCOMPARE(aliceStickers.packStickers(aliceDownloads).size(), 2);
+	}
+}
+
 
 void TestCollabNetwork::testChatMedia_NetworkChunksAndHashVerification() {
 	LoopbackNetwork network;

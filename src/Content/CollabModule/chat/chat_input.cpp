@@ -705,6 +705,7 @@ void ChatInput::openEmojiStickerPicker() {
 	auto* emojiGrid = new QGridLayout(emojiHost);
 	emojiGrid->setContentsMargins(4, 4, 4, 4);
 	emojiGrid->setSpacing(2);
+	emojiGrid->setAlignment(Qt::AlignLeft | Qt::AlignTop);
 	const auto& emojis = supportedEmojis();
 	constexpr int kEmojiColumns = 8;
 	for (int i = 0; i < emojis.size(); i++) {
@@ -721,8 +722,12 @@ void ChatInput::openEmojiStickerPicker() {
 			d->insertInline(emoji);
 			picker->close();
 		});
-		emojiGrid->addWidget(button, i / kEmojiColumns, i % kEmojiColumns);
+		emojiGrid->addWidget(button, i / kEmojiColumns, i % kEmojiColumns,
+			Qt::AlignLeft | Qt::AlignTop);
 	}
+	// Оставшееся место уходит за пределы сетки: эмодзи идут подряд слева сверху.
+	emojiGrid->setRowStretch((emojis.size() + kEmojiColumns - 1) / kEmojiColumns, 1);
+	emojiGrid->setColumnStretch(kEmojiColumns, 1);
 	emojiScroll->setWidget(emojiHost);
 	tabs->addTab(emojiScroll, QStringLiteral("Эмодзи"));
 
@@ -753,8 +758,9 @@ void ChatInput::openEmojiStickerPicker() {
 		const int index = packCombo->currentIndex();
 		auto* host = new QWidget(stickerScroll);
 		auto* grid = new QGridLayout(host);
-		grid->setContentsMargins(4, 4, 4, 4);
-		grid->setSpacing(4);
+		grid->setContentsMargins(8, 8, 8, 8);
+		grid->setSpacing(6);
+		grid->setAlignment(Qt::AlignLeft | Qt::AlignTop);
 		if (index < 0 || index >= packs.size()) {
 			auto* empty = new QLabel(tr("Стикер-паки пока пусты — создайте пак "
 				"кнопкой «Стикер-паки…» ниже."), host);
@@ -786,12 +792,18 @@ void ChatInput::openEmojiStickerPicker() {
 				button->setCursor(Qt::PointingHandCursor);
 				connect(button, &QToolButton::clicked, this,
 					[this, token, picker] {
-						d->insertInline(token);
+						// Стикер сразу уходит сообщением, а не вставляется в ввод.
+						if (!isReadOnly()) {
+							emit stickerSendRequested(token);
+						}
 						picker->close();
 					});
-				grid->addWidget(button, i / kColumns, i % kColumns);
+				grid->addWidget(button, i / kColumns, i % kColumns,
+					Qt::AlignLeft | Qt::AlignTop);
 			}
+			grid->setRowStretch((pack.stickers.size() + kColumns - 1) / kColumns, 1);
 		}
+		grid->setColumnStretch(4, 1);
 		stickerScroll->setWidget(host);
 	};
 

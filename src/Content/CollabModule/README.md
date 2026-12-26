@@ -210,11 +210,19 @@ undo/redo и контент карточек реализованы в `Libs/Boa
   добавляются перетаскиванием файлов в поле ввода (DnD), картинка из буфера
   обмена вставляется `Ctrl+V`/`Shift+Insert` и пунктом «Вставить» контекстного
   меню. Кнопка `😊` (`ChatInputEmojiButton`) открывает пикер эмодзи и
-  стикеров: эмодзи и токены `:пак/имя:` вставляются в текст на месте курсора,
-  кнопка «Стикер-паки…» открывает `StickerPackDocument`.
+  стикеров (сетки выровнены слева вверх, заполнение слева направо сверху вниз):
+  эмодзи вставляются в строку ввода, а стикер **сразу отправляется** отдельным
+  сообщением `:пак/имя:` без изменения черновика в строке ввода. В истории
+  такой токен — отдельный `Markdown::StickerBlock` с виджетом
+  `StickerBlockWidget` крупным размером без артефактов текстовой строки; размеры
+  берутся из `chat.yaml` (`metrics.stickerMaxWidth`, `stickerMaxHeight`,
+  `stickerPlaceholderHeight`). Кнопка «Стикер-паки…» открывает `StickerPackDocument`.
 - Медиа и стикеры (2026-12-25):
-  - тип базы `collab_media` (`encrypted: false`, таблица `media_items`; старый
-    SQLCipher-файл конвертируется или откладывается в `.encrypted.bak`) и
+  - тип базы `collab_media` (`encrypted: false`, таблица `media_items`; личный
+    медиа-кеш в `path.databases` текущего профиля для пересылаемых в чате
+    картинок/видео, которые могут содержать личную информацию; общего пина
+    `path.databases.collab_media.file` нет; старый SQLCipher-файл конвертируется
+    или откладывается в `.encrypted.bak`) и
     `storage/collab_media_store.*` (`CollabMediaStore`): sha256-хеши,
     `media:<hash>` ссылки, дедупликация, лимит `chat.attachment.maxBytes`,
     квота `chat.media.maxBytes`, срок `chat.media.cacheDays`, LRU-очистка;
@@ -228,11 +236,24 @@ undo/redo и контент карточек реализованы в `Libs/Boa
     `sha256` (`sendMediaToPeer`, `requestMedia`), пуш мелких статичных
     картинок с сообщением и снимком истории; `ChatMessage` хранит `kind` и
     `attachments[]`, журнал сохраняет их и `color`.
-  - тип базы `stickers` (`packs`, `stickers`) и
+  - тип базы `stickers` (`packs`, `stickers`, `encrypted: false`) и
     `services/sticker_pack_service.*` (`StickerPackService`): CRUD паков и
-    стикеров, добавление из файла/байтов, токены `:пак/имя:`, экспорт и импорт
-    ZIP (`storage/zip_archive.*`, zlib CRC32/deflate). Картинки стикеров
-    хранятся в `CollabMediaStore`.
+    стикеров, добавление из файла/байтов (картинки, gif и короткие видео),
+    токены `:пак/имя:` и `:<UUID пака>/имя:`, экспорт и импорт ZIP
+    (`storage/zip_archive.*`, zlib CRC32/deflate). Стикер-паки самодостаточны:
+    байты лежат в BLOB `stickers.data` с `mime` и `duration_ms`, от
+    `CollabMediaStore` паки не зависят (указатель медиа-магазина нужен сервису
+    только для разового бэкфилла строк старого формата с пустым `data`).
+    `media_hash` (sha256) считается один раз при добавлении/приёме и хранится
+    в строке. Чужие стикеры из сообщений (`kind="sticker"` или вложение
+    `kind="sticker"`, байты передаются как обычное медиа через транспортный
+    `CollabMediaStore`) получатель сохраняет в специальный пак `downloads`
+    (`ensureDownloadsPack`, `saveDownloadedSticker`) с дедупликацией по
+    `(pack_id, media_hash)`, обновлением `last_used_at` и LRU-пределом 500
+    (`kDownloadsMaxStickers`); собственные стикеры туда не копируются.
+    В ленте `CollabChatWidget` подаёт полное медиа через
+    `BlockContext::stickerMedia` (gif — `QMovie`, видео — плей-карточка и
+    `openStickerMedia` во временный файл для системного плеера).
   - `documents/sticker_pack_document.*` — `StickerPackDocument`
     (`xtype collab-sticker-pack`, класс `Content.Collab.StickerPackDocument`):
     управление через `DocumentRibbon` (новый пак через `NewStickerPackDialog`,
