@@ -13,7 +13,7 @@ public:
 	~RelayPeerLink() override;
 
 	void setReceiver(IPeerLinkReceiver* receiver) override;
-	void send(const QByteArray& data) override;
+	bool send(const QByteArray& data) override;
 	void close() override;
 	bool isOpen() const override;
 

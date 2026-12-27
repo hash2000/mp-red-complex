@@ -14,6 +14,7 @@
 #include <QDropEvent>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFrame>
 #include <QGridLayout>
 #include <QGuiApplication>
 #include <QHBoxLayout>
@@ -23,7 +24,9 @@
 #include <QLabel>
 #include <QMenu>
 #include <QMimeData>
+#include <QPointer>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QScrollArea>
 #include <QTabWidget>
 #include <QToolButton>
@@ -93,15 +96,36 @@ QString cleanAlt(const QString& name) {
 	alt.replace(QLatin1Char('['), QLatin1Char('('));
 	alt.replace(QLatin1Char(']'), QLatin1Char(')'));
 	alt.remove(QLatin1Char('\n'));
+	alt.remove(QLatin1Char('\r'));
 	return alt;
 }
 
 QString localFileMarkdown(const QString& filePath) {
-	const QString alt = cleanAlt(QFileInfo(filePath).completeBaseName());
+	const QFileInfo info(filePath);
 	if (isVideoSuffix(filePath)) {
-		return QStringLiteral("!video[%1](%2)").arg(alt, filePath);
+		return QStringLiteral("!video[%1](%2)").arg(
+			cleanAlt(info.completeBaseName()), filePath);
 	}
-	return QStringLiteral("![%1](%2)").arg(alt, filePath);
+	if (isImageSuffix(filePath)) {
+		return QStringLiteral("![%1](%2)").arg(
+			cleanAlt(info.completeBaseName()), filePath);
+	}
+	return QStringLiteral("!file[%1](%2)").arg(cleanAlt(info.fileName()), filePath);
+}
+
+QString formatAttachmentSize(qint64 bytes) {
+	if (bytes <= 0) {
+		return QString();
+	}
+	if (bytes < 1024) {
+		return QStringLiteral("%1 Б").arg(bytes);
+	}
+	if (bytes < 1024 * 1024) {
+		return QStringLiteral("%1 КБ").arg(
+			QString::number(bytes / 1024.0, 'f', 1));
+	}
+	return QStringLiteral("%1 МБ").arg(
+		QString::number(bytes / (1024.0 * 1024.0), 'f', 1));
 }
 
 /// Подкласс редактора, перехватывающий клавиши, меню, DnD и контекстное меню
@@ -162,15 +186,29 @@ protected:
 
 class ChatInput::Private {
 public:
+	struct PendingAttachment {
+		quint64 id = 0;
+		QString fileName;
+		QString markdown;
+		QPixmap preview;
+		qint64 sizeBytes = 0;
+	};
+
 	ChatInput* q = nullptr;
 	ChatInputEditor* editor = nullptr;
 	GlyphToolButton* menuButton = nullptr;
 	GlyphToolButton* emojiButton = nullptr;
 	GlyphToolButton* sendButton = nullptr;
+	QVBoxLayout* rootLayout = nullptr;
 	QHBoxLayout* layout = nullptr;
+	QScrollArea* attachmentsArea = nullptr;
+	QPointer<QWidget> attachmentsHost;
+	QVector<PendingAttachment> attachments;
+	quint64 nextAttachmentId = 1;
 	int minLines = 1;
 	int maxLines = 8;
 	int lastHeight = 0;
+	int lastPreferredHeight = 0;
 	ChatTheme theme;
 	FileMediaHandler fileMediaHandler;
 	ClipboardImageHandler imageMediaHandler;
@@ -181,6 +219,9 @@ public:
 	void openMenu();
 	void openContextMenu(const QPoint& globalPos);
 	void applyHeight();
+	void rebuildAttachments();
+	bool addAttachmentSnippet(const QString& snippet, const QString& fileName,
+		const QPixmap& preview, qint64 sizeBytes);
 	int lineHeight() const;
 	void submit();
 	void insertInline(const QString& text);
@@ -213,9 +254,15 @@ void ChatInput::Private::applyTheme() {
 		"PagedTextEditor#ChatInputEditor { background:%1; border:none; }")
 		.arg(theme.inputBackground.name()));
 	q->setStyleSheet(QStringLiteral(
-		"#ChatInputRoot { background:%1; border:1px solid %2; border-radius:%3px; }")
+		"#ChatInputRoot { background:%1; border:1px solid %2; border-radius:%3px; }"
+		"#ChatAttachmentItem { background:%4; border:1px solid %2; border-radius:6px; }"
+		"#ChatAttachmentsArea QScrollBar:horizontal { background:transparent; height:6px; margin:2px 4px; }"
+		"#ChatAttachmentsArea QScrollBar::handle:horizontal { background:%5; border-radius:3px; min-width:24px; }"
+		"#ChatAttachmentsArea QScrollBar::add-line:horizontal, #ChatAttachmentsArea QScrollBar::sub-line:horizontal { width:0px; }"
+		"#ChatAttachmentsArea QScrollBar::add-page:horizontal, #ChatAttachmentsArea QScrollBar::sub-page:horizontal { background:transparent; }")
 		.arg(theme.inputBackground.name(), theme.inputBorder.name())
-		.arg(theme.cornerRadius));
+		.arg(theme.cornerRadius).arg(theme.otherBubble.name())
+		.arg(theme.inputBorder.name()));
 }
 
 int ChatInput::Private::lineHeight() const {
@@ -229,22 +276,42 @@ ChatInput::ChatInput(QWidget* parent)
 	setObjectName(QStringLiteral("ChatInputRoot"));
 	setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
 
-	d->layout = new QHBoxLayout(this);
-	d->layout->setContentsMargins(6, 4, 6, 4);
+	d->rootLayout = new QVBoxLayout(this);
+	d->rootLayout->setContentsMargins(6, 4, 6, 4);
+	d->rootLayout->setSpacing(4);
+
+	d->attachmentsArea = new QScrollArea(this);
+	d->attachmentsArea->setObjectName(QStringLiteral("ChatAttachmentsArea"));
+	d->attachmentsArea->setFrameShape(QFrame::NoFrame);
+	d->attachmentsArea->setWidgetResizable(true);
+	d->attachmentsArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+	d->attachmentsArea->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+	d->attachmentsArea->setStyleSheet(QStringLiteral(
+		"QScrollArea#ChatAttachmentsArea { background:transparent; border:none; }"));
+	d->attachmentsArea->viewport()->setAutoFillBackground(false);
+	d->attachmentsArea->setFixedHeight(90);
+	d->attachmentsArea->setVisible(false);
+	d->rootLayout->addWidget(d->attachmentsArea);
+
+	auto* inputRow = new QWidget(this);
+	inputRow->setObjectName(QStringLiteral("ChatInputRow"));
+	d->layout = new QHBoxLayout(inputRow);
+	d->layout->setContentsMargins(0, 0, 0, 0);
 	d->layout->setSpacing(4);
+	d->rootLayout->addWidget(inputRow);
 
 	// Кнопка с меню вверх: медиа, эмодзи/стикеры, вставка, внешний редактор.
 	d->menuButton = new GlyphToolButton(QStringLiteral("＋"),
-		QStringLiteral("Ещё"), this, "ChatInputMenuButton");
+		QStringLiteral("Ещё"), inputRow, "ChatInputMenuButton");
 	d->menuButton->setPopupMode(QToolButton::InstantPopup);
 	d->layout->addWidget(d->menuButton, 0, Qt::AlignBottom);
 
 	d->emojiButton = new GlyphToolButton(QStringLiteral("😊"),
-		QStringLiteral("Эмодзи и стикеры"), this, "ChatInputEmojiButton");
+		QStringLiteral("Эмодзи и стикеры"), inputRow, "ChatInputEmojiButton");
 	d->emojiButton->setObjectName(QStringLiteral("ChatInputEmojiButton"));
 	d->layout->addWidget(d->emojiButton, 0, Qt::AlignBottom);
 
-	auto* editor = new ChatInputEditor(this);
+	auto* editor = new ChatInputEditor(inputRow);
 	d->editor = editor;
 	d->setupEditor();
 	editor->keyHandler = [this](QKeyEvent* event) {
@@ -271,7 +338,7 @@ ChatInput::ChatInput(QWidget* parent)
 	d->layout->addWidget(d->editor, 1);
 
 	d->sendButton = new GlyphToolButton(QStringLiteral("➤"),
-		QStringLiteral("Отправить (Enter)"), this, "ChatInputSendButton");
+		QStringLiteral("Отправить (Enter)"), inputRow, "ChatInputSendButton");
 	d->layout->addWidget(d->sendButton, 0, Qt::AlignBottom);
 
 	connect(d->sendButton, &QToolButton::clicked, this, [this] {
@@ -295,11 +362,18 @@ ChatInput::~ChatInput() = default;
 
 void ChatInput::Private::submit() {
 	const QString body = editor->text().trimmed();
-	if (body.isEmpty() || editor->isReadOnly()) {
+	if ((body.isEmpty() && attachments.isEmpty()) || editor->isReadOnly()) {
 		return;
 	}
 
-	emit q->submitRequested(body);
+	QStringList parts;
+	if (!body.isEmpty()) {
+		parts.append(body);
+	}
+	for (const auto& item : attachments) {
+		parts.append(item.markdown);
+	}
+	emit q->submitRequested(parts.join(QStringLiteral("\n\n")));
 }
 
 void ChatInput::Private::insertInline(const QString& text) {
@@ -315,22 +389,15 @@ bool ChatInput::Private::canDropMime(const QMimeData* mime) const {
 	if (!mime) {
 		return false;
 	}
-	if (mime->hasImage() && imageMediaHandler) {
-		return true;
-	}
-	if (!mime->hasUrls()) {
-		return false;
-	}
-	for (const auto& url : mime->urls()) {
-		if (!url.isLocalFile()) {
-			continue;
-		}
-		const QString path = url.toLocalFile();
-		if (isImageSuffix(path) || isVideoSuffix(path)) {
-			return true;
+	if (mime->hasUrls()) {
+		for (const auto& url : mime->urls()) {
+			if (url.isLocalFile()
+				&& QFileInfo(url.toLocalFile()).isFile()) {
+				return true;
+			}
 		}
 	}
-	return false;
+	return mime->hasImage() && imageMediaHandler != nullptr;
 }
 
 bool ChatInput::Private::handleDropMime(const QMimeData* mime) {
@@ -338,27 +405,19 @@ bool ChatInput::Private::handleDropMime(const QMimeData* mime) {
 		return false;
 	}
 	if (mime->hasUrls()) {
-		bool inserted = false;
-		const auto urls = mime->urls();
-		const int limit = qMin(20, urls.size());
-		for (int i = 0; i < limit; i++) {
-			const QUrl& url = urls.at(i);
-			if (!url.isLocalFile()) {
-				continue;
-			}
-			const QString path = url.toLocalFile();
-			if ((isImageSuffix(path) || isVideoSuffix(path))
-				&& q->insertFileMedia(path)) {
-				inserted = true;
+		QStringList paths;
+		for (const auto& url : mime->urls()) {
+			if (url.isLocalFile() && QFileInfo(url.toLocalFile()).isFile()) {
+				paths.append(url.toLocalFile());
 			}
 		}
-		if (inserted) {
-			return true;
+		if (!paths.isEmpty()) {
+			return q->addFileAttachments(paths) > 0;
 		}
 	}
 	if (mime->hasImage() && imageMediaHandler && !q->isReadOnly()) {
 		QImage image = qvariant_cast<QImage>(mime->imageData());
-		if (image.isNull()) {
+		if (image.isNull() && QGuiApplication::clipboard()) {
 			image = QGuiApplication::clipboard()->image();
 		}
 		if (!image.isNull()) {
@@ -370,8 +429,8 @@ bool ChatInput::Private::handleDropMime(const QMimeData* mime) {
 					: error);
 				return false;
 			}
-			q->insertMediaMarkdown(snippet);
-			return true;
+			return addAttachmentSnippet(snippet, QStringLiteral("изображение.png"),
+				QPixmap::fromImage(image), 0);
 		}
 	}
 	return false;
@@ -383,20 +442,29 @@ void ChatInput::Private::openMenu() {
 	QAction* imageAction = menu.addAction(QStringLiteral("Изображение…"));
 	imageAction->setObjectName(QStringLiteral("ChatMenuInsertImage"));
 	QObject::connect(imageAction, &QAction::triggered, q, [this] {
-		const QString path = QFileDialog::getOpenFileName(q,
-			QStringLiteral("Выберите изображение"), QString(),
+		const QStringList paths = QFileDialog::getOpenFileNames(q,
+			QStringLiteral("Выберите изображения"), QString(),
 			QStringLiteral("Изображения (*.png *.jpg *.jpeg *.bmp *.gif *.webp *.svg)"));
-		if (!path.isEmpty()) {
+		for (const auto& path : paths) {
 			q->insertFileMedia(path);
 		}
 	});
 	QAction* videoAction = menu.addAction(QStringLiteral("Видео…"));
 	videoAction->setObjectName(QStringLiteral("ChatMenuInsertVideo"));
 	QObject::connect(videoAction, &QAction::triggered, q, [this] {
-		const QString path = QFileDialog::getOpenFileName(q,
+		const QStringList paths = QFileDialog::getOpenFileNames(q,
 			QStringLiteral("Выберите видео"), QString(),
 			QStringLiteral("Видео (*.mp4 *.m4v *.webm *.mkv *.avi *.mov *.wmv)"));
-		if (!path.isEmpty()) {
+		for (const auto& path : paths) {
+			q->insertFileMedia(path);
+		}
+	});
+	QAction* fileAction = menu.addAction(QStringLiteral("Файл…"));
+	fileAction->setObjectName(QStringLiteral("ChatMenuAddFile"));
+	QObject::connect(fileAction, &QAction::triggered, q, [this] {
+		const QStringList paths = QFileDialog::getOpenFileNames(q,
+			QStringLiteral("Выберите файлы"));
+		for (const auto& path : paths) {
 			q->insertFileMedia(path);
 		}
 	});
@@ -417,9 +485,9 @@ void ChatInput::Private::openMenu() {
 		emit q->editRequested(editor->text());
 	});
 	QAction* clear = menu.addAction(QStringLiteral("Очистить"));
-	clear->setEnabled(!editor->text().isEmpty());
+	clear->setEnabled(!editor->text().isEmpty() || !attachments.isEmpty());
 	QObject::connect(clear, &QAction::triggered, q, [this] {
-		editor->setText(QString());
+		q->clear();
 	});
 
 	const QPoint anchor = menuButton->mapToGlobal(QPoint(0, 0));
@@ -472,11 +540,146 @@ void ChatInput::Private::applyHeight() {
 	const int target = qBound(minimum, content + 2, maximum);
 
 	editor->setFixedHeight(target);
-	if (target != lastHeight) {
+	const int preferred = q->preferredHeight();
+	if (target != lastHeight || preferred != lastPreferredHeight) {
 		lastHeight = target;
+		lastPreferredHeight = preferred;
 		q->updateGeometry();
-		emit q->heightChanged(q->preferredHeight());
+		emit q->heightChanged(preferred);
 	}
+}
+
+void ChatInput::Private::rebuildAttachments() {
+	if (attachmentsHost) {
+		QWidget* old = attachmentsHost.data();
+		attachmentsHost = nullptr;
+		if (attachmentsArea->widget() == old) {
+			attachmentsArea->takeWidget();
+		}
+		old->setParent(nullptr);
+		old->hide();
+		old->deleteLater();
+	}
+
+	if (attachments.isEmpty()) {
+		attachmentsArea->setVisible(false);
+		applyHeight();
+		return;
+	}
+
+	auto* host = new QWidget(attachmentsArea);
+	host->setObjectName(QStringLiteral("ChatAttachmentsHost"));
+	host->setAutoFillBackground(false);
+	host->setStyleSheet(QStringLiteral("background:transparent;"));
+	auto* hostLayout = new QHBoxLayout(host);
+	hostLayout->setContentsMargins(2, 0, 2, 2);
+	hostLayout->setSpacing(8);
+	hostLayout->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+
+	const Feed::Theme feedTheme = theme.feedTheme();
+	for (const auto& item : attachments) {
+		auto* chip = new QFrame(host);
+		chip->setObjectName(QStringLiteral("ChatAttachmentItem"));
+		chip->setProperty("attachmentId", QVariant::fromValue(item.id));
+		chip->setProperty("fileName", item.fileName);
+		chip->setFixedSize(232, 68);
+		auto* chipLayout = new QHBoxLayout(chip);
+		chipLayout->setContentsMargins(6, 6, 6, 6);
+		chipLayout->setSpacing(8);
+
+		auto* preview = new QLabel(chip);
+		preview->setObjectName(QStringLiteral("ChatAttachmentPreview"));
+		preview->setFixedSize(48, 48);
+		preview->setAlignment(Qt::AlignCenter);
+		preview->setStyleSheet(QStringLiteral("border:none; background:transparent;"));
+		if (!item.preview.isNull()) {
+			preview->setPixmap(item.preview.scaled(48, 48, Qt::KeepAspectRatio,
+				Qt::SmoothTransformation));
+		}
+		else {
+			preview->setText(QStringLiteral("📎"));
+			QFont iconFont = preview->font();
+			iconFont.setPointSize(iconFont.pointSize() + 8);
+			preview->setFont(iconFont);
+		}
+		chipLayout->addWidget(preview, 0);
+
+		auto* infoLayout = new QVBoxLayout();
+		infoLayout->setContentsMargins(0, 0, 0, 0);
+		infoLayout->setSpacing(2);
+		auto* nameLabel = new QLabel(chip);
+		nameLabel->setObjectName(QStringLiteral("ChatAttachmentName"));
+		nameLabel->setText(nameLabel->fontMetrics().elidedText(item.fileName,
+			Qt::ElideMiddle, 124));
+		nameLabel->setToolTip(item.fileName);
+		nameLabel->setStyleSheet(QStringLiteral("border:none; color:%1;")
+			.arg(feedTheme.text.name()));
+		infoLayout->addWidget(nameLabel);
+
+		QString details = formatAttachmentSize(item.sizeBytes);
+		if (details.isEmpty()) {
+			const QString suffix = QFileInfo(item.fileName).suffix();
+			details = suffix.isEmpty() ? QStringLiteral("Вложение")
+				: suffix.toUpper();
+		}
+		auto* sizeLabel = new QLabel(details, chip);
+		sizeLabel->setObjectName(QStringLiteral("ChatAttachmentSize"));
+		sizeLabel->setStyleSheet(QStringLiteral("border:none; color:%1;")
+			.arg(feedTheme.mutedText.name()));
+		infoLayout->addWidget(sizeLabel);
+		chipLayout->addLayout(infoLayout, 1);
+
+		auto* remove = new QToolButton(chip);
+		remove->setObjectName(QStringLiteral("ChatAttachmentRemoveButton"));
+		remove->setProperty("attachmentId", QVariant::fromValue(item.id));
+		remove->setText(QStringLiteral("✕"));
+		remove->setToolTip(QStringLiteral("Удалить вложение"));
+		remove->setFixedSize(24, 24);
+		remove->setFocusPolicy(Qt::NoFocus);
+		remove->setCursor(Qt::PointingHandCursor);
+		remove->setEnabled(!editor->isReadOnly());
+		const quint64 id = item.id;
+		QObject::connect(remove, &QToolButton::clicked, q, [this, id] {
+			q->removeAttachment(id);
+		});
+		chipLayout->addWidget(remove, 0, Qt::AlignTop);
+		hostLayout->addWidget(chip, 0);
+	}
+	hostLayout->addStretch(1);
+	attachmentsHost = host;
+	attachmentsArea->setWidget(host);
+	attachmentsArea->setVisible(true);
+	applyHeight();
+}
+
+bool ChatInput::Private::addAttachmentSnippet(const QString& snippet,
+	const QString& fileName, const QPixmap& preview, qint64 sizeBytes) {
+	const QString block = snippet.trimmed();
+	if (editor->isReadOnly() || block.isEmpty()) {
+		return false;
+	}
+
+	QString name = fileName.trimmed();
+	if (name.isEmpty()) {
+		static const QRegularExpression blockNamePattern(
+			QStringLiteral("^!(?:video|file)?\\[([^\\]]*)\\]"));
+		const auto match = blockNamePattern.match(block);
+		name = match.hasMatch() ? match.captured(1).trimmed() : QString();
+	}
+	if (name.isEmpty()) {
+		name = QStringLiteral("Вложение");
+	}
+
+	PendingAttachment item;
+	item.id = nextAttachmentId++;
+	item.fileName = name;
+	item.markdown = block;
+	item.preview = preview;
+	item.sizeBytes = sizeBytes;
+	attachments.append(item);
+	rebuildAttachments();
+	emit q->attachmentsChanged();
+	return true;
 }
 
 QString ChatInput::text() const {
@@ -490,6 +693,11 @@ void ChatInput::setText(const QString& text) {
 
 void ChatInput::clear() {
 	d->editor->setText(QString());
+	if (!d->attachments.isEmpty()) {
+		d->attachments.clear();
+		d->rebuildAttachments();
+		emit attachmentsChanged();
+	}
 	d->applyHeight();
 }
 
@@ -502,6 +710,11 @@ void ChatInput::setReadOnly(bool readOnly) {
 	d->sendButton->setEnabled(!readOnly);
 	d->menuButton->setEnabled(!readOnly);
 	d->emojiButton->setEnabled(!readOnly);
+	for (auto* button : findChildren<QToolButton*>()) {
+		if (button->objectName() == QLatin1String("ChatAttachmentRemoveButton")) {
+			button->setEnabled(!readOnly);
+		}
+	}
 }
 
 bool ChatInput::isReadOnly() const {
@@ -511,6 +724,9 @@ bool ChatInput::isReadOnly() const {
 void ChatInput::setTheme(const ChatTheme& theme) {
 	d->theme = theme;
 	d->applyTheme();
+	if (!d->attachments.isEmpty()) {
+		d->rebuildAttachments();
+	}
 }
 
 void ChatInput::resizeEvent(QResizeEvent* event) {
@@ -539,8 +755,13 @@ void ChatInput::setLinesPerHeight(int minLines, int maxLines) {
 
 int ChatInput::preferredHeight() const {
 	const int line = d->lineHeight();
-	const int height = d->editor->height() + d->layout->contentsMargins().top()
-		+ d->layout->contentsMargins().bottom();
+	const int rowHeight = qMax(d->editor->height(),
+		qMax(d->menuButton->sizeHint().height(), d->sendButton->sizeHint().height()));
+	int height = rowHeight + d->rootLayout->contentsMargins().top()
+		+ d->rootLayout->contentsMargins().bottom();
+	if (!d->attachments.isEmpty()) {
+		height += d->attachmentsArea->height() + d->rootLayout->spacing();
+	}
 	return qMax(line + 8, height);
 }
 
@@ -555,40 +776,69 @@ void ChatInput::setStickerPacksLoader(StickerPacksLoader loader) {
 }
 
 bool ChatInput::insertFileMedia(const QString& filePath) {
+	const QFileInfo info(filePath);
 	if (isReadOnly() || filePath.trimmed().isEmpty()) {
 		return false;
 	}
+	QPixmap preview;
+	if (isImageSuffix(filePath)) {
+		preview.load(filePath);
+	}
 	if (!d->fileMediaHandler) {
-		insertMediaMarkdown(localFileMarkdown(filePath));
-		return true;
+		return d->addAttachmentSnippet(localFileMarkdown(filePath),
+			info.fileName(), preview, info.size());
 	}
 	QString error;
 	const QString snippet = d->fileMediaHandler(filePath, &error);
 	if (snippet.isEmpty()) {
 		emit mediaError(error.isEmpty()
-			? QStringLiteral("Не удалось добавить медиафайл: %1").arg(filePath)
+			? QStringLiteral("Не удалось добавить файл: %1").arg(filePath)
 			: error);
 		return false;
 	}
-	insertMediaMarkdown(snippet);
-	return true;
+	return d->addAttachmentSnippet(snippet, info.fileName(), preview, info.size());
+}
+
+int ChatInput::addFileAttachments(const QStringList& filePaths) {
+	int added = 0;
+	for (const auto& path : filePaths) {
+		if (insertFileMedia(path)) {
+			added++;
+		}
+	}
+	return added;
 }
 
 void ChatInput::insertMediaMarkdown(const QString& snippet) {
-	const QString block = snippet.trimmed();
-	if (isReadOnly() || block.isEmpty()) {
-		return;
+	d->addAttachmentSnippet(snippet, QString(), QPixmap(), 0);
+}
+
+bool ChatInput::removeAttachment(quint64 attachmentId) {
+	if (isReadOnly()) {
+		return false;
 	}
-	const int line = d->editor->cursorLine();
-	const int column = d->editor->cursorColumn();
-	const QStringList lines = d->editor->text().split(QLatin1Char('\n'));
-	const bool afterTextOnLine = line >= 0 && line < lines.size()
-		&& column > 0;
-	QString insertion = afterTextOnLine ? QLatin1Char('\n') + block : block;
-	insertion.append(QLatin1Char('\n'));
-	d->editor->setFocus(Qt::OtherFocusReason);
-	d->editor->insertText(insertion);
-	d->applyHeight();
+	for (int i = 0; i < d->attachments.size(); i++) {
+		if (d->attachments.at(i).id == attachmentId) {
+			d->attachments.removeAt(i);
+			d->rebuildAttachments();
+			emit attachmentsChanged();
+			return true;
+		}
+	}
+	return false;
+}
+
+int ChatInput::attachmentCount() const {
+	return d->attachments.size();
+}
+
+QStringList ChatInput::attachmentFileNames() const {
+	QStringList names;
+	names.reserve(d->attachments.size());
+	for (const auto& item : d->attachments) {
+		names.append(item.fileName);
+	}
+	return names;
 }
 
 void ChatInput::showContextMenu(const QPoint& globalPos) {
@@ -620,8 +870,7 @@ bool ChatInput::canPasteFromClipboard() const {
 	}
 	if (mime->hasUrls()) {
 		for (const auto& url : mime->urls()) {
-			if (url.isLocalFile() && (isImageSuffix(url.toLocalFile())
-				|| isVideoSuffix(url.toLocalFile()))) {
+			if (url.isLocalFile() && QFileInfo(url.toLocalFile()).isFile()) {
 				return true;
 			}
 		}
@@ -639,8 +888,22 @@ bool ChatInput::pasteFromClipboard() {
 	}
 	const QMimeData* mime = clipboard->mimeData();
 
-	// Приоритет у картинки: браузеры и скриншоты кладут одновременно HTML/текст,
-	// а пользователь ожидает именно изображение.
+	// Локальные файлы из проводника важнее сгенерированного превью hasImage:
+	// так сохраняются исходное имя файла и его формат.
+	if (mime && mime->hasUrls()) {
+		bool inserted = false;
+		for (const auto& url : mime->urls()) {
+			if (url.isLocalFile() && QFileInfo(url.toLocalFile()).isFile()
+				&& insertFileMedia(url.toLocalFile())) {
+				inserted = true;
+			}
+		}
+		if (inserted) {
+			return true;
+		}
+	}
+
+	// У браузеров и скриншотов локального файла нет — берём саму картинку.
 	if (mime && mime->hasImage() && d->imageMediaHandler) {
 		QImage image = qvariant_cast<QImage>(mime->imageData());
 		if (image.isNull()) {
@@ -655,22 +918,8 @@ bool ChatInput::pasteFromClipboard() {
 					: error);
 				return false;
 			}
-			insertMediaMarkdown(snippet);
-			return true;
-		}
-	}
-
-	if (mime && mime->hasUrls()) {
-		bool inserted = false;
-		for (const auto& url : mime->urls()) {
-			if (url.isLocalFile() && (isImageSuffix(url.toLocalFile())
-				|| isVideoSuffix(url.toLocalFile()))
-				&& insertFileMedia(url.toLocalFile())) {
-				inserted = true;
-			}
-		}
-		if (inserted) {
-			return true;
+			return d->addAttachmentSnippet(snippet,
+				QStringLiteral("изображение.png"), QPixmap::fromImage(image), 0);
 		}
 	}
 

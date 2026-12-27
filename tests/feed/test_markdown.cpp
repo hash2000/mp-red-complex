@@ -50,6 +50,7 @@ private slots:
 	void table();
 	void imageAndGif();
 	void videoBlock();
+	void fileBlock();
 	void packStickerToken();
 	void stickerBlockLine();
 	void unorderedList();
@@ -401,6 +402,28 @@ void TestMarkdown::videoBlock() {
 	// Встроенная ссылка внутри абзаца остаётся текстом — блок требует своей строки.
 	const auto inlineText = parse(QStringLiteral("смотри !video[v](media:") + hash + QStringLiteral(")"));
 	QVERIFY(firstAs<VideoBlock>(inlineText) == nullptr);
+}
+
+void TestMarkdown::fileBlock() {
+	const QString hash(64, QLatin1Char('d'));
+	const QString source = QStringLiteral("media:") + hash;
+	const auto blocks = parse(QStringLiteral("!file[архив 2026.customext](%1)\n\nтекст")
+		.arg(source));
+	QCOMPARE(blocks.size(), 2);
+	const auto* file = std::get_if<FileBlock>(&blocks.first().content);
+	QVERIFY(file);
+	QCOMPARE(file->name, QStringLiteral("архив 2026.customext"));
+	QCOMPARE(file->source, source);
+
+	const QString serialized = toMarkdown(blocks);
+	QVERIFY(serialized.contains(QStringLiteral("!file[архив 2026.customext](media:")));
+	const auto again = parse(serialized);
+	QCOMPARE(again.size(), 2);
+	QVERIFY(std::get_if<FileBlock>(&again.first().content) != nullptr);
+
+	const auto inlineText = parse(QStringLiteral("смотри !file[a.zip](media:")
+		+ hash + QStringLiteral(")"));
+	QVERIFY(firstAs<FileBlock>(inlineText) == nullptr);
 }
 
 void TestMarkdown::packStickerToken() {

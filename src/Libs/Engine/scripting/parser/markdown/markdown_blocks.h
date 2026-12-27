@@ -82,6 +82,13 @@ struct VideoBlock {
 	QString mime;
 };
 
+/// Произвольный файл-вложение: карточка с именем и открытием по запросу.
+/// Разметка: `!file[имя файла](источник)` на отдельной строке.
+struct FileBlock {
+	QString name;
+	QString source;
+};
+
 /// Стикер отдельным блоком: строка markdown, состоящая только из токена
 /// `:имя:` или `:пак/имя:`. Рисуется как полноразмерный стикер сообщения,
 /// а не иконка внутри строки текста.
@@ -110,7 +117,7 @@ struct ListBlock {
 };
 
 using Content = std::variant<TextBlock, CodeBlock, TableBlock, ImageBlock,
-	VideoBlock, StickerBlock, ListBlock>;
+	VideoBlock, FileBlock, StickerBlock, ListBlock>;
 
 struct Block {
 	Content content;

@@ -1,6 +1,7 @@
 #include "Libs/Feed/feed/feed_block_widget.h"
 
 #include "Libs/Feed/feed/feed_blocks/feed_code_block_widget.h"
+#include "Libs/Feed/feed/feed_blocks/feed_file_block_widget.h"
 #include "Libs/Feed/feed/feed_blocks/feed_image_block_widget.h"
 #include "Libs/Feed/feed/feed_blocks/feed_list_block_widget.h"
 #include "Libs/Feed/feed/feed_blocks/feed_sticker_block_widget.h"
@@ -102,6 +103,9 @@ BlockWidget* createBlockWidget(const Markdown::Block& block,
 	}
 	if (const auto* video = std::get_if<Markdown::VideoBlock>(&block.content)) {
 		return new VideoBlockWidget(block, *video, context, parent);
+	}
+	if (const auto* file = std::get_if<Markdown::FileBlock>(&block.content)) {
+		return new FileBlockWidget(block, *file, context, parent);
 	}
 	if (const auto* sticker = std::get_if<Markdown::StickerBlock>(&block.content)) {
 		return new StickerBlockWidget(block, *sticker, context, parent);

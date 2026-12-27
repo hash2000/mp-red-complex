@@ -22,20 +22,22 @@ void RelayPeerLink::setReceiver(IPeerLinkReceiver* newReceiver) {
 	receiver = newReceiver;
 }
 
-void RelayPeerLink::send(const QByteArray& data) {
+bool RelayPeerLink::send(const QByteArray& data) {
 	if (!open) {
-		return;
+		return false;
 	}
 	if (!connected) {
 		if (pending.size() + data.size() > kMaxPendingBytes) {
-			return;
+			return false;
 		}
 		pending.append(data);
-		return;
+		return true;
 	}
-	if (transport) {
-		transport->sendData(peer, data);
+	if (!transport) {
+		return false;
 	}
+	transport->sendData(peer, data);
+	return true;
 }
 
 void RelayPeerLink::close() {

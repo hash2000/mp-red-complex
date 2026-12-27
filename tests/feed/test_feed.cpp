@@ -10,6 +10,8 @@
 #include "Libs/Feed/feed/feed_blocks/feed_image_block_widget.h"
 #include "Libs/Feed/feed/feed_blocks/feed_sticker_block_widget.h"
 #include "Libs/Feed/feed/feed_blocks/feed_video_block_widget.h"
+#include "Libs/Feed/feed/feed_blocks/feed_file_block_widget.h"
+#include "Libs/Feed/feed/feed_blocks/feed_attachment_group_widget.h"
 #include "Libs/Feed/feed/feed_entry_widget.h"
 #include "Libs/Feed/feed/feed_view.h"
 #include "Libs/Feed/model/feed_model.h"
@@ -21,6 +23,7 @@
 #include <QPushButton>
 #include <QFile>
 #include <QHeaderView>
+#include <QImageReader>
 #include <QLabel>
 #include <QResizeEvent>
 #include <QScrollBar>
@@ -166,7 +169,10 @@ private slots:
 	void feedScrollsOverFrozenCode();
 	void cardUsesCustomDataFormat();
 	void imageBlockUsesMediaProviderBytes();
+	void jpegAndPngSupportedByImageBlock();
 	void videoBlockOpensOnlyOnRequest();
+	void fileBlockOpensOnlyOnRequest();
+	void attachmentGroupRendersMosaicAndFiles();
 	void stickerBlockUsesThemeSizeAndDrawsImage();
 };
 
@@ -1153,6 +1159,36 @@ void TestFeed::imageBlockUsesMediaProviderBytes() {
 	QCOMPARE(qRound(imageLabel->pixmap().deviceIndependentSize().width()), 32);
 }
 
+void TestFeed::jpegAndPngSupportedByImageBlock() {
+	QVERIFY(QImageReader::supportedImageFormats().contains("jpg"));
+	QVERIFY(QImageReader::supportedImageFormats().contains("png"));
+
+	QImage source(48, 24, QImage::Format_RGB32);
+	source.fill(QColor(220, 90, 30));
+	const auto verifyFormat = [&](const char* format, char hashChar) -> void {
+		QByteArray bytes;
+		QBuffer buffer(&bytes);
+		buffer.open(QIODevice::WriteOnly);
+		QVERIFY(source.save(&buffer, format));
+
+		Feed::BlockContext context;
+		context.media = [bytes](const QString&) { return bytes; };
+		Markdown::ImageBlock image;
+		image.source = QStringLiteral("media:")
+			+ QString(64, QLatin1Char(hashChar));
+		image.data = bytes;
+		Markdown::Block block;
+		block.content = image;
+		Feed::ImageBlockWidget widget(block, image, context);
+		QCOMPARE(widget.imageSize(), QSize(48, 24));
+		auto* label = widget.findChild<QLabel*>(QStringLiteral("FeedImage"));
+		QVERIFY(label);
+		QVERIFY(!label->pixmap().isNull());
+	};
+	verifyFormat("JPG", 'a');
+	verifyFormat("PNG", 'b');
+}
+
 void TestFeed::videoBlockOpensOnlyOnRequest() {
 	Markdown::Block block;
 	Markdown::VideoBlock video;
@@ -1177,6 +1213,158 @@ void TestFeed::videoBlockOpensOnlyOnRequest() {
 	QVERIFY(button);
 	button->click();
 	QCOMPARE(openedSource, video.source);
+}
+
+void TestFeed::fileBlockOpensOnlyOnRequest() {
+	Markdown::Block block;
+	Markdown::FileBlock file;
+	file.source = QStringLiteral("media:") + QString(64, QLatin1Char('c'));
+	file.name = QStringLiteral("архив.customext");
+	block.content = file;
+
+	QString openedSource;
+	QString openedName;
+	int mediaReads = 0;
+	Feed::BlockContext context;
+	context.media = [&](const QString&) {
+		mediaReads++;
+		return QByteArray();
+	};
+	context.openFile = [&](const QString& source, const QString& name) {
+		openedSource = source;
+		openedName = name;
+	};
+
+	Feed::FileBlockWidget widget(block, file, context);
+	widget.resize(360, widget.heightForWidth(360));
+	QVERIFY(widget.heightForWidth(360) >= 62);
+	QCOMPARE(widget.hasSelectableText(), false);
+	QCOMPARE(mediaReads, 0);
+	QCOMPARE(openedSource, QString());
+
+	auto* button = widget.findChild<QPushButton*>(
+		QStringLiteral("FeedFileOpenButton"));
+	QVERIFY(button);
+	button->click();
+	QCOMPARE(openedSource, file.source);
+	QCOMPARE(openedName, file.name);
+	QCOMPARE(mediaReads, 0);
+
+	QVERIFY(dynamic_cast<Feed::FileBlockWidget*>(
+		Feed::createBlockWidget(block, context, &widget)) != nullptr);
+}
+
+void TestFeed::attachmentGroupRendersMosaicAndFiles() {
+	QByteArray pngBytes;
+	QBuffer buffer(&pngBytes);
+	buffer.open(QIODevice::WriteOnly);
+	QImage image(80, 60, QImage::Format_RGB32);
+	image.fill(Qt::green);
+	QVERIFY(image.save(&buffer, "PNG"));
+
+	QString markdown = QStringLiteral("подпись альбома\n\n");
+	QVector<QString> imageSources;
+	for (int i = 0; i < 4; i++) {
+		const QString source = QStringLiteral("media:%1")
+			.arg(QString(64, QLatin1Char('1' + i)));
+		imageSources.append(source);
+		markdown += QStringLiteral("![фото %1](%2)\n").arg(i + 1).arg(source);
+	}
+	const QString fileSource1 = QStringLiteral("media:%1")
+		.arg(QString(64, QLatin1Char('a')));
+	const QString fileSource2 = QStringLiteral("media:%1")
+		.arg(QString(64, QLatin1Char('b')));
+	markdown += QStringLiteral("\n!file[первый.pdf](%1)\n!file[второй.custom](%2)")
+		.arg(fileSource1, fileSource2);
+
+	Feed::Card card;
+	card.id = QStringLiteral("group-card");
+	card.blocks = Markdown::parse(markdown);
+	QCOMPARE(card.blocks.size(), 7);
+
+	int mediaCalls = 0;
+	QString openedMedia;
+	QString openedFileSource;
+	QString openedFileName;
+	Feed::BlockContext context;
+	context.media = [&](const QString&) {
+		mediaCalls++;
+		return pngBytes;
+	};
+	context.openMedia = [&](const QString& source) {
+		openedMedia = source;
+	};
+	context.openFile = [&](const QString& source, const QString& name) {
+		openedFileSource = source;
+		openedFileName = name;
+	};
+
+	Feed::CardWidget cardWidget(card, context);
+	cardWidget.resize(480, cardWidget.heightForWidth(480));
+	cardWidget.placeParts(480);
+
+	QVector<Feed::AttachmentGroupWidget*> groups;
+	for (auto* child : cardWidget.findChildren<Feed::BlockWidget*>()) {
+		if (auto* groupWidget = dynamic_cast<Feed::AttachmentGroupWidget*>(child)) {
+			groups.append(groupWidget);
+		}
+	}
+	QCOMPARE(groups.size(), 1);
+	Feed::AttachmentGroupWidget* group = groups.at(0);
+	QCOMPARE(group->itemCount(), 6);
+	QCOMPARE(mediaCalls, 4);
+
+	const QRect r0 = group->itemRect(0);
+	const QRect r1 = group->itemRect(1);
+	const QRect r2 = group->itemRect(2);
+	const QRect r4 = group->itemRect(4);
+	const QRect r5 = group->itemRect(5);
+	QVERIFY(r0.isValid());
+	QCOMPARE(r0.y(), r1.y());
+	QVERIFY(r1.x() > r0.x());
+	QVERIFY(r2.y() > r0.y());
+	QVERIFY(r4.y() > group->itemRect(3).bottom());
+	QVERIFY(r5.y() > r4.y());
+	for (int i = 0; i < group->itemCount(); i++) {
+		for (int j = i + 1; j < group->itemCount(); j++) {
+			QVERIFY(!group->itemRect(i).intersects(group->itemRect(j)));
+		}
+	}
+
+	const QString markdownOut = cardWidget.markdownText();
+	for (const auto& source : imageSources) {
+		QVERIFY(markdownOut.contains(source));
+	}
+	QVERIFY(markdownOut.contains(fileSource1));
+	QVERIFY(markdownOut.contains(fileSource2));
+
+	group->openItem(0);
+	QCOMPARE(openedMedia, imageSources.at(0));
+	group->openItem(4);
+	QCOMPARE(openedFileSource, fileSource1);
+	QCOMPARE(openedFileName, QStringLiteral("первый.pdf"));
+	QTest::mouseClick(group, Qt::LeftButton, Qt::NoModifier, r1.center());
+	QCOMPARE(openedMedia, imageSources.at(1));
+
+	// Одиночное вложение и вложения, разделённые текстом, не собираются в группу.
+	Feed::Card singleCard;
+	singleCard.id = QStringLiteral("single-card");
+	singleCard.blocks = Markdown::parse(
+		QStringLiteral("![одно](%1)\n\nтекст\n\n![другое](%2)")
+			.arg(imageSources.at(0), imageSources.at(1)));
+	Feed::CardWidget singleCardWidget(singleCard, context);
+	int groupCount = 0;
+	int singleImages = 0;
+	for (auto* child : singleCardWidget.findChildren<Feed::BlockWidget*>()) {
+		if (dynamic_cast<Feed::AttachmentGroupWidget*>(child)) {
+			groupCount++;
+		}
+		else if (dynamic_cast<Feed::ImageBlockWidget*>(child)) {
+			singleImages++;
+		}
+	}
+	QCOMPARE(groupCount, 0);
+	QCOMPARE(singleImages, 2);
 }
 
 void TestFeed::stickerBlockUsesThemeSizeAndDrawsImage() {

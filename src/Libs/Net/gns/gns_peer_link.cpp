@@ -3,9 +3,13 @@
 
 #include <steam/steamnetworkingtypes.h>
 
+#include <QDebug>
+
 namespace {
 
-constexpr int kMaxPendingBytes = 1024 * 1024;
+// Локальный предел очереди на кадры в памяти (не буфер GNS): ограничивает
+// расход памяти, но не мешает обычному пушу вложений, пока GNS освобождает буфер.
+constexpr qint64 kMaxOutgoingBytes = 64 * 1024 * 1024;
 
 } // namespace
 
@@ -27,22 +31,51 @@ void GnsPeerLink::setReceiver(IPeerLinkReceiver* newReceiver) {
 	receiver = newReceiver;
 }
 
-void GnsPeerLink::send(const QByteArray& data) {
+bool GnsPeerLink::send(const QByteArray& data) {
 	if (!open) {
-		return;
+		return false;
+	}
+	if (outgoingBytes + data.size() > kMaxOutgoingBytes) {
+		return false;
 	}
 
-	if (!connected) {
-		if (pending.size() + data.size() > kMaxPendingBytes) {
-			return;
+	// Каждый кадр очереди остаётся отдельным сообщением GNS: склейка нескольких
+	// кадров в один пакет упиралась бы в лимит размера сообщения GNS.
+	outgoingQueue.enqueue(data);
+	outgoingBytes += data.size();
+	flushOutgoing();
+	return true;
+}
+
+bool GnsPeerLink::flushOutgoing() {
+	if (!open || !connected || connection == k_HSteamNetConnection_Invalid) {
+		return false;
+	}
+	auto* sockets = SteamNetworkingSockets();
+	if (!sockets) {
+		return false;
+	}
+
+	while (!outgoingQueue.isEmpty()) {
+		const QByteArray& next = outgoingQueue.head();
+		const qint64 size = next.size();
+		const EResult result = sockets->SendMessageToConnection(connection,
+			next.constData(), static_cast<uint32>(size),
+			k_nSteamNetworkingSend_Reliable, nullptr);
+		if (result != k_EResultOK) {
+			if (result != k_EResultLimitExceeded && result != k_EResultBusy
+				&& result != k_EResultRateLimitExceeded) {
+				qWarning() << "GnsPeerLink SendMessage failed:" << int(result)
+					<< size;
+			}
+			// Буфер GNS (по умолчанию 512 КиБ) временно полон: кадр остаётся
+			// первым в очереди и повторится на следующем тике GnsRuntime.
+			return false;
 		}
-		pending.append(data);
-		return;
+		outgoingQueue.dequeue();
+		outgoingBytes -= size;
 	}
-
-	const auto result = SteamNetworkingSockets()->SendMessageToConnection(connection,
-		data.constData(), static_cast<uint32>(data.size()),
-		k_nSteamNetworkingSend_Reliable, nullptr);
+	return true;
 }
 
 void GnsPeerLink::close() {
@@ -52,7 +85,8 @@ void GnsPeerLink::close() {
 
 	open = false;
 	connected = false;
-	pending.clear();
+	outgoingQueue.clear();
+	outgoingBytes = 0;
 	GnsRuntime::instance().unregisterLink(connection);
 
 	if (connection != k_HSteamNetConnection_Invalid) {
@@ -66,7 +100,7 @@ bool GnsPeerLink::isOpen() const {
 
 void GnsPeerLink::setConnected() {
 	connected = true;
-	flushPending();
+	flushOutgoing();
 }
 
 void GnsPeerLink::notifyClosed() {
@@ -76,7 +110,8 @@ void GnsPeerLink::notifyClosed() {
 
 	open = false;
 	connected = false;
-	pending.clear();
+	outgoingQueue.clear();
+	outgoingBytes = 0;
 	GnsRuntime::instance().unregisterLink(connection);
 
 	if (receiver) {
@@ -93,18 +128,4 @@ void GnsPeerLink::deliver(const QByteArray& data) {
 
 HSteamNetConnection GnsPeerLink::handle() const {
 	return connection;
-}
-
-bool GnsPeerLink::flushPending() {
-	if (pending.isEmpty()) {
-		return true;
-	}
-
-	const auto data = pending;
-	pending.clear();
-
-	const auto result = SteamNetworkingSockets()->SendMessageToConnection(connection,
-		data.constData(), static_cast<uint32>(data.size()),
-		k_nSteamNetworkingSend_Reliable, nullptr);
-	return result == k_EResultOK;
 }

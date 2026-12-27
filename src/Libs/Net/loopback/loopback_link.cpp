@@ -22,9 +22,9 @@ void LoopbackLink::setReceiver(IPeerLinkReceiver* newReceiver) {
 	receiver = newReceiver;
 }
 
-void LoopbackLink::send(const QByteArray& data) {
+bool LoopbackLink::send(const QByteArray& data) {
 	if (!open || !peer) {
-		return;
+		return false;
 	}
 
 	// QPointer: если соединение разорвётся до доставки, лямбда не обратится
@@ -35,6 +35,7 @@ void LoopbackLink::send(const QByteArray& data) {
 			guard->deliver(data);
 		}
 	});
+	return true;
 }
 
 void LoopbackLink::close() {

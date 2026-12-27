@@ -60,7 +60,7 @@ public:
 	void clearInput();
 
 signals:
-	/// Пользователь отправил сообщение: текст уже проверен и обрезан.
+	/// Пользователь отправил сообщение: обрезанный текст и markdown вложений.
 	void messageSubmitted(const QString& text);
 	/// Пользователь выбрал стикер для немедленной отправки отдельным сообщением.
 	void stickerSubmitted(const QString& token);

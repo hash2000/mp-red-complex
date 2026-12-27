@@ -4,6 +4,13 @@
 #include "Content/CollabModule/chat/chat_input.h"
 #include "Content/CollabModule/chat/chat_widget.h"
 #include "Content/CollabModule/widgets/collab_chat_widget.h"
+#include "Content/CollabModule/chat/collab_chat_message.h"
+#include "Content/CollabModule/chat/chat_feed_view.h"
+#include "Libs/DocumentsUI/ui/doc_area.h"
+#include "Libs/Feed/feed/feed_blocks/feed_attachment_group_widget.h"
+#include "Libs/Feed/feed/feed_blocks/feed_file_block_widget.h"
+#include "Libs/Feed/feed/feed_blocks/feed_image_block_widget.h"
+#include "Libs/Feed/model/feed_model.h"
 #include "Libs/Feed/feed/feed_blocks/feed_sticker_block_widget.h"
 #include "Content/CollabModule/storage/collab_media_store.h"
 #include "Content/CollabModule/services/sticker_pack_service.h"
@@ -47,9 +54,11 @@
 #include "Libs/Collab/whiteboard_replica.h"
 #include "Libs/Net/loopback/loopback_network.h"
 #include "Libs/Net/loopback/loopback_transport.h"
+#include "Libs/Net/gns/gns_peer_transport.h"
 #include "Libs/Net/i_peer_channel.h"
 #include "Libs/Resources/resources.h"
 
+#include <QAbstractScrollArea>
 #include <QApplication>
 #include <QBuffer>
 #include <QClipboard>
@@ -57,12 +66,14 @@
 #include <QContextMenuEvent>
 #include <QDir>
 #include <QFile>
+#include <QFrame>
 #include <QHostAddress>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QKeyEvent>
+#include <QLabel>
 #include <QListWidget>
 #include <QMessageBox>
 #include <QShortcut>
@@ -365,6 +376,43 @@ std::unique_ptr<CollabNetworkService> makeService(TestController& controller,
 		configFactory, std::move(crypto));
 }
 
+std::unique_ptr<CollabNetworkService> makeGnsService(
+	TestController& controller, quint8 seedStart, const QString& name) {
+	controller.globalContext()->setVariable(QStringLiteral("collab.listenPort"), 0);
+	const auto keys = Identity::fromMasterSeed(makeSeed(seedStart));
+	if (!keys) {
+		return nullptr;
+	}
+	auto configFactory = [keys = *keys, name](TransportConfig& config,
+		QString* error) {
+		Q_UNUSED(error);
+		config = TransportConfig{};
+		config.appId = QByteArrayLiteral("redcomplex.tools");
+		config.displayName = name;
+		config.appVersion = QStringLiteral("test");
+		config.lanDiscovery = false;
+		config.discoveryAnnounce = false;
+		config.features = { QStringLiteral("doc.text"), QStringLiteral("doc.chat"),
+			QStringLiteral("media.assets"), QStringLiteral("collab.e2e.v1") };
+		config.identity = Identity::createCard(keys, name);
+		config.signTranscript = [keys](const QByteArray& transcript) {
+			return Identity::sign(keys, transcript);
+		};
+		config.channels = {
+			{ 0, QStringLiteral("control"), Reliability::ReliableOrdered, 64 * 1024 },
+			{ 1, QStringLiteral("document"), Reliability::ReliableOrdered, 256 * 1024 },
+			{ 2, QStringLiteral("assets"), Reliability::Reliable, 64 * 1024 },
+			{ 7, QStringLiteral("presence"), Reliability::Unreliable, 16 * 1024 },
+		};
+		return true;
+	};
+	return std::make_unique<CollabNetworkService>(
+		controller.globalContext(),
+		[]() -> std::unique_ptr<IPeerTransport> {
+			return std::make_unique<GnsPeerTransport>();
+		}, configFactory, std::make_shared<IdentityCollabCrypto>(*keys));
+}
+
 std::shared_ptr<CommandContext> addDbTypeToScope(
 	const std::shared_ptr<CommandContext>& types, const QString& typeName,
 	const QString& upRel, const QString& downRel, bool encrypted) {
@@ -484,6 +532,9 @@ private slots:
 	void testStickers_SelfContainedAndDownloadsPack();
 	void testStickers_NetworkDeliveryToDownloads();
 	void testChatInput_MediaPasteDragDropAndPicker();
+	void testChatInput_AttachmentAreaAndArbitraryFiles();
+	void testChat_DropFilesEverywhereAndSendAllAsGroup();
+	void testChatMedia_JoinReceivesJpgAndPngIntoGroup();
 	void testChatMedia_NetworkChunksAndHashVerification();
 };
 
@@ -3324,14 +3375,12 @@ void TestCollabNetwork::testChatInput_MediaPasteDragDropAndPicker() {
 	});
 
 	QVERIFY(input.insertFileMedia(pngPath));
-	QVERIFY(input.text().contains(QStringLiteral("media:") + imageHash));
-	bool hasImageBlock = false;
-	for (const auto& block : Markdown::parse(input.text())) {
-		if (std::get_if<Markdown::ImageBlock>(&block.content)) {
-			hasImageBlock = true;
-		}
-	}
-	QVERIFY(hasImageBlock);
+	QVERIFY(input.text().isEmpty());
+	QCOMPARE(input.attachmentCount(), 1);
+	auto* attachmentsArea = input.findChild<QWidget*>(
+		QStringLiteral("ChatAttachmentsArea"));
+	QVERIFY(attachmentsArea);
+	QVERIFY(!attachmentsArea->isHidden());
 
 	QWidget* editor = input.findChild<QWidget*>(QStringLiteral("ChatInputEditor"));
 	QVERIFY(editor);
@@ -3340,13 +3389,8 @@ void TestCollabNetwork::testChatInput_MediaPasteDragDropAndPicker() {
 	urlsMime.setUrls({ QUrl::fromLocalFile(videoPath) });
 	QVERIFY(input.canDropMedia(&urlsMime));
 	QVERIFY(input.dropMedia(&urlsMime));
-	bool hasVideoBlock = false;
-	for (const auto& block : Markdown::parse(input.text())) {
-		if (std::get_if<Markdown::VideoBlock>(&block.content)) {
-			hasVideoBlock = true;
-		}
-	}
-	QVERIFY(hasVideoBlock);
+	QCOMPARE(input.attachmentCount(), 2);
+	QVERIFY(input.text().isEmpty());
 
 	QImage blue(20, 20, QImage::Format_RGB32);
 	blue.fill(Qt::blue);
@@ -3358,6 +3402,8 @@ void TestCollabNetwork::testChatInput_MediaPasteDragDropAndPicker() {
 	QKeyEvent keyV(QEvent::KeyPress, Qt::Key_V, Qt::ControlModifier);
 	QCoreApplication::sendEvent(editor, &keyV);
 	QCOMPARE(*imagePastes, beforeHotkey + 1);
+	QCOMPARE(input.attachmentCount(), 3);
+	QVERIFY(input.text().isEmpty());
 
 	// Контекстное меню «Вставить» активно для картинки буфера и вставляет её.
 	auto contextMenuOk = std::make_shared<bool>(false);
@@ -3392,8 +3438,9 @@ void TestCollabNetwork::testChatInput_MediaPasteDragDropAndPicker() {
 	input.showContextMenu(input.mapToGlobal(QPoint(20, 20)));
 	QVERIFY(*contextMenuOk);
 	QCOMPARE(*imagePastes, beforeContext + 1);
+	QCOMPARE(input.attachmentCount(), 4);
 
-	// Меню «＋» содержит пункты картинки, видео и вставки.
+	// Меню «＋» содержит пункты картинки, видео, файла и вставки.
 	auto addMenuOk = std::make_shared<bool>(false);
 	auto addMenuHandled = std::make_shared<bool>(false);
 	const int beforeMenuPaste = *imagePastes;
@@ -3407,6 +3454,7 @@ void TestCollabNetwork::testChatInput_MediaPasteDragDropAndPicker() {
 			QAction* paste = nullptr;
 			bool hasImage = false;
 			bool hasVideo = false;
+			bool hasFile = false;
 			for (auto* action : menu->actions()) {
 				if (action->text() == QStringLiteral("Изображение…")) {
 					hasImage = true;
@@ -3414,11 +3462,14 @@ void TestCollabNetwork::testChatInput_MediaPasteDragDropAndPicker() {
 				else if (action->text() == QStringLiteral("Видео…")) {
 					hasVideo = true;
 				}
+				else if (action->text() == QStringLiteral("Файл…")) {
+					hasFile = true;
+				}
 				else if (action->text() == QStringLiteral("Вставить")) {
 					paste = action;
 				}
 			}
-			*addMenuOk = hasImage && hasVideo && paste && paste->isEnabled();
+			*addMenuOk = hasImage && hasVideo && hasFile && paste && paste->isEnabled();
 			if (paste) {
 				paste->trigger();
 			}
@@ -3438,6 +3489,7 @@ void TestCollabNetwork::testChatInput_MediaPasteDragDropAndPicker() {
 	emit menuButton->clicked();
 	QVERIFY(*addMenuOk);
 	QCOMPARE(*imagePastes, beforeMenuPaste + 1);
+	QCOMPARE(input.attachmentCount(), 5);
 
 	// Пикер эмодзи вставляет эмодзи в текст, а стикер — только отправляет.
 	auto findPicker = []() -> QWidget* {
@@ -3498,8 +3550,9 @@ void TestCollabNetwork::testChatInput_MediaPasteDragDropAndPicker() {
 	ordered.at(0)->click();
 	QCOMPARE(stickerSend.count(), 1);
 	QCOMPARE(stickerSend.first().at(0).toString(), QStringLiteral(":fun/cat:"));
-	// Текст в строке ввода не вставлен и черновик не изменён.
+	// Текст в строке ввода не вставлен и черновик с вложениями не изменён.
 	QCOMPARE(input.text(), QStringLiteral("черновик"));
+	QCOMPARE(input.attachmentCount(), 5);
 
 	// ChatWidget пробрасывает сигнал немедленной отправки стикера наружу.
 	ChatWidget composite;
@@ -3510,6 +3563,373 @@ void TestCollabNetwork::testChatInput_MediaPasteDragDropAndPicker() {
 	QCOMPARE(composite.inputText(), QStringLiteral("текст"));
 
 	QGuiApplication::clipboard()->clear();
+}
+
+void TestCollabNetwork::testChatInput_AttachmentAreaAndArbitraryFiles() {
+	QTemporaryDir dir;
+	QVERIFY(dir.isValid());
+	const QString pngPath = dir.filePath(QStringLiteral("pic.png"));
+	QFile pngFile(pngPath);
+	QVERIFY(pngFile.open(QIODevice::WriteOnly));
+	pngFile.write(makePngBytes(Qt::blue));
+	pngFile.close();
+
+	const QString customPath = dir.filePath(QStringLiteral("report.final.customext"));
+	const QByteArray customBytes("custom-attachment-bytes");
+	QFile customFile(customPath);
+	QVERIFY(customFile.open(QIODevice::WriteOnly));
+	customFile.write(customBytes);
+	customFile.close();
+
+	const QString bundlePath = dir.filePath(QStringLiteral("bundle.tar.gz"));
+	const QByteArray bundleBytes("tar-gzip-payload");
+	QFile bundleFile(bundlePath);
+	QVERIFY(bundleFile.open(QIODevice::WriteOnly));
+	bundleFile.write(bundleBytes);
+	bundleFile.close();
+
+	TestController controller;
+	CollabMediaStore media(nullptr, controller.globalContext());
+	CollabHostService host(nullptr, nullptr,
+		std::make_unique<MemoryStorage>());
+	host.setMediaStore(&media);
+
+	CollabChatWidget widget(&host, QString(), QStringLiteral("local-attachments"),
+		nullptr);
+	widget.resize(560, 680);
+	widget.show();
+	auto* chat = widget.findChild<ChatWidget*>();
+	QVERIFY(chat);
+	ChatInput* input = chat->inputWidget();
+	QVERIFY(input);
+	QApplication::processEvents();
+	const int heightWithoutAttachments = input->preferredHeight();
+
+	QVERIFY(input->insertFileMedia(pngPath));
+	QVERIFY(input->insertFileMedia(customPath));
+	QVERIFY(input->insertFileMedia(customPath));
+	QCOMPARE(input->attachmentCount(), 3);
+	QVERIFY(input->text().isEmpty());
+
+	auto* area = input->findChild<QWidget*>(QStringLiteral("ChatAttachmentsArea"));
+	QWidget* editor = input->findChild<QWidget*>(QStringLiteral("ChatInputEditor"));
+	QVERIFY(area);
+	QVERIFY(editor);
+	QVERIFY(!area->isHidden());
+	QVERIFY(area->mapToGlobal(QPoint(0, 0)).y()
+		< editor->mapToGlobal(QPoint(0, 0)).y());
+	QVERIFY(input->preferredHeight() > heightWithoutAttachments);
+
+	// Кнопка «✕» удаляет только выбранное вложение, черновик не трогает.
+	widget.setInputText(QStringLiteral("черновик остаётся"));
+	QVector<QToolButton*> customRemoveButtons;
+	for (auto* button : input->findChildren<QToolButton*>(
+		QStringLiteral("ChatAttachmentRemoveButton"))) {
+		if (button->parentWidget()->property("fileName").toString()
+			== QFileInfo(customPath).fileName()) {
+			customRemoveButtons.append(button);
+		}
+	}
+	QCOMPARE(customRemoveButtons.size(), 2);
+	customRemoveButtons.at(1)->click();
+	QApplication::processEvents();
+	QCOMPARE(input->attachmentCount(), 2);
+	QCOMPARE(input->text(), QStringLiteral("черновик остаётся"));
+
+	// Перетаскивание принимает произвольный файл, а не только медиа.
+	QMimeData fileMime;
+	fileMime.setUrls({ QUrl::fromLocalFile(bundlePath) });
+	QVERIFY(input->canDropMedia(&fileMime));
+	QVERIFY(input->dropMedia(&fileMime));
+	QCOMPARE(input->attachmentCount(), 3);
+
+	// Буфер с локальным URL и превью картинки вставляет сам файл, а не превью.
+	auto* clipboardMime = new QMimeData();
+	clipboardMime->setUrls({ QUrl::fromLocalFile(bundlePath) });
+	QImage previewImage(16, 16, QImage::Format_RGB32);
+	previewImage.fill(Qt::red);
+	clipboardMime->setImageData(previewImage);
+	QGuiApplication::clipboard()->setMimeData(clipboardMime);
+	QVERIFY(input->canPasteFromClipboard());
+	QVERIFY(input->pasteFromClipboard());
+	QCOMPARE(input->attachmentCount(), 4);
+	QCOMPARE(input->attachmentFileNames().last(),
+		QStringLiteral("bundle.tar.gz"));
+	QGuiApplication::clipboard()->clear();
+
+	widget.setInputText(QStringLiteral("смотрите вложения"));
+	auto* sendButton = input->findChild<QToolButton*>(
+		QStringLiteral("ChatInputSendButton"));
+	QVERIFY(sendButton);
+	emit sendButton->clicked();
+	QCOMPARE(chat->model()->count(), 1);
+	QVERIFY(input->text().isEmpty());
+	QCOMPARE(input->attachmentCount(), 0);
+	QVERIFY(area->isHidden());
+
+	const CollabChatMessage first = chat->model()->entries().first()
+		.data.value<CollabChatMessage>();
+	QVERIFY(first.text.startsWith(QStringLiteral("смотрите вложения")));
+	int imageBlocks = 0;
+	int fileBlocks = 0;
+	int videoBlocks = 0;
+	for (const auto& block : Markdown::parse(first.text)) {
+		if (std::get_if<Markdown::ImageBlock>(&block.content)) {
+			imageBlocks++;
+		}
+		else if (std::get_if<Markdown::FileBlock>(&block.content)) {
+			fileBlocks++;
+		}
+		else if (std::get_if<Markdown::VideoBlock>(&block.content)) {
+			videoBlocks++;
+		}
+	}
+	QCOMPARE(imageBlocks, 1);
+	QCOMPARE(fileBlocks, 3);
+	QCOMPARE(videoBlocks, 0);
+
+	QJsonObject fileAttachment;
+	for (const auto& value : first.attachments) {
+		const QJsonObject item = value.toObject();
+		if (item.value(QStringLiteral("name")).toString()
+			== QFileInfo(customPath).fileName()) {
+			fileAttachment = item;
+		}
+	}
+	QCOMPARE(fileAttachment.value(QStringLiteral("kind")).toString(),
+		QStringLiteral("file"));
+	const QString customHash = fileAttachment.value(QStringLiteral("hash")).toString();
+	QVERIFY(CollabMediaStore::isHexHash(customHash));
+	const QString materialized = media.materializeFile(customHash,
+		QFileInfo(customPath).fileName());
+	QVERIFY(materialized.endsWith(QFileInfo(customPath).fileName()));
+	QFile materializedFile(materialized);
+	QVERIFY(materializedFile.open(QIODevice::ReadOnly));
+	QCOMPARE(materializedFile.readAll(), customBytes);
+	materializedFile.close();
+
+	const QString traversalMaterialized = media.materializeFile(customHash,
+		QStringLiteral("../../outside.customext"));
+	QCOMPARE(QFileInfo(traversalMaterialized).fileName(),
+		QStringLiteral("outside.customext"));
+	QCOMPARE(QFileInfo(traversalMaterialized).absolutePath(),
+		QFileInfo(materialized).absolutePath());
+
+	// Повторная отправка без текста: одно вложение уходит как сообщение само по себе.
+	widget.setInputText(QString());
+	QVERIFY(input->insertFileMedia(customPath));
+	QCOMPARE(input->attachmentCount(), 1);
+	emit sendButton->clicked();
+	QCOMPARE(chat->model()->count(), 2);
+	QVERIFY(input->text().isEmpty());
+	QCOMPARE(input->attachmentCount(), 0);
+	const CollabChatMessage second = chat->model()->entries().last()
+		.data.value<CollabChatMessage>();
+	const auto secondBlocks = Markdown::parse(second.text);
+	QCOMPARE(secondBlocks.size(), 1);
+	QVERIFY(std::get_if<Markdown::FileBlock>(&secondBlocks.first().content) != nullptr);
+}
+
+void TestCollabNetwork::testChat_DropFilesEverywhereAndSendAllAsGroup() {
+	QTemporaryDir dir;
+	QVERIFY(dir.isValid());
+	QStringList imagePaths;
+	const QList<QColor> imageColors = { QColor(230, 30, 30), QColor(30, 200, 40),
+		QColor(30, 60, 230), QColor(230, 190, 30) };
+	for (int i = 0; i < 4; i++) {
+		const bool jpeg = (i % 2 == 0);
+		const QString path = dir.filePath(QStringLiteral("photo_%1.%2")
+			.arg(i).arg(jpeg ? QStringLiteral("jpg") : QStringLiteral("png")));
+		QImage image(72, 48, QImage::Format_RGB32);
+		image.fill(imageColors.at(i));
+		QVERIFY(image.save(path, jpeg ? "JPG" : "PNG"));
+		imagePaths.append(path);
+	}
+	QStringList filePaths;
+	for (int i = 0; i < 4; i++) {
+		const QString path = dir.filePath(QStringLiteral("document_%1.custom").arg(i));
+		QFile file(path);
+		QVERIFY(file.open(QIODevice::WriteOnly));
+		const QByteArray payload = QByteArrayLiteral("payload-")
+			+ QByteArray::number(i + 100);
+		file.write(payload);
+		file.close();
+		filePaths.append(path);
+	}
+	const QString outsidePath = dir.filePath(QStringLiteral("outside.txt"));
+	QFile outsideFile(outsidePath);
+	QVERIFY(outsideFile.open(QIODevice::WriteOnly));
+	outsideFile.write("outside");
+	outsideFile.close();
+
+	TestController controller;
+	CollabMediaStore media(nullptr, controller.globalContext());
+	CollabHostService host(nullptr, nullptr,
+		std::make_unique<MemoryStorage>());
+	host.setMediaStore(&media);
+
+	class TestDocumentArea final : public DocumentArea {
+	public:
+		using DocumentArea::dropEvent;
+	};
+	TestDocumentArea documentArea;
+	documentArea.resize(1100, 900);
+	CollabChatWidget widget(&host, QString(), QStringLiteral("drop-all"),
+		nullptr, &documentArea);
+	widget.setGeometry(20, 20, 760, 700);
+	documentArea.show();
+	widget.raise();
+	widget.show();
+	QApplication::processEvents();
+
+	ChatWidget* chat = widget.findChild<ChatWidget*>();
+	QVERIFY(chat);
+	ChatInput* input = chat->inputWidget();
+	QVERIFY(input);
+	QSignalSpy globalDropSpy(&documentArea, &DocumentArea::fileDropped);
+
+	QVERIFY(widget.acceptDrops());
+	struct DropResult {
+		bool enterAccepted = false;
+		bool dropAccepted = false;
+	};
+	auto dropFilesOn = [&](QWidget* target, const QPoint& localPos,
+		const QStringList& paths) {
+		QMimeData mime;
+		QList<QUrl> urls;
+		for (const auto& path : paths) {
+			urls.append(QUrl::fromLocalFile(path));
+		}
+		mime.setUrls(urls);
+		QDragEnterEvent enter(localPos, Qt::CopyAction, &mime, Qt::LeftButton,
+			Qt::NoModifier);
+		QApplication::sendEvent(target, &enter);
+		QDropEvent drop(QPointF(localPos), Qt::CopyAction, &mime, Qt::LeftButton,
+			Qt::NoModifier);
+		QApplication::sendEvent(target, &drop);
+		return DropResult{ enter.isAccepted(), drop.isAccepted() };
+	};
+
+	auto* headerLabel = widget.findChild<QLabel*>(
+		QStringLiteral("CollabChatChannel"));
+	auto* history = widget.findChild<ChatFeedView*>();
+	QWidget* editor = input->findChild<QWidget*>(
+		QStringLiteral("ChatInputEditor"));
+	QVERIFY(headerLabel);
+	QVERIFY(history);
+	QVERIFY(editor);
+
+	// Сброс на любой виджет чата перехватывается вложениями чата: оба файла
+	// добавляются по одному разу, DocumentArea сигнал не получает.
+	DropResult first = dropFilesOn(headerLabel, headerLabel->rect().center(),
+		{ imagePaths.at(0), imagePaths.at(1) });
+	QVERIFY(first.enterAccepted && first.dropAccepted);
+	QCOMPARE(input->attachmentCount(), 2);
+
+	QWidget* historyTarget = history->viewport();
+	QVERIFY(historyTarget);
+	DropResult second = dropFilesOn(historyTarget,
+		historyTarget->rect().center(), { imagePaths.at(2), imagePaths.at(3) });
+	QVERIFY(second.enterAccepted && second.dropAccepted);
+	QCOMPARE(input->attachmentCount(), 4);
+
+	// Прямой сброс на редактор и его viewport тоже обрабатывается без дублей.
+	auto* scrollEditor = qobject_cast<QAbstractScrollArea*>(editor);
+	QVERIFY(scrollEditor);
+	DropResult third = dropFilesOn(scrollEditor->viewport(),
+		scrollEditor->viewport()->rect().center(),
+		{ filePaths.at(0), filePaths.at(1) });
+	QVERIFY(third.enterAccepted && third.dropAccepted);
+	QCOMPARE(input->attachmentCount(), 6);
+
+	auto* area = input->findChild<QWidget*>(QStringLiteral("ChatAttachmentsArea"));
+	QVERIFY(area && !area->isHidden());
+	auto* chip = area->findChild<QFrame*>(QStringLiteral("ChatAttachmentItem"));
+	QVERIFY(chip);
+	DropResult fourth = dropFilesOn(chip, chip->rect().center(),
+		{ filePaths.at(2), filePaths.at(3) });
+	QVERIFY(fourth.enterAccepted && fourth.dropAccepted);
+	QCOMPARE(input->attachmentCount(), 8);
+	QCOMPARE(globalDropSpy.count(), 0);
+	QCOMPARE(input->attachmentFileNames(), QStringList({
+		QStringLiteral("photo_0.jpg"), QStringLiteral("photo_1.png"),
+		QStringLiteral("photo_2.jpg"), QStringLiteral("photo_3.png"),
+		QStringLiteral("document_0.custom"), QStringLiteral("document_1.custom"),
+		QStringLiteral("document_2.custom"), QStringLiteral("document_3.custom")
+	}));
+
+	// Сброс вне чата по-прежнему принадлежит глобальному DocumentArea.
+	QMimeData outsideMime;
+	outsideMime.setUrls({ QUrl::fromLocalFile(outsidePath) });
+	const QPointF outsideLocal = QPointF(1000, 850);
+	QDropEvent outsideDrop(outsideLocal, Qt::CopyAction, &outsideMime,
+		Qt::LeftButton, Qt::NoModifier);
+	documentArea.dropEvent(&outsideDrop);
+	QVERIFY(outsideDrop.isAccepted());
+	QCOMPARE(globalDropSpy.count(), 1);
+	QCOMPARE(globalDropSpy.first().at(0).toString(),
+		QFileInfo(outsidePath).absoluteFilePath());
+	QCOMPARE(input->attachmentCount(), 8);
+
+	widget.setInputText(QStringLiteral("общий альбом"));
+	auto* sendButton = input->findChild<QToolButton*>(
+		QStringLiteral("ChatInputSendButton"));
+	QVERIFY(sendButton);
+	emit sendButton->clicked();
+	QApplication::processEvents();
+
+	QCOMPARE(chat->model()->count(), 1);
+	QCOMPARE(globalDropSpy.count(), 1);
+	QVERIFY(input->text().isEmpty());
+	QCOMPARE(input->attachmentCount(), 0);
+
+	const CollabChatMessage sent = chat->model()->entries().first()
+		.data.value<CollabChatMessage>();
+	QCOMPARE(sent.attachments.size(), 8);
+	QCOMPARE(CollabMediaStore::hashesInText(sent.text).size(), 8);
+	const auto blocks = Markdown::parse(sent.text);
+	QCOMPARE(blocks.size(), 9);
+
+	QCOMPARE(history->entries().size(), 1);
+	const Feed::Entry viewEntry = history->entries().first();
+	QCOMPARE(viewEntry.cards.size(), 2);
+	QCOMPARE(viewEntry.cards.at(1).blocks.size(), 9);
+
+	QVector<Feed::AttachmentGroupWidget*> groups;
+	int standaloneFiles = 0;
+	for (auto* child : history->findChildren<Feed::BlockWidget*>()) {
+		if (auto* groupWidget = dynamic_cast<Feed::AttachmentGroupWidget*>(child)) {
+			groups.append(groupWidget);
+		}
+		else if (dynamic_cast<Feed::FileBlockWidget*>(child)) {
+			standaloneFiles++;
+		}
+	}
+	QCOMPARE(groups.size(), 1);
+	QCOMPARE(groups.at(0)->itemCount(), 8);
+	QCOMPARE(standaloneFiles, 0);
+	QApplication::processEvents();
+	for (int i = 0; i < groups.at(0)->itemCount(); i++) {
+		for (int j = i + 1; j < groups.at(0)->itemCount(); j++) {
+			QVERIFY(!groups.at(0)->itemRect(i).intersects(
+				groups.at(0)->itemRect(j)));
+		}
+	}
+
+	// В группе должны отрисоваться именно байты всех четырёх картинок (JPG и PNG),
+	// а не тёмная заглушка недоступного изображения.
+	const QImage renderedGroup = groups.at(0)->grab().toImage();
+	const qreal dpr = renderedGroup.devicePixelRatio();
+	for (int i = 0; i < 4; i++) {
+		const QRect tile = groups.at(0)->itemRect(i);
+		const QPoint pixelPoint = (QPointF(tile.center()) * dpr).toPoint();
+		const QColor pixel = renderedGroup.pixelColor(pixelPoint);
+		QVERIFY2(qAbs(pixel.red() - imageColors.at(i).red()) < 45
+			&& qAbs(pixel.green() - imageColors.at(i).green()) < 45
+			&& qAbs(pixel.blue() - imageColors.at(i).blue()) < 45,
+			qPrintable(QStringLiteral("Плитка %1 не отрисована: %2").arg(i)
+				.arg(pixel.name())));
+	}
 }
 
 void TestCollabNetwork::testChat_StickerImmediateSendAndHistoryBlock() {
@@ -3910,6 +4330,172 @@ void TestCollabNetwork::testStickers_NetworkDeliveryToDownloads() {
 	}
 }
 
+
+void TestCollabNetwork::testChatMedia_JoinReceivesJpgAndPngIntoGroup() {
+	TestController aliceController;
+	TestController bobController;
+	auto aliceNetwork = makeGnsService(aliceController, 221, QStringLiteral("Alice"));
+	auto bobNetwork = makeGnsService(bobController, 222, QStringLiteral("Bob"));
+	QVERIFY(aliceNetwork && bobNetwork);
+
+	QTemporaryDir dirA;
+	QTemporaryDir dirB;
+	QVERIFY(dirA.isValid() && dirB.isValid());
+	QFile jpgFile(dirA.filePath(QStringLiteral("photo.jpg")));
+	QVERIFY(jpgFile.open(QIODevice::WriteOnly));
+	QImage jpgImage(96, 64, QImage::Format_RGB32);
+	jpgImage.fill(QColor(220, 50, 40));
+	QVERIFY(jpgImage.save(&jpgFile, "JPG"));
+	jpgFile.close();
+	QFile jpgRead(jpgFile.fileName());
+	QVERIFY(jpgRead.open(QIODevice::ReadOnly));
+	const QByteArray jpgData = jpgRead.readAll();
+	jpgRead.close();
+
+	// Шумный PNG > 512 КиБ идёт по media-request множеством чанков (~22 по
+	// 32 КиБ) и превышает буфер отправки GNS (512 КиБ). Центр оставляем
+	// однотонным, чтобы проверить пиксель плитки в ленте.
+	const QString pngPath = dirB.filePath(QStringLiteral("diagram.png"));
+	QImage pngImage(520, 480, QImage::Format_RGB32);
+	for (int y = 0; y < pngImage.height(); y++) {
+		for (int x = 0; x < pngImage.width(); x++) {
+			pngImage.setPixel(x, y, int(((quint32(x) * 2654435761u)
+				^ (quint32(y) * 2246822519u)) & 0xffffffu));
+		}
+	}
+	for (int y = 170; y < 310; y++) {
+		for (int x = 190; x < 330; x++) {
+			pngImage.setPixel(x, y, QColor(30, 180, 80).rgb());
+		}
+	}
+	QVERIFY(pngImage.save(pngPath, "PNG"));
+	QFile pngFile(pngPath);
+	QVERIFY(pngFile.open(QIODevice::ReadOnly));
+	const QByteArray pngData = pngFile.readAll();
+	pngFile.close();
+	QVERIFY(pngData.size() > 512 * 1024);
+
+	Resources resA;
+	Resources resB;
+	resA.Directories.set(QStringLiteral("path.databases"), QDir(dirA.path()));
+	resB.Directories.set(QStringLiteral("path.databases"), QDir(dirB.path()));
+	const auto aliceTypes = makeTypesScope(aliceController.globalContext());
+	const auto bobTypes = makeTypesScope(bobController.globalContext());
+	const auto aliceType = addDbTypeToScope(aliceTypes,
+		QStringLiteral("collab_media"), {}, {}, false);
+	const auto bobType = addDbTypeToScope(bobTypes,
+		QStringLiteral("collab_media"), {}, {}, false);
+	QVERIFY(aliceType && bobType);
+
+	DatabasesService dbA(&resA, aliceController.globalContext());
+	DatabasesService dbB(&resB, bobController.globalContext());
+	CollabMediaStore aliceStore(&dbA, aliceController.globalContext());
+	CollabMediaStore bobStore(&dbB, bobController.globalContext());
+	CollabHostService aliceHost(aliceNetwork.get(), nullptr,
+		std::make_unique<MemoryStorage>());
+	CollabHostService bobHost(bobNetwork.get(), nullptr,
+		std::make_unique<MemoryStorage>());
+	aliceHost.setMediaStore(&aliceStore);
+	bobHost.setMediaStore(&bobStore);
+
+	QString error;
+	auto descriptor = makeServiceDescriptor(QStringLiteral("svc-pic"),
+		QStringLiteral("alice"));
+	descriptor.document.documentClass = QStringLiteral("collab-chat");
+	QVERIFY2(aliceHost.createService(descriptor, &error), qPrintable(error));
+	QVERIFY2(aliceNetwork->setEnabled(true, &error), qPrintable(error));
+
+	CollabChatWidget qChat(&aliceHost, QStringLiteral("svc-pic"), QString(), nullptr);
+	auto* chatWidget = qChat.findChild<ChatWidget*>();
+	QVERIFY(chatWidget);
+	auto* qInput = chatWidget->inputWidget();
+	QVERIFY(qInput->addFileAttachments({ jpgFile.fileName(), pngPath }) == 2);
+	auto* qSend = qInput->findChild<QToolButton*>(QStringLiteral("ChatInputSendButton"));
+	QVERIFY(qSend);
+	emit qSend->clicked();
+	QVERIFY(!aliceHost.chatHistory(QStringLiteral("svc-pic"), 5).isEmpty());
+
+	QVERIFY2(bobNetwork->setEnabled(true, &error), qPrintable(error));
+	QVERIFY(bobNetwork->connectTo(QHostAddress::LocalHost,
+		aliceNetwork->localPort(), QString(), &error));
+	QTRY_COMPARE_WITH_TIMEOUT(aliceNetwork->peers().size(), 1, 3000);
+	QTRY_COMPARE_WITH_TIMEOUT(bobNetwork->peers().size(), 1, 3000);
+	const PeerId alicePeer = aliceNetwork->localPeerId();
+	QTRY_VERIFY_WITH_TIMEOUT(bobHost.remoteCatalog(alicePeer).has_value()
+		&& bobHost.remoteCatalog(alicePeer)->service(QStringLiteral("svc-pic")).has_value(), 3000);
+
+	CollabChatWidget wChat(&bobHost, QStringLiteral("svc-pic"), QString(), nullptr);
+	wChat.resize(700, 700);
+	wChat.show();
+	QVERIFY2(bobHost.joinService(alicePeer, QStringLiteral("svc-pic"),
+		descriptor.document.id, &error), qPrintable(error));
+
+	const QString jpgHash = CollabMediaStore::hashForData(jpgData);
+	const QString pngHash = CollabMediaStore::hashForData(pngData);
+	QTRY_VERIFY_WITH_TIMEOUT(bobStore.has(jpgHash) && bobStore.has(pngHash), 8000);
+	QCOMPARE(bobStore.get(jpgHash), jpgData);
+	QCOMPARE(bobStore.get(pngHash), pngData);
+
+	auto* feedView = wChat.findChild<ChatFeedView*>();
+	QVERIFY(feedView);
+	QTRY_VERIFY_WITH_TIMEOUT(feedView->count() >= 1, 3000);
+	QApplication::processEvents();
+	QVector<Feed::AttachmentGroupWidget*> groups;
+	for (auto* child : wChat.findChildren<Feed::BlockWidget*>()) {
+		if (auto* g = dynamic_cast<Feed::AttachmentGroupWidget*>(child)) {
+			groups.append(g);
+		}
+	}
+	QCOMPARE(groups.size(), 1);
+	QCOMPARE(groups.at(0)->itemCount(), 2);
+	QApplication::processEvents();
+	const QImage rendered = groups.at(0)->grab().toImage();
+	const qreal dpr = rendered.devicePixelRatio();
+	for (int i = 0; i < 2; i++) {
+		const QPoint p = (QPointF(groups.at(0)->itemRect(i).center()) * dpr).toPoint();
+		const QColor pixel = rendered.pixelColor(p);
+		if (i == 0) {
+			QVERIFY(qAbs(pixel.red() - 220) < 50);
+		}
+		else {
+			QVERIFY(qAbs(pixel.green() - 180) < 50);
+		}
+	}
+
+	// Живая отправка картинки < 512 КиБ при уже подключённом w: маршрут прямого
+	// пуша с теми же множественными чанками, а не скачивание по запросу истории.
+	QImage mediumImage(380, 380, QImage::Format_RGB32);
+	for (int y = 0; y < mediumImage.height(); y++) {
+		for (int x = 0; x < mediumImage.width(); x++) {
+			mediumImage.setPixel(x, y, int(((quint32(x) * 2246822519u)
+				^ (quint32(y) * 3266489917u)) & 0xffffffu));
+		}
+	}
+	const QString mediumPngPath = dirB.filePath(QStringLiteral("live.png"));
+	QVERIFY(mediumImage.save(mediumPngPath, "PNG"));
+	QFile mediumFile(mediumPngPath);
+	QVERIFY(mediumFile.open(QIODevice::ReadOnly));
+	const QByteArray mediumData = mediumFile.readAll();
+	mediumFile.close();
+	QVERIFY(mediumData.size() > 0 && mediumData.size() < 512 * 1024);
+	const QString mediumHash = CollabMediaStore::hashForData(mediumData);
+
+	QVERIFY(qInput->addFileAttachments({ mediumPngPath }) == 1);
+	emit qSend->clicked();
+	QTRY_VERIFY_WITH_TIMEOUT(bobStore.has(mediumHash), 8000);
+	QCOMPARE(bobStore.get(mediumHash), mediumData);
+
+	QTRY_VERIFY_WITH_TIMEOUT(feedView->count() >= 2, 3000);
+	QApplication::processEvents();
+	QVector<Feed::ImageBlockWidget*> images;
+	for (auto* child : wChat.findChildren<Feed::BlockWidget*>()) {
+		if (auto* imageWidget = dynamic_cast<Feed::ImageBlockWidget*>(child)) {
+			images.append(imageWidget);
+		}
+	}
+	QVERIFY(!images.isEmpty());
+	QCOMPARE(images.last()->imageSize(), mediumImage.size());
+}
 
 void TestCollabNetwork::testChatMedia_NetworkChunksAndHashVerification() {
 	LoopbackNetwork network;

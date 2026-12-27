@@ -4,6 +4,7 @@
 #include <QImage>
 #include <QPixmap>
 #include <QString>
+#include <QStringList>
 #include <QVector>
 #include <QWidget>
 
@@ -43,12 +44,17 @@ struct ChatStickerPackChoice {
 /// Виджет не знает ни сети, ни баз данных: импорт файла или картинки буфера в
 /// медиа-хранилище делает внешний обработчик, который возвращает готовую строку
 /// markdown со ссылкой `media:<sha256>` (не путь к локальному файлу). Без
-/// обработчика вставляется локальная ссылка на путь файла.
+/// обработчика используется локальная ссылка на путь файла.
+///
+/// Файлы и картинки не попадают в текст черновика: они добавляются карточками в
+/// область вложений над полем ввода, откуда каждый вложенный элемент можно
+/// удалить. При отправке markdown вложений присоединяется к тексту сообщения.
 class ChatInput : public QWidget {
 	Q_OBJECT
 
 public:
-	/// Возвращает markdown-блок (`![alt](media:...)`) для файла или пусто с ошибкой.
+	/// Возвращает markdown-блок вложения (`![alt](media:...)`, `!video[...]` или
+	/// `!file[имя](media:...)`) для файла либо пустую строку с ошибкой.
 	using FileMediaHandler = std::function<QString(const QString& filePath,
 		QString* error)>;
 	/// Возвращает markdown-блок для картинки из буфера или пусто с ошибкой.
@@ -86,14 +92,20 @@ public:
 		ClipboardImageHandler imageHandler);
 	void setStickerPacksLoader(StickerPacksLoader loader);
 
-	/// Импортировать файл (картинка или видео) через обработчик и вставить
-	/// markdown-блок в позицию курсора на отдельной строке.
+	/// Импортировать произвольный файл (в том числе картинку или видео) и
+	/// добавить его в область вложений над строкой ввода.
 	bool insertFileMedia(const QString& filePath);
-	/// Вставить markdown-блок на отдельной строке относительно позиции курсора.
+	/// Добавить все переданные файлы вложениями и вернуть число добавленных.
+	int addFileAttachments(const QStringList& filePaths);
+	/// Добавить готовый markdown-блок вложения в область над строкой ввода.
 	void insertMediaMarkdown(const QString& snippet);
+	/// Удалить одно вложение из области над строкой ввода.
+	bool removeAttachment(quint64 attachmentId);
+	int attachmentCount() const;
+	QStringList attachmentFileNames() const;
 
-	/// Единая вставка из буфера обмена: картинка → блок картинки, файлы
-	/// картинок/видео → блоки медиа, иначе обычный текст редактора.
+	/// Единая вставка из буфера обмена: картинка или локальные файлы → вложения,
+	/// иначе обычный текст редактора.
 	bool pasteFromClipboard();
 	bool canPasteFromClipboard() const;
 
@@ -102,14 +114,15 @@ public:
 	/// Показать контекстное меню редактора (включая «Вставить» с картинкой).
 	void showContextMenu(const QPoint& globalPos);
 
-	/// Поддерживает ли строка ввода перетаскиваемые данные (картинки/видео).
+	/// Поддерживает ли строка ввода перетаскиваемые данные (файлы или картинка).
 	bool canDropMedia(const QMimeData* mime) const;
-	/// Обработать перетаскивание файлов медиа или картинки из DnD.
+	/// Обработать перетаскивание файлов или картинки из DnD во вложения.
 	bool dropMedia(const QMimeData* mime);
 
 signals:
-	/// Enter нажат: текст готов к отправке.
+	/// Enter или кнопка отправки: текст и markdown отложенных вложений готовы.
 	void submitRequested(const QString& text);
+	void attachmentsChanged();
 	/// Пользователь выбрал «редактировать во внешнем документе».
 	void editRequested(const QString& text);
 	/// Поле растянулось или сжалось — родителю нужно пересчитать раскладку.

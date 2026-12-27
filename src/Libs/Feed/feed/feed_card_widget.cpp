@@ -1,6 +1,7 @@
 #include "Libs/Feed/feed/feed_card_widget.h"
 
 #include "Libs/Engine/scripting/parser/markdown/markdown.h"
+#include "Libs/Feed/feed/feed_blocks/feed_attachment_group_widget.h"
 #include "Libs/Feed/formats/feed_card_format.h"
 
 #include <QApplication>
@@ -108,28 +109,49 @@ CardWidget::CardWidget(const Card& card, const BlockContext& context,
 		parts.append(header);
 	}
 
-	for (const auto& block : card.blocks) {
-		if (auto* widget = createBlockWidget(block, context, this)) {
-			// Блок сам сообщает, когда его высота при той же ширине изменилась.
-			connect(widget, &BlockWidget::contentHeightChanged, this, [this] {
-				if (heightChanged) {
-					heightChanged();
-				}
-			});
-			// Текст выделяется на уровне карточки: блок отдаёт только
-			// позиции в своём тексте, а жест, копирование и меню — общие.
-			if (widget->hasSelectableText()) {
-				widget->installEventFilter(this);
-				// Таблица и список держат мышью свой внутренний виджет:
-				// фильтр вешается и на него, иначе жест не дошёл бы до
-				// карточки.
-				for (auto* target : widget->pointerTargets()) {
-					target->installEventFilter(this);
-				}
-				textParts.append(widget);
-			}
-			parts.append(widget);
+	const auto appendWidget = [this](BlockWidget* widget) {
+		if (!widget) {
+			return;
 		}
+		// Блок сам сообщает, когда его высота при той же ширине изменилась.
+		connect(widget, &BlockWidget::contentHeightChanged, this, [this] {
+			if (heightChanged) {
+				heightChanged();
+			}
+		});
+		// Текст выделяется на уровне карточки: блок отдаёт только
+		// позиции в своём тексте, а жест, копирование и меню — общие.
+		if (widget->hasSelectableText()) {
+			widget->installEventFilter(this);
+			// Таблица и список держат мышью свой внутренний виджет:
+			// фильтр вешается и на него, иначе жест не дошёл бы до
+			// карточки.
+			for (auto* target : widget->pointerTargets()) {
+				target->installEventFilter(this);
+			}
+			textParts.append(widget);
+		}
+		parts.append(widget);
+	};
+
+	for (int index = 0; index < card.blocks.size();) {
+		if (isAttachmentBlock(card.blocks.at(index))) {
+			int end = index + 1;
+			while (end < card.blocks.size()
+				&& isAttachmentBlock(card.blocks.at(end))) {
+				end++;
+			}
+			if (end - index >= 2) {
+				const QVector<Markdown::Block> groupBlocks(
+					card.blocks.begin() + index, card.blocks.begin() + end);
+				appendWidget(new AttachmentGroupWidget(groupBlocks, context, this));
+				index = end;
+				continue;
+			}
+		}
+
+		appendWidget(createBlockWidget(card.blocks.at(index), context, this));
+		index++;
 	}
 
 	setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);

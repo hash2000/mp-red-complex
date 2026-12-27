@@ -174,6 +174,10 @@ QString CollabMediaStore::mimeForFile(const QString& filePath) {
 	return mime.isEmpty() ? QStringLiteral("application/octet-stream") : mime;
 }
 
+bool CollabMediaStore::isImageMime(const QString& mime) {
+	return mime.startsWith(QStringLiteral("image/"), Qt::CaseInsensitive);
+}
+
 bool CollabMediaStore::isVideoMime(const QString& mime) {
 	return mime.startsWith(QStringLiteral("video/"), Qt::CaseInsensitive);
 }
@@ -583,7 +587,8 @@ QVector<QString> CollabMediaStore::hashesInText(const QString& text) {
 	return result;
 }
 
-QString CollabMediaStore::materializeFile(const QString& hash) const {
+QString CollabMediaStore::materializeFile(const QString& hash,
+	const QString& fileName) const {
 	const QString key = hash.toLower();
 	const QByteArray data = get(key);
 	if (data.isEmpty()) {
@@ -593,13 +598,30 @@ QString CollabMediaStore::materializeFile(const QString& hash) const {
 	if (const auto itemInfo = info(key)) {
 		mime = itemInfo->mime;
 	}
-	const QString dirPath = QDir(QStandardPaths::writableLocation(
+	const QString baseDir = QDir(QStandardPaths::writableLocation(
 		QStandardPaths::TempLocation)).filePath(QStringLiteral("redcomplex-media"));
-	if (!QDir().mkpath(dirPath)) {
-		return {};
+	QString safeName = fileName;
+	safeName.replace(QLatin1Char('\\'), QLatin1Char('/'));
+	safeName = safeName.section(QLatin1Char('/'), -1).trimmed();
+	safeName.remove(QRegularExpression(QStringLiteral("[<>:\"|?*\\x00-\\x1f]")));
+	while (safeName.endsWith(QLatin1Char('.'))) {
+		safeName.chop(1);
 	}
-	const QString path = QDir(dirPath).filePath(key + QLatin1Char('.')
-		+ safeExtension(mime));
+	QString path;
+	if (!safeName.isEmpty() && safeName != QLatin1String(".")
+		&& safeName != QLatin1String("..")) {
+		const QString subDir = QDir(baseDir).filePath(key);
+		if (!QDir().mkpath(subDir)) {
+			return {};
+		}
+		path = QDir(subDir).filePath(safeName);
+	}
+	else {
+		if (!QDir().mkpath(baseDir)) {
+			return {};
+		}
+		path = QDir(baseDir).filePath(key + QLatin1Char('.') + safeExtension(mime));
+	}
 	QFile file(path);
 	if (file.exists() && file.size() == data.size()) {
 		return path;

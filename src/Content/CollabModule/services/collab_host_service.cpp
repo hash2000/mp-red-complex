@@ -20,6 +20,7 @@
 #include "Libs/Collab/whiteboard_replica.h"
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/Engine/scripting/parser/markdown/markdown.h"
 #include "Libs/Engine/scripting/system_options/system_option.h"
 #include "Libs/Resources/resources.h"
 #include "Libs/Net/i_peer_channel.h"
@@ -27,6 +28,7 @@
 
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QPair>
 #include <QPointer>
 
 #include <algorithm>
@@ -152,7 +154,12 @@ public:
 		, users(users)
 		, storage(std::move(storage))
 		, names(names)
-		, databases(databases) {
+		, databases(databases)
+		, mediaRetryTimer(std::make_unique<QTimer>()) {
+		mediaRetryTimer->setInterval(3500);
+		QObject::connect(mediaRetryTimer.get(), &QTimer::timeout, q,
+			[this] { retryMissingMedia(); });
+		mediaRetryTimer->start();
 	}
 
 	CollabHostService* q = nullptr;
@@ -185,6 +192,31 @@ public:
 	QHash<QString, IncomingMedia> incomingMedia;
 	QHash<QString, qint64> lastMediaRequests;
 	QHash<QString, qint64> lastMediaServes;
+	mutable QHash<QString, QString> missingChatMedia;
+	mutable QHash<QString, qint64> missingChatMediaSince;
+	std::unique_ptr<QTimer> mediaRetryTimer;
+
+	void retryMissingMedia() {
+		if (missingChatMedia.isEmpty()) {
+			return;
+		}
+		auto* store = ensureMediaStore();
+		if (!store) {
+			return;
+		}
+		const qint64 now = QDateTime::currentMSecsSinceEpoch();
+		const auto pending = missingChatMedia;
+		for (auto it = pending.cbegin(); it != pending.cend(); ++it) {
+			const QString hash = it.key();
+			if (store->has(hash) || now - missingChatMediaSince.value(hash, now)
+				> kMediaTransferTtlMs) {
+				missingChatMediaSince.remove(hash);
+				missingChatMedia.remove(hash);
+				continue;
+			}
+			q->requestMedia(hash, it.value(), nullptr);
+		}
+	}
 	/// Ожидающие скачивания чужие стикеры (sha256 -> вложение сообщения) для
 	/// сохранения в пак downloads после прихода медиа-чанков.
 	mutable QHash<QString, QJsonObject> pendingDownloadStickers;
@@ -1107,6 +1139,8 @@ public:
 		QObject::connect(store, &CollabMediaStore::mediaAvailable, q,
 			[this](const QString& hash) {
 				const QString key = hash.toLower();
+				missingChatMedia.remove(key);
+				missingChatMediaSince.remove(key);
 				if (pendingDownloadStickers.contains(key)) {
 					trySavePendingSticker(key);
 				}
@@ -1220,12 +1254,10 @@ public:
 			QJsonDocument::Compact);
 		QString error;
 		const ChannelId channel = mediaChannelFor(peer);
-		if (network->send(peer, channel, payload, &error)) {
-			return true;
-		}
-		// Канал assets не согласован с частью клиентов — fallback на control.
-		return channel != kControlChannel
-			&& network->send(peer, kControlChannel, payload, &error);
+		// Fallback на control выполняется в mediaChannelFor, когда канал 2 не
+		// согласован. При ошибке отправки на уже открытом канале переключаться
+		// нельзя: чанки одного объекта перемешаются между двумя каналами.
+		return network->send(peer, channel, payload, &error);
 	}
 
 	bool pushMediaToPeer(const PeerId& peer, const QString& hash, QString* error) {
@@ -1277,11 +1309,25 @@ public:
 	QJsonArray messageAttachments(const QString& text) {
 		QJsonArray list;
 		QSet<QString> seen;
+		QHash<QString, QPair<QString, QString>> fileMeta;
+		for (const auto& block : Markdown::parse(text)) {
+			if (const auto* file = std::get_if<Markdown::FileBlock>(&block.content)) {
+				if (const auto hash = CollabMediaStore::hashFromSource(file->source)) {
+					fileMeta.insert(*hash, { file->name, QStringLiteral("file") });
+				}
+			}
+		}
 		auto* store = ensureMediaStore();
 		if (store) {
 			for (const auto& info : store->attachmentsForText(text)) {
 				seen.insert(info.hash);
-				list.append(info.toJson());
+				QJsonObject object = info.toJson();
+				if (const auto it = fileMeta.constFind(info.hash);
+					it != fileMeta.constEnd()) {
+					object.insert(QStringLiteral("name"), it.value().first);
+					object.insert(QStringLiteral("kind"), it.value().second);
+				}
+				list.append(object);
 			}
 		}
 		if (stickerPacks) {
@@ -4007,6 +4053,8 @@ bool CollabHostService::requestMedia(const QString& hash,
 	}
 	auto* store = d->ensureMediaStore();
 	if (store && store->has(key)) {
+		d->missingChatMedia.remove(key);
+		d->missingChatMediaSince.remove(key);
 		return true;
 	}
 	const qint64 now = QDateTime::currentMSecsSinceEpoch();
@@ -4060,6 +4108,12 @@ bool CollabHostService::requestMedia(const QString& hash,
 	}
 	if (sent == 0 && error) {
 		*error = QStringLiteral("Не удалось отправить запрос медиа.");
+	}
+	if (sent > 0) {
+		if (!d->missingChatMedia.contains(key)) {
+			d->missingChatMediaSince.insert(key, now);
+		}
+		d->missingChatMedia.insert(key, serviceId);
 	}
 	return sent > 0;
 }

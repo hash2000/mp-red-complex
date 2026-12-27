@@ -31,8 +31,8 @@ struct CollabMediaInfo {
 /// Content-addressed медиа-хранилище профиля (тип базы `collab_media`).
 ///
 /// Ключ объекта — sha256 в hex; в markdown вставляется ссылка `media:<hash>`,
-/// а не путь к локальному файлу. Это личный медиа-кеш профиля для картинок и
-/// видео, пересылаемых между пользователями в чате (может содержать личную
+/// а не путь к локальному файлу. Это личный медиа-кеш профиля для файлов,
+/// картинок и видео, пересылаемых между пользователями в чате (может содержать личную
 /// информацию, база незашифрованная, но живёт в каталоге профиля). Стикер-паки
 /// от этого хранилища не зависят: их байты лежат в BLOB базы `stickers`, а
 /// медиа-кеш используется лишь как транспорт для доставки и кеш показа.
@@ -56,6 +56,7 @@ public:
 	static bool isHexHash(const QString& hash);
 
 	static QString mimeForFile(const QString& filePath);
+	static bool isImageMime(const QString& mime);
 	static bool isVideoMime(const QString& mime);
 	static bool isVideoFile(const QString& filePath);
 	static bool isImageFile(const QString& filePath);
@@ -85,9 +86,11 @@ public:
 
 	static QVector<QString> hashesInText(const QString& text);
 
-	/// Материализовать объект во временный файл с расширением по mime (для
-	/// открытия видео внешним проигрывателем). Пусто — объекта нет или ошибка.
-	QString materializeFile(const QString& hash) const;
+	/// Материализовать объект во временный файл. Если задан `fileName`, имя и
+	/// расширение берутся из него (только базовое имя, без пути), иначе — хеш и
+	/// расширение по mime. Пусто — объекта нет или ошибка.
+	QString materializeFile(const QString& hash,
+		const QString& fileName = {}) const;
 
 	qint64 totalStoredBytes() const;
 	void prune(const QString& keepHash = {});

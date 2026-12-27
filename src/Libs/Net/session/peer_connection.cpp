@@ -266,7 +266,10 @@ SendStatus PeerConnection::send(ChannelId id, const QByteArray& payload,
 	body.append(header);
 	body.append(payload);
 
-	sendFrame(FrameType::ChannelData, body);
+	if (!sendFrame(FrameType::ChannelData, body)) {
+		return peerLink && peerLink->isOpen()
+			? SendStatus::Backpressure : SendStatus::ChannelClosed;
+	}
 	it.value()->noteSent(payload.size());
 	return SendStatus::Ok;
 }
@@ -582,12 +585,12 @@ void PeerConnection::failHandshake(const QString& error, DisconnectReason reason
 	disconnect(reason);
 }
 
-void PeerConnection::sendFrame(FrameType type, const QByteArray& body) {
+bool PeerConnection::sendFrame(FrameType type, const QByteArray& body) {
 	if (!peerLink || !peerLink->isOpen()) {
-		return;
+		return false;
 	}
 
-	peerLink->send(HandshakeFrameCodec::encode(type, body));
+	return peerLink->send(HandshakeFrameCodec::encode(type, body));
 }
 
 void PeerConnection::sendError(const QString& code, const QString& message) {

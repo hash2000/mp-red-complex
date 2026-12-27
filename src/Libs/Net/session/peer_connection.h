@@ -71,7 +71,7 @@ private:
 	void handleChannelData(const QByteArray& body);
 	void markConnected(const HandshakeMessage& remote);
 	void failHandshake(const QString& error, DisconnectReason reason);
-	void sendFrame(FrameType type, const QByteArray& body);
+	bool sendFrame(FrameType type, const QByteArray& body);
 	void sendError(const QString& code, const QString& message);
 	void noteActivity();
 	PeerChannel* createChannel(const ChannelSpec& spec);

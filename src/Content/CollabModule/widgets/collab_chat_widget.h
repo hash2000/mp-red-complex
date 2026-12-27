@@ -7,6 +7,10 @@
 #include <memory>
 
 class CollabHostService;
+class QEvent;
+class QDragEnterEvent;
+class QDragMoveEvent;
+class QDropEvent;
 class LanguageService;
 class StickerPackService;
 
@@ -48,7 +52,16 @@ signals:
 	/// Пользователь просит открыть документ управления стикер-паками.
 	void manageStickerPacksRequested();
 
+protected:
+	void dragEnterEvent(QDragEnterEvent* event) override;
+	void dragMoveEvent(QDragMoveEvent* event) override;
+	void dropEvent(QDropEvent* event) override;
+	/// Перехват перетаскивания файлов на любом дочернем виджете чата до его
+	/// собственного обработчика или глобального обработчика документов.
+	bool eventFilter(QObject* watched, QEvent* event) override;
+
 private:
+	bool handleFileDrag(QEvent* event);
 	void shareChat();
 
 	class Private;

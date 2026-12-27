@@ -409,6 +409,24 @@ BlockList parse(const QString& text) {
 			continue;
 		}
 
+		static const QRegularExpression filePattern(
+			QStringLiteral("^!file\\[([^\\]]*)\\]\\(([^\\)]+)\\)$"),
+			QRegularExpression::CaseInsensitiveOption);
+		const auto fileMatch = filePattern.match(trimmed);
+		if (fileMatch.hasMatch()) {
+			flushParagraph();
+			flushList();
+
+			FileBlock file;
+			file.name = fileMatch.captured(1);
+			file.source = fileMatch.captured(2).trimmed();
+			Block block;
+			block.content = file;
+			blocks.append(block);
+			index++;
+			continue;
+		}
+
 		static const QRegularExpression imagePattern(
 			QStringLiteral("^!\\[([^\\]]*)\\]\\(([^\\)]+)\\)$"));
 		const auto imageMatch = imagePattern.match(trimmed);
@@ -540,6 +558,11 @@ QString toPlainText(const BlockList& blocks) {
 				.arg(video->alt, video->source));
 			continue;
 		}
+		if (const auto* file = std::get_if<FileBlock>(&block.content)) {
+			lines.append(QStringLiteral("!file[%1](%2)")
+				.arg(file->name, file->source));
+			continue;
+		}
 		if (const auto* sticker = std::get_if<StickerBlock>(&block.content)) {
 			lines.append(QStringLiteral(":%1:").arg(sticker->stickerId));
 			continue;
@@ -667,6 +690,12 @@ QString toMarkdown(const BlockList& blocks) {
 		if (const auto* video = std::get_if<VideoBlock>(&block.content)) {
 			lines.append(QStringLiteral("!video[%1](%2)")
 				.arg(video->alt, video->source));
+			lines.append(QString());
+			continue;
+		}
+		if (const auto* file = std::get_if<FileBlock>(&block.content)) {
+			lines.append(QStringLiteral("!file[%1](%2)")
+				.arg(file->name, file->source));
 			lines.append(QString());
 			continue;
 		}

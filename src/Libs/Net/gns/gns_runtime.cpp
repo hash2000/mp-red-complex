@@ -206,6 +206,9 @@ void GnsRuntime::poll() {
 			}
 			link->deliver(data);
 		}
+		if (links.contains(connection) && links.value(connection)) {
+			links.value(connection)->flushOutgoing();
+		}
 	}
 }
 

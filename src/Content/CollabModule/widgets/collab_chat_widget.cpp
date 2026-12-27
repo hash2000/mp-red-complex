@@ -13,13 +13,18 @@
 #include "Libs/Collab/chat/chat_message.h"
 #include "Libs/Feed/model/feed_model.h"
 
+#include <QApplication>
 #include <QBuffer>
+#include <QChildEvent>
 #include <QDesktopServices>
 #include <QDir>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QFile>
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QMimeData>
 #include <QMimeDatabase>
 #include <QMimeType>
 #include <QPixmap>
@@ -27,6 +32,7 @@
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QStandardPaths>
+#include <QTimer>
 #include <QUrl>
 #include <QUuid>
 #include <QVBoxLayout>
@@ -50,6 +56,35 @@ QString cleanStickerToken(const QString& token) {
 	return clean;
 }
 
+QStringList localFilePaths(const QMimeData* mime) {
+	QStringList paths;
+	if (!mime || !mime->hasUrls()) {
+		return paths;
+	}
+	for (const auto& url : mime->urls()) {
+		if (!url.isLocalFile()) {
+			continue;
+		}
+		const QFileInfo info(url.toLocalFile());
+		if (info.isFile()) {
+			paths.append(info.absoluteFilePath());
+		}
+	}
+	return paths;
+}
+
+void installDropFilterTree(QWidget* widget, QObject* owner, bool isRoot) {
+	if (!widget || (!isRoot && widget->isWindow())) {
+		return;
+	}
+	widget->installEventFilter(owner);
+	const auto children = widget->findChildren<QWidget*>(QString(),
+		Qt::FindDirectChildrenOnly);
+	for (auto* child : children) {
+		installDropFilterTree(child, owner, false);
+	}
+}
+
 } // namespace
 
 class CollabChatWidget::Private {
@@ -66,6 +101,7 @@ public:
 	ChatTheme theme;
 	QPointer<StickerPackService> stickerPacks;
 	QHash<QString, QString> remoteStickerHashes;
+	QHash<QString, QString> pendingOpenFiles;
 	bool mediaSignalConnected = false;
 	bool modelAttachmentsScanned = false;
 
@@ -100,7 +136,7 @@ public:
 	void registerModelAttachments();
 	Feed::StickerMedia stickerMediaFor(const QString& token);
 	QPixmap stickerPixmapFor(const QString& token);
-	void openMediaSource(const QString& source);
+	void openMediaSource(const QString& source, const QString& fileName = {});
 	void openStickerMediaData(const Feed::StickerMedia& mediaData);
 
 	QVector<ChatStickerPackChoice> buildStickerChoices() const {
@@ -162,15 +198,28 @@ void CollabChatWidget::Private::applyMediaWiring() {
 				return {};
 			}
 			auto* store = hostGuard->mediaStore();
-			bool isVideo = false;
-			const QString source = store->importFileSource(filePath, &isVideo, error);
+			if (!store) {
+				if (error) {
+					*error = QStringLiteral("Хранилище вложений недоступно.");
+				}
+				return {};
+			}
+			const QString mime = CollabMediaStore::mimeForFile(filePath);
+			const QString source = store->importFileSource(filePath, nullptr, error);
 			if (source.isEmpty()) {
 				return {};
 			}
-			const QString alt = safeAlt(QFileInfo(filePath).completeBaseName());
-			return isVideo
-				? QStringLiteral("!video[%1](%2)").arg(alt, source)
-				: QStringLiteral("![%1](%2)").arg(alt, source);
+			const QFileInfo info(filePath);
+			if (CollabMediaStore::isImageMime(mime) || CollabMediaStore::isImageFile(filePath)) {
+				return QStringLiteral("![%1](%2)").arg(
+					safeAlt(info.completeBaseName()), source);
+			}
+			if (CollabMediaStore::isVideoMime(mime) || CollabMediaStore::isVideoFile(filePath)) {
+				return QStringLiteral("!video[%1](%2)").arg(
+					safeAlt(info.completeBaseName()), source);
+			}
+			return QStringLiteral("!file[%1](%2)").arg(
+				safeAlt(info.fileName()), source);
 		},
 		[hostGuard](const QImage& image, QString* error) -> QString {
 			if (!hostGuard || image.isNull()) {
@@ -229,13 +278,23 @@ void CollabChatWidget::Private::applyMediaWiring() {
 	context.openMedia = [this](const QString& source) {
 		openMediaSource(source);
 	};
+	context.openFile = [this](const QString& source, const QString& fileName) {
+		openMediaSource(source, fileName);
+	};
 	chat->setBlockContext(context);
 
 	if (auto* store = media(); store && !mediaSignalConnected) {
 		mediaSignalConnected = true;
 		QObject::connect(store, &CollabMediaStore::mediaAvailable, q,
-			[this](const QString&) {
+			[this](const QString& hash) {
 				refreshFeedContext();
+				if (pendingOpenFiles.contains(hash)) {
+					const QString pendingName = pendingOpenFiles.take(hash);
+					QTimer::singleShot(0, q, [this, hash, pendingName] {
+						openMediaSource(CollabMediaStore::sourceForHash(hash),
+							pendingName);
+					});
+				}
 			});
 	}
 }
@@ -368,21 +427,37 @@ void CollabChatWidget::Private::openStickerMediaData(
 	}
 }
 
-void CollabChatWidget::Private::openMediaSource(const QString& source) {
+void CollabChatWidget::Private::openMediaSource(const QString& source,
+	const QString& fileName) {
 	auto* store = media();
 	if (const auto hash = CollabMediaStore::hashFromSource(source)) {
-		if (store) {
-			const QString path = store->materializeFile(*hash);
+		if (store && store->has(*hash)) {
+			const QString path = store->materializeFile(*hash, fileName);
 			if (!path.isEmpty()) {
 				QDesktopServices::openUrl(QUrl::fromLocalFile(path));
 				return;
 			}
+			emit q->statusMessage(
+				QStringLiteral("Не удалось подготовить файл для открытия."), true);
+			return;
 		}
-		if (host && store && store->autoDownload()) {
-			host->requestMedia(*hash, roomId(), nullptr);
+		if (host && store) {
+			pendingOpenFiles.insert(*hash, fileName);
+			QString error;
+			if (host->requestMedia(*hash, roomId(), &error)) {
+				emit q->statusMessage(QStringLiteral(
+					"Файл запрошен у участников и откроется после загрузки."), false);
+			}
+			else {
+				pendingOpenFiles.remove(*hash);
+				emit q->statusMessage(error.isEmpty()
+					? QStringLiteral("Не удалось запросить файл у участников.")
+					: error, true);
+			}
+			return;
 		}
 		emit q->statusMessage(
-			QStringLiteral("Медиа пока недоступно: запрошено у участников."), true);
+			QStringLiteral("Медиа пока недоступно."), true);
 		return;
 	}
 	if (source.contains(QStringLiteral("://"))) {
@@ -558,9 +633,75 @@ CollabChatWidget::CollabChatWidget(CollabHostService* host,
 
 	d->chat->setOwnAuthor(host ? host->localSubject() : QString());
 	refresh();
+
+	// Сам чат становится ближайшим acceptDrops-предком вместо DocumentArea,
+	// а фильтр на всех потомках перехватывает сброс и на дочерних acceptDrops.
+	setAcceptDrops(true);
+	installDropFilterTree(this, this, true);
 }
 
 CollabChatWidget::~CollabChatWidget() = default;
+
+bool CollabChatWidget::handleFileDrag(QEvent* event) {
+	const QEvent::Type type = event->type();
+	if (type != QEvent::DragEnter && type != QEvent::DragMove
+		&& type != QEvent::Drop) {
+		return false;
+	}
+	auto* dragEvent = static_cast<QDragMoveEvent*>(event);
+	auto* input = d->chat && d->chat->inputWidget()
+		? d->chat->inputWidget() : nullptr;
+	if (!input || input->isReadOnly()) {
+		return false;
+	}
+	const QStringList paths = localFilePaths(dragEvent->mimeData());
+	if (paths.isEmpty()) {
+		return false;
+	}
+	if (auto* modal = QApplication::activeModalWidget()) {
+		if (modal->isVisible() && modal != window()) {
+			return false;
+		}
+	}
+
+	dragEvent->acceptProposedAction();
+	if (type == QEvent::Drop) {
+		// Событие поглощается целиком: глобальный DocumentArea не откроет файл.
+		input->addFileAttachments(paths);
+	}
+	return true;
+}
+
+void CollabChatWidget::dragEnterEvent(QDragEnterEvent* event) {
+	if (!handleFileDrag(event)) {
+		QWidget::dragEnterEvent(event);
+	}
+}
+
+void CollabChatWidget::dragMoveEvent(QDragMoveEvent* event) {
+	if (!handleFileDrag(event)) {
+		QWidget::dragMoveEvent(event);
+	}
+}
+
+void CollabChatWidget::dropEvent(QDropEvent* event) {
+	if (!handleFileDrag(event)) {
+		QWidget::dropEvent(event);
+	}
+}
+
+bool CollabChatWidget::eventFilter(QObject* watched, QEvent* event) {
+	if (event->type() == QEvent::ChildAdded) {
+		auto* child = static_cast<QChildEvent*>(event)->child();
+		if (auto* childWidget = qobject_cast<QWidget*>(child)) {
+			installDropFilterTree(childWidget, this, false);
+		}
+	}
+	else if (handleFileDrag(event)) {
+		return true;
+	}
+	return QWidget::eventFilter(watched, event);
+}
 
 void CollabChatWidget::setStickerService(StickerPackService* service) {
 	d->stickerPacks = service;

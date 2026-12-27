@@ -42,6 +42,7 @@ target_link_libraries(TestCollabNetwork PRIVATE
 	Qt6::Widgets
 	Qt6::Test
 	RedComplexCollabModule
+	RedComplexDocumentsUI
 	RedComplexCollab
 	RedComplexNet
 	RedComplexIdentity

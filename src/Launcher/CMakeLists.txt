@@ -112,3 +112,12 @@ if(WIN32)
 			COMMENT "Copying OpenSSL DLLs from vcpkg"
 	)
 endif()
+
+if(RedComplex_JPEG_PLUGIN_RUNTIME_DLL)
+	add_custom_command(TARGET Launcher POST_BUILD
+		COMMAND ${CMAKE_COMMAND} -E copy_if_different
+			"${RedComplex_JPEG_PLUGIN_RUNTIME_DLL}"
+			"$<TARGET_FILE_DIR:Launcher>"
+		VERBATIM
+	)
+endif()

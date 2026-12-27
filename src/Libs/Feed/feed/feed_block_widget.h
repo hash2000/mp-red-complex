@@ -33,6 +33,11 @@ using MediaProvider = std::function<QByteArray(const QString& source)>;
 /// проигрывателем). Без обработчика блок открывает `source` через QDesktopServices.
 using MediaOpenHandler = std::function<void(const QString& source)>;
 
+/// Открыть файл по явному запросу: источник (`media:<hash>` или путь) и
+/// исходное имя файла, чтобы получатель сохранил правильное расширение.
+using FileOpenHandler = std::function<void(const QString& source,
+	const QString& fileName)>;
+
 /// Данные медиа-стикера (картинка, gif или короткое видео) из базы паков.
 struct StickerMedia {
 	QByteArray data;
@@ -58,6 +63,7 @@ struct BlockContext {
 	StickerOpenHandler openStickerMedia;
 	MediaProvider media;
 	MediaOpenHandler openMedia;
+	FileOpenHandler openFile;
 	/// Размеры блочного стикера (`Markdown::StickerBlock`) в пикселях: предел
 	/// ширины и высоты самой картинки (сохраняет пропорции) и высота заглушки,
 	/// пока картинка недоступна. Задаёт потребитель (у чата — `chat.yaml`).
