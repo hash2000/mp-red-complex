@@ -22,22 +22,24 @@ void RelayPeerLink::setReceiver(IPeerLinkReceiver* newReceiver) {
 	receiver = newReceiver;
 }
 
-bool RelayPeerLink::send(const QByteArray& data) {
+SendStatus RelayPeerLink::send(const QByteArray& data, Reliability reliability) {
+	// RelayPeerLink ходит поверх TCP-потока: канал передачи сам надёжен.
+	Q_UNUSED(reliability);
 	if (!open) {
-		return false;
+		return SendStatus::ChannelClosed;
 	}
 	if (!connected) {
 		if (pending.size() + data.size() > kMaxPendingBytes) {
-			return false;
+			return SendStatus::Backpressure;
 		}
 		pending.append(data);
-		return true;
+		return SendStatus::Ok;
 	}
 	if (!transport) {
-		return false;
+		return SendStatus::ChannelClosed;
 	}
 	transport->sendData(peer, data);
-	return true;
+	return SendStatus::Ok;
 }
 
 void RelayPeerLink::close() {

@@ -1299,11 +1299,31 @@ collab action=status
   контракт и рукопожатие, байты ходят через event loop. Используется в
   `tests/net` и как эталон поведения.
 - `gns/` — `GnsRuntime` (глобальный callback GNS, опрос сообщений раз в 10 мс,
-  идентичность из `peerId`), `GnsPeerLink` (FIFO-очередь кадров до Connected и
-  при переполнении буфера GNS с досылкой на poll-тиках, надёжная
-  отправка, linger при закрытии) и `GnsPeerTransport` (`CreateListenSocketIP`,
+  идентичность из `peerId`), `GnsPeerLink` и `GnsPeerTransport` (`CreateListenSocketIP`,
   `CreateListenSocketP2P`, `ConnectByIPAddress`, `ConnectP2P`, `AcceptConnection`).
   Контракт и рукопожатие те же, что у loopback.
+
+`Reliability` канала (`IPeerChannel` → `PeerConnection::send` → `IPeerLink::send(data, reliability)`
+→ транспорт) доведена до GNS: `GnsPeerLink` выбирает флаги GNS через
+`GnsPeerLink::sendFlagsForReliability` и разделяет поведение очереди:
+
+- `Reliable` / `ReliableOrdered` → `k_nSteamNetworkingSend_Reliable` и FIFO-очередь
+  кадров в `GnsPeerLink` (предел 64 МиБ) с досылкой на poll-тиках при
+  `LimitExceeded` GNS. Рукопожатие, Ping/Pong/Bye всегда идут с `ReliableOrdered`.
+- `Unreliable` / `UnreliableOrdered` → `k_nSteamNetworkingSend_Unreliable` и
+  **отправка напрямую без очереди повторов**. При перегрузке (`LimitExceeded` и
+  других транзиентных кодах) линк возвращает `Backpressure`, а `PeerConnection`
+  для Unreliable трактует его как штатный пропуск: `stats().messagesDropped++`,
+  наружу возвращается `Ok` (без ложных ошибок и повторной отправки устаревших
+  пакетов вроде курсора presence). `pendingBytes()` у `IPeerLink` /
+  `PeerConnection` / `IPeerChannel` отражает байты очереди надёжной досылки.
+
+Канал `presence` (id 7) в плане `CollabNetworkService` объявлен `Unreliable` и
+после рукопожатия получает `defaultReliability = Unreliable` (handshake
+проверяет совпадение надёжности канала у обоих пиров), поэтому кадры presence
+теперь фактически идут через GNS как ненадёжные. `LoopbackLink` игнорирует
+надёжность (мгновенная доставка через event loop), `RelayPeerLink` поверх TCP
+остаётся надёжным потоком.
 - `relay/` — `RelayServer` (TCP, только `peerId`/`appId`, пересылка без
   хранения) и `RelayTransport` (`IPeerTransport`/`IPeerLink` поверх TCP) —
   резервный интернет-путь без ICE/SDR. `Servers/Rendezvous` — исполняемый файл

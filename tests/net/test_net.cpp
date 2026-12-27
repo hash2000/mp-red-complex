@@ -10,13 +10,17 @@
 #include "Libs/Net/protocol/handshake_frame.h"
 #include "Libs/Net/relay/relay_server.h"
 #include "Libs/Net/relay/relay_transport.h"
+#include "Libs/Net/session/peer_connection.h"
 
 #ifdef REDCOMPLEX_WITH_GNS
+#include "Libs/Net/gns/gns_peer_link.h"
 #include "Libs/Net/gns/gns_peer_transport.h"
 #include "Libs/Net/gns/gns_runtime.h"
+#include <steam/steamnetworkingtypes.h>
 #endif
 
 #include <QJsonDocument>
+#include <QPointer>
 
 namespace {
 
@@ -103,6 +107,78 @@ public:
 	int openedChannels = 0;
 };
 
+/// Тестовый IPeerLink между двумя PeerConnection с управляемым backpressure:
+/// фиксирует надёжность, с которой PeerConnection обращается к линку.
+class RecordingLink final : public IPeerLink {
+public:
+	void setReceiver(IPeerLinkReceiver* newReceiver) override {
+		receiver = newReceiver;
+	}
+
+	SendStatus send(const QByteArray& data, Reliability reliability) override {
+		sentReliabilities.append(reliability);
+		if (!open) {
+			return SendStatus::ChannelClosed;
+		}
+		if (simulateBackpressure) {
+			return SendStatus::Backpressure;
+		}
+		const QPointer<PeerConnection> guard(target);
+		if (guard) {
+			QTimer::singleShot(0, guard.data(), [guard, data] {
+				if (guard) {
+					guard->onLinkData(data);
+				}
+			});
+		}
+		return SendStatus::Ok;
+	}
+
+	void close() override { open = false; }
+	bool isOpen() const override { return open; }
+	qint64 pendingBytes() const override { return simulatedPendingBytes; }
+
+	QPointer<PeerConnection> target;
+	IPeerLinkReceiver* receiver = nullptr;
+	QVector<Reliability> sentReliabilities;
+	bool simulateBackpressure = false;
+	qint64 simulatedPendingBytes = 0;
+	bool open = true;
+};
+
+class RecordingConnectionHost final : public PeerConnectionHost {
+public:
+	void onPeerConnected(PeerConnection& connection,
+		const HandshakeMessage& remote) override {
+		Q_UNUSED(connection);
+		Q_UNUSED(remote);
+		connectedCount++;
+	}
+	void onPeerDisconnected(PeerConnection& connection,
+		DisconnectReason reason) override {
+		Q_UNUSED(connection);
+		Q_UNUSED(reason);
+		disconnectedCount++;
+	}
+	void onConnectionMessage(PeerConnection& connection, ChannelId channel,
+		const QByteArray& payload) override {
+		Q_UNUSED(connection);
+		channels.append(channel);
+		payloads.append(payload);
+	}
+	void onConnectionError(PeerConnection& connection,
+		const QString& error) override {
+		Q_UNUSED(connection);
+		errors.append(error);
+	}
+
+	int connectedCount = 0;
+	int disconnectedCount = 0;
+	QVector<ChannelId> channels;
+	QVector<QByteArray> payloads;
+	QStringList errors;
+};
+
 } // namespace
 
 class TestNet : public QObject {
@@ -123,11 +199,13 @@ private slots:
 	void testDiscovery_FindsPeer();
 	void testDiscovery_FiltersAppId();
 	void testRelay_ConnectsAndExchangesMessages();
+	void testReliability_ReachesLinkAndDropsUnreliableOnBackpressure();
 #ifdef REDCOMPLEX_WITH_GNS
 	void testGns_PeerIdIdentity();
 	void testGns_P2PListen();
 	void testGns_ConnectsOverLocalhost();
 	void testGns_ConnectsByAddressWithoutPeerId();
+	void testGns_ReliabilityFlagsAndUnreliableChannel();
 #endif
 };
 
@@ -574,6 +652,98 @@ void TestNet::testRelay_ConnectsAndExchangesMessages() {
 	server.stop();
 }
 
+void TestNet::testReliability_ReachesLinkAndDropsUnreliableOnBackpressure() {
+	const auto keysA = Identity::fromMasterSeed(makeSeed(41));
+	const auto keysB = Identity::fromMasterSeed(makeSeed(42));
+	QVERIFY(keysA.has_value() && keysB.has_value());
+
+	auto configA = makeConfig(*keysA, QStringLiteral("Alice"),
+		QByteArrayLiteral("redcomplex.tools"), { QStringLiteral("doc.chat") });
+	auto configB = makeConfig(*keysB, QStringLiteral("Bob"),
+		QByteArrayLiteral("redcomplex.tools"), { QStringLiteral("doc.chat") });
+	const QVector<ChannelSpec> channels = {
+		{ 0, QStringLiteral("control"), Reliability::ReliableOrdered, 64 * 1024 },
+		{ 2, QStringLiteral("assets"), Reliability::Reliable, 64 * 1024 },
+		{ 7, QStringLiteral("presence"), Reliability::Unreliable, 16 * 1024 },
+	};
+	configA.channels = channels;
+	configB.channels = channels;
+	configA.role = PeerRole::Guest;
+	configB.role = PeerRole::Host;
+
+	RecordingConnectionHost hostA;
+	RecordingConnectionHost hostB;
+	PeerConnection connectionA(configA, &hostA);
+	PeerConnection connectionB(configB, &hostB);
+
+	auto linkA = std::make_unique<RecordingLink>();
+	auto* rawA = linkA.get();
+	auto linkB = std::make_unique<RecordingLink>();
+	auto* rawB = linkB.get();
+	rawA->target = &connectionB;
+	rawB->target = &connectionA;
+	connectionA.setLink(std::move(linkA));
+	connectionB.setLink(std::move(linkB));
+
+	connectionA.startInitiator();
+	connectionB.startResponder();
+	QTRY_VERIFY_WITH_TIMEOUT(connectionA.isConnected()
+		&& connectionB.isConnected(), 5000);
+	QVERIFY(connectionA.channel(7));
+	QVERIFY(connectionA.channel(2));
+
+	rawA->sentReliabilities.clear();
+	// Надёжность по умолчанию берётся из спецификации канала 7 (presence).
+	QCOMPARE(connectionA.channel(7)->send(QByteArrayLiteral("p1")),
+		SendStatus::Ok);
+	QCOMPARE(rawA->sentReliabilities.size(), 1);
+	QCOMPARE(rawA->sentReliabilities.first(), Reliability::Unreliable);
+
+	QCOMPARE(connectionA.channel(2)->send(QByteArrayLiteral("f1")),
+		SendStatus::Ok);
+	QCOMPARE(rawA->sentReliabilities.last(), Reliability::Reliable);
+	QCOMPARE(connectionA.channel(0)->send(QByteArrayLiteral("c1")),
+		SendStatus::Ok);
+	QCOMPARE(rawA->sentReliabilities.last(), Reliability::ReliableOrdered);
+
+	// Явная надёжность одного сообщения тоже доходит до линка.
+	QCOMPARE(connectionA.channel(2)->send(QByteArrayLiteral("u1"),
+		Reliability::Unreliable), SendStatus::Ok);
+	QCOMPARE(rawA->sentReliabilities.last(), Reliability::Unreliable);
+
+	rawA->simulatedPendingBytes = 4321;
+	QCOMPARE(connectionA.pendingBytes(), qint64(4321));
+	QCOMPARE(connectionA.channel(7)->pendingBytes(), qint64(4321));
+	rawA->simulatedPendingBytes = 0;
+
+	// Для Unreliable перегрузка линка — штатное отбрасывание: наружу Ok,
+	// счётчик messagesDropped растёт, messagesSent и приём не растут.
+	rawA->simulateBackpressure = true;
+	const ChannelStats beforeUnreliable = connectionA.channel(7)->stats();
+	QCOMPARE(connectionA.channel(7)->send(QByteArrayLiteral("dropped")),
+		SendStatus::Ok);
+	const ChannelStats afterUnreliable = connectionA.channel(7)->stats();
+	QCOMPARE(afterUnreliable.messagesDropped,
+		beforeUnreliable.messagesDropped + 1);
+	QCOMPARE(afterUnreliable.messagesSent, beforeUnreliable.messagesSent);
+
+	// Для Reliable backpressure пробрасывается вызывающему, кадр не отбрасывается.
+	const ChannelStats beforeReliable = connectionA.channel(2)->stats();
+	QCOMPARE(connectionA.channel(2)->send(QByteArrayLiteral("kept")),
+		SendStatus::Backpressure);
+	const ChannelStats afterReliable = connectionA.channel(2)->stats();
+	QCOMPARE(afterReliable.messagesSent, beforeReliable.messagesSent);
+	QCOMPARE(afterReliable.messagesDropped, beforeReliable.messagesDropped);
+	rawA->simulateBackpressure = false;
+
+	QTRY_VERIFY_WITH_TIMEOUT(hostB.channels.contains(7)
+		&& hostB.payloads.contains(QByteArrayLiteral("p1")), 3000);
+	QVERIFY(!hostB.payloads.contains(QByteArrayLiteral("dropped")));
+
+	connectionA.disconnect(DisconnectReason::LocalRequest);
+	connectionB.disconnect(DisconnectReason::LocalRequest);
+}
+
 #ifdef REDCOMPLEX_WITH_GNS
 void TestNet::testGns_PeerIdIdentity() {
 	const auto keys = Identity::fromMasterSeed(makeSeed(23));
@@ -692,6 +862,89 @@ void TestNet::testGns_ConnectsByAddressWithoutPeerId() {
 	QTRY_VERIFY_WITH_TIMEOUT(aliceListener.connected.size() == 1
 		&& bobListener.connected.size() == 1, 10000);
 	QCOMPARE(aliceListener.connected.first().id, bob.localPeerId());
+}
+
+void TestNet::testGns_ReliabilityFlagsAndUnreliableChannel() {
+	QCOMPARE(GnsPeerLink::sendFlagsForReliability(Reliability::Unreliable),
+		int(k_nSteamNetworkingSend_Unreliable));
+	QCOMPARE(GnsPeerLink::sendFlagsForReliability(Reliability::UnreliableOrdered),
+		int(k_nSteamNetworkingSend_Unreliable));
+	QCOMPARE(GnsPeerLink::sendFlagsForReliability(Reliability::Reliable),
+		int(k_nSteamNetworkingSend_Reliable));
+	QCOMPARE(GnsPeerLink::sendFlagsForReliability(Reliability::ReliableOrdered),
+		int(k_nSteamNetworkingSend_Reliable));
+	QVERIFY(!(GnsPeerLink::sendFlagsForReliability(Reliability::Unreliable)
+		& k_nSteamNetworkingSend_Reliable));
+	QVERIFY(GnsPeerLink::sendFlagsForReliability(Reliability::Reliable)
+		& k_nSteamNetworkingSend_Reliable);
+
+	const auto aliceKeys = Identity::fromMasterSeed(makeSeed(51));
+	const auto bobKeys = Identity::fromMasterSeed(makeSeed(52));
+	QVERIFY(aliceKeys.has_value() && bobKeys.has_value());
+
+	GnsPeerTransport alice;
+	GnsPeerTransport bob;
+	RecordingListener aliceListener;
+	RecordingListener bobListener;
+	alice.setListener(&aliceListener);
+	bob.setListener(&bobListener);
+
+	auto aliceConfig = makeConfig(*aliceKeys, QStringLiteral("Alice"),
+		QByteArrayLiteral("redcomplex.tools"), { QStringLiteral("doc.chat") });
+	auto bobConfig = makeConfig(*bobKeys, QStringLiteral("Bob"),
+		QByteArrayLiteral("redcomplex.tools"), { QStringLiteral("doc.chat") });
+	const QVector<ChannelSpec> channels = {
+		{ 0, QStringLiteral("control"), Reliability::ReliableOrdered, 64 * 1024 },
+		{ 2, QStringLiteral("assets"), Reliability::Reliable, 64 * 1024 },
+		{ 7, QStringLiteral("presence"), Reliability::Unreliable, 16 * 1024 },
+	};
+	aliceConfig.channels = channels;
+	bobConfig.channels = channels;
+	aliceConfig.lanDiscovery = false;
+	bobConfig.lanDiscovery = false;
+	QVERIFY(alice.start(aliceConfig));
+	QVERIFY(bob.start(bobConfig));
+
+	PeerInfo peer;
+	peer.address = QHostAddress::LocalHost;
+	peer.port = bob.localPort();
+	QVERIFY(alice.connectTo(peer));
+	QTRY_VERIFY_WITH_TIMEOUT(aliceListener.connected.size() == 1
+		&& bobListener.connected.size() == 1, 10000);
+
+	auto* presenceChannel = alice.channel(bob.localPeerId(), 7);
+	QVERIFY(presenceChannel);
+	const QByteArray presencePayload = QByteArrayLiteral("unreliable-presence");
+	QCOMPARE(presenceChannel->send(presencePayload), SendStatus::Ok);
+	const auto hasPresence = [&]() {
+		for (const auto& message : bobListener.messages) {
+			if (message.channel == 7 && message.payload == presencePayload) {
+				return true;
+			}
+		}
+		return false;
+	};
+	QTRY_VERIFY_WITH_TIMEOUT(hasPresence(), 5000);
+
+	// Соседний надёжный канал через ту же GNS-линку продолжает доставлять крупные
+	// данные без потерь (совместная работа очереди reliable и прямой отправки).
+	auto* assetsChannel = alice.channel(bob.localPeerId(), 2);
+	QVERIFY(assetsChannel);
+	const QByteArray assetPayload(48 * 1024, 'A');
+	QCOMPARE(assetsChannel->send(assetPayload), SendStatus::Ok);
+	const auto hasAsset = [&]() {
+		for (const auto& message : bobListener.messages) {
+			if (message.channel == 2 && message.payload == assetPayload) {
+				return true;
+			}
+		}
+		return false;
+	};
+	QTRY_VERIFY_WITH_TIMEOUT(hasAsset(), 5000);
+	QVERIFY(!assetsChannel->stats().messagesDropped);
+
+	alice.disconnect(bob.localPeerId(), DisconnectReason::LocalRequest);
+	QTRY_VERIFY_WITH_TIMEOUT(!bobListener.disconnected.isEmpty(), 5000);
 }
 #endif
 

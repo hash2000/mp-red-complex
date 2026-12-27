@@ -16,9 +16,11 @@ public:
 	void connectTo(LoopbackLink* other);
 
 	void setReceiver(IPeerLinkReceiver* receiver) override;
-	bool send(const QByteArray& data) override;
+	SendStatus send(const QByteArray& data,
+		Reliability reliability = Reliability::ReliableOrdered) override;
 	void close() override;
 	bool isOpen() const override;
+	qint64 pendingBytes() const override { return 0; }
 
 private:
 	void deliver(const QByteArray& data);

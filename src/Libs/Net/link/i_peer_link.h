@@ -1,4 +1,6 @@
 #pragma once
+#include "Libs/Net/net_types.h"
+
 #include <QByteArray>
 
 class IPeerLinkReceiver {
@@ -15,9 +17,14 @@ public:
 	virtual ~IPeerLink() = default;
 
 	virtual void setReceiver(IPeerLinkReceiver* receiver) = 0;
-	/// Поставить кадр в очередь на отправку; false — очередь/канал не приняли
-	/// кадр (например, Backpressure), а не «отправлено молча с потерей».
-	virtual bool send(const QByteArray& data) = 0;
+	/// Поставить кадр на отправку с заданной надёжностью. Для Unreliable линк
+	/// при перегрузке может отбросить кадр и вернуть Backpressure — вызывающий
+	/// (`PeerConnection`) решает, считать ли это штатным пропуском по политике
+	/// канала или ошибкой надёжной передачи.
+	virtual SendStatus send(const QByteArray& data,
+		Reliability reliability = Reliability::ReliableOrdered) = 0;
 	virtual void close() = 0;
 	virtual bool isOpen() const = 0;
+	/// Байты, ожидающие фактической передачи в очереди линка (для backpressure).
+	virtual qint64 pendingBytes() const = 0;
 };

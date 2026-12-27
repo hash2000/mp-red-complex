@@ -535,6 +535,7 @@ private slots:
 	void testChatInput_AttachmentAreaAndArbitraryFiles();
 	void testChat_DropFilesEverywhereAndSendAllAsGroup();
 	void testChatMedia_JoinReceivesJpgAndPngIntoGroup();
+	void testPresence_GnsUnreliableChannelDelivery();
 	void testChatMedia_NetworkChunksAndHashVerification();
 };
 
@@ -4330,6 +4331,56 @@ void TestCollabNetwork::testStickers_NetworkDeliveryToDownloads() {
 	}
 }
 
+
+void TestCollabNetwork::testPresence_GnsUnreliableChannelDelivery() {
+	TestController aliceController;
+	TestController bobController;
+	auto aliceNetwork = makeGnsService(aliceController, 223, QStringLiteral("Alice"));
+	auto bobNetwork = makeGnsService(bobController, 224, QStringLiteral("Bob"));
+	QVERIFY(aliceNetwork && bobNetwork);
+
+	CollabHostService aliceHost(aliceNetwork.get(), nullptr,
+		std::make_unique<MemoryStorage>());
+	CollabHostService bobHost(bobNetwork.get(), nullptr,
+		std::make_unique<MemoryStorage>());
+	QString error;
+	auto descriptor = makeServiceDescriptor(QStringLiteral("svc-pres"),
+		QStringLiteral("alice"));
+	QVERIFY2(aliceHost.createService(descriptor, &error), qPrintable(error));
+	QVERIFY2(aliceNetwork->setEnabled(true, &error), qPrintable(error));
+	QVERIFY2(bobNetwork->setEnabled(true, &error), qPrintable(error));
+	QVERIFY(bobNetwork->connectTo(QHostAddress::LocalHost,
+		aliceNetwork->localPort(), QString(), &error));
+	QTRY_COMPARE_WITH_TIMEOUT(aliceNetwork->peers().size(), 1, 3000);
+	QTRY_COMPARE_WITH_TIMEOUT(bobNetwork->peers().size(), 1, 3000);
+	const PeerId alicePeer = aliceNetwork->localPeerId();
+	QTRY_VERIFY_WITH_TIMEOUT(bobHost.remoteCatalog(alicePeer).has_value()
+		&& bobHost.remoteCatalog(alicePeer)->service(
+			QStringLiteral("svc-pres")).has_value(), 3000);
+	QVERIFY2(bobHost.joinService(alicePeer, QStringLiteral("svc-pres"),
+		descriptor.document.id, &error), qPrintable(error));
+	QTRY_VERIFY_WITH_TIMEOUT(bobHost.can(QStringLiteral("svc-pres"),
+		QStringLiteral("board.view")), 3000);
+
+	// Канал 7 в плане CollabNetworkService имеет defaultReliability Unreliable:
+	// кадр уходит GNS Unreliable (не в очереди надёжных повторов) и разбирается
+	// на хосте обработчиком именно канала kCollabPresenceChannel.
+	const QByteArray peerKey = bobNetwork->localPeerId().toHex();
+	CollabPresence outgoing;
+	outgoing.boardCursor = QPointF(17.5, 42.25);
+	outgoing.tool = QStringLiteral("cursor");
+	outgoing.visible = true;
+	QVERIFY2(bobHost.sendPresence(QStringLiteral("svc-pres"),
+		descriptor.document.id, outgoing, &error), qPrintable(error));
+
+	QTRY_VERIFY_WITH_TIMEOUT(!aliceHost.presence(QStringLiteral("svc-pres"),
+		descriptor.document.id).isEmpty(), 5000);
+	const QVector<CollabPresence> received = aliceHost.presence(
+		QStringLiteral("svc-pres"), descriptor.document.id);
+	QCOMPARE(received.size(), 1);
+	QCOMPARE(received.first().peerId, QString::fromLatin1(peerKey.toLower()));
+	QCOMPARE(received.first().boardCursor, QPointF(17.5, 42.25));
+}
 
 void TestCollabNetwork::testChatMedia_JoinReceivesJpgAndPngIntoGroup() {
 	TestController aliceController;

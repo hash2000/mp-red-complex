@@ -31,12 +31,62 @@ void GnsPeerLink::setReceiver(IPeerLinkReceiver* newReceiver) {
 	receiver = newReceiver;
 }
 
-bool GnsPeerLink::send(const QByteArray& data) {
-	if (!open) {
-		return false;
+int GnsPeerLink::sendFlagsForReliability(Reliability reliability) {
+	switch (reliability) {
+	case Reliability::Unreliable:
+	case Reliability::UnreliableOrdered:
+		return k_nSteamNetworkingSend_Unreliable;
+	case Reliability::Reliable:
+	case Reliability::ReliableOrdered:
+		return k_nSteamNetworkingSend_Reliable;
 	}
+	return k_nSteamNetworkingSend_Reliable;
+}
+
+namespace {
+
+bool isUnreliable(Reliability reliability) {
+	return reliability == Reliability::Unreliable
+		|| reliability == Reliability::UnreliableOrdered;
+}
+
+} // namespace
+
+SendStatus GnsPeerLink::send(const QByteArray& data, Reliability reliability) {
+	if (!open) {
+		return SendStatus::ChannelClosed;
+	}
+	if (isUnreliable(reliability)) {
+		if (!connected || connection == k_HSteamNetConnection_Invalid) {
+			return SendStatus::Backpressure;
+		}
+		auto* sockets = SteamNetworkingSockets();
+		if (!sockets) {
+			return SendStatus::ChannelClosed;
+		}
+
+		// Unreliable кадры никогда не кладутся в очередь повторов: устаревший
+		// пакет (курсор, кадр аудио/видео) лучше пропустить, чем доставить позже.
+		const EResult result = sockets->SendMessageToConnection(connection,
+			data.constData(), static_cast<uint32>(data.size()),
+			sendFlagsForReliability(reliability), nullptr);
+		if (result == k_EResultOK) {
+			return SendStatus::Ok;
+		}
+		if (result == k_EResultLimitExceeded || result == k_EResultIgnored
+			|| result == k_EResultBusy || result == k_EResultRateLimitExceeded) {
+			return SendStatus::Backpressure;
+		}
+		if (result == k_EResultInvalidParam) {
+			return SendStatus::TooLarge;
+		}
+		qWarning() << "GnsPeerLink unreliable SendMessage failed:"
+			<< int(result) << data.size();
+		return SendStatus::ChannelClosed;
+	}
+
 	if (outgoingBytes + data.size() > kMaxOutgoingBytes) {
-		return false;
+		return SendStatus::Backpressure;
 	}
 
 	// Каждый кадр очереди остаётся отдельным сообщением GNS: склейка нескольких
@@ -44,7 +94,7 @@ bool GnsPeerLink::send(const QByteArray& data) {
 	outgoingQueue.enqueue(data);
 	outgoingBytes += data.size();
 	flushOutgoing();
-	return true;
+	return SendStatus::Ok;
 }
 
 bool GnsPeerLink::flushOutgoing() {
