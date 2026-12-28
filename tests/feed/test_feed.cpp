@@ -145,6 +145,7 @@ private slots:
 	void loadOlderPrependsHistory();
 	void depthLimitDropsOldest();
 	void appendKeepsOrder();
+	void updateAndRemoveEntries();
 	void storageReceivesRequestedLimit();
 	void blockSpacingAndPaddingApplied();
 	void viewAlignsToBottom();
@@ -198,6 +199,35 @@ void TestFeed::reloadLoadsNewestPage() {
 	QCOMPARE(model.entries().first().id, QStringLiteral("e151"));
 	QVERIFY(model.hasOlder());
 	QVERIFY(raw->loadCalls >= 1);
+}
+
+void TestFeed::updateAndRemoveEntries() {
+	Feed::Model model;
+	model.setStorage(std::make_unique<MemoryFeedStorage>(5));
+	model.reload();
+	QCOMPARE(model.count(), 5);
+
+	QSignalSpy updatedSpy(&model, &Feed::Model::updated);
+	QSignalSpy removedSpy(&model, &Feed::Model::removed);
+
+	Feed::Entry replacement = makeEntry(QStringLiteral("e3"), 999);
+	replacement.data = QStringLiteral("changed");
+	QVERIFY(model.update(replacement));
+	QCOMPARE(updatedSpy.count(), 1);
+	QCOMPARE(model.count(), 5);
+	QCOMPARE(model.entries().at(2).data.toString(), QStringLiteral("changed"));
+	// Порядковый номер сохраняется, даже если запись пришла с другим sequence.
+	QCOMPARE(model.entries().at(2).sequence, qint64(3));
+	QVERIFY(!model.update(makeEntry(QStringLiteral("missing"), 1)));
+	QCOMPARE(updatedSpy.count(), 1);
+
+	QVERIFY(model.remove(QStringLiteral("e2")));
+	QCOMPARE(removedSpy.count(), 1);
+	QCOMPARE(model.count(), 4);
+	QVERIFY(!model.contains(QStringLiteral("e2")));
+	QCOMPARE(model.entries().at(1).id, QStringLiteral("e3"));
+	QVERIFY(!model.remove(QStringLiteral("e2")));
+	QCOMPARE(removedSpy.count(), 1);
 }
 
 void TestFeed::loadOlderPrependsHistory() {

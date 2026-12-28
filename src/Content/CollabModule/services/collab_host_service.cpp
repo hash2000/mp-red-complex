@@ -1501,16 +1501,71 @@ public:
 		if (!q || serviceId.isEmpty()) {
 			return;
 		}
-		const auto history = q->chatHistory(serviceId, 500);
-		for (int i = history.size() - 1; i >= 0; i--) {
+		ChatJournal* journal = chatJournalFor(serviceId);
+		const auto history = journal ? journal->syncHistory(500)
+			: QVector<ChatMessage>();
+		for (const auto& item : history) {
+			ChatMessage snapshot = item;
+			snapshot.fromAuthor = false;
+			snapshot.sync = true;
 			sendToChannel(peer, kControlChannel,
-				ChatMessages::encode(history.at(i)));
+				ChatMessages::encode(snapshot));
 		}
 		// Снапшот истории несёт мелкие статичные картинки сразу; видео и gif
 		// получатель запрашивает отдельно по media-request.
 		qint64 budget = kHistoryMediaPushBudget;
-		for (int i = history.size() - 1; i >= 0 && budget > 0; i--) {
-			pushSmallImagesForMessage(peer, history.at(i), &budget);
+		for (const auto& item : history) {
+			if (item.deleted || budget <= 0) {
+				continue;
+			}
+			pushSmallImagesForMessage(peer, item, &budget);
+		}
+	}
+
+	void sendOwnChatStatesToHost(const QString& serviceId) {
+		if (!q || serviceId.isEmpty()) {
+			return;
+		}
+		const auto runtime = runtimeFor(serviceId);
+		if (!runtime || runtime->hosting || runtime->hostPeer.isEmpty()) {
+			return;
+		}
+		ChatJournal* journal = chatJournalFor(serviceId);
+		if (!journal) {
+			return;
+		}
+		const auto ownStates = journal->authorStates(q->localSubject());
+		for (const auto& item : ownStates) {
+			ChatMessage state = item;
+			state.fromAuthor = false;
+			state.sync = true;
+			sendToChannel(runtime->hostPeer, kControlChannel,
+				ChatMessages::encodeUpdate(state));
+		}
+	}
+
+	void requestChatMediaForMessage(ChatMessage& message) {
+		if (message.deleted) {
+			return;
+		}
+		if (auto* store = ensureMediaStore(); store && store->autoDownload()) {
+			for (const auto& value : message.attachments) {
+				const QString hash = value.toObject()
+					.value(QStringLiteral("hash")).toString();
+				if (CollabMediaStore::isHexHash(hash) && !store->has(hash)) {
+					q->requestMedia(hash, message.serviceId, nullptr);
+				}
+			}
+		}
+		collectIncomingStickers(message);
+	}
+
+	void emitChatStateSignals(const ChatMessage& state) {
+		if (state.deleted) {
+			emit q->chatMessageRemoved(state.serviceId, state.id);
+		}
+		else {
+			emit q->chatMessageReceived(state.serviceId, state);
 		}
 	}
 
@@ -1596,14 +1651,21 @@ public:
 				message->text, message->timestampMs);
 			return;
 		}
-		if (auto* journal = chatJournalFor(message->serviceId)) {
-			journal->receive(*message, nullptr);
-		}
 		const auto runtime = runtimeFor(message->serviceId);
 		if (!runtime) {
 			return;
 		}
+		ChatJournal* journal = chatJournalFor(message->serviceId);
+		if (!journal) {
+			return;
+		}
+
 		if (runtime->hosting) {
+			// Хост обрабатывает только новые сообщения от участников: снимки
+			// истории и правки идут отдельными путями и здесь не принимаются.
+			if (message->sync || message->deleted) {
+				return;
+			}
 			const auto descriptor = localCatalog.service(message->serviceId);
 			const auto rights = rightsForSubject(message->serviceId,
 				peerUsers.value(peer), descriptor ? descriptor->document.id : QString());
@@ -1614,35 +1676,185 @@ public:
 					QStringLiteral("Нет права писать в чат."));
 				return;
 			}
-		}
-		if (runtime->hosting) {
-			message->author = q->subjectForPeer(peer);
+			message->author = chatAuthorForPeer(peer, message->author);
 			message->authorName = names
-				? names->canonicalName(message->author, QString()) : QString();
+				? names->canonicalName(message->author, QString()) : message->authorName;
 			message->timestampMs = QDateTime::currentMSecsSinceEpoch();
 			message->storageId = chatStorageId(message->serviceId);
 			// Ведущий назначает цвет участнику: гость своего номера в палитре
 			// не знает, а профиль цветов живёт на узле сервера.
 			message->color = participantColor(message->author);
-			for (const auto& target : runtime->peers) {
-				sendToChannel(target, kControlChannel,
-					ChatMessages::encode(*message));
+			message->version = 1;
+			message->deleted = false;
+			message->fromAuthor = true;
+			message->sync = false;
+
+			bool changed = false;
+			if (!journal->receiveState(*message, true, false, &changed, &error)) {
+				qWarning() << "CollabHostService: chat message rejected:" << error;
+				return;
 			}
+			if (!changed) {
+				return;
+			}
+			const QByteArray encoded = ChatMessages::encode(*message);
+			for (const auto& target : runtime->peers) {
+				sendToChannel(target, kControlChannel, encoded);
+			}
+			requestChatMediaForMessage(*message);
+			ChatMessage stored = *journal->message(message->id);
+			stored.fromAuthor = false;
+			emit q->chatMessageReceived(message->serviceId, stored);
+			return;
+		}
+
+		// Гость принимает комнатные сообщения от хоста сервиса (либо напрямую
+		// от самого автора). Флаг fromAuthor доверен только от этих пиров.
+		const QString senderSubject = q->subjectForPeer(peer);
+		const bool directAuthor = peerOwnsAuthor(peer, message->author);
+		if (peer != runtime->hostPeer && !directAuthor) {
+			return;
+		}
+		const bool confirmedByAuthor = (peer == runtime->hostPeer
+			&& message->fromAuthor) || directAuthor;
+		bool changed = false;
+		if (!journal->receiveState(*message, confirmedByAuthor, message->sync,
+			&changed, &error)) {
+			qWarning() << "CollabHostService: chat message receive failed:" << error;
+			return;
+		}
+		if (!changed) {
+			return;
+		}
+		const auto stored = journal->message(message->id);
+		if (!stored) {
+			return;
+		}
+		ChatMessage current = *stored;
+		requestChatMediaForMessage(current);
+		emitChatStateSignals(current);
+	}
+
+	void handleChatUpdate(const PeerId& peer, const QJsonObject& body) {
+		QString error;
+		auto message = ChatMessage::fromJson(body, &error);
+		if (!message || message->serviceId == QString::fromLatin1(kGuestChatService)) {
+			return;
+		}
+		const auto runtime = runtimeFor(message->serviceId);
+		if (!runtime) {
+			return;
+		}
+		ChatJournal* journal = chatJournalFor(message->serviceId);
+		if (!journal) {
+			return;
+		}
+		if (!runtime->hosting) {
+			if (peer != runtime->hostPeer) {
+				return;
+			}
+			const bool confirmedByAuthor = message->fromAuthor
+				|| peerOwnsAuthor(peer, message->author);
+			bool changed = false;
+			if (!journal->receiveState(*message, confirmedByAuthor, message->sync,
+				&changed, &error)) {
+				qWarning() << "CollabHostService: chat update receive failed:" << error;
+				return;
+			}
+			if (!changed) {
+				return;
+			}
+			const auto stored = journal->message(message->id);
+			if (!stored) {
+				return;
+			}
+			ChatMessage current = *stored;
+			requestChatMediaForMessage(current);
+			emitChatStateSignals(current);
+			return;
+		}
+
+		// Хост доверяет правке/удалению только для сообщения, чей автор совпадает
+		// с аутентифицированным пиром отправителя. Поле author из сети не доверяется.
+		if (!peerOwnsAuthor(peer, message->author)) {
+			return;
+		}
+		const auto existing = journal->message(message->id);
+		if (message->sync) {
+			// Анти-энтропия от автора: автор подтверждает своё состояние и чинит
+			// копию хоста, если та была испорчена или устарела локально в БД.
+			ChatMessage authorState = *message;
+			if (existing && peerOwnsAuthor(peer, existing->author)) {
+				authorState.author = existing->author;
+			}
+			bool changed = false;
+			if (!journal->receiveState(authorState, true, true, &changed, &error)) {
+				qWarning() << "CollabHostService: author sync rejected:" << error;
+				return;
+			}
+			if (!changed) {
+				return;
+			}
+			ChatMessage wire = *journal->message(message->id);
+			wire.fromAuthor = true;
+			wire.sync = false;
+			const QByteArray encoded = ChatMessages::encodeUpdate(wire);
+			for (const auto& target : runtime->peers) {
+				sendToChannel(target, kControlChannel, encoded);
+			}
+			requestChatMediaForMessage(wire);
+			emitChatStateSignals(wire);
+			return;
+		}
+
+		if (!existing || existing->deleted) {
+			return;
+		}
+		if (!peerOwnsAuthor(peer, existing->author)) {
+			qWarning() << "CollabHostService: chat update denied for non-author";
+			return;
+		}
+
+		ChatMessage updated = *existing;
+		if (message->deleted) {
+			updated.deleted = true;
+			updated.text.clear();
+			updated.attachments = QJsonArray();
+			updated.kind = QStringLiteral("text");
 		}
 		else {
-			message->storageId = chatStorageId(message->serviceId);
-		}
-		if (auto* store = ensureMediaStore(); store && store->autoDownload()) {
-			for (const auto& value : message->attachments) {
-				const QString hash = value.toObject()
-					.value(QStringLiteral("hash")).toString();
-				if (CollabMediaStore::isHexHash(hash) && !store->has(hash)) {
-					q->requestMedia(hash, message->serviceId, nullptr);
-				}
+			const QString text = message->text.trimmed();
+			if (text.isEmpty() || text.size() > ChatMessages::kMaxTextLength) {
+				return;
 			}
+			updated.text = text;
+			updated.attachments = messageAttachments(text);
+			updated.kind = updated.attachments.isEmpty() ? QStringLiteral("text")
+				: (isStickerOnlyText(text) ? QStringLiteral("sticker")
+					: QStringLiteral("media"));
+			updated.deleted = false;
 		}
-		collectIncomingStickers(*message);
-		emit q->chatMessageReceived(message->serviceId, *message);
+		updated.version = existing->version + 1;
+		updated.fromAuthor = false;
+		updated.sync = false;
+
+		bool changed = false;
+		if (!journal->receiveState(updated, true, false, &changed, &error)
+			|| !changed) {
+			if (!error.isEmpty()) {
+				qWarning() << "CollabHostService: chat update apply failed:" << error;
+			}
+			return;
+		}
+		ChatMessage wire = *journal->message(message->id);
+		wire.fromAuthor = true;
+		wire.sync = false;
+		const QByteArray encoded = ChatMessages::encodeUpdate(wire);
+		for (const auto& target : runtime->peers) {
+			sendToChannel(target, kControlChannel, encoded);
+		}
+		requestChatMediaForMessage(wire);
+		emitChatStateSignals(wire);
 	}
 
 	QString localSubject() const {
@@ -1650,6 +1862,42 @@ public:
 			return QStringLiteral("user:%1").arg(users->currentUserHash());
 		}
 		return QStringLiteral("peer:%1").arg(localHolder());
+	}
+
+	/// Формы subject одного и того же участника для проверки авторства чата:
+	/// узел с `users` подписывает сообщение `user:<hash>`, узел без него — `peer:<id>`,
+	/// а рукопожатие пира при этом несёт его `userHash` в обоих случаях.
+	QStringList chatAuthorAliases(const PeerId& peer) const {
+		QStringList result;
+		const QString peerForm = QStringLiteral("peer:%1")
+			.arg(QString::fromLatin1(peer.toHex()));
+		result.append(peerForm);
+		const QString canonical = q->subjectForPeer(peer);
+		if (!canonical.isEmpty() && !result.contains(canonical)) {
+			result.append(canonical);
+		}
+		const QString userHash = peerUsers.value(peer);
+		if (!userHash.isEmpty()) {
+			const QString userForm = QStringLiteral("user:%1").arg(userHash);
+			if (!result.contains(userForm)) {
+				result.append(userForm);
+			}
+		}
+		return result;
+	}
+
+	bool peerOwnsAuthor(const PeerId& peer, const QString& author) const {
+		return !author.isEmpty() && chatAuthorAliases(peer).contains(author);
+	}
+
+	QString chatAuthorForPeer(const PeerId& peer, const QString& claimed) const {
+		if (peerOwnsAuthor(peer, claimed)) {
+			return claimed;
+		}
+		const QString canonical = q->subjectForPeer(peer);
+		return canonical.isEmpty()
+			? QStringLiteral("peer:%1").arg(QString::fromLatin1(peer.toHex()))
+			: canonical;
 	}
 
 	/// Номер цвета участника в палитре темы.
@@ -2897,6 +3145,9 @@ bool CollabHostService::joinService(const PeerId& peer, const QString& serviceId
 
 	d->sendServicePayload(peer,
 		CollabMessages::encodeSyncRequest(serviceId, targetDocument));
+	// Вход уже ушёл на том же упорядоченном канале: хост обработает его раньше
+	// авторских состояний и примет синхронизацию своих сообщений автора.
+	d->sendOwnChatStatesToHost(serviceId);
 	emit joinedServicesChanged();
 	return true;
 }
@@ -3769,10 +4020,14 @@ bool CollabHostService::sendChat(const QString& serviceId, const QString& text,
 	if (runtime->hosting) {
 		message.color = d->participantColor(message.author);
 		if (auto* journal = d->chatJournalFor(serviceId)) {
-			journal->append(message, nullptr);
+			if (!journal->append(message, error)) {
+				return false;
+			}
 		}
+		ChatMessage wire = message;
+		wire.fromAuthor = true;
 		for (const auto& peer : runtime->peers) {
-			d->sendToChannel(peer, kControlChannel, ChatMessages::encode(message));
+			d->sendToChannel(peer, kControlChannel, ChatMessages::encode(wire));
 			d->pushSmallImagesForMessage(peer, message);
 		}
 		emit chatMessageReceived(serviceId, message);
@@ -4011,10 +4266,149 @@ bool CollabHostService::appendLocalChat(const QString& chatId,
 			? QStringLiteral("sticker") : QStringLiteral("media");
 	}
 	if (auto* journal = d->chatJournalFor(chatId)) {
-		journal->append(message, nullptr);
+		if (!journal->append(message, error)) {
+			return false;
+		}
 	}
 	emit chatMessageReceived(chatId, message);
 	return true;
+}
+
+bool CollabHostService::editChatMessage(const QString& roomId,
+	const QString& messageId, const QString& text, QString* error) {
+	if (roomId.isEmpty() || messageId.isEmpty()) {
+		if (error) {
+			*error = QStringLiteral("Сообщение не задано.");
+		}
+		return false;
+	}
+	const QString body = text.trimmed();
+	if (body.isEmpty() || body.size() > ChatMessages::kMaxTextLength) {
+		if (error) {
+			*error = QStringLiteral("Сообщение чата пустое или слишком длинное.");
+		}
+		return false;
+	}
+	auto* journal = d->chatJournalFor(roomId);
+	const auto existing = journal ? journal->message(messageId) : std::nullopt;
+	if (!existing || existing->deleted) {
+		if (error) {
+			*error = QStringLiteral("Сообщение не найдено или уже удалено.");
+		}
+		return false;
+	}
+	if (existing->author != d->localSubject() || d->localSubject().isEmpty()) {
+		if (error) {
+			*error = QStringLiteral("Нельзя редактировать чужое сообщение.");
+		}
+		return false;
+	}
+
+	ChatMessage updated = *existing;
+	updated.text = body;
+	updated.attachments = d->messageAttachments(body);
+	updated.kind = updated.attachments.isEmpty() ? QStringLiteral("text")
+		: (isStickerOnlyText(body) ? QStringLiteral("sticker")
+			: QStringLiteral("media"));
+	updated.deleted = false;
+	updated.version = existing->version + 1;
+	updated.fromAuthor = false;
+	updated.sync = false;
+
+	const auto runtime = d->runtimeFor(roomId);
+	if (!runtime) {
+		if (!journal->edit(updated, error)) {
+			return false;
+		}
+		emit chatMessageReceived(roomId, *journal->message(messageId));
+		return true;
+	}
+	if (runtime->hosting) {
+		if (!journal->edit(updated, error)) {
+			return false;
+		}
+		ChatMessage wire = *journal->message(messageId);
+		wire.fromAuthor = true;
+		wire.sync = false;
+		for (const auto& peer : runtime->peers) {
+			d->sendToChannel(peer, kControlChannel, ChatMessages::encodeUpdate(wire));
+		}
+		emit chatMessageReceived(roomId, *journal->message(messageId));
+		return true;
+	}
+
+	if (!d->network || runtime->hostPeer.isEmpty()) {
+		if (error) {
+			*error = QStringLiteral("Нет соединения с ведущим для правки сообщения.");
+		}
+		return false;
+	}
+	return d->network->send(runtime->hostPeer, kControlChannel,
+		ChatMessages::encodeUpdate(updated), error);
+}
+
+bool CollabHostService::deleteChatMessage(const QString& roomId,
+	const QString& messageId, QString* error) {
+	if (roomId.isEmpty() || messageId.isEmpty()) {
+		if (error) {
+			*error = QStringLiteral("Сообщение не задано.");
+		}
+		return false;
+	}
+	auto* journal = d->chatJournalFor(roomId);
+	const auto existing = journal ? journal->message(messageId) : std::nullopt;
+	if (!existing || existing->deleted) {
+		if (error) {
+			*error = QStringLiteral("Сообщение не найдено или уже удалено.");
+		}
+		return false;
+	}
+	if (existing->author != d->localSubject() || d->localSubject().isEmpty()) {
+		if (error) {
+			*error = QStringLiteral("Нельзя удалить чужое сообщение.");
+		}
+		return false;
+	}
+
+	ChatMessage updated = *existing;
+	updated.deleted = true;
+	updated.text.clear();
+	updated.attachments = QJsonArray();
+	updated.kind = QStringLiteral("text");
+	updated.version = existing->version + 1;
+	updated.fromAuthor = false;
+	updated.sync = false;
+
+	const auto runtime = d->runtimeFor(roomId);
+	if (!runtime) {
+		if (!journal->remove(messageId, error)) {
+			return false;
+		}
+		emit chatMessageRemoved(roomId, messageId);
+		return true;
+	}
+	if (runtime->hosting) {
+		if (!journal->remove(messageId, error)) {
+			return false;
+		}
+		ChatMessage wire = updated;
+		wire.fromAuthor = true;
+		wire.sync = false;
+		for (const auto& peer : runtime->peers) {
+			d->sendToChannel(peer, kControlChannel, ChatMessages::encodeUpdate(wire));
+		}
+		emit chatMessageRemoved(roomId, messageId);
+		return true;
+	}
+
+	if (!d->network || runtime->hostPeer.isEmpty()) {
+		if (error) {
+			*error = QStringLiteral("Нет соединения с ведущим для удаления сообщения.");
+		}
+		return false;
+	}
+	return d->network->send(runtime->hostPeer, kControlChannel,
+		ChatMessages::encodeUpdate(updated), error);
 }
 
 CollabMediaStore* CollabHostService::mediaStore() const {
@@ -4863,6 +5257,10 @@ void CollabHostService::onMessageReceived(const PeerId& peer, ChannelId channel,
 	}
 	if (message->type == QStringLiteral("chat-message")) {
 		d->handleChatMessage(peer, message->body);
+		return;
+	}
+	if (message->type == QStringLiteral("chat-update")) {
+		d->handleChatUpdate(peer, message->body);
 		return;
 	}
 

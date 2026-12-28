@@ -198,6 +198,13 @@ public:
 		int limit = 200) const;
 	bool appendLocalChat(const QString& chatId, const QString& text,
 		QString* error = nullptr);
+	/// Редактировать или удалить своё сообщение в чате/локальной истории.
+	/// `roomId` совпадает с ключом истории (`serviceId` для комнаты, `chatId`
+	/// для личного чата). Чужие сообщения отклоняются.
+	bool editChatMessage(const QString& roomId, const QString& messageId,
+		const QString& text, QString* error = nullptr);
+	bool deleteChatMessage(const QString& roomId, const QString& messageId,
+		QString* error = nullptr);
 
 	/// Общее медиа-хранилище вложений (sha256, тип БД collab_media). Если
 	/// владелец не подключил внешнее, создаёт собственный экземпляр при первом обращении.
@@ -293,7 +300,9 @@ signals:
 	void guestRequested(const QString& serviceId, const PeerId& peer,
 		const QString& displayName);
 	void guestChanged(const QString& serviceId);
+	/// Новое или отредактированное сообщение (при редактировании id уже известен).
 	void chatMessageReceived(const QString& serviceId, const ChatMessage& message);
+	void chatMessageRemoved(const QString& serviceId, const QString& messageId);
 	void serverGuestsChanged();
 	void lobbyAccessGranted(const PeerId& peer);
 	void guestChatMessageReceived(const PeerId& peer, const QString& author,

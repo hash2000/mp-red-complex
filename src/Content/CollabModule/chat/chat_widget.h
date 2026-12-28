@@ -58,6 +58,9 @@ public:
 	void setInputText(const QString& text);
 	/// Очистить строку ввода (после успешной отправки).
 	void clearInput();
+	/// Показать или скрыть панель режима правки сообщения над строкой ввода.
+	void setEditMode(bool active);
+	bool isEditMode() const;
 
 signals:
 	/// Пользователь отправил сообщение: обрезанный текст и markdown вложений.
@@ -70,6 +73,8 @@ signals:
 	void olderRequested();
 	/// Статус для строки состояния документа.
 	void statusMessage(const QString& message, bool error);
+	/// Пользователь нажал «Отмена» на панели правки сообщения.
+	void cancelEditRequested();
 
 public slots:
 	/// Перечитать историю с конца.

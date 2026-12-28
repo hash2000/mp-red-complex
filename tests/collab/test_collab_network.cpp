@@ -511,6 +511,10 @@ private slots:
 	void testInvite_NetworkRedeem();
 	void testTofu_GuestRoomApprove();
 	void testChat_RelayAndHistory();
+	void testChatJournal_EditDeleteAndAuthorConflict();
+	void testChatJournal_LocalDbTamperHealedByAuthor();
+	void testChat_EditDeleteNetworkSync();
+	void testChatWidget_OwnMessageContextMenuAndEdit();
 	void testBoardReplica_OperationTransport();
 	void testLifecycle_NetworkDestroyedBeforeService();
 	void testE2E_CodecReplayAndTamper();
@@ -1947,6 +1951,532 @@ void TestCollabNetwork::testChat_RelayAndHistory() {
 		3000);
 	QCOMPARE(bobHost->chatHistory(QStringLiteral("svc-1")).first().text,
 		QStringLiteral("from alice"));
+}
+
+void TestCollabNetwork::testChatJournal_EditDeleteAndAuthorConflict() {
+	ChatJournal author(QStringLiteral("chat:room-journal"),
+		QStringLiteral("user:alice"), nullptr, nullptr);
+	QString error;
+	ChatMessage first;
+	first.id = QStringLiteral("m-alice-1");
+	first.serviceId = QStringLiteral("room-journal");
+	first.author = QStringLiteral("user:alice");
+	first.text = QStringLiteral("первое");
+	first.timestampMs = 1000;
+	ChatMessage second = first;
+	second.id = QStringLiteral("m-alice-2");
+	second.text = QStringLiteral("второе");
+	second.timestampMs = 2000;
+	QVERIFY2(author.append(first, &error), qPrintable(error));
+	QVERIFY2(author.append(second, &error), qPrintable(error));
+
+	// Порядок истории от новых к старым; правка не перемещает сообщение.
+	ChatMessage edited = first;
+	edited.text = QStringLiteral("первое исправлено");
+	QVERIFY2(author.edit(edited, &error), qPrintable(error));
+	const auto authorHistory = author.history(10);
+	QCOMPARE(authorHistory.size(), 2);
+	QCOMPARE(authorHistory.at(0).id, second.id);
+	QCOMPARE(authorHistory.at(1).text, QStringLiteral("первое исправлено"));
+	QCOMPARE(authorHistory.at(1).version, quint64(2));
+	QCOMPARE(authorHistory.at(1).timestampMs, qint64(1000));
+
+	// Копия на узле другого участника: править и удалять чужое нельзя.
+	ChatJournal otherNode(QStringLiteral("chat:room-journal"),
+		QStringLiteral("user:bob"), nullptr, nullptr);
+	bool changed = false;
+	QVERIFY2(otherNode.receiveState(first, true, false, &changed, &error),
+		qPrintable(error));
+	QVERIFY(changed);
+	QVERIFY(!otherNode.edit(edited, &error));
+	ChatMessage forgedEdit = edited;
+	forgedEdit.text = QStringLiteral("чужая правка");
+	QVERIFY(!otherNode.edit(forgedEdit, &error));
+	QVERIFY(!otherNode.remove(first.id, &error));
+	QCOMPARE(otherNode.history(10).first().text, QStringLiteral("первое"));
+
+	// Состояние автора принимается сетью, а затем не перезаписывается
+	// неавторитетной копией сети даже с завышенной версией.
+	QVERIFY2(otherNode.receiveState(authorHistory.at(1), true, false,
+		&changed, &error), qPrintable(error));
+	QVERIFY(changed);
+	ChatMessage fakeReplica = authorHistory.at(1);
+	fakeReplica.text = QStringLiteral("подменено из сети");
+	fakeReplica.version = 99;
+	QVERIFY(otherNode.receiveState(fakeReplica, false, false, &changed, &error));
+	QVERIFY(!changed);
+	QCOMPARE(otherNode.message(first.id)->text,
+		QStringLiteral("первое исправлено"));
+	QCOMPARE(otherNode.message(first.id)->version, quint64(2));
+
+	// Своё сообщение Bob удаляет: в истории его нет, а tombstone есть в снимке.
+	ChatMessage bobMessage = first;
+	bobMessage.id = QStringLiteral("m-bob-1");
+	bobMessage.author = QStringLiteral("user:bob");
+	bobMessage.text = QStringLiteral("сообщение bob");
+	bobMessage.timestampMs = 3000;
+	QVERIFY(otherNode.append(bobMessage, &error));
+	QVERIFY(otherNode.remove(bobMessage.id, &error));
+	QVERIFY(otherNode.message(bobMessage.id).has_value());
+	QVERIFY(otherNode.message(bobMessage.id)->deleted);
+	for (const auto& item : otherNode.history(10)) {
+		QVERIFY(item.id != bobMessage.id);
+	}
+	bool foundTombstone = false;
+	for (const auto& item : otherNode.syncHistory(10)) {
+		if (item.id == bobMessage.id) {
+			foundTombstone = item.deleted;
+		}
+	}
+	QVERIFY(foundTombstone);
+
+	// Автор удаляет своё первое сообщение — оно исчезает и у получателя.
+	QVERIFY(author.remove(first.id, &error));
+	QVERIFY(author.history(10).size() == 1);
+	QVERIFY(otherNode.receiveState(*author.message(first.id), true, false,
+		&changed, &error));
+	QVERIFY(changed);
+	QVERIFY(otherNode.message(first.id)->deleted);
+	QVERIFY(otherNode.history(10).isEmpty());
+
+	// Более старая версия от автора не откатывает уже подтверждённую версию.
+	QVERIFY(otherNode.receiveState(first, true, false, &changed, &error));
+	QVERIFY(!changed);
+	QVERIFY(otherNode.message(first.id)->deleted);
+}
+
+void TestCollabNetwork::testChatJournal_LocalDbTamperHealedByAuthor() {
+	QTemporaryDir directory;
+	QVERIFY(directory.isValid());
+	Resources resources;
+	resources.Directories.set(QStringLiteral("path.databases"), QDir(directory.path()));
+	TestController controller;
+	const auto global = controller.globalContext();
+	auto database = global->createScopedContext(QStringLiteral("database"));
+	auto types = database->createScopedContext(QStringLiteral("types"));
+	auto chatType = types->createScopedContext(QStringLiteral("collab_chat"));
+	chatType->setVariable(QStringLiteral("description"), QStringLiteral("test"));
+	chatType->setVariable(QStringLiteral("encrypted"), false);
+	chatType->setVariable(QStringLiteral("wal.checkInterval"), 60000);
+	chatType->setVariable(QStringLiteral("wal.maxSizeMb"), 20);
+
+	QFile migrationFile(QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR)
+		+ QStringLiteral("/database_types/migrations/collab_chat/"
+			"20261220100000-up-Initialize-chat.sql"));
+	QVERIFY(migrationFile.open(QIODevice::ReadOnly | QIODevice::Text));
+	QVariantMap migration;
+	migration.insert(QStringLiteral("version"),
+		QVariant::fromValue<qint64>(20261220100000));
+	migration.insert(QStringLiteral("description"), QStringLiteral("chat"));
+	migration.insert(QStringLiteral("up"),
+		QString::fromUtf8(migrationFile.readAll()));
+	migration.insert(QStringLiteral("down"),
+		QStringLiteral("DROP TABLE IF EXISTS chat_messages;"));
+	chatType->setVariable(QStringLiteral("migrations"), QVariantList{ migration });
+
+	DatabasesService databases(&resources, global);
+	const QString path = directory.filePath(QStringLiteral("tamper.db"));
+	const QString stream = QStringLiteral("chat:room-tamper");
+	ChatMessage original;
+	original.id = QStringLiteral("m1");
+	original.serviceId = QStringLiteral("room-tamper");
+	original.author = QStringLiteral("user:alice");
+	original.text = QStringLiteral("версия автора");
+	original.timestampMs = 5000;
+
+	auto openJournal = [&](const QString& actor) {
+		return std::make_unique<ChatJournal>(stream, actor,
+			std::make_unique<CollabReplicaStorage>(&databases,
+				QStringLiteral("collab_chat"), path),
+			std::make_unique<CollabReplicaStorage>(&databases,
+				QStringLiteral("collab_chat"), path));
+	};
+
+	{
+		auto authorDb = openJournal(original.author);
+		QString error;
+		QVERIFY2(authorDb->load(&error), qPrintable(error));
+		QVERIFY2(authorDb->append(original, &error), qPrintable(error));
+	}
+
+	auto* db = databases.connection(QStringLiteral("collab_chat"), path);
+	QVERIFY(db);
+	// Участник вручную правит чужое сообщение и в таблице проекции, и в журнале.
+	QJsonObject tamperedPayload{
+		{ QStringLiteral("messageId"), original.id },
+		{ QStringLiteral("author"), original.author },
+		{ QStringLiteral("authorName"), QString() },
+		{ QStringLiteral("service"), original.serviceId },
+		{ QStringLiteral("text"), QStringLiteral("подделка в БД") },
+		{ QStringLiteral("timestampMs"), original.timestampMs },
+		{ QStringLiteral("color"), -1 },
+		{ QStringLiteral("version"), 1 },
+	};
+	auto updateOps = db->prepare(QStringLiteral(
+		"UPDATE collab_replica_ops SET payload = :payload"
+		" WHERE stream_id = :stream AND type = 'message'"));
+	QVERIFY(updateOps);
+	updateOps->bindValues({
+		{ QStringLiteral(":payload"),
+			QString::fromUtf8(QJsonDocument(tamperedPayload).toJson(
+				QJsonDocument::Compact)) },
+		{ QStringLiteral(":stream"), stream },
+	});
+	QVERIFY(updateOps->exec());
+	auto updateProjection = db->prepare(QStringLiteral(
+		"UPDATE chat_messages SET text = :text WHERE id = :id"));
+	QVERIFY(updateProjection);
+	updateProjection->bindValues({
+		{ QStringLiteral(":text"), QStringLiteral("подделка в БД") },
+		{ QStringLiteral(":id"), original.id },
+	});
+	QVERIFY(updateProjection->exec());
+
+	QString error;
+	{
+		auto localCopy = openJournal(QStringLiteral("user:bob"));
+		QVERIFY2(localCopy->load(&error), qPrintable(error));
+		// До синхронизации локальная копия показывает испорченные данные.
+		QCOMPARE(localCopy->history(10).first().text,
+			QStringLiteral("подделка в БД"));
+		QVERIFY(!localCopy->remove(original.id, &error));
+		QVERIFY(!localCopy->edit(original, &error));
+
+		// Пришло состояние самого автора: оно сильнее локальной правки БД.
+		bool changed = false;
+		QVERIFY2(localCopy->receiveState(original, true, true, &changed, &error),
+			qPrintable(error));
+		QVERIFY(changed);
+		QCOMPARE(localCopy->history(10).first().text, original.text);
+
+		auto reader = db->executeQuery(QStringLiteral(
+			"SELECT text FROM chat_messages WHERE id = 'm1'"));
+		QVERIFY(reader && reader->next());
+		QCOMPARE(reader->value(0).toString(), original.text);
+	}
+
+	// После перезапуска журнал тоже остаётся в версии автора (лечение записано).
+	{
+		auto reloaded = openJournal(QStringLiteral("user:bob"));
+		QVERIFY2(reloaded->load(&error), qPrintable(error));
+		QCOMPARE(reloaded->history(10).size(), 1);
+		QCOMPARE(reloaded->history(10).first().text, original.text);
+	}
+
+	// Прямая правка только таблицы chat_messages пересобирается из журнала.
+	auto updateOnlyProjection = db->prepare(QStringLiteral(
+		"UPDATE chat_messages SET text = 'правка только проекции' WHERE id = 'm1'"));
+	QVERIFY(updateOnlyProjection);
+	QVERIFY(updateOnlyProjection->exec());
+	{
+		auto reloaded = openJournal(QStringLiteral("user:bob"));
+		QVERIFY2(reloaded->load(&error), qPrintable(error));
+		QCOMPARE(reloaded->history(10).first().text, original.text);
+	}
+	auto reader = db->executeQuery(QStringLiteral(
+		"SELECT COUNT(*), MIN(text) FROM chat_messages WHERE id = 'm1'"));
+	QVERIFY(reader && reader->next());
+	QCOMPARE(reader->value(0).toInt(), 1);
+	QCOMPARE(reader->value(1).toString(), original.text);
+
+	// Удаление автором убирает строку из плоской проекции и после перезапуска.
+	{
+		auto authorDb = openJournal(original.author);
+		QVERIFY2(authorDb->load(&error), qPrintable(error));
+		QVERIFY2(authorDb->remove(original.id, &error), qPrintable(error));
+		QVERIFY(authorDb->history(10).isEmpty());
+	}
+	auto deletedReader = db->executeQuery(QStringLiteral(
+		"SELECT COUNT(*) FROM chat_messages WHERE id = 'm1'"));
+	QVERIFY(deletedReader && deletedReader->next());
+	QCOMPARE(deletedReader->value(0).toInt(), 0);
+	{
+		auto reloaded = openJournal(original.author);
+		QVERIFY2(reloaded->load(&error), qPrintable(error));
+		QVERIFY(reloaded->history(10).isEmpty());
+		QVERIFY(reloaded->message(original.id)->deleted);
+	}
+}
+
+void TestCollabNetwork::testChat_EditDeleteNetworkSync() {
+	LoopbackNetwork network;
+	TestController aliceController;
+	TestController bobController;
+	TestController carolController;
+	auto aliceNetwork = makeService(aliceController, network, 61,
+		QStringLiteral("Alice"));
+	auto bobNetwork = makeService(bobController, network, 62,
+		QStringLiteral("Bob"));
+	auto carolNetwork = makeService(carolController, network, 63,
+		QStringLiteral("Carol"));
+	QVERIFY(aliceNetwork && bobNetwork && carolNetwork);
+
+	auto aliceHost = std::make_unique<CollabHostService>(aliceNetwork.get(),
+		nullptr, std::make_unique<MemoryStorage>());
+	auto bobHost = std::make_unique<CollabHostService>(bobNetwork.get(),
+		nullptr, std::make_unique<MemoryStorage>());
+	auto carolHost = std::make_unique<CollabHostService>(carolNetwork.get(),
+		nullptr, std::make_unique<MemoryStorage>());
+
+	const QString serviceId = QStringLiteral("svc-chat-edit");
+	QString error;
+	QVERIFY2(aliceHost->createService(makeServiceDescriptor(serviceId,
+		QStringLiteral("alice")), &error), qPrintable(error));
+	QVERIFY2(aliceNetwork->setEnabled(true, &error), qPrintable(error));
+	const PeerId alicePeer = aliceNetwork->localPeerId();
+
+	auto joinRoom = [&](CollabNetworkService* guestNet,
+		CollabHostService* guestHost) {
+		QVERIFY2(guestNet->setEnabled(true, &error), qPrintable(error));
+		QTRY_VERIFY_WITH_TIMEOUT(!guestNet->discoveredPeers().isEmpty(), 3000);
+		QVERIFY2(guestNet->connectTo(QHostAddress::LocalHost,
+			aliceNetwork->localPort(), QString(), &error), qPrintable(error));
+		QTRY_VERIFY_WITH_TIMEOUT(guestNet->peers().size() == 1, 3000);
+		QTRY_VERIFY_WITH_TIMEOUT(guestHost->remoteCatalog(alicePeer).has_value()
+			&& guestHost->remoteCatalog(alicePeer)->service(serviceId).has_value(),
+			3000);
+		QVERIFY2(guestHost->joinService(alicePeer, serviceId,
+			QStringLiteral("board-1"), &error), qPrintable(error));
+		QTRY_VERIFY_WITH_TIMEOUT(guestHost->isServiceJoined(serviceId), 3000);
+	};
+	joinRoom(bobNetwork.get(), bobHost.get());
+
+	auto findById = [](const QVector<ChatMessage>& list,
+		const QString& id) -> std::optional<ChatMessage> {
+		for (const auto& item : list) {
+			if (item.id == id) {
+				return item;
+			}
+		}
+		return std::nullopt;
+	};
+
+	QVERIFY(aliceHost->sendChat(serviceId, QStringLiteral("от Алисы"), &error));
+	QVERIFY(bobHost->sendChat(serviceId, QStringLiteral("от Боба"), &error));
+	QTRY_VERIFY_WITH_TIMEOUT(aliceHost->chatHistory(serviceId).size() == 2, 3000);
+	QTRY_VERIFY_WITH_TIMEOUT(bobHost->chatHistory(serviceId).size() == 2, 3000);
+
+	const auto initial = aliceHost->chatHistory(serviceId);
+	QString aliceMsgId;
+	QString bobMsgId;
+	for (const auto& item : initial) {
+		if (item.text == QStringLiteral("от Алисы")) {
+			aliceMsgId = item.id;
+		}
+		else if (item.text == QStringLiteral("от Боба")) {
+			bobMsgId = item.id;
+		}
+	}
+	QVERIFY(!aliceMsgId.isEmpty() && !bobMsgId.isEmpty());
+
+	// Ни гость, ни хост комнаты не могут править или удалять чужие сообщения.
+	QVERIFY(!bobHost->editChatMessage(serviceId, aliceMsgId,
+		QStringLiteral("взлом"), &error));
+	QVERIFY(!bobHost->deleteChatMessage(serviceId, aliceMsgId, &error));
+	QVERIFY(!aliceHost->editChatMessage(serviceId, bobMsgId,
+		QStringLiteral("взлом хостом"), &error));
+	QVERIFY(!aliceHost->deleteChatMessage(serviceId, bobMsgId, &error));
+
+	// Прямая подделка пакетов в сеть тоже отбрасывается хостом.
+	ChatMessage forged;
+	forged.id = aliceMsgId;
+	forged.serviceId = serviceId;
+	forged.author = aliceHost->localSubject();
+	forged.text = QStringLiteral("поддельная правка автора");
+	forged.version = 99;
+	QVERIFY(bobNetwork->send(alicePeer, 0, ChatMessages::encodeUpdate(forged),
+		&error));
+	ChatMessage forgedAsSelf = forged;
+	forgedAsSelf.author = bobHost->localSubject();
+	QVERIFY(bobNetwork->send(alicePeer, 0, ChatMessages::encodeUpdate(forgedAsSelf),
+		&error));
+	ChatMessage spoofedCreate = forged;
+	spoofedCreate.author = bobHost->localSubject();
+	QVERIFY(bobNetwork->send(alicePeer, 0, ChatMessages::encode(spoofedCreate),
+		&error));
+	ChatMessage forgedDelete = forgedAsSelf;
+	forgedDelete.id = aliceMsgId;
+	forgedDelete.deleted = true;
+	forgedDelete.text.clear();
+	QVERIFY(bobNetwork->send(alicePeer, 0, ChatMessages::encodeUpdate(forgedDelete),
+		&error));
+	QTest::qWait(300);
+	QCOMPARE(findById(aliceHost->chatHistory(serviceId), aliceMsgId)->text,
+		QStringLiteral("от Алисы"));
+	QCOMPARE(findById(bobHost->chatHistory(serviceId), aliceMsgId)->text,
+		QStringLiteral("от Алисы"));
+
+	// Правка своего сообщения автором расходится всем и не меняет порядок.
+	QVERIFY2(aliceHost->editChatMessage(serviceId, aliceMsgId,
+		QStringLiteral("Алиса исправила"), &error), qPrintable(error));
+	QTRY_VERIFY_WITH_TIMEOUT(
+		findById(bobHost->chatHistory(serviceId), aliceMsgId).has_value()
+		&& findById(bobHost->chatHistory(serviceId), aliceMsgId)->text
+			== QStringLiteral("Алиса исправила"), 3000);
+	const auto afterEditOrder = aliceHost->chatHistory(serviceId);
+	QCOMPARE(afterEditOrder.size(), 2);
+	QCOMPARE(afterEditOrder.at(0).id, bobMsgId);
+	QCOMPARE(afterEditOrder.at(1).id, aliceMsgId);
+
+	QVERIFY2(bobHost->editChatMessage(serviceId, bobMsgId,
+		QStringLiteral("Боб исправил"), &error), qPrintable(error));
+	QTRY_VERIFY_WITH_TIMEOUT(
+		findById(aliceHost->chatHistory(serviceId), bobMsgId).has_value()
+		&& findById(aliceHost->chatHistory(serviceId), bobMsgId)->text
+			== QStringLiteral("Боб исправил"), 3000);
+	QTRY_VERIFY_WITH_TIMEOUT(
+		findById(bobHost->chatHistory(serviceId), bobMsgId).has_value()
+		&& findById(bobHost->chatHistory(serviceId), bobMsgId)->version
+			== quint64(2), 3000);
+
+	// Синхронизация состояния от самого автора чинит расхождение и на хосте, и
+	// у других участников даже при той же версии, но другом тексте копии.
+	const auto bobCurrent = findById(bobHost->chatHistory(serviceId), bobMsgId);
+	QVERIFY(bobCurrent.has_value());
+	ChatMessage authorState = *bobCurrent;
+	authorState.author = bobHost->localSubject();
+	authorState.text = QStringLiteral("каноническое состояние от автора");
+	authorState.sync = true;
+	authorState.fromAuthor = false;
+	QVERIFY(bobNetwork->send(alicePeer, 0, ChatMessages::encodeUpdate(authorState),
+		&error));
+	QTRY_VERIFY_WITH_TIMEOUT(
+		findById(aliceHost->chatHistory(serviceId), bobMsgId).has_value()
+		&& findById(aliceHost->chatHistory(serviceId), bobMsgId)->text
+			== authorState.text
+		&& findById(bobHost->chatHistory(serviceId), bobMsgId).has_value()
+		&& findById(bobHost->chatHistory(serviceId), bobMsgId)->text
+			== authorState.text, 3000);
+
+	// Удаление полностью скрывает сообщение у всех, включая поздно вошедших.
+	QVERIFY2(bobHost->deleteChatMessage(serviceId, bobMsgId, &error),
+		qPrintable(error));
+	QTRY_VERIFY_WITH_TIMEOUT(
+		!findById(bobHost->chatHistory(serviceId), bobMsgId).has_value()
+		&& !findById(aliceHost->chatHistory(serviceId), bobMsgId).has_value(),
+		3000);
+	QVERIFY2(aliceHost->deleteChatMessage(serviceId, aliceMsgId, &error),
+		qPrintable(error));
+	QTRY_VERIFY_WITH_TIMEOUT(bobHost->chatHistory(serviceId).isEmpty(), 3000);
+	QVERIFY(aliceHost->chatHistory(serviceId).isEmpty());
+
+	joinRoom(carolNetwork.get(), carolHost.get());
+	QTest::qWait(500);
+	QVERIFY(carolHost->chatHistory(serviceId, 100).isEmpty());
+	QCOMPARE(aliceHost->chatHistory(serviceId).size(), 0);
+}
+
+void TestCollabNetwork::testChatWidget_OwnMessageContextMenuAndEdit() {
+	LoopbackNetwork network;
+	TestController controller;
+	auto net = makeService(controller, network, 81, QStringLiteral("Local"));
+	QVERIFY(net);
+	QString error;
+	QVERIFY2(net->setEnabled(true, &error), qPrintable(error));
+	CollabHostService host(net.get(), nullptr,
+		std::make_unique<MemoryStorage>());
+
+	const QString chatId = QStringLiteral("widget-own-chat");
+	QVERIFY2(host.appendLocalChat(chatId, QStringLiteral("первое"), &error),
+		qPrintable(error));
+	QVERIFY2(host.appendLocalChat(chatId, QStringLiteral("второе"), &error),
+		qPrintable(error));
+
+	CollabChatWidget widget(&host, QString(), chatId, nullptr);
+	auto* chatWidget = widget.findChild<ChatWidget*>();
+	auto* historyView = widget.findChild<ChatFeedView*>();
+	QVERIFY(chatWidget && historyView);
+	QCOMPARE(chatWidget->model()->count(), 2);
+
+	const auto history = host.localChatHistory(chatId, 10);
+	QCOMPARE(history.size(), 2);
+	const QString firstId = history.last().id;
+	const QString secondId = history.first().id;
+
+	// Пункты меню появляются только для сообщений текущего пользователя.
+	const Feed::BlockContext context = chatWidget->blockContext();
+	QVERIFY(context.extendContextMenu && context.handleContextMenuAction);
+	QVariant ownData;
+	for (const auto& entry : chatWidget->model()->entries()) {
+		if (entry.id == firstId) {
+			ownData = entry.data;
+		}
+	}
+	QVERIFY(ownData.isValid());
+
+	QMenu ownMenu;
+	context.extendContextMenu(&ownMenu, ownData);
+	QAction* editAction = nullptr;
+	QAction* deleteAction = nullptr;
+	for (auto* action : ownMenu.actions()) {
+		if (action->objectName() == QStringLiteral("CollabChatEditMessage")) {
+			editAction = action;
+		}
+		if (action->objectName() == QStringLiteral("CollabChatDeleteMessage")) {
+			deleteAction = action;
+		}
+	}
+	QVERIFY(editAction && deleteAction);
+
+	CollabChatMessage foreign = ownData.value<CollabChatMessage>();
+	foreign.id = QStringLiteral("foreign-entry");
+	foreign.author = QStringLiteral("user:someone-else");
+	foreign.own = false;
+	Feed::Entry foreignEntry;
+	foreignEntry.id = foreign.id;
+	foreignEntry.sequence = 999999999999LL;
+	foreignEntry.data = QVariant::fromValue(foreign);
+	QVERIFY(chatWidget->model()->append(foreignEntry));
+
+	QMenu foreignMenu;
+	context.extendContextMenu(&foreignMenu,
+		QVariant::fromValue(foreign));
+	for (auto* action : foreignMenu.actions()) {
+		QVERIFY(action->objectName() != QStringLiteral("CollabChatEditMessage"));
+		QVERIFY(action->objectName() != QStringLiteral("CollabChatDeleteMessage"));
+	}
+	QVERIFY(!widget.startEditMessage(foreign.id));
+	QVERIFY(!widget.deleteMessage(foreign.id, &error));
+
+	// Пункт «Редактировать» открывает текст в строке ввода; отправка сохраняет.
+	QVERIFY(context.handleContextMenuAction(editAction, ownData));
+	QCOMPARE(widget.editingMessageId(), firstId);
+	QVERIFY(chatWidget->isEditMode());
+	QCOMPARE(chatWidget->inputText(), QStringLiteral("первое"));
+
+	widget.setInputText(QStringLiteral("первое после правки"));
+	emit chatWidget->messageSubmitted(QStringLiteral("первое после правки"));
+	QVERIFY(widget.editingMessageId().isEmpty());
+	QVERIFY(!chatWidget->isEditMode());
+	QCOMPARE(chatWidget->model()->count(), 3);
+	QVERIFY(historyView->containsEntry(firstId));
+	QCOMPARE(historyView->entries().size(), 3);
+	QString editedText;
+	for (const auto& entry : chatWidget->model()->entries()) {
+		if (entry.id == firstId) {
+			editedText = entry.data.value<CollabChatMessage>().text;
+		}
+	}
+	QCOMPARE(editedText, QStringLiteral("первое после правки"));
+
+	// Отмена правки не меняет сохранённый текст.
+	QVERIFY(widget.startEditMessage(firstId));
+	widget.setInputText(QStringLiteral("черновик не сохранить"));
+	widget.cancelEditMessage();
+	QVERIFY(!chatWidget->isEditMode());
+	QCOMPARE(host.localChatHistory(chatId, 10).last().text,
+		QStringLiteral("первое после правки"));
+
+	// Пункт «Удалить» сразу убирает сообщение из ленты, модели и истории.
+	QVERIFY(context.handleContextMenuAction(deleteAction, ownData));
+	QVERIFY(!chatWidget->model()->contains(firstId));
+	QVERIFY(!historyView->containsEntry(firstId));
+	QVERIFY(chatWidget->model()->contains(secondId));
+	const auto remaining = host.localChatHistory(chatId, 10);
+	QCOMPARE(remaining.size(), 1);
+	QCOMPARE(remaining.first().id, secondId);
+	widget.refresh();
+	QVERIFY(!widget.findChild<ChatWidget*>()->model()->contains(firstId));
 }
 
 void TestCollabNetwork::testBoardReplica_OperationTransport() {

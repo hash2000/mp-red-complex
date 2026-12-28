@@ -36,6 +36,9 @@ public:
 	/// Отправить сообщение в журнал. Возвращает false и текст ошибки, если
 	/// транспорт недоступен или отказал.
 	bool append(const QString& text, QString* error = nullptr);
+	bool edit(const QString& messageId, const QString& text,
+		QString* error = nullptr);
+	bool remove(const QString& messageId, QString* error = nullptr);
 
 private:
 	QVector<ChatMessage> fetchHistory(int limit) const;

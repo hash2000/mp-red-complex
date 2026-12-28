@@ -180,7 +180,12 @@ undo/redo и контент карточек реализованы в `Libs/Boa
 - Чат: `Libs/Collab/chat/chat_message.*`, `ChatJournal` поверх
   `ReplicaEngine`/`JournalStrategy`; каждый чат хранится в отдельной
   зашифрованной базе типа `collab_chat`. `collab.db` больше не содержит
-  сообщений чата.
+  сообщений чата. Свои сообщения правятся и удаляются из контекстного меню
+  ленты (`editChatMessage`/`deleteChatMessage`, сигналы `chatMessageReceived`
+  и `chatMessageRemoved`); удаление хранится tombstone (`version`, `deleted`)
+  и скрывается у всех. При конфликте копия автора и присланное от автора
+  состояние (`chat-update` с `sync=true` при `joinService`) главнее локальной
+  БД и снимков хоста; чужие правки/удаления отклоняются и локально, и хостом.
 - `CollabServiceDocument` — настройки сервиса: участники и полный список прав
   выбранного участника через `PropertiesListWidget`, описание права и
   глиф-кнопки сохранения/отмены справа от области «Участники / права»

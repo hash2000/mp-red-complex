@@ -5,6 +5,9 @@
 #include "Libs/Feed/formats/markdown/markdown_card_format.h"
 #include "Libs/Feed/model/feed_model.h"
 
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QPushButton>
 #include <QVBoxLayout>
 
 class ChatWidget::Private {
@@ -13,6 +16,9 @@ public:
 	Feed::Model* model = nullptr;
 	ChatFeedView* history = nullptr;
 	ChatInput* input = nullptr;
+	QWidget* editBar = nullptr;
+	QLabel* editLabel = nullptr;
+	bool editMode = false;
 	QString ownAuthor;
 	/// Формат карточек чата по умолчанию: им разбираются сообщения и
 	/// сериализуется содержимое при копировании.
@@ -48,6 +54,21 @@ ChatWidget::ChatWidget(QWidget* parent)
 	// растёт вместе с текстом.
 	d->history = new ChatFeedView(this);
 	layout->addWidget(d->history, 1);
+
+	d->editBar = new QWidget(this);
+	d->editBar->setObjectName(QStringLiteral("ChatEditBar"));
+	auto* editLayout = new QHBoxLayout(d->editBar);
+	editLayout->setContentsMargins(8, 4, 8, 4);
+	d->editLabel = new QLabel(tr("Редактирование сообщения"), d->editBar);
+	d->editLabel->setObjectName(QStringLiteral("ChatEditLabel"));
+	editLayout->addWidget(d->editLabel, 1);
+	auto* cancelEdit = new QPushButton(tr("Отмена"), d->editBar);
+	cancelEdit->setObjectName(QStringLiteral("ChatCancelEditButton"));
+	connect(cancelEdit, &QPushButton::clicked, this,
+		&ChatWidget::cancelEditRequested);
+	editLayout->addWidget(cancelEdit);
+	d->editBar->hide();
+	layout->addWidget(d->editBar, 0);
 
 	d->input = new ChatInput(this);
 	layout->addWidget(d->input, 0);
@@ -160,6 +181,17 @@ void ChatWidget::setInputText(const QString& text) {
 
 void ChatWidget::clearInput() {
 	d->input->clear();
+}
+
+void ChatWidget::setEditMode(bool active) {
+	d->editMode = active;
+	d->editBar->setVisible(active);
+	d->input->setPlaceholderText(active
+		? tr("Редактирование сообщения…") : tr("Сообщение…"));
+}
+
+bool ChatWidget::isEditMode() const {
+	return d->editMode;
 }
 
 void ChatWidget::refresh() {

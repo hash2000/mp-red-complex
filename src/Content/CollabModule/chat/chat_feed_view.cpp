@@ -199,6 +199,12 @@ void ChatFeedView::setModel(Feed::Model* model) {
 		// Своё сообщение только что отправили — оно должно быть видно.
 		scrollToEnd();
 	});
+	connect(model, &Feed::Model::updated, this, [this](const QString&) {
+		d->rebuildAll();
+	});
+	connect(model, &Feed::Model::removed, this, [this](const QString&) {
+		d->rebuildAll();
+	});
 	connect(model, &Feed::Model::trimmed, this, [this](int removed) {
 		if (removed <= 0) {
 			return;

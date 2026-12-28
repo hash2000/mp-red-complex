@@ -13,6 +13,7 @@
 #include "Libs/Collab/chat/chat_message.h"
 #include "Libs/Feed/model/feed_model.h"
 
+#include <QAction>
 #include <QApplication>
 #include <QBuffer>
 #include <QChildEvent>
@@ -24,6 +25,7 @@
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QMenu>
 #include <QMimeData>
 #include <QMimeDatabase>
 #include <QMimeType>
@@ -104,6 +106,11 @@ public:
 	QHash<QString, QString> pendingOpenFiles;
 	bool mediaSignalConnected = false;
 	bool modelAttachmentsScanned = false;
+	QString editingId;
+	QString draftBeforeEdit;
+	bool reloadScheduled = false;
+	QMetaObject::Connection incomingMessageConnection;
+	QMetaObject::Connection removedMessageConnection;
 
 	bool isPersonal() const {
 		return serviceId.isEmpty();
@@ -129,6 +136,10 @@ public:
 	void updateTitle();
 	void attachIncoming();
 	void sendMessage(const QString& text);
+	void scheduleReload();
+	CollabChatStorage* storage() const;
+	bool ownMessageData(const QVariant& data, CollabChatMessage* out = nullptr) const;
+	CollabChatMessage toViewMessage(const ChatMessage& message) const;
 	void sendSticker(const QString& token);
 	void applyMediaWiring();
 	void refreshFeedContext();
@@ -280,6 +291,45 @@ void CollabChatWidget::Private::applyMediaWiring() {
 	};
 	context.openFile = [this](const QString& source, const QString& fileName) {
 		openMediaSource(source, fileName);
+	};
+	context.extendContextMenu = [this](QMenu* menu, const QVariant& data) {
+		if (!menu) {
+			return;
+		}
+		CollabChatMessage message;
+		if (!ownMessageData(data, &message)) {
+			return;
+		}
+		auto* editAction = menu->addAction(CollabChatWidget::tr("Редактировать"));
+		editAction->setObjectName(QStringLiteral("CollabChatEditMessage"));
+		editAction->setProperty("collabChatAction", QStringLiteral("edit"));
+		editAction->setProperty("messageId", message.id);
+		auto* deleteAction = menu->addAction(CollabChatWidget::tr("Удалить"));
+		deleteAction->setObjectName(QStringLiteral("CollabChatDeleteMessage"));
+		deleteAction->setProperty("collabChatAction", QStringLiteral("delete"));
+		deleteAction->setProperty("messageId", message.id);
+	};
+	context.handleContextMenuAction = [this](QAction* action,
+		const QVariant&) -> bool {
+		if (!action) {
+			return false;
+		}
+		const QString kind = action->property("collabChatAction").toString();
+		const QString messageId = action->property("messageId").toString();
+		if (kind == QLatin1String("edit")) {
+			q->startEditMessage(messageId);
+			return true;
+		}
+		if (kind == QLatin1String("delete")) {
+			QString error;
+			if (!q->deleteMessage(messageId, &error)) {
+				emit q->statusMessage(error.isEmpty()
+					? CollabChatWidget::tr("Не удалось удалить сообщение.") : error,
+					true);
+			}
+			return true;
+		}
+		return false;
 	};
 	chat->setBlockContext(context);
 
@@ -482,39 +532,95 @@ void CollabChatWidget::Private::updateTitle() {
 	channelTitle->setText(service ? service->name : CollabChatWidget::tr("Чат"));
 }
 
+CollabChatStorage* CollabChatWidget::Private::storage() const {
+	return model ? dynamic_cast<CollabChatStorage*>(model->storage()) : nullptr;
+}
+
+bool CollabChatWidget::Private::ownMessageData(const QVariant& data,
+	CollabChatMessage* out) const {
+	if (!data.canConvert<CollabChatMessage>()) {
+		return false;
+	}
+	const CollabChatMessage message = data.value<CollabChatMessage>();
+	const QString self = host ? host->localSubject() : QString();
+	if (self.isEmpty() || message.author != self) {
+		return false;
+	}
+	if (out) {
+		*out = message;
+	}
+	return true;
+}
+
+CollabChatMessage CollabChatWidget::Private::toViewMessage(
+	const ChatMessage& message) const {
+	CollabChatMessage incoming;
+	incoming.id = message.id;
+	incoming.author = message.author;
+	incoming.authorName = message.authorName;
+	incoming.text = message.text;
+	incoming.timestampMs = message.timestampMs;
+	incoming.color = message.color;
+	incoming.own = !message.author.isEmpty()
+		&& message.author == (host ? host->localSubject() : QString());
+	incoming.attachments = message.attachments;
+	return incoming;
+}
+
+void CollabChatWidget::Private::scheduleReload() {
+	if (reloadScheduled || !model) {
+		return;
+	}
+	reloadScheduled = true;
+	QTimer::singleShot(0, q, [this] {
+		reloadScheduled = false;
+		if (model) {
+			model->reload();
+		}
+	});
+}
+
 void CollabChatWidget::Private::attachIncoming() {
 	if (!host || !model) {
 		return;
 	}
 
-	QObject::connect(host, &CollabHostService::chatMessageReceived, q,
+	QObject::disconnect(incomingMessageConnection);
+	QObject::disconnect(removedMessageConnection);
+	incomingMessageConnection = QObject::connect(host,
+		&CollabHostService::chatMessageReceived, q,
 		[this](const QString& service, const ChatMessage& message) {
-			if (service != roomId() || !model) {
-				return;
-			}
-			if (model->contains(message.id)) {
+			if (service != roomId() || !model || message.deleted) {
 				return;
 			}
 
 			registerMessageAttachments(message.attachments);
-			CollabChatMessage incoming;
-			incoming.id = message.id;
-			incoming.author = message.author;
-			incoming.authorName = message.authorName;
-			incoming.text = message.text;
-			incoming.timestampMs = message.timestampMs;
-			incoming.color = message.color;
-			incoming.own = !message.author.isEmpty()
-				&& message.author == (host ? host->localSubject() : QString());
-			incoming.attachments = message.attachments;
-
-			// Запись несёт сообщение в данных: карточки соберёт вид чата по
-			// текущей теме, а модель останется равнодушной к оформлению.
+			const CollabChatMessage incoming = toViewMessage(message);
 			Feed::Entry entry;
 			entry.id = incoming.id;
 			entry.sequence = incoming.timestampMs;
 			entry.data = QVariant::fromValue(incoming);
+			if (model->contains(incoming.id)) {
+				model->update(entry);
+				return;
+			}
+			if (!model->entries().isEmpty()
+				&& message.timestampMs < model->entries().first().sequence) {
+				scheduleReload();
+				return;
+			}
 			model->append(entry);
+		});
+	removedMessageConnection = QObject::connect(host,
+		&CollabHostService::chatMessageRemoved, q,
+		[this](const QString& service, const QString& messageId) {
+			if (service != roomId() || !model) {
+				return;
+			}
+			model->remove(messageId);
+			if (editingId == messageId) {
+				q->cancelEditMessage();
+			}
 		});
 }
 
@@ -547,6 +653,18 @@ void CollabChatWidget::Private::sendMessage(const QString& text) {
 		? dynamic_cast<CollabChatStorage*>(model->storage()) : nullptr;
 	if (!storage) {
 		emit q->statusMessage(QStringLiteral("История чата недоступна."), true);
+		return;
+	}
+
+	if (!editingId.isEmpty()) {
+		QString error;
+		if (!storage->edit(editingId, text, &error)) {
+			emit q->statusMessage(error.isEmpty()
+				? QStringLiteral("Не удалось сохранить правку сообщения.") : error,
+				true);
+			return;
+		}
+		q->cancelEditMessage();
 		return;
 	}
 
@@ -619,6 +737,8 @@ CollabChatWidget::CollabChatWidget(CollabHostService* host,
 
 	connect(d->chat, &ChatWidget::editRequested, this,
 		&CollabChatWidget::editRequested);
+	connect(d->chat, &ChatWidget::cancelEditRequested, this,
+		&CollabChatWidget::cancelEditMessage);
 	connect(d->chat, &ChatWidget::statusMessage, this,
 		&CollabChatWidget::statusMessage);
 	connect(d->chat, &ChatWidget::messageSubmitted, this,
@@ -748,6 +868,82 @@ void CollabChatWidget::appendMessageText(const QString& text) {
 		return;
 	}
 	d->chat->setInputText(current + QLatin1Char('\n') + text);
+}
+
+bool CollabChatWidget::startEditMessage(const QString& messageId) {
+	if (!d->chat || !d->model || messageId.isEmpty()) {
+		return false;
+	}
+	for (const auto& entry : d->model->entries()) {
+		if (entry.id != messageId
+			|| !entry.data.canConvert<CollabChatMessage>()) {
+			continue;
+		}
+		CollabChatMessage message;
+		if (!d->ownMessageData(entry.data, &message)) {
+			emit statusMessage(tr("Нельзя редактировать чужое сообщение."), true);
+			return false;
+		}
+		if (d->editingId.isEmpty()) {
+			d->draftBeforeEdit = d->chat->inputText();
+		}
+		d->chat->clearInput();
+		d->editingId = messageId;
+		d->chat->setEditMode(true);
+		d->chat->setInputText(message.text);
+		return true;
+	}
+	return false;
+}
+
+void CollabChatWidget::cancelEditMessage() {
+	if (!d->chat || d->editingId.isEmpty()) {
+		return;
+	}
+	const QString draft = d->draftBeforeEdit;
+	d->editingId.clear();
+	d->draftBeforeEdit.clear();
+	d->chat->setEditMode(false);
+	d->chat->clearInput();
+	if (!draft.isEmpty()) {
+		d->chat->setInputText(draft);
+	}
+}
+
+QString CollabChatWidget::editingMessageId() const {
+	return d->editingId;
+}
+
+bool CollabChatWidget::editMessage(const QString& messageId,
+	const QString& text, QString* error) {
+	auto* chatStorage = d->storage();
+	if (!chatStorage) {
+		if (error) {
+			*error = tr("История чата недоступна.");
+		}
+		return false;
+	}
+	return chatStorage->edit(messageId, text, error);
+}
+
+bool CollabChatWidget::deleteMessage(const QString& messageId, QString* error) {
+	auto* chatStorage = d->storage();
+	if (!chatStorage) {
+		if (error) {
+			*error = tr("История чата недоступна.");
+		}
+		return false;
+	}
+	const bool removed = chatStorage->remove(messageId, error);
+	if (removed && d->editingId == messageId) {
+		d->editingId.clear();
+		d->draftBeforeEdit.clear();
+		if (d->chat) {
+			d->chat->setEditMode(false);
+			d->chat->clearInput();
+		}
+	}
+	return removed;
 }
 
 void CollabChatWidget::shareChat() {

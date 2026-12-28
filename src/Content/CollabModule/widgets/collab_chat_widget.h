@@ -41,6 +41,15 @@ public:
 	/// Дописать текст к тому, что уже набрано в строке ввода.
 	void appendMessageText(const QString& text);
 
+	/// Открыть своё сообщение в режиме правки строки ввода.
+	bool startEditMessage(const QString& messageId);
+	void cancelEditMessage();
+	QString editingMessageId() const;
+	/// Сразу применить правку/удаление своего сообщения через хранилище чата.
+	bool editMessage(const QString& messageId, const QString& text,
+		QString* error = nullptr);
+	bool deleteMessage(const QString& messageId, QString* error = nullptr);
+
 	/// Подключить сервис стикер-паков (пикер стикеров и отрисовка `:пак/имя:`).
 	void setStickerService(StickerPackService* service);
 	StickerPackService* stickerService() const;

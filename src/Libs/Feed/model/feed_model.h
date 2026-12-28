@@ -60,6 +60,10 @@ public:
 	/// Добавить запись в конец (пришло от сети или добавлено нами).
 	/// Возвращает false, если такая запись уже есть.
 	bool append(const Entry& entry);
+	/// Заменить данные существующей записи с тем же id (порядок сохраняется).
+	bool update(const Entry& entry);
+	/// Удалить запись по идентификатору.
+	bool remove(const QString& id);
 
 	/// Ограничение глубины: лишние старые записи отбрасываются.
 	void trimToDepth();
@@ -71,6 +75,10 @@ signals:
 	void olderLoaded(int addedCount);
 	/// В конец добавлена запись.
 	void appended(const Entry& entry);
+	/// Изменена существующая запись.
+	void updated(const QString& id);
+	/// Запись удалена из модели.
+	void removed(const QString& id);
 	/// Старые записи отброшены ограничением глубины.
 	void trimmed(int removedCount);
 	void loadingChanged(bool loading);

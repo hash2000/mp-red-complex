@@ -5,6 +5,7 @@
 
 #include <QByteArray>
 #include <QPixmap>
+#include <QVariant>
 #include <QVector>
 #include <QWidget>
 
@@ -13,6 +14,8 @@
 
 class HighlightTheme;
 class LanguageService;
+class QAction;
+class QMenu;
 
 namespace Feed {
 
@@ -74,6 +77,11 @@ struct BlockContext {
 	/// выделения). Не владеет указателем: формат живёт дольше виджетов.
 	/// Формата по умолчанию в библиотеке нет: `nullptr` отдаёт простой текст.
 	const IFeedCardFormat* format = nullptr;
+	/// Потребительские пункты контекстного меню карточки: получает меню и
+	/// `Card::data`. Обработчик выбора — `handleContextMenuAction`.
+	std::function<void(QMenu*, const QVariant&)> extendContextMenu;
+	/// Разбор пункта, добавленного `extendContextMenu`; true — пункт обработан.
+	std::function<bool(QAction*, const QVariant&)> handleContextMenuAction;
 };
 
 /// Отступ содержимого блока от края карточки.

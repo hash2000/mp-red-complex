@@ -221,6 +221,29 @@ bool Model::append(const Entry& entry) {
 	return true;
 }
 
+bool Model::update(const Entry& entry) {
+	const auto it = d->indexById.constFind(entry.id);
+	if (entry.id.isEmpty() || it == d->indexById.constEnd()) {
+		return false;
+	}
+	Entry stored = entry;
+	stored.sequence = d->entries.at(it.value()).sequence;
+	d->entries[it.value()] = stored;
+	emit updated(stored.id);
+	return true;
+}
+
+bool Model::remove(const QString& id) {
+	const auto it = d->indexById.constFind(id);
+	if (it == d->indexById.constEnd()) {
+		return false;
+	}
+	d->entries.removeAt(it.value());
+	d->reindex();
+	emit removed(id);
+	return true;
+}
+
 void Model::trimToDepth() {
 	const int limit = d->options.maxDepth;
 	if (limit <= 0 || d->entries.size() <= limit) {

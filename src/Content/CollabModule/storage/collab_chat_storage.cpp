@@ -127,6 +127,29 @@ bool CollabChatStorage::append(const QString& text, QString* error) {
 	return sent;
 }
 
+bool CollabChatStorage::edit(const QString& messageId, const QString& text,
+	QString* error) {
+	if (!host) {
+		if (error) {
+			*error = QStringLiteral("Служба чата недоступна.");
+		}
+		return false;
+	}
+	const QString room = serviceId.isEmpty() ? chatId : serviceId;
+	return host->editChatMessage(room, messageId, text, error);
+}
+
+bool CollabChatStorage::remove(const QString& messageId, QString* error) {
+	if (!host) {
+		if (error) {
+			*error = QStringLiteral("Служба чата недоступна.");
+		}
+		return false;
+	}
+	const QString room = serviceId.isEmpty() ? chatId : serviceId;
+	return host->deleteChatMessage(room, messageId, error);
+}
+
 std::optional<int> CollabChatStorage::totalCount() const {
 	// Дешёвого счётчика у журнала нет, а полная история ради числа
 	// сообщений не оправдана: глубину ограничивает модель.

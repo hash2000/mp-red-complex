@@ -18,6 +18,16 @@ QJsonObject ChatMessage::toJson() const {
 	if (!attachments.isEmpty()) {
 		object.insert(QStringLiteral("attachments"), attachments);
 	}
+	object.insert(QStringLiteral("version"), static_cast<qint64>(version));
+	if (deleted) {
+		object.insert(QStringLiteral("deleted"), true);
+	}
+	if (fromAuthor) {
+		object.insert(QStringLiteral("fromAuthor"), true);
+	}
+	if (sync) {
+		object.insert(QStringLiteral("sync"), true);
+	}
 	return object;
 }
 
@@ -41,9 +51,16 @@ std::optional<ChatMessage> ChatMessage::fromJson(const QJsonObject& object,
 	if (object.value(QStringLiteral("attachments")).isArray()) {
 		message.attachments = object.value(QStringLiteral("attachments")).toArray();
 	}
+	message.version = static_cast<quint64>(
+		qMax<qint64>(1, object.value(QStringLiteral("version")).toInteger(1)));
+	message.deleted = object.value(QStringLiteral("deleted")).toBool(false);
+	message.fromAuthor = object.value(QStringLiteral("fromAuthor")).toBool(false);
+	message.sync = object.value(QStringLiteral("sync")).toBool(false);
+	const bool invalidText = !message.deleted
+		&& (message.text.trimmed().isEmpty()
+			|| message.text.size() > ChatMessages::kMaxTextLength);
 	if (message.id.isEmpty() || message.serviceId.isEmpty()
-		|| message.text.trimmed().isEmpty()
-		|| message.text.size() > ChatMessages::kMaxTextLength) {
+		|| message.author.isEmpty() || invalidText) {
 		if (error) {
 			*error = QStringLiteral("Некорректное сообщение чата.");
 		}
@@ -52,11 +69,21 @@ std::optional<ChatMessage> ChatMessage::fromJson(const QJsonObject& object,
 	return message;
 }
 
-QByteArray ChatMessages::encode(const ChatMessage& message) {
+namespace {
+QByteArray encodeWithType(const ChatMessage& message, const QString& type) {
 	QJsonObject object = message.toJson();
 	object.insert(QStringLiteral("v"), 1);
-	object.insert(QStringLiteral("type"), QStringLiteral("chat-message"));
+	object.insert(QStringLiteral("type"), type);
 	return QJsonDocument(object).toJson(QJsonDocument::Compact);
+}
+} // namespace
+
+QByteArray ChatMessages::encode(const ChatMessage& message) {
+	return encodeWithType(message, QStringLiteral("chat-message"));
+}
+
+QByteArray ChatMessages::encodeUpdate(const ChatMessage& message) {
+	return encodeWithType(message, QStringLiteral("chat-update"));
 }
 
 std::optional<ChatMessage> ChatMessages::decode(const QByteArray& payload,

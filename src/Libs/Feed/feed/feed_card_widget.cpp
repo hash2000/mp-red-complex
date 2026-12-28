@@ -529,12 +529,23 @@ void CardWidget::showContextMenu(const QPoint& globalPos) {
 		QCoreApplication::translate("CardWidget", "Выделить всё"));
 	selectAllAction->setEnabled(!textParts.isEmpty());
 
+	const int standardCount = menu.actions().size();
+	if (context.extendContextMenu) {
+		context.extendContextMenu(&menu, card.data);
+	}
+	if (standardCount > 0 && menu.actions().size() > standardCount) {
+		menu.insertSeparator(menu.actions().at(standardCount));
+	}
+
 	QAction* chosen = menu.exec(globalPos);
 	if (chosen == copyAction) {
 		copyToClipboard();
 	}
 	else if (chosen == selectAllAction) {
 		selectAll();
+	}
+	else if (chosen && context.handleContextMenuAction) {
+		context.handleContextMenuAction(chosen, card.data);
 	}
 }
 
