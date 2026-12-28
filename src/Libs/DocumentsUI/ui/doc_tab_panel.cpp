@@ -155,7 +155,7 @@ public:
 		_glyph->setText(_doc->glyph());
 		const auto explicitColor = _doc->color();
 		_color->setColor(explicitColor.isValid() ? explicitColor : _themeColor);
-		_fullTitle = _doc->title() + (_doc->isModified() ? QStringLiteral(" ●") : QString());
+		_fullTitle = _doc->tabTitle();
 		const auto tooltip = _doc->tabToolTip();
 		setToolTip(tooltip.isEmpty() ? _doc->title() : tooltip);
 		_title->setProperty("modified", _doc->isModified());

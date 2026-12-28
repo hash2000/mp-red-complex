@@ -402,7 +402,13 @@ void TestSystemRouter::nodeViewEditModeShowsEditControls() {
 	QVERIFY(view->isEditMode());
 	QVERIFY(document.isEditMode());
 	QVERIFY(editButton->isChecked());
-	QCOMPARE(document.title(), QStringLiteral("*Узел"));
+	// Режим хранится в `edit`, title остаётся чистым именем узла; `*` — маркер modified.
+	QCOMPARE(document.title(), QStringLiteral("Узел"));
+	QVERIFY(!document.isModified());
+	document.setModified(true);
+	QCOMPARE(document.title(), QStringLiteral("Узел"));
+	QCOMPARE(document.tabTitle(), QStringLiteral("*Узел"));
+	document.setModified(false);
 	QVERIFY(!edit->parentWidget()->isHidden());
 	QVERIFY(!addRow->isHidden());
 	QVERIFY(!settings->isHidden());
@@ -776,8 +782,8 @@ void TestSystemRouter::treeOpensViewerInEditMode() {
 	QVERIFY(viewDocument);
 	QVERIFY(viewDocument->isEditMode());
 	QVERIFY(viewDocument->view()->isEditMode());
-	// Редактирование отмечается звёздочкой перед именем узла.
-	QCOMPARE(viewDocument->title(), QStringLiteral("*Root"));
+	// Заголовок вкладки — имя узла без префикса режима редактирования.
+	QCOMPARE(viewDocument->title(), QStringLiteral("Root"));
 
 	// «Просмотр» переключает открытый документ обратно, не создавая второй.
 	document.openNodeView(root);
@@ -1602,12 +1608,12 @@ void TestSystemRouter::nodeViewRefreshesOnNodeChange() {
 	QVERIFY(_service->renameItem(item->id(), QStringLiteral("Новое имя")));
 	QTRY_COMPARE(document.title(), QStringLiteral("Новое имя"));
 
-	// В редактировании заголовок — то же имя узла с отметкой '*': он
-	// обновляется и при переключении режима, и при переименовании.
+	// В редактировании заголовок — то же имя узла без префиксов: он
+	// обновляется при переименовании и не зависит от переключения режима.
 	document.setEditMode(true);
-	QCOMPARE(document.title(), QStringLiteral("*Новое имя"));
+	QCOMPARE(document.title(), QStringLiteral("Новое имя"));
 	QVERIFY(_service->renameItem(item->id(), QStringLiteral("Ещё имя")));
-	QTRY_COMPARE(document.title(), QStringLiteral("*Ещё имя"));
+	QTRY_COMPARE(document.title(), QStringLiteral("Ещё имя"));
 	document.setEditMode(false);
 	QCOMPARE(document.title(), QStringLiteral("Ещё имя"));
 

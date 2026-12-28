@@ -74,6 +74,10 @@ void DocumentWidget::setTitle(const QString& title) {
 	emit titleChanged(title);
 }
 
+QString DocumentWidget::tabTitle() const {
+	return d->modified ? QStringLiteral("*") + d->title : d->title;
+}
+
 const QString& DocumentWidget::defaultGlyph() {
 	return kDefaultGlyph;
 }
