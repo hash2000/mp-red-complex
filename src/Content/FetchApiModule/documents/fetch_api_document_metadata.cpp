@@ -44,6 +44,7 @@ QStringList FetchApiDocumentMetadata::restoreVariables() const {
 		QString::fromLatin1(FetchApiVariables::kTitle),
 		QString::fromLatin1(FetchApiVariables::kMethod),
 		QString::fromLatin1(FetchApiVariables::kHeaders),
+		QString::fromLatin1(FetchApiVariables::kParams),
 		// Режим тела и данные всех режимов: переключение режима не стирает
 		// остальные переменные, а сохранение узла восстанавливает их все.
 		QString::fromLatin1(FetchApiVariables::kBodyMode),
