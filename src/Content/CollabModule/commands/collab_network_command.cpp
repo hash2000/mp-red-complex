@@ -37,6 +37,9 @@ void printStatus(CommandController* controller, CollabNetworkService* service) {
 	if (!service->externalEndpointText().isEmpty()) {
 		table.addRow({ QStringLiteral("Внешний адрес"), service->externalEndpointText() });
 	}
+	if (!service->manualExternalAddress().isEmpty()) {
+		table.addRow({ QStringLiteral("Внешний адрес вручную"), service->manualExternalAddress() });
+	}
 	controller->print(table);
 }
 
@@ -58,14 +61,14 @@ QString CollabNetworkCommand::help() const {
 	return QStringLiteral(
 		"collab-network action=enable|disable|status|refresh\n"
 		"collab-network action=discovery, value=true|false\n"
-		"collab-network action=nat[, mode=off|auto]\n"
+		"collab-network action=nat[, mode=off|auto][, external=<host:port>|\"\"]\n"
 		"collab-network action=connect|disconnect[, address=<host:port>]"
 		"[, password=<пароль>][, peer=<peerId>]\n"
 		"  enable  — включить сетевой режим и поднять транспорт узла\n"
 		"  disable — выключить режим и закрыть порт\n"
 		"  status  — состояние, peerId, порт, подключения, соседи и NAT\n"
 		"  discovery — включить или выключить автообнаружение в локальной сети\n"
-		"  nat — показать состояние NAT или переключить mode=off|auto (UPnP/NAT-PMP + ICE)\n"
+		"  nat — статус NAT; mode=off|auto — режим UPnP/NAT-PMP; external=<host:port> — задать внешний адрес вручную (external=\"\" — сброс)\n"
 		"  connect — подключиться по host:port, [IPv6]:port, доменному имени или p2p:<peerId>\n"
 		"  disconnect — отключиться от пира или от всех");
 }
@@ -135,6 +138,14 @@ bool CollabNetworkCommand::execute(std::shared_ptr<CommandContext> context) {
 	}
 
 	if (action == QLatin1String(kActionNat)) {
+		if (context->hasVariable(QStringLiteral("external"))) {
+			QString error;
+			const QString external = context->variable(QStringLiteral("external")).toString();
+			if (!service->setManualExternalAddress(external, &error)) {
+				controller->printError(QStringLiteral("collab-network nat external: %1").arg(error));
+				return false;
+			}
+		}
 		const QString mode = context->variable(QStringLiteral("mode")).toString().trimmed();
 		if (!mode.isEmpty()) {
 			QString error;

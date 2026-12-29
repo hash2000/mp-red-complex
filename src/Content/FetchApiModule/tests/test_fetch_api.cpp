@@ -18,6 +18,7 @@
 #include "Libs/BaseWidgets/properties/properties_list_widget.h"
 #include "Libs/BaseWidgets/ribbon/document_ribbon.h"
 #include "Libs/BaseWidgets/ribbon/ribbon_button.h"
+#include "Libs/DocumentsUI/commands/widget_zone_command.h"
 #include "Libs/DocumentsUI/documents_ui_controller.h"
 #include "Libs/DocumentsUI/scripting/widgets/widget_registry.h"
 #include "Libs/DocumentsUI/ui/main_window.h"
@@ -296,6 +297,7 @@ private slots:
 	void documentRibbonSendsRequest();
 	void externalRequestBodyEditorKeepsLanguageBufferAndSave();
 	void externalResponseCopyKeepsContentTypeLanguage();
+	void probeParamsRestore();
 };
 
 void TestFetchApi::keyValuesParsing() {
@@ -1795,6 +1797,77 @@ void TestFetchApi::externalResponseCopyKeepsContentTypeLanguage() {
 	QCOMPARE(editorContext->variable(QStringLiteral("data")).toString(),
 		QStringLiteral("\n") + responseText);
 	QCOMPARE(apiWidget->responseBodyText(), responseText);
+}
+
+
+void TestFetchApi::probeParamsRestore() {
+	Resources resources;
+	resources.Directories.set(QStringLiteral("path.theme"),
+		QDir(QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR "/assets/themes/dark")));
+
+	class ProbeController : public DocumentsUiController {
+	public:
+		ProbeController(Resources* r) : DocumentsUiController(r) {}
+		CommandProcessor* commandProcessor() const override { return nullptr; }
+		ServicesRegistry* services() const override { return nullptr; }
+	private:
+		void initContext() override {}
+	};
+
+	ProbeController controller(&resources);
+	MainWindow window(controller.globalContext(), nullptr, false);
+	auto* registry = controller.widgets();
+	registry->registerFactory({ "Content.FetchApi.FetchApi", "fetch-api", false,
+		QStringLiteral("Fetch API") },
+		[](const QString&, const WidgetBuildHandler& h) -> QWidget* {
+			return new FetchApiDocument(nullptr, h.parent);
+		});
+	registry->registerDocumentMetadata(QStringLiteral("Content.FetchApi.FetchApi"),
+		std::make_unique<FetchApiDocumentMetadata>());
+
+	// 1. Session-like restore: variables from restoreVariables minus reserved.
+	QVariantMap variables;
+	variables.insert(QStringLiteral("method"), QStringLiteral("GET"));
+	variables.insert(QStringLiteral("params"), QStringLiteral("page: 2\nlimit: 10"));
+	variables.insert(QStringLiteral("headers"), QStringLiteral("X-Test: 1"));
+	variables.insert(QStringLiteral("body-mode"), QStringLiteral("json"));
+	variables.insert(QStringLiteral("body"), QString());
+	auto* doc1 = qobject_cast<FetchApiDocument*>(window.createWidget(
+		QStringLiteral("doc-session"), MainWindow::WidgetKind::Document,
+		QStringLiteral("https://api.example.com/items"), QString(),
+		[registry]() { return registry->build(QStringLiteral("fetch-api"), WidgetBuildHandler()); },
+		QString(), QStringLiteral("fetch-api"), controller.globalContext(), variables));
+	QVERIFY(doc1);
+	qInfo() << "SESSION: location=" << doc1->widget()->location()
+		<< "params=" << doc1->widget()->parametersFormatted()
+		<< "url=" << doc1->widget()->requestUrl()
+		<< "ctx.params=" << doc1->context()->variable(QStringLiteral("params")).toString();
+
+	// 2. Command-like restore: node context with mime types.
+	auto execCtx = controller.globalContext()->createScopedContext(QStringLiteral("exec"));
+	execCtx->setVariable(QStringLiteral("action"), QStringLiteral("create"));
+	execCtx->setVariable(QStringLiteral("target"), QStringLiteral("fetch-api"));
+	execCtx->setVariable(QStringLiteral("id"), QStringLiteral("doc-node"));
+	execCtx->setVariable(QStringLiteral("title"), QStringLiteral("https://api.example.com/items"));
+	execCtx->setVariableMimeTypes(QStringLiteral("title"), { QStringLiteral("application/x-mp-context-variable") });
+	execCtx->setVariable(QStringLiteral("params"), QStringLiteral("page: 2\nlimit: 10"));
+	execCtx->setVariableMimeTypes(QStringLiteral("params"), { QStringLiteral("application/x-mp-context-variable") });
+	execCtx->setVariable(QStringLiteral("method"), QStringLiteral("POST"));
+	execCtx->setVariableMimeTypes(QStringLiteral("method"), { QStringLiteral("application/x-mp-context-variable") });
+
+	// Command context: own variables + parent execCtx, Mutable mode.
+	auto cmdCtx = execCtx->createScopedContext(QStringLiteral("cmd"));
+	cmdCtx->setVariablesMode(CommandContext::VariablesMode::Mutable);
+	cmdCtx->setVariable(QStringLiteral("action"), QStringLiteral("create"));
+	cmdCtx->setVariable(QStringLiteral("target"), QStringLiteral("fetch-api"));
+	WidgetZoneCommand cmd(QStringLiteral("documents"), MainWindow::WidgetKind::Document);
+	QVERIFY(cmd.execute(cmdCtx));
+	auto* doc2 = qobject_cast<FetchApiDocument*>(window.document(QStringLiteral("doc-node")));
+	QVERIFY(doc2);
+	qInfo() << "NODE: location=" << doc2->widget()->location()
+		<< "params=" << doc2->widget()->parametersFormatted()
+		<< "url=" << doc2->widget()->requestUrl()
+		<< "ctx.params=" << doc2->context()->variable(QStringLiteral("params")).toString();
 }
 
 QTEST_MAIN(TestFetchApi)

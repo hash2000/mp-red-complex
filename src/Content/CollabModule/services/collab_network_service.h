@@ -2,6 +2,7 @@
 #include "Libs/Net/i_peer_transport.h"
 #include "Libs/Net/i_peer_transport_listener.h"
 #include "Libs/Net/nat/nat_port_mapper.h"
+#include "Libs/Net/nat/stun_client.h"
 
 #include <QObject>
 #include <QString>
@@ -81,6 +82,10 @@ public:
 	NatMappingInfo natMapping() const;
 	QString natStatusText() const;
 	QString externalEndpointText() const;
+	StunObservation stunObservation() const;
+	/// Внешний host:port вручную (collab.externalAddress); пустая строка сбрасывает.
+	QString manualExternalAddress() const;
+	bool setManualExternalAddress(const QString& hostPort, QString* error = nullptr);
 
 	/// P2P по peerId через ICE custom signaling (сообщения идут через
 	/// установленные сессии/общий пир или ручной код RCSI1).

@@ -85,6 +85,7 @@ constexpr const char* kCollabNatMode = "collab.natMode";
 constexpr const char* kCollabNatModeOff = "off";
 constexpr const char* kCollabNatModeAuto = "auto";
 constexpr const char* kCollabStunServers = "collab.stunServers";
+constexpr const char* kCollabExternalAddress = "collab.externalAddress";
 
 /// Квоты и настройки медиа-хранилища чата (тип базы collab_media).
 constexpr const char* kChatHistoryMaxBytes = "chat.history.maxBytes";

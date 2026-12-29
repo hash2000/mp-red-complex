@@ -28,7 +28,7 @@ struct NatMapperOptions {
 	bool allowNatPmp = true;
 	QHostAddress ssdpGroup = QHostAddress(QStringLiteral("239.255.255.250"));
 	quint16 ssdpPort = 1900;
-	int ssdpTimeoutMs = 1500;
+	int ssdpTimeoutMs = 2500;
 	int responseTimeoutMs = 3000;
 	QUrl descriptionUrlOverride;
 	QHostAddress gatewayOverride;
@@ -39,7 +39,8 @@ struct NatMapperOptions {
 namespace UpnpCodec {
 
 QByteArray buildSsdpSearch(const QHostAddress& group = QHostAddress(
-	QStringLiteral("239.255.255.250")), quint16 port = 1900);
+	QStringLiteral("239.255.255.250")), quint16 port = 1900,
+	const QString& searchTarget = QString());
 QString parseLocation(const QByteArray& datagram);
 bool parseServiceFromDescription(const QByteArray& xml, const QUrl& baseUrl,
 	QUrl* controlUrl, QString* serviceType);

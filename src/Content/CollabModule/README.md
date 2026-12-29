@@ -48,12 +48,21 @@
   Внешний адрес и сравнение с публичным IP показывают статус и признак
   двойного NAT/CGNAT (`cgnatOrDoubleNat`). Параметр `collab.stunServers` (список
   STUN `host:port` через запятую, по умолчанию пуст — скрытых внешних STUN нет)
-  подаётся в GNS `P2P_STUN_ServerList`. P2P-соединение по `peerId` идёт через
+  подаётся в GNS `P2P_STUN_ServerList`, а также используется собственным `StunClient`
+  (`Libs/Net/nat/stun_client.*`, RFC 5389): если список непустой, внешний `ip:port`
+  опрашивается у STUN сразу и раз в 30 с (и кнопкой «↻»), показывается в статусе и
+  доступен кнопке копирования даже при неудачном UPnP/NAT-PMP. Внешний адрес можно
+  задать и вручную (поле «Вручную», `collab.externalAddress` или
+  `collab-network action=nat, external=<host:port>`, `external=""` — сброс): у
+  него высший приоритет в `nat.endpoint` и кнопке копирования, затем идут маппинг
+  роутера и STUN-адрес. P2P-соединение по `peerId` идёт через
   `ConnectP2PCustomSignaling` (Valve SDR и голый `ConnectP2P` не используются):
   сигнальные пакеты едут в E2E-конверте `p2p-signal` (`from`/`to`/`ttl`, канал 0)
   напрямую через сессию с пиром или через общего пира/соседа (`signalNextHop`),
   либо вручную кодом `RCSI1` (кнопка «ICE-код» — обмен без общего сервера, в JSON-код
-  встроен `peerId` отправителя; поле `peerId` в диалоге позволяет начать с нуля).
+  встроен `peerId` отправителя; поле «Мой код» пусто до старта подключения или
+  приёма чужого кода, в диалоге показан «Мой peerId» с копированием и внутренний
+  статус шагов; закрытие диалога возвращает прежнее значение `manualSignaling`).
   `connectTo` понимает `p2p:<peerId>`, `[IPv6]:port` и доменные имена. Состояние
   публикуется в переменных `nat.mode`, `nat.mapped`, `nat.externalAddress`,
   `nat.externalPort`, `nat.endpoint`, `nat.method`, `nat.status`, `nat.cgnat`.

@@ -148,4 +148,6 @@ void CollabNetworkDocument::publishVariables() {
 		d->service->natMapping().status);
 	documentContext->setVariable(QStringLiteral("nat.cgnat"),
 		d->service->natMapping().cgnatOrDoubleNat);
+	documentContext->setVariable(QStringLiteral("nat.manualEndpoint"),
+		d->service->manualExternalAddress());
 }

@@ -467,7 +467,8 @@ Libs/Collab
 | `collab.listenPort` | `0` | порт узла; `0` — эфемерный (49152–65000). Старое значение 48620 автоматически заменяется на эфемерный, чтобы две копии на одной машине не занимали один UDP-порт |
 | `collab.discovery` | `false` (реализовано в шаге 16) | включать `LanDiscovery` (автообнаружение соседей и объявление маяка); не зависит от `collab.enabled` и `collab.server` |
 | `collab.natMode` | `off` (шаг 19) | `off`/`auto`: UPnP IGD / NAT-PMP маппинг UDP `collab.listenPort` и P2P-listen сокет GNS для ICE custom signaling; не включает автообнаружение LAN |
-| `collab.stunServers` | `""` (пусто, шаг 19) | список STUN-серверов через запятую (`host:port`) для GNS `P2P_STUN_ServerList`; пустой список не обращается к скрытым внешним серверам (только локальные host-кандидаты). Отдельные TURN-опции GNS (`P2P_TURN_*`) через этот параметр не задаются |
+| `collab.stunServers` | `""` (пусто, шаг 19) | список STUN-серверов через запятую (`host:port` или `stun:host:port`, напр. `stun:stun.l.google.com:19302`) для GNS `P2P_STUN_ServerList` и собственного запроса внешнего `ip:port` (`StunClient`, RFC 5389); пустой список не обращается к скрытым внешним серверам. Отдельные TURN-опции GNS (`P2P_TURN_*`) через этот параметр не задаются |
+| `collab.externalAddress` | `""` (пусто, шаг 19) | внешний адрес вручную `host:port` или `[IPv6]:port` (при ручном пробросе порта, публичном IP или адресе, узнанном через не-STUN сервис); приоритет над UPnP/NAT-PMP и STUN в `nat.endpoint` и кнопке копирования |
 | `collab.maxPeers` | `16` | предел одновременных пиров узла; диапазон 2–64; глобальная переменная |
 | `collab.defaultNamePattern` | `{user} · {document}` | шаблон имени нового сервиса |
 | `collab.autoStandby` | `ask` | согласие на роль заместителя: `ask`/`always`/`never` |
@@ -1328,7 +1329,7 @@ P2P не уменьшает суммарный broadcast: всё равно ка
 
 | Документ | Переменные |
 |---|---|
-| `collab-network` | `network.enabled`, `network.port`, `network.peerId`, `network.peers` (число обнаруженных пиров), `network.connections` (число сессий), `network.discovery`; переменные шага 19: `nat.mode`, `nat.mapped`, `nat.externalAddress`, `nat.externalPort`, `nat.endpoint` (`host:port` внешнего маппинга или пусто), `nat.method` (`upnp`/`nat-pmp`), `nat.status` (`off`/`probing`/`mapped`/`double-nat`/`failed`), `nat.cgnat`; `network.instanceId` нет |
+| `collab-network` | `network.enabled`, `network.port`, `network.peerId`, `network.peers` (число обнаруженных пиров), `network.connections` (число сессий), `network.discovery`; переменные шага 19: `nat.mode`, `nat.mapped`, `nat.externalAddress`, `nat.externalPort`, `nat.endpoint` (`host:port` внешнего маппинга или пусто), `nat.method` (`upnp`/`nat-pmp`), `nat.status` (`off`/`probing`/`mapped`/`double-nat`/`failed`), `nat.cgnat`, `nat.manualEndpoint` (ручной адрес или пусто); `nat.endpoint` возвращает приоритетно ручной адрес, затем маппинг, затем наблюдение STUN; `network.instanceId` нет |
 | `collab-services` | `services.count`, `services.running`, `services.joined` (`service.selection` не публикуется) |
 | `collab-service` | `service.id`, `service.name`, `service.enabled`, `service.portMode`, `service.port`, `service.accessRevision`, `service.state`, `location`, `title` |
 
@@ -1357,7 +1358,7 @@ P2P не уменьшает суммарный broadcast: всё равно ка
 collab-network action=status|refresh
 collab-network action=enable|disable
 collab-network action=discovery, value=true|false                     # автообнаружение LAN (дефолт false)
-collab-network action=nat[, mode=off|auto]                             # без mode — статус NAT; с mode — переключение
+collab-network action=nat[, mode=off|auto][, external=<host:port>|""]     # статус NAT; mode — режим; external — ручной адрес ("" — сброс)
 collab-network action=connect, address=<host:port|p2p:peerId>, [password=...] # IPv4:port, [IPv6]:port, домен:port или p2p:<32 hex>
 collab-network action=disconnect, [peer=<peerIdHex>]                  # без peer — отключить всех
 
@@ -2654,14 +2655,39 @@ QString inviteStatusTitle(InviteStatus status);     // Активно|Исчер
 >   `CollabNetworkManualCode`); переменные `nat.*` публикуются в контексте
 >   документа; команда `collab-network action=nat[, mode=off|auto]` и статус в
 >   `printStatus` работают.
-> - Автотесты (`tests/net/test_net.cpp`, `tests/collab/test_collab_network.cpp`):
+> - Дополнение по итогам ручной проверки (2026-12-29):
+>   - `collab.stunServers` используется не только GNS ICE, но и собственным
+>     `StunClient` (`src/Libs/Net/nat/stun_client.*`, RFC 5389 `Binding Request`
+>     → `XOR-MAPPED-ADDRESS`/`MAPPED-ADDRESS`, поддержка `stun:host:port` и DNS):
+>     внешний `ip:port` по STUN опрашивается сразу при непустом списке STUN,
+>     обновляется кнопкой «↻» и раз в 30 с и показывается в статусе, активируя
+>     кнопку копирования даже без UPnP/NAT-PMP. Скрытых STUN по умолчанию нет.
+>   - Ручной внешний адрес: параметр `collab.externalAddress`, поле «Вручную» в
+>     группе «Доступ из интернета (NAT / ICE)» и `collab-network action=nat,
+>     external=<host:port>` (`external=""` — сброс). Приоритет в
+>     `externalEndpointText()`/`nat.endpoint`: ручной адрес → маппинг UPnP/NAT-PMP
+>     → STUN-адрес. При сбое NAT-PMP теперь видна и исходная причина сбоя UPnP.
+>   - UPnP надёжность: SSDP-сокет привязан к IPv4 (`AnyIPv4`), отправляется 3 серии
+>     M-SEARCH (по 2 цели: `InternetGatewayDevice:1` и `WANIPConnection:1`) вместо
+>     одного датаграммного запроса, `ssdpTimeoutMs` по умолчанию 2500 мс; шлюз
+>     NAT-PMP ищется через `GetBestRoute2` к `8.8.8.8` с резервом по таблице
+>     маршрутов `GetIpForwardTable`.
+>   - Ручной диалог «ICE-код»: показывает «Мой peerId» с копированием, подробную
+>     инструкцию и внутренний статус действий (`CollabManualDialogStatus`), не
+>     затирает поле кода неизменным текстом и восстанавливает предыдущий режим
+>     `manualSignaling` при закрытии (раньше режим ручного сигналинга оставался
+>     включён после закрытия окна и перехватывал сигналы в `manualOutbox`).
+>     Пустое поле «Мой код» при открытии — норма: GNS формирует сигнальные пакеты
+>     только после «Начать к peerId» или после «Принять код» чужого пакета.
+>   - Автотесты (`tests/net/test_net.cpp`, `tests/collab/test_collab_network.cpp`):
 >   `testNat_ProtocolCodecs`, `testNat_SignalCodec`,
 >   `testNat_UpnpMappingRetriesAndRemoves` (фейковый HTTP/SOAP роутер с 718 и
 >   `DeletePortMapping`), `testNat_NatPmpMappingAndLeaseRemoval` (фейковый
 >   `QUdpSocket` шлюз, проверка lifetime 0), `testGns_P2PCustomSignalingOverStreamRelay`
 >   (два дочерних процесса `TestNet --gns-p2p-child` через чистый TCP-релей потока:
 >   ICE custom signaling, рукопожатие `PeerConnection` и обмен ping/pong по каналу 0)
->   и `testNetwork_NatOptionsEnvelopeAndCommand`.
+>   и `testNetwork_NatOptionsEnvelopeAndCommand`, а также `testStun_CodecAndClient`
+>   и проверки ручного адреса и живого STUN в сервисе и виджете.
 > - Отличия от исходного плана ниже: **PCP не реализован** (только UPnP IGD и
 >   NAT-PMP — этого покрывает большинство домашних/провайдерских роутеров без
 >   новых библиотек); внешние мини-библиотеки не подключались. В GNS

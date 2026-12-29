@@ -5,10 +5,12 @@
 #include "Libs/Engine/scripting/system_options/system_option.h"
 #include "Libs/Net/gns/gns_peer_transport.h"
 #include "Libs/Net/nat/p2p_signal_codec.h"
+#include "Libs/Net/nat/stun_client.h"
 
 #include <QHostAddress>
 #include <QHostInfo>
 #include <QDataStream>
+#include <QTimer>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPointer>
@@ -65,6 +67,57 @@ bool parseAddress(const QString& address, QHostAddress* host, quint16* port,
 		*error = QStringLiteral("Некорректный адрес хоста.");
 	}
 	return false;
+}
+
+bool normalizeExternalHostPort(const QString& input, QString* normalized,
+	QString* error) {
+	const QString trimmed = input.trimmed();
+	if (trimmed.isEmpty()) {
+		if (normalized) {
+			normalized->clear();
+		}
+		return true;
+	}
+	const int separator = trimmed.lastIndexOf(QLatin1Char(':'));
+	if (separator <= 0 || separator == trimmed.size() - 1) {
+		if (error) {
+			*error = QStringLiteral("Внешний адрес должен быть host:port или [IPv6]:port.");
+		}
+		return false;
+	}
+	bool portOk = false;
+	const quint16 port = trimmed.mid(separator + 1).toUShort(&portOk);
+	if (!portOk || port == 0) {
+		if (error) {
+			*error = QStringLiteral("Порт внешнего адреса должен быть в диапазоне 1..65535.");
+		}
+		return false;
+	}
+	QString host = trimmed.left(separator).trimmed();
+	if (host.startsWith(QLatin1Char('[')) && host.endsWith(QLatin1Char(']'))) {
+		host = host.mid(1, host.size() - 2);
+	}
+	if (host.isEmpty() || host.contains(QRegularExpression(QStringLiteral("\\s")))) {
+		if (error) {
+			*error = QStringLiteral("Некорректный хост во внешнем адресе.");
+		}
+		return false;
+	}
+	QHostAddress parsedIp;
+	QString canonicalHost = host;
+	if (parsedIp.setAddress(host)) {
+		parsedIp.toString();
+		canonicalHost = parsedIp.toString();
+	}
+	if (normalized) {
+		if (canonicalHost.contains(QLatin1Char(':'))) {
+			*normalized = QStringLiteral("[%1]:%2").arg(canonicalHost).arg(port);
+		}
+		else {
+			*normalized = QStringLiteral("%1:%2").arg(canonicalHost).arg(port);
+		}
+	}
+	return true;
 }
 
 bool buildUserConfig(UsersService* users, TransportConfig& config, QString* error) {
@@ -182,6 +235,8 @@ public:
 	bool enabled = false;
 	bool applying = false;
 	std::unique_ptr<NatPortMapper> natMapper;
+	std::unique_ptr<StunClient> stunClient;
+	QTimer* stunTimer = nullptr;
 	GnsPeerTransport* gns = nullptr;
 	bool manualSignaling = false;
 	QVector<QByteArray> manualOutbox;
@@ -298,6 +353,8 @@ public:
 	void rollbackEnabled();
 	void connectContext();
 	void applyNatMode();
+	void refreshStun();
+	void ensureStunClient();
 	bool sendCustomSignalPacket(const PeerId& remotePeer, const QByteArray& packet);
 	bool handleSignalEnvelope(const PeerId& immediatePeer, ChannelId channel,
 		const QByteArray& payload);
@@ -439,6 +496,41 @@ void CollabNetworkService::Private::applyNatMode() {
 		natMapper->removeMapping();
 	}
 	emit q->natStatusChanged();
+}
+
+void CollabNetworkService::Private::ensureStunClient() {
+	if (stunClient) {
+		return;
+	}
+	stunClient = std::make_unique<StunClient>(q);
+	QObject::connect(stunClient.get(), &StunClient::observationChanged, q, [this] {
+		const StunObservation observed = stunClient->observation();
+		if (natMapper && natMapper->isMapped() && observed.valid) {
+			natMapper->evaluateObservation(observed.address, observed.port);
+		}
+		emit q->natStatusChanged();
+	});
+	if (!stunTimer) {
+		stunTimer = new QTimer(q);
+		stunTimer->setInterval(30000);
+		QObject::connect(stunTimer, &QTimer::timeout, q, [this] { refreshStun(); });
+	}
+}
+
+void CollabNetworkService::Private::refreshStun() {
+	const QStringList servers = normalizedStunServers().split(',', Qt::SkipEmptyParts);
+	if (servers.isEmpty()) {
+		if (stunTimer) {
+			stunTimer->stop();
+		}
+		if (stunClient) {
+			stunClient->stop();
+		}
+		return;
+	}
+	ensureStunClient();
+	stunTimer->start();
+	stunClient->start(servers, 4000);
 }
 
 bool CollabNetworkService::Private::sendCustomSignalPacket(
@@ -601,6 +693,11 @@ void CollabNetworkService::Private::connectContext() {
 				if (gns && transport && transport->isRunning()) {
 					gns->setStunServers(normalizedStunServers());
 				}
+				refreshStun();
+				return;
+			}
+			if (name == optionName(SystemOptions::kCollabExternalAddress)) {
+				emit q->natStatusChanged();
 				return;
 			}
 			if (!enabled) {
@@ -660,6 +757,7 @@ CollabNetworkService::CollabNetworkService(std::shared_ptr<CommandContext> globa
 		d->globalContext->setVariable(optionName(SystemOptions::kCollabEnabled), false);
 		d->applying = false;
 	}
+	d->refreshStun();
 }
 
 CollabNetworkService::~CollabNetworkService() {
@@ -969,48 +1067,124 @@ bool CollabNetworkService::setNatMode(const QString& mode, QString* error) {
 
 void CollabNetworkService::refreshNatMapping() {
 	d->applyNatMode();
+	d->refreshStun();
 }
 
 NatMappingInfo CollabNetworkService::natMapping() const {
 	return d->natMapper ? d->natMapper->info() : NatMappingInfo{};
 }
 
-QString CollabNetworkService::externalEndpointText() const {
-	const auto mapping = natMapping();
-	if (!mapping.mapped || mapping.externalAddress.isNull()
-		|| mapping.externalPort == 0) {
+StunObservation CollabNetworkService::stunObservation() const {
+	return d->stunClient ? d->stunClient->observation() : StunObservation{};
+}
+
+QString CollabNetworkService::manualExternalAddress() const {
+	QString normalized;
+	if (!normalizeExternalHostPort(d->readString(SystemOptions::kCollabExternalAddress,
+		QString()), &normalized, nullptr)) {
 		return QString();
 	}
-	bool ipv4 = false;
-	mapping.externalAddress.toIPv4Address(&ipv4);
-	const QString ip = mapping.externalAddress.toString();
-	if (!ipv4 && ip.contains(QLatin1Char(':'))) {
-		return QStringLiteral("[%1]:%2").arg(ip).arg(mapping.externalPort);
+	return normalized;
+}
+
+bool CollabNetworkService::setManualExternalAddress(const QString& hostPort,
+	QString* error) {
+	if (error) {
+		error->clear();
 	}
-	return QStringLiteral("%1:%2").arg(ip).arg(mapping.externalPort);
+	QString normalized;
+	if (!normalizeExternalHostPort(hostPort, &normalized, error)) {
+		return false;
+	}
+	if (!d->globalContext) {
+		if (error) {
+			*error = QStringLiteral("Нет глобального контекста.");
+		}
+		return false;
+	}
+	d->applying = true;
+	d->globalContext->setVariable(optionName(SystemOptions::kCollabExternalAddress),
+		normalized);
+	d->applying = false;
+	emit natStatusChanged();
+	return true;
+}
+
+namespace {
+QString endpointTextFor(const QHostAddress& address, quint16 port) {
+	bool ipv4 = false;
+	address.toIPv4Address(&ipv4);
+	const QString ip = address.toString();
+	if (!ipv4 && ip.contains(QLatin1Char(':'))) {
+		return QStringLiteral("[%1]:%2").arg(ip).arg(port);
+	}
+	return QStringLiteral("%1:%2").arg(ip).arg(port);
+}
+} // namespace
+
+QString CollabNetworkService::externalEndpointText() const {
+	const QString manual = manualExternalAddress();
+	if (!manual.isEmpty()) {
+		return manual;
+	}
+	const auto mapping = natMapping();
+	if (mapping.mapped && !mapping.externalAddress.isNull() && mapping.externalPort != 0) {
+		return endpointTextFor(mapping.externalAddress, mapping.externalPort);
+	}
+	const StunObservation stun = stunObservation();
+	if (stun.valid && !stun.address.isNull() && stun.port != 0) {
+		return endpointTextFor(stun.address, stun.port);
+	}
+	return QString();
 }
 
 QString CollabNetworkService::natStatusText() const {
-	if (natMode() != QLatin1String(SystemOptions::kCollabNatModeAuto)) {
-		return QStringLiteral("Интернет-доступ выключен");
-	}
-	if (!isRunning()) {
-		return QStringLiteral("Сеть выключена");
-	}
 	const auto mapping = natMapping();
-	if (d->natMapper && d->natMapper->isBusy()) {
-		return QStringLiteral("Открытие порта на роутере (UPnP / NAT-PMP)…");
+	const QString manual = manualExternalAddress();
+	const StunObservation stun = stunObservation();
+	const QString rawManual = d->readString(SystemOptions::kCollabExternalAddress,
+		QString()).trimmed();
+	QStringList lines;
+	if (!rawManual.isEmpty() && manual.isEmpty()) {
+		lines.append(QStringLiteral("Ручной внешний адрес некорректен: %1 (нужен host:port)")
+			.arg(rawManual));
 	}
-	if (mapping.mapped) {
-		const QString endpoint = externalEndpointText();
-		QString text = QStringLiteral("%1: %2").arg(mapping.method, endpoint);
+	if (!manual.isEmpty()) {
+		lines.append(QStringLiteral("Внешний адрес (вручную): %1").arg(manual));
+	}
+	if (mapping.mapped && mapping.externalPort != 0) {
+		QString text = QStringLiteral("%1: %2").arg(mapping.method,
+			endpointTextFor(mapping.externalAddress, mapping.externalPort));
 		if (mapping.cgnatOrDoubleNat || mapping.status == QLatin1String("double-nat")) {
 			text += QStringLiteral(" (возможен двойной NAT/CGNAT — используйте ICE)");
 		}
-		return text;
+		lines.append(text);
+	}
+	else if (stun.valid && manual.isEmpty()) {
+		QString text = QStringLiteral("Внешний адрес по STUN (%1): %2")
+			.arg(stun.server, endpointTextFor(stun.address, stun.port));
+		if (isRunning() && localPort() != 0 && stun.port != localPort()) {
+			text += QStringLiteral(" — внешний порт NAT для портов назначения отличается от локального; для прямого входа задайте host:port вручную");
+		}
+		lines.append(text);
+	}
+
+	if (!lines.isEmpty()) {
+		return lines.join(QStringLiteral("; "));
+	}
+	if (natMode() != QLatin1String(SystemOptions::kCollabNatModeAuto)) {
+		return QStringLiteral("Маппинг порта выключен. Задайте внешний адрес вручную, "
+			"укажите collab.stunServers или включите режим auto.");
+	}
+	if (!isRunning()) {
+		return QStringLiteral("Сеть выключена — маппинг порта выполняется при включённой сети.");
+	}
+	if (d->natMapper && d->natMapper->isBusy()) {
+		return QStringLiteral("Открытие порта на роутере (UPnP / NAT-PMP)…");
 	}
 	if (!mapping.error.isEmpty()) {
-		return QStringLiteral("Маппинг: %1. Для входящих P2P доступен ICE custom signaling.")
+		return QStringLiteral("Маппинг: %1 Для P2P используйте ICE custom signaling "
+			"(укажите STUN в collab.stunServers или обменяйтесь кодом «ICE-код»).")
 			.arg(mapping.error);
 	}
 	return QStringLiteral("Маппинг не активен — ICE custom signaling доступен");
@@ -1122,8 +1296,17 @@ bool CollabNetworkService::acceptManualSignalCode(const QString& code,
 	}
 	d->manualSignaling = true;
 	const PeerId normalizedSender = normalizePeerId(senderPeer.toLatin1());
+	int accepted = 0;
 	for (const auto& packet : packets) {
-		d->gns->receiveCustomSignal(normalizedSender, packet);
+		if (d->gns->receiveCustomSignal(normalizedSender, packet)) {
+			++accepted;
+		}
+	}
+	if (accepted == 0) {
+		if (error) {
+			*error = QStringLiteral("GNS отклонил все пакеты кода (вероятно, этот код уже обработан или устарел).");
+		}
+		return false;
 	}
 	return true;
 }

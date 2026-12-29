@@ -14,6 +14,7 @@
 #include "Libs/Net/i_peer_channel.h"
 #include "Libs/Net/nat/nat_port_mapper.h"
 #include "Libs/Net/nat/p2p_signal_codec.h"
+#include "Libs/Net/nat/stun_client.h"
 
 #ifdef REDCOMPLEX_WITH_GNS
 #include "Libs/Net/gns/gns_peer_link.h"
@@ -26,6 +27,7 @@
 #include <QIODevice>
 #include <QtEndian>
 #include <cstdio>
+#include <cstring>
 #include <QJsonDocument>
 #include <QNetworkDatagram>
 #include <QPointer>
@@ -484,6 +486,7 @@ private slots:
 	void testNat_SignalCodec();
 	void testNat_UpnpMappingRetriesAndRemoves();
 	void testNat_NatPmpMappingAndLeaseRemoval();
+	void testStun_CodecAndClient();
 #ifdef REDCOMPLEX_WITH_GNS
 	void testGns_PeerIdIdentity();
 	void testGns_P2PListen();
@@ -1503,6 +1506,100 @@ void TestNet::testNat_NatPmpMappingAndLeaseRemoval() {
 	QVERIFY(!mapper.isMapped());
 	QTRY_COMPARE_WITH_TIMEOUT(lastLifetime, quint32(0), 3000);
 	QCOMPARE(lastExternalPort, quint16(24500));
+}
+
+namespace {
+QByteArray makeStunXorResponse(const QByteArray& txId, const QHostAddress& ip,
+	quint16 port, bool includeMappedFirst = false) {
+	QByteArray attrs;
+	const auto appendAttr = [&attrs](quint16 type, const QByteArray& value) {
+		QByteArray header(4, '\0');
+		uchar* p = reinterpret_cast<uchar*>(header.data());
+		qToBigEndian<quint16>(type, p);
+		qToBigEndian<quint16>(static_cast<quint16>(value.size()), p + 2);
+		attrs.append(header).append(value);
+		while (attrs.size() % 4 != 0) {
+			attrs.append('\0');
+		}
+	};
+	const auto makeValue = [](quint16 portValue, quint32 rawIp) {
+		QByteArray value(8, '\0');
+		uchar* p = reinterpret_cast<uchar*>(value.data());
+		p[1] = 1;
+		qToBigEndian<quint16>(portValue, p + 2);
+		qToBigEndian<quint32>(rawIp, p + 4);
+		return value;
+	};
+	const quint32 ipHost = ip.toIPv4Address();
+	if (includeMappedFirst) {
+		appendAttr(0x0001, makeValue(port, ipHost));
+	}
+	appendAttr(0x0020, makeValue(static_cast<quint16>(port ^ 0x2112),
+		ipHost ^ 0x2112a442u));
+
+	QByteArray packet(20, '\0');
+	uchar* ptr = reinterpret_cast<uchar*>(packet.data());
+	qToBigEndian<quint16>(0x0101, ptr);
+	qToBigEndian<quint16>(static_cast<quint16>(attrs.size()), ptr + 2);
+	qToBigEndian<quint32>(0x2112a442u, ptr + 4);
+	std::memcpy(ptr + 8, txId.constData(), 12);
+	return packet + attrs;
+}
+} // namespace
+
+void TestNet::testStun_CodecAndClient() {
+	const QByteArray txId = QByteArray::fromHex("00112233445566778899aabb");
+	const QByteArray req = StunCodec::buildBindingRequest(txId);
+	QCOMPARE(req.size(), 20);
+	QCOMPARE(quint8(req.at(0)), quint8(0x00));
+	QCOMPARE(quint8(req.at(1)), quint8(0x01));
+	QVERIFY(!StunCodec::buildBindingRequest(QByteArrayLiteral("short")).size());
+
+	const QByteArray response = makeStunXorResponse(txId,
+		QHostAddress(QStringLiteral("203.0.113.88")), 45678, true);
+	QHostAddress parsedAddress;
+	quint16 parsedPort = 0;
+	QVERIFY(StunCodec::parseBindingResponse(response, txId, &parsedAddress, &parsedPort));
+	QCOMPARE(parsedAddress, QHostAddress(QStringLiteral("203.0.113.88")));
+	QCOMPARE(parsedPort, quint16(45678));
+
+	QVERIFY(!StunCodec::parseBindingResponse(response.left(25), txId, &parsedAddress, &parsedPort));
+	QByteArray wrongTx = response;
+	wrongTx[10] = char(wrongTx.at(10) ^ 0xff);
+	QVERIFY(!StunCodec::parseBindingResponse(wrongTx, txId, &parsedAddress, &parsedPort));
+	QByteArray wrongCookie = response;
+	wrongCookie[4] = char(0);
+	QVERIFY(!StunCodec::parseBindingResponse(wrongCookie, txId, &parsedAddress, &parsedPort));
+
+	QUdpSocket fakeStun;
+	QVERIFY(fakeStun.bind(QHostAddress::LocalHost, 0));
+	connect(&fakeStun, &QUdpSocket::readyRead, &fakeStun, [&] {
+		while (fakeStun.hasPendingDatagrams()) {
+			const QNetworkDatagram datagram = fakeStun.receiveDatagram();
+			const QByteArray data = datagram.data();
+			if (data.size() < 20) {
+				continue;
+			}
+			fakeStun.writeDatagram(makeStunXorResponse(data.mid(8, 12),
+				QHostAddress(QStringLiteral("203.0.113.99")), 54321),
+				datagram.senderAddress(), datagram.senderPort());
+		}
+	});
+
+	StunClient client;
+	client.start({ QStringLiteral("stun:127.0.0.1:%1").arg(fakeStun.localPort()),
+		QStringLiteral("127.0.0.1:%1").arg(fakeStun.localPort()) }, 2000);
+	QTRY_VERIFY_WITH_TIMEOUT(client.observation().valid, 2000);
+	QCOMPARE(client.observation().address, QHostAddress(QStringLiteral("203.0.113.99")));
+	QCOMPARE(client.observation().port, quint16(54321));
+	QCOMPARE(client.observation().server, QStringLiteral("127.0.0.1"));
+
+	QUdpSocket silentSocket;
+	QVERIFY(silentSocket.bind(QHostAddress::LocalHost, 0));
+	StunClient timeoutClient;
+	timeoutClient.start({ QStringLiteral("127.0.0.1:%1").arg(silentSocket.localPort()) }, 300);
+	QTRY_VERIFY_WITH_TIMEOUT(!timeoutClient.observation().error.isEmpty(), 1500);
+	QVERIFY(!timeoutClient.observation().valid);
 }
 
 #ifdef REDCOMPLEX_WITH_GNS

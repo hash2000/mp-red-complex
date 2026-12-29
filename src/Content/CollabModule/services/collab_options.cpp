@@ -132,8 +132,17 @@ void registerCollabSystemOptions(SystemOptionsRegistry& registry) {
 
 	registerCollabOption(registry, SystemOptions::kCollabStunServers,
 		QStringLiteral("STUN-серверы"),
-		QStringLiteral("Список STUN-серверов host:port через запятую для ICE. "
-			"По умолчанию пусто — внешние STUN-запросы не выполняются."),
+		QStringLiteral("Список STUN-серверов host:port через запятую для ICE и определения "
+			"внешнего ip:port (например stun:stun.l.google.com:19302). По умолчанию пусто — "
+			"внешние STUN-запросы не выполняются."),
+		SystemOptionType::Text, QString());
+
+	registerCollabOption(registry, SystemOptions::kCollabExternalAddress,
+		QStringLiteral("Внешний адрес вручную"),
+		QStringLiteral("Внешний host:port или [IPv6]:port для подключения из интернета "
+			"(при ручном пробросе порта, публичном IP или адресе, узнанном извне). "
+			"Имеет приоритет над UPnP и STUN при копировании и в переменной nat.endpoint. "
+			"Пусто — не задан."),
 		SystemOptionType::Text, QString());
 
 	registerCollabIntOption(registry, SystemOptions::kChatMediaMaxBytes,

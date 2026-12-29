@@ -92,6 +92,7 @@
 #include <QJsonObject>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QLineEdit>
 #include <QListWidget>
 #include <QMessageBox>
 #include <QShortcut>
@@ -110,7 +111,11 @@
 #include <QTreeWidget>
 #include <QTableWidget>
 #include <QUrl>
+#include <QUdpSocket>
+#include <QNetworkDatagram>
+#include <QtEndian>
 
+#include <cstring>
 #include <memory>
 
 namespace {
@@ -950,6 +955,9 @@ void TestCollabNetwork::testNetwork_NatOptionsEnvelopeAndCommand() {
 		->variable(QStringLiteral("collab.natMode")).toString(), QStringLiteral("off"));
 	QVERIFY(optionController.globalContext()
 		->variable(QStringLiteral("collab.stunServers")).toString().isEmpty());
+	const auto externalOption = registry.option(QStringLiteral("collab.externalAddress"));
+	QVERIFY(externalOption.has_value());
+	QVERIFY(externalOption->defaultValue.toString().isEmpty());
 
 	P2PSignalMessage signal;
 	signal.from = QByteArrayLiteral("00112233445566778899aabbccddeeff");
@@ -1019,6 +1027,73 @@ void TestCollabNetwork::testNetwork_NatOptionsEnvelopeAndCommand() {
 	commandContext->setVariable(QStringLiteral("mode"), QStringLiteral("off"));
 	QVERIFY(command.execute(commandContext));
 	QCOMPARE(rawService->natMode(), QStringLiteral("off"));
+
+	QVERIFY2(rawService->setManualExternalAddress(QStringLiteral("203.0.113.10:45000"), &error),
+		qPrintable(error));
+	QCOMPARE(rawService->manualExternalAddress(), QStringLiteral("203.0.113.10:45000"));
+	QCOMPARE(rawService->externalEndpointText(), QStringLiteral("203.0.113.10:45000"));
+	QVERIFY(rawService->natStatusText().contains(QStringLiteral("вручную")));
+	QVERIFY(!rawService->setManualExternalAddress(QStringLiteral("no-port"), &error));
+	QCOMPARE(rawService->manualExternalAddress(), QStringLiteral("203.0.113.10:45000"));
+
+	widget.refresh();
+	auto* manualEdit = widget.findChild<QLineEdit*>(
+		QStringLiteral("CollabManualExternalAddress"));
+	auto* applyManualButton = widget.findChild<QPushButton*>(
+		QStringLiteral("CollabManualExternalApply"));
+	auto* copyEndpointButton = widget.findChild<QPushButton*>(
+		QStringLiteral("CollabNetworkNatCopyEndpoint"));
+	QVERIFY(manualEdit && applyManualButton && copyEndpointButton);
+	QCOMPARE(manualEdit->text(), QStringLiteral("203.0.113.10:45000"));
+	QVERIFY(copyEndpointButton->isEnabled());
+
+	manualEdit->setText(QStringLiteral("[2001:db8::1]:45001"));
+	applyManualButton->click();
+	QCOMPARE(rawService->manualExternalAddress(), QStringLiteral("[2001:db8::1]:45001"));
+
+	commandContext->setVariable(QStringLiteral("external"), QStringLiteral("198.51.100.20:32100"));
+	QVERIFY(command.execute(commandContext));
+	QCOMPARE(rawService->externalEndpointText(), QStringLiteral("198.51.100.20:32100"));
+	commandContext->setVariable(QStringLiteral("external"), QString());
+	QVERIFY(command.execute(commandContext));
+	QVERIFY(rawService->manualExternalAddress().isEmpty());
+
+	// Ручной сброс + живой STUN из collab.stunServers (через фейковый локальный STUN).
+	QVERIFY2(rawService->setManualExternalAddress(QString(), &error), qPrintable(error));
+	QVERIFY(!widget.findChild<QPushButton*>(QStringLiteral("CollabNetworkNatCopyEndpoint"))->isEnabled());
+
+	QUdpSocket fakeStun;
+	QVERIFY(fakeStun.bind(QHostAddress::LocalHost, 0));
+	connect(&fakeStun, &QUdpSocket::readyRead, &fakeStun, [&] {
+		while (fakeStun.hasPendingDatagrams()) {
+			const QNetworkDatagram datagram = fakeStun.receiveDatagram();
+			const QByteArray req = datagram.data();
+			if (req.size() < 20) {
+				continue;
+			}
+			QByteArray packet(32, '\0');
+			uchar* ptr = reinterpret_cast<uchar*>(packet.data());
+			qToBigEndian<quint16>(0x0101, ptr);
+			qToBigEndian<quint16>(12, ptr + 2);
+			qToBigEndian<quint32>(0x2112a442u, ptr + 4);
+			std::memcpy(ptr + 8, req.mid(8, 12).constData(), 12);
+			qToBigEndian<quint16>(0x0020, ptr + 20);
+			qToBigEndian<quint16>(8, ptr + 22);
+			ptr[25] = 1;
+			qToBigEndian<quint16>(static_cast<quint16>(33445 ^ 0x2112), ptr + 26);
+			const quint32 ipHost = QHostAddress(QStringLiteral("203.0.113.150")).toIPv4Address();
+			qToBigEndian<quint32>(ipHost ^ 0x2112a442u, ptr + 28);
+			fakeStun.writeDatagram(packet, datagram.senderAddress(), datagram.senderPort());
+		}
+	});
+	commandController.globalContext()->setVariable(QStringLiteral("collab.stunServers"),
+		QStringLiteral("127.0.0.1:%1").arg(fakeStun.localPort()));
+	QTRY_VERIFY_WITH_TIMEOUT(rawService->stunObservation().valid, 3000);
+	QCOMPARE(rawService->externalEndpointText(), QStringLiteral("203.0.113.150:33445"));
+	widget.refresh();
+	QVERIFY(widget.findChild<QPushButton*>(QStringLiteral("CollabNetworkNatCopyEndpoint"))->isEnabled());
+	commandController.globalContext()->setVariable(QStringLiteral("collab.stunServers"), QString());
+	QVERIFY(!rawService->stunObservation().valid);
 
 	QVERIFY(!rawService->connectP2P(QStringLiteral("short"), &error));
 	QVERIFY(!rawService->connectP2P(QStringLiteral("00112233445566778899aabbccddeeff"),
