@@ -6,21 +6,105 @@
 
 #include <QAbstractSocket>
 #include <QDebug>
+#include <QMetaObject>
 #include <QNetworkInterface>
 #include <QRandomGenerator>
 #include <QTimer>
 
+#include <steam/steamnetworkingcustomsignaling.h>
 #include <steam/steamnetworkingtypes.h>
+#include <steam/isteamnetworkingutils.h>
 
 namespace {
 
 constexpr quint16 kMinPort = 49152;
 constexpr quint16 kMaxPort = 65000;
+constexpr qint64 kMaxCustomSignalBytes = 64 * 1024;
 
 quint16 randomPort() {
 	return static_cast<quint16>(kMinPort
 		+ QRandomGenerator::global()->bounded(kMaxPort - kMinPort));
 }
+
+int iceTransportFlags() {
+	return k_nSteamNetworkingConfig_P2P_Transport_ICE_Enable_Public
+		| k_nSteamNetworkingConfig_P2P_Transport_ICE_Enable_Private;
+}
+
+class CustomConnectionSignaling final : public ISteamNetworkingConnectionSignaling {
+public:
+	CustomConnectionSignaling(std::shared_ptr<bool> aliveToken,
+		GnsPeerTransport* owner, const PeerId& targetPeer)
+		: alive(std::move(aliveToken))
+		, transport(owner)
+		, peer(targetPeer) {
+	}
+
+	bool SendSignal(HSteamNetConnection, const SteamNetConnectionInfo_t&,
+		const void* data, int size) override {
+		if (!data || size <= 0 || size > kMaxCustomSignalBytes || peer.isEmpty()) {
+			return false;
+		}
+		const QByteArray copy(static_cast<const char*>(data), size);
+		const std::weak_ptr<bool> weakAlive = alive;
+		GnsPeerTransport* raw = transport;
+		const PeerId target = peer;
+		QMetaObject::invokeMethod(&GnsRuntime::instance(),
+			[weakAlive, raw, target, copy]() {
+				const auto strong = weakAlive.lock();
+				if (!strong || !*strong || !raw) {
+					return;
+				}
+				raw->notifyCustomSignalPacket(target, copy);
+			}, Qt::QueuedConnection);
+		return true;
+	}
+
+	void Release() override {
+		delete this;
+	}
+
+private:
+	std::shared_ptr<bool> alive;
+	GnsPeerTransport* transport = nullptr;
+	PeerId peer;
+};
+
+class CustomSignalRecvContext final : public ISteamNetworkingSignalingRecvContext {
+public:
+	CustomSignalRecvContext(GnsPeerTransport* owner, const PeerId& fromPeer)
+		: transport(owner)
+		, senderPeer(fromPeer) {
+	}
+
+	ISteamNetworkingConnectionSignaling* OnConnectRequest(HSteamNetConnection handle,
+		const SteamNetworkingIdentity& identityPeer, int virtualPort) override {
+		if (!transport || !transport->isRunning()
+			|| virtualPort != transport->p2pVirtualPort()
+			|| !transport->isP2PListening()) {
+			return nullptr;
+		}
+		if (!transport->acceptIncoming(handle)) {
+			return nullptr;
+		}
+		PeerId from = normalizePeerId(senderPeer);
+		if (from.isEmpty()) {
+			from = peerIdFromGnsIdentity(identityPeer);
+		}
+		if (from.isEmpty()) {
+			return nullptr;
+		}
+		return new CustomConnectionSignaling(transport->customSignalAliveToken(),
+			transport, from);
+	}
+
+	void SendRejectionSignal(const SteamNetworkingIdentity&, const void*, int) override {
+	}
+
+private:
+	GnsPeerTransport* transport = nullptr;
+	PeerId senderPeer;
+};
 
 } // namespace
 
@@ -29,7 +113,36 @@ GnsPeerTransport::GnsPeerTransport(QObject* parent)
 }
 
 GnsPeerTransport::~GnsPeerTransport() {
+	if (aliveToken) {
+		*aliveToken = false;
+	}
 	stop();
+}
+
+void GnsPeerTransport::applyIceConfig() {
+	auto* utils = SteamNetworkingUtils();
+	if (!utils) {
+		return;
+	}
+	const QByteArray stunUtf8 = config.stunServers.toUtf8();
+	utils->SetGlobalConfigValueString(k_ESteamNetworkingConfig_P2P_STUN_ServerList,
+		stunUtf8.constData());
+	utils->SetGlobalConfigValueInt32(k_ESteamNetworkingConfig_P2P_Transport_ICE_Enable,
+		iceTransportFlags());
+}
+
+bool GnsPeerTransport::ensureP2PListenSocket() {
+	if (p2pListenSocket != k_HSteamListenSocket_Invalid) {
+		return true;
+	}
+	p2pListenSocket = SteamNetworkingSockets()->CreateListenSocketP2P(
+		config.p2pVirtualPort, 0, nullptr);
+	if (p2pListenSocket == k_HSteamListenSocket_Invalid) {
+		qWarning() << "GNS: cannot create P2P listen socket";
+		return false;
+	}
+	GnsRuntime::instance().registerListen(p2pListenSocket, this);
+	return true;
 }
 
 bool GnsPeerTransport::start(const TransportConfig& newConfig) {
@@ -37,6 +150,7 @@ bool GnsPeerTransport::start(const TransportConfig& newConfig) {
 		return true;
 	}
 
+	aliveToken = std::make_shared<bool>(true);
 	config = newConfig;
 	localId = Identity::peerId(config.identity.signPublicKey).toLatin1();
 	if (localId.isEmpty()) {
@@ -77,15 +191,12 @@ bool GnsPeerTransport::start(const TransportConfig& newConfig) {
 	}
 
 	if (config.enableP2P) {
-		p2pListenSocket = SteamNetworkingSockets()->CreateListenSocketP2P(
-			config.p2pVirtualPort, 0, nullptr);
-		if (p2pListenSocket == k_HSteamListenSocket_Invalid) {
+		applyIceConfig();
+		if (!ensureP2PListenSocket()) {
 			SteamNetworkingSockets()->CloseListenSocket(listenSocket);
 			listenSocket = k_HSteamListenSocket_Invalid;
-			qWarning() << "GNS: cannot create P2P listen socket";
 			return false;
 		}
-		GnsRuntime::instance().registerListen(p2pListenSocket, this);
 	}
 
 	discoveryEnabled = config.lanDiscovery;
@@ -97,6 +208,9 @@ bool GnsPeerTransport::start(const TransportConfig& newConfig) {
 }
 
 void GnsPeerTransport::stop() {
+	if (aliveToken) {
+		*aliveToken = false;
+	}
 	if (!running) {
 		return;
 	}
@@ -148,6 +262,7 @@ PeerId GnsPeerTransport::localPeerId() const {
 
 void GnsPeerTransport::setLanDiscoveryEnabled(bool enabled) {
 	discoveryEnabled = enabled;
+	config.lanDiscovery = enabled;
 	if (!running) {
 		return;
 	}
@@ -254,12 +369,7 @@ bool GnsPeerTransport::connectTo(const PeerInfo& peer, const QString& roomPasswo
 		connection = SteamNetworkingSockets()->ConnectByIPAddress(address, 0, nullptr);
 	}
 	else if (config.enableP2P) {
-		SteamNetworkingIdentity remoteIdentity;
-		if (!gnsIdentityFromPeerId(peer.id, &remoteIdentity)) {
-			return false;
-		}
-		connection = SteamNetworkingSockets()->ConnectP2P(remoteIdentity,
-			config.p2pVirtualPort, 0, nullptr);
+		return connectP2PByIdentity(peer.id, roomPassword);
 	}
 
 	if (connection == k_HSteamNetConnection_Invalid) {
@@ -348,6 +458,108 @@ quint16 GnsPeerTransport::p2pVirtualPort() const {
 
 bool GnsPeerTransport::isP2PListening() const {
 	return p2pListenSocket != k_HSteamListenSocket_Invalid;
+}
+
+void GnsPeerTransport::setStunServers(const QString& servers) {
+	config.stunServers = servers;
+	if (running) {
+		applyIceConfig();
+	}
+}
+
+bool GnsPeerTransport::setP2PEnabled(bool enabled) {
+	if (!running) {
+		config.enableP2P = enabled;
+		return true;
+	}
+	if (enabled) {
+		applyIceConfig();
+		if (!ensureP2PListenSocket()) {
+			return false;
+		}
+		config.enableP2P = true;
+		return true;
+	}
+	config.enableP2P = false;
+	if (p2pListenSocket != k_HSteamListenSocket_Invalid) {
+		GnsRuntime::instance().unregisterListen(p2pListenSocket);
+		SteamNetworkingSockets()->CloseListenSocket(p2pListenSocket);
+		p2pListenSocket = k_HSteamListenSocket_Invalid;
+	}
+	return true;
+}
+
+bool GnsPeerTransport::connectP2PByIdentity(const PeerId& rawPeerId,
+	const QString& roomPassword) {
+	const PeerId peerId = normalizePeerId(rawPeerId);
+	if (!running || peerId.isEmpty() || peerId == localId
+		|| connections.contains(peerId)) {
+		return false;
+	}
+	applyIceConfig();
+	if (!ensureP2PListenSocket()) {
+		return false;
+	}
+	config.enableP2P = true;
+
+	SteamNetworkingIdentity remoteIdentity;
+	if (!gnsIdentityFromPeerId(peerId, &remoteIdentity)) {
+		return false;
+	}
+
+	auto* signaling = new CustomConnectionSignaling(aliveToken, this, peerId);
+	SteamNetworkingConfigValue_t options[2];
+	options[0].SetInt32(k_ESteamNetworkingConfig_P2P_Transport_ICE_Enable,
+		iceTransportFlags());
+	const QByteArray stunUtf8 = config.stunServers.toUtf8();
+	options[1].SetString(k_ESteamNetworkingConfig_P2P_STUN_ServerList,
+		stunUtf8.constData());
+
+	HSteamNetConnection connection = SteamNetworkingSockets()->ConnectP2PCustomSignaling(
+		signaling, &remoteIdentity, config.p2pVirtualPort, 2, options);
+	if (connection == k_HSteamNetConnection_Invalid) {
+		return false;
+	}
+
+	auto connectionConfig = config;
+	connectionConfig.role = PeerRole::Guest;
+	if (!roomPassword.isEmpty()) {
+		connectionConfig.roomPassword = roomPassword.toUtf8();
+	}
+	auto link = std::make_unique<GnsPeerLink>(connection, this);
+	auto session = std::make_shared<PeerConnection>(connectionConfig, this);
+	session->setLink(std::move(link));
+	connections.insert(peerId, session);
+	pending.insert(connection, session);
+	session->startInitiator();
+	return true;
+}
+
+bool GnsPeerTransport::receiveCustomSignal(const PeerId& senderPeer,
+	const QByteArray& packet) {
+	if (!running || packet.isEmpty()
+		|| packet.size() > kMaxCustomSignalBytes || !isP2PListening()) {
+		return false;
+	}
+	CustomSignalRecvContext context(this, normalizePeerId(senderPeer));
+	return SteamNetworkingSockets()->ReceivedP2PCustomSignal(
+		packet.constData(), packet.size(), &context);
+}
+
+void GnsPeerTransport::setCustomSignalCallback(
+	std::function<void(const PeerId&, const QByteArray&)> callback) {
+	customSignalCallback = std::move(callback);
+}
+
+void GnsPeerTransport::notifyCustomSignalPacket(const PeerId& remotePeer,
+	const QByteArray& packet) {
+	if (customSignalCallback) {
+		customSignalCallback(remotePeer, packet);
+	}
+}
+
+std::shared_ptr<bool> GnsPeerTransport::customSignalAliveToken() const {
+	return aliveToken;
 }
 
 bool GnsPeerTransport::acceptIncoming(HSteamNetConnection) {

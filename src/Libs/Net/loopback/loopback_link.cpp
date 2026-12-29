@@ -22,9 +22,10 @@ void LoopbackLink::setReceiver(IPeerLinkReceiver* newReceiver) {
 	receiver = newReceiver;
 }
 
-void LoopbackLink::send(const QByteArray& data) {
+SendStatus LoopbackLink::send(const QByteArray& data, Reliability reliability) {
+	Q_UNUSED(reliability);
 	if (!open || !peer) {
-		return;
+		return SendStatus::ChannelClosed;
 	}
 
 	// QPointer: если соединение разорвётся до доставки, лямбда не обратится
@@ -35,6 +36,7 @@ void LoopbackLink::send(const QByteArray& data) {
 			guard->deliver(data);
 		}
 	});
+	return SendStatus::Ok;
 }
 
 void LoopbackLink::close() {

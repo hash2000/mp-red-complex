@@ -29,3 +29,11 @@ migrations:
     description: Add Collab document tags
     up: database_types/migrations/documents/20261216180000-up-Add-collab-tags.sql
     down: database_types/migrations/documents/20261216180000-down.sql
+  - version: 20261225122000
+    description: Add sticker pack document tags
+    up: database_types/migrations/documents/20261225122000-up-Add-sticker-pack-tags.sql
+    down: database_types/migrations/documents/20261225122000-down.sql
+  - version: 20261229120000
+    description: Add collab invites document tags
+    up: database_types/migrations/documents/20261229120000-up-Add-collab-invites-tags.sql
+    down: database_types/migrations/documents/20261229120000-down.sql

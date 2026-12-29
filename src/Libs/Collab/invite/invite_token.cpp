@@ -157,3 +157,44 @@ bool verifyInviteToken(const InviteToken& token, qint64 nowMs, QString* error) {
 	}
 	return true;
 }
+
+InviteStatus inviteStatus(const InviteRecord& invite, qint64 nowMs) {
+	if (invite.revoked) {
+		return InviteStatus::Revoked;
+	}
+	if (invite.uses >= invite.maxUses) {
+		return InviteStatus::Exhausted;
+	}
+	if (nowMs > invite.expiresAtMs) {
+		return InviteStatus::Expired;
+	}
+	return InviteStatus::Active;
+}
+
+QString inviteStatusName(InviteStatus status) {
+	switch (status) {
+	case InviteStatus::Active:
+		return QStringLiteral("active");
+	case InviteStatus::Exhausted:
+		return QStringLiteral("exhausted");
+	case InviteStatus::Expired:
+		return QStringLiteral("expired");
+	case InviteStatus::Revoked:
+		return QStringLiteral("revoked");
+	}
+	return QStringLiteral("active");
+}
+
+QString inviteStatusTitle(InviteStatus status) {
+	switch (status) {
+	case InviteStatus::Active:
+		return QStringLiteral("Активно");
+	case InviteStatus::Exhausted:
+		return QStringLiteral("Исчерпано");
+	case InviteStatus::Expired:
+		return QStringLiteral("Истекло");
+	case InviteStatus::Revoked:
+		return QStringLiteral("Отозвано");
+	}
+	return QStringLiteral("Активно");
+}

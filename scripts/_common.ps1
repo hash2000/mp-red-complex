@@ -94,6 +94,11 @@ function Get-RedComplexTestSuites {
 			Tests       = @('TestCollab', 'TestCollabNetwork', 'TestCollabWhiteboard')
 		},
 		[pscustomobject]@{
+			Name        = 'feed'
+			Description = 'Лента: карточки, markdown-блоки, история и глубина'
+			Tests       = @('TestFeed', 'TestMarkdown')
+		},
+		[pscustomobject]@{
 			Name        = 'users'
 			Description = 'Пользователи: формы входа/регистрации и карточка профиля'
 			Tests       = @('TestUsers')
@@ -513,6 +518,12 @@ function Initialize-RedComplexTestEnvironment {
 		$env:QT_QPA_PLATFORM = $Platform
 	}
 
+	$triplet = Get-RedComplexCMakeCacheValue -BuildDirectory $BuildDirectory -Name 'VCPKG_TARGET_TRIPLET'
+	if (-not $triplet) {
+		$triplet = 'x64-windows'
+	}
+
+	$selectedPlugins = $null
 	if ($env:QT_PLUGIN_PATH -and -not $Force) {
 		# Уже заданный путь принимаем, только если в нём есть platform plugins.
 		# Иначе (например, после смены конфигурации) ищем каталог заново.
@@ -522,27 +533,39 @@ function Initialize-RedComplexTestEnvironment {
 			}
 			$platformsPath = [IO.Path]::Combine($existingPath, 'platforms')
 			if (Test-Path -LiteralPath $platformsPath) {
-				return
+				$selectedPlugins = $existingPath
+				break
 			}
 		}
 	}
 
-	$triplet = Get-RedComplexCMakeCacheValue -BuildDirectory $BuildDirectory -Name 'VCPKG_TARGET_TRIPLET'
-	if (-not $triplet) {
-		$triplet = 'x64-windows'
+	if (-not $selectedPlugins) {
+		# Порядок соответствует штатной Debug-сборке vcpkg из CMakeSettings.json.
+		$candidates = @(
+			(Join-Path $BuildDirectory "vcpkg_installed\$triplet\debug\Qt6\plugins"),
+			(Join-Path $BuildDirectory "vcpkg_installed\$triplet\release\Qt6\plugins"),
+			(Join-Path $BuildDirectory "vcpkg_installed\$triplet\Qt6\plugins")
+		)
+
+		foreach ($candidate in $candidates) {
+			if (Test-Path -LiteralPath $candidate) {
+				$selectedPlugins = (Resolve-Path -LiteralPath $candidate).Path
+				$env:QT_PLUGIN_PATH = $selectedPlugins
+				break
+			}
+		}
 	}
 
-	# Порядок соответствует штатной Debug-сборке vcpkg из CMakeSettings.json.
-	$candidates = @(
-		(Join-Path $BuildDirectory "vcpkg_installed\$triplet\debug\Qt6\plugins"),
-		(Join-Path $BuildDirectory "vcpkg_installed\$triplet\release\Qt6\plugins"),
-		(Join-Path $BuildDirectory "vcpkg_installed\$triplet\Qt6\plugins")
-	)
-
-	foreach ($candidate in $candidates) {
-		if (Test-Path -LiteralPath $candidate) {
-			$env:QT_PLUGIN_PATH = (Resolve-Path -LiteralPath $candidate).Path
-			return
+	# Runtime-зависимости плагинов Qt (например, qjpeg -> jpeg62.dll) лежат в bin
+	# нужной конфигурации: без этого каталога в PATH JPEG-плагин не загружается.
+	if ($selectedPlugins) {
+		$flavorBin = Join-Path $BuildDirectory "vcpkg_installed\$triplet\debug\bin"
+		if ($selectedPlugins -notmatch '(?i)[\\/]debug[\\/]Qt6[\\/]plugins') {
+			$flavorBin = Join-Path $BuildDirectory "vcpkg_installed\$triplet\bin"
+		}
+		$currentPathEntries = $env:PATH -split ';'
+		if ((Test-Path -LiteralPath $flavorBin) -and ($currentPathEntries -notcontains $flavorBin)) {
+			$env:PATH = $flavorBin + ';' + $env:PATH
 		}
 	}
 }

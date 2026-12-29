@@ -36,7 +36,7 @@ CollabLobbyDocument::CollabLobbyDocument(CollabHostService* host, QWidget* paren
 		[this](const QString& serviceId, const QString& documentId,
 			const QString& documentClass, const PeerId& hostPeer) {
 			openRoom(serviceId, documentId, documentClass,
-				QString::fromLatin1(hostPeer.toHex()));
+				QString::fromLatin1(hostPeer));
 		});
 	if (host) {
 		connect(host, &CollabHostService::servicesChanged, this, [this] {

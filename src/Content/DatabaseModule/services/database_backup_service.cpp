@@ -135,7 +135,7 @@ std::optional<DatabaseStoreInfo> DatabaseBackupService::Private::storeInfo(const
 		return std::nullopt;
 	}
 
-	info.encrypted = type->encrypted;
+	info.encrypted = database->encrypted;
 	// Профилю по умолчанию доступны только открытые базы: зашифрованные
 	// базы не показываются в списке и не участвуют в операциях с копиями.
 	if (info.encrypted && resources && !resources->allowsEncryptedStores()) {

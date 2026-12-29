@@ -43,7 +43,9 @@
 #include "Content/CollabModule/services/collab_network_service.h"
 #include "Content/CollabModule/services/collab_host_service.h"
 #include "Content/CollabModule/services/collab_names_service.h"
+#include "Content/CollabModule/services/sticker_pack_service.h"
 #include "Content/CollabModule/storage/collab_storage.h"
+#include "Content/CollabModule/storage/collab_media_store.h"
 
 // LanguageService
 #include "Content/TextEditorModule/data_providers/language_db_provider.h"
@@ -122,11 +124,23 @@ public:
 				get<UsersService>(), get<CollabNetworkService>());
 		});
 
+		registerFactory<CollabMediaStore>([this] {
+			return std::make_unique<CollabMediaStore>(databases(), globalContext);
+		});
+
+		registerFactory<StickerPackService>([this] {
+			return std::make_unique<StickerPackService>(databases(),
+				get<CollabMediaStore>());
+		});
+
 		registerFactory<CollabHostService>([this] {
-			return std::make_unique<CollabHostService>(
+			auto host = std::make_unique<CollabHostService>(
 				get<CollabNetworkService>(), get<UsersService>(),
 				std::make_unique<CollabStorage>(databases()),
 				get<CollabNamesService>(), databases());
+			host->setMediaStore(get<CollabMediaStore>());
+			host->setStickerPackService(get<StickerPackService>());
+			return host;
 		});
 
 		registerFactory<CollabNamesService>([this] {

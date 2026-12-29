@@ -152,6 +152,7 @@ bool Resources::Private::loadDefaults() {
 
 	q->Directories.set("path.tools", resourcesPath.value().filePath("tools"));
 	q->Directories.set("path.databases", resourcesPath.value().filePath("data"));
+	q->Directories.set("path.databases.shared", resourcesPath.value().filePath("data"));
 
 	// Рабочая копия профиля может быть от предыдущей версии приложения.
 	// Новые части эталонной конфигурации (темы, типы баз) читаются из неё
@@ -164,6 +165,12 @@ bool Resources::Private::loadDefaults() {
 	q->Directories.set("path.users", resourcesPath.value().filePath("users"));
 	q->Directories.set("path.profiles", resourcesPath.value().filePath("profiles"));
 	q->Directories.set("path.databases.accounts.file", resourcesPath.value().filePath("data/accounts.db"));
+	// Общие базы: явный путь не переопределяется в loadProfile, поэтому после
+	// входа пользователя они остаются в общем каталоге data, как accounts.db.
+	q->Directories.set("path.databases.system_router.file",
+		resourcesPath.value().filePath("data/system_router.db"));
+	q->Directories.set("path.databases.stickers.file",
+		resourcesPath.value().filePath("data/stickers.db"));
 	q->Directories.set("path.databases.fetch_api.file", resourcesPath.value().filePath("data/fetch_api.db"));
 	return true;
 }

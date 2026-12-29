@@ -14,6 +14,7 @@ class GnsPeerTransport;
 
 /// Преобразует peerId (32 hex) в GNS-идентичность GenericBytes.
 bool gnsIdentityFromPeerId(const PeerId& peerId, SteamNetworkingIdentity* identity);
+PeerId peerIdFromGnsIdentity(const SteamNetworkingIdentity& identity);
 
 /// Общий рантайм GNS: инициализация, единый callback и опрос сообщений.
 ///

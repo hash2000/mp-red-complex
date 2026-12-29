@@ -298,3 +298,34 @@ void TestEngine::testProfile_LaunchOverrideRejectsMissingTheme() {
 	manager.setThemeOverride(QStringLiteral("missing"));
 	QVERIFY(!manager.reload());
 }
+
+void TestEngine::testProfile_BootstrapManagerSyncsEncryptedFlag() {
+	QTemporaryDir dir;
+	QVERIFY(dir.isValid());
+	const QString work = QDir(dir.path()).filePath(QStringLiteral("work"));
+	const QString ref = QDir(dir.path()).filePath(QStringLiteral("ref"));
+	QVERIFY(QDir().mkpath(work + QStringLiteral("/database_types")));
+	QVERIFY(QDir().mkpath(work + QStringLiteral("/assets/themes/dark")));
+	QVERIFY(QDir().mkpath(ref + QStringLiteral("/database_types")));
+
+	const QByteArray header = "appearance:\n  theme: dark\n  application:\n    name: base\n"
+		"    viewport: {xtype: BaseViewport}\ndatabase-types:\n  items:\n    - collab_media\n";
+	QVERIFY(writeFile(work + QStringLiteral("/bootstrap.yaml"), header));
+	QVERIFY(writeFile(ref + QStringLiteral("/bootstrap.yaml"), header));
+	// Старая рабочая копия профиля ещё держит encrypted: true для типа.
+	QVERIFY(writeFile(work + QStringLiteral("/database_types/collab_media.yaml"),
+		"name: collab_media\nencrypted: true\n"));
+	QVERIFY(writeFile(ref + QStringLiteral("/database_types/collab_media.yaml"),
+		"name: collab_media\nencrypted: false\n"));
+
+	Resources resources;
+	resources.Directories.set(QStringLiteral("path.profile"), QDir(work));
+	resources.Directories.set(QStringLiteral("path.configurations"), QDir(ref));
+	resources.Directories.set(QStringLiteral("path.profiles"), QDir(dir.path()));
+	QVERIFY(resources.selectProfile(QStringLiteral("default")));
+
+	BootstrapManager manager(&resources);
+	QVERIFY(manager.reload());
+	QCOMPARE(manager.config().databaseTypes.size(), size_t(1));
+	QVERIFY(!manager.config().databaseTypes.front().encrypted);
+}

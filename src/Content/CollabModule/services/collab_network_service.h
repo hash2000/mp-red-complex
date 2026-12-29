@@ -1,6 +1,7 @@
 #pragma once
 #include "Libs/Net/i_peer_transport.h"
 #include "Libs/Net/i_peer_transport_listener.h"
+#include "Libs/Net/nat/nat_port_mapper.h"
 
 #include <QObject>
 #include <QString>
@@ -8,10 +9,26 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 
 class CommandContext;
 class ICollabCrypto;
 class UsersService;
+
+struct P2PSignalMessage {
+	PeerId from;
+	PeerId to;
+	int ttl = 3;
+	QByteArray data;
+};
+
+namespace P2PSignalEnvelope {
+
+QByteArray encode(const P2PSignalMessage& message);
+std::optional<P2PSignalMessage> decode(const QByteArray& payload,
+	QString* error = nullptr);
+
+} // namespace P2PSignalEnvelope
 
 /// Сетевой режим узла: единственный транспорт на процесс, выключатель
 /// `collab.enabled`, обнаружение пиров и доставка сообщений сервисам.
@@ -54,8 +71,26 @@ public:
 	bool setEnabled(bool enabled, QString* error = nullptr);
 	bool setListenPort(quint16 port, QString* error = nullptr);
 	void setRoomPassword(const QString& password);
-	bool isForceDiscovery() const;
-	bool setForceDiscovery(bool enabled, QString* error = nullptr);
+	bool isDiscoveryEnabled() const;
+	bool setDiscoveryEnabled(bool enabled, QString* error = nullptr);
+
+	/// Интернет-доступ к серверу из-за NAT (collab.natMode: off|auto).
+	QString natMode() const;
+	bool setNatMode(const QString& mode, QString* error = nullptr);
+	void refreshNatMapping();
+	NatMappingInfo natMapping() const;
+	QString natStatusText() const;
+	QString externalEndpointText() const;
+
+	/// P2P по peerId через ICE custom signaling (сообщения идут через
+	/// установленные сессии/общий пир или ручной код RCSI1).
+	bool connectP2P(const QString& peerIdHex, QString* error = nullptr);
+
+	/// Режим ручного обмена сигнальными кодами RCSI1 без канала встречи.
+	void setManualSignalingEnabled(bool enabled);
+	bool isManualSignalingEnabled() const;
+	QString takeManualSignalCode();
+	bool acceptManualSignalCode(const QString& code, QString* error = nullptr);
 	bool connectTo(const QHostAddress& address, quint16 port,
 		const QString& password = {}, QString* error = nullptr);
 	bool connectTo(const QString& address, const QString& password = {},
@@ -78,6 +113,7 @@ public:
 signals:
 	void statusChanged();
 	void peersChanged();
+	void natStatusChanged();
 	void errorOccurred(const QString& message);
 	void peerDiscovered(const PeerInfo& peer);
 	void peerLost(const PeerId& peer);

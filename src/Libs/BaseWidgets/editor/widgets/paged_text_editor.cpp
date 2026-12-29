@@ -122,6 +122,13 @@ struct PagedTextEditor::Private {
 	QMargins appliedViewportMargins;
 	bool applyingViewportMargins = false;
 	bool readOnly = false;
+	/// Заморозка: читать можно, менять масштаб и прокручивать — нет.
+	bool frozen = false;
+	/// Мышь ставит курсор и выделяет текст; у встроенного редактора это
+	/// решает владелец.
+	bool mouseSelectionEnabled = true;
+	/// Автопрокрутка при выделении за краем области.
+	bool selectionAutoScrollEnabled = true;
 	bool cursorLineHighlightEnabled = true;
 	QString error;
 
@@ -261,6 +268,13 @@ struct PagedTextEditor::Private {
 	void updateScrollBars();
 
 	int lineHeight() const;
+	/// Отступы содержимого, которые редактор применит при заданной ширине:
+	/// отступы темы плюс центрирование колонки.
+	QMargins marginsForWidth(int width) const;
+	/// Позиция (строка, колонка) в общем тексте: строки разделены '\n'.
+	int offsetOf(int line, int column) const;
+	/// Обратный перевод позиции в общем тексте в строку и колонку.
+	void lineColumnAt(int offset, int& line, int& column) const;
 	bool hasSelection() const;
 	void normalizedSelection(int& startLine, int& startColumn,
 		int& endLine, int& endColumn) const;
@@ -599,6 +613,66 @@ void PagedTextEditor::Private::maybeLoadMoreHorizontally() {
 		updateScrollBars();
 		q->viewport()->update();
 	}
+}
+
+QMargins PagedTextEditor::Private::marginsForWidth(int width) const {
+	// Сначала отступы темы, затем центрирование колонки: freeSpace — то, что
+	// осталось сверх максимальной ширины. Остаток от деления отдаём правой
+	// стороне, чтобы колонка не смещалась больше чем на пиксель.
+	QMargins margins = contentMargins;
+	if (contentMaxWidth > 0) {
+		const int freeSpace = width - contentMaxWidth;
+		if (freeSpace > 0) {
+			const int leftSide = freeSpace / 2;
+			margins.setLeft(margins.left() + leftSide);
+			margins.setRight(margins.right() + (freeSpace - leftSide));
+		}
+	}
+
+	return margins;
+}
+
+int PagedTextEditor::Private::offsetOf(int line, int column) const {
+	if (lines <= 0) {
+		return 0;
+	}
+
+	if (line <= 0) {
+		return qBound(0, column, lineAt(0).size());
+	}
+
+	int offset = 0;
+	const int stop = qBound(0, line, lines);
+	for (int current = 0; current < stop; current++) {
+		offset += lineAt(current).size() + 1;
+	}
+
+	return offset + qBound(0, column, lineAt(stop < lines ? stop : lines - 1).size());
+}
+
+void PagedTextEditor::Private::lineColumnAt(int offset, int& line,
+	int& column) const {
+	line = 0;
+	column = 0;
+	if (lines <= 0) {
+		return;
+	}
+
+	int remaining = qMax(0, offset);
+	for (int current = 0; current < lines; current++) {
+		const int length = lineAt(current).size();
+		if (remaining <= length) {
+			line = current;
+			column = remaining;
+			return;
+		}
+
+		remaining -= length + 1;
+	}
+
+	// За концом текста: конец последней строки.
+	line = lines - 1;
+	column = lineAt(line).size();
 }
 
 int PagedTextEditor::Private::lineHeight() const {
@@ -1181,7 +1255,7 @@ bool PagedTextEditor::Private::canWrite() const {
 }
 
 bool PagedTextEditor::Private::canEdit() const {
-	return ready && !indexing && !readOnly && canWrite();
+	return ready && !indexing && !readOnly && !frozen && canWrite();
 }
 
 void PagedTextEditor::Private::resetEditState() {
@@ -2565,7 +2639,11 @@ void PagedTextEditor::Private::applyGutterCursor(int line) {
 	QVector<PagedCursorState> cursors = gutterCursors;
 	cursors.append(cursor);
 	applyCursorSet(cursors);
-	ensureCursorVisible();
+	// Без автопрокрутки вид остаётся на месте: встроенный редактор не
+	// должен уезжать под рукой, пока выделение ведёт владелец.
+	if (selectionAutoScrollEnabled) {
+		ensureCursorVisible();
+	}
 	updateCurrentForCursor();
 	q->viewport()->update();
 	emit q->cursorPositionChanged(cursorLine, cursorColumn);
@@ -3297,7 +3375,10 @@ bool PagedTextEditor::attachBuffer(const std::shared_ptr<IPagedTextBuffer>& buff
 		d->searchRefreshTimer->stop();
 	}
 
-	if (d->languageService) {
+	// Язык берётся по пути файла; у буфера без файла (общий буфер редактора
+	// документа) путь пуст, и `languageForFile("")` снял бы язык, который
+	// запросила переменная `language`. Язык без файла не трогаем.
+	if (d->languageService && !d->path.isEmpty()) {
 		setHighlightingLanguage(d->languageService->languageForFile(d->path));
 	}
 
@@ -4057,6 +4138,38 @@ QString PagedTextEditor::lineText(int line) const {
 	return d->lineAt(line);
 }
 
+int PagedTextEditor::contentHeightForWidth(int width) const {
+	if (!d->ready || d->indexing) {
+		return d->ready ? d->lineHeight() : 0;
+	}
+
+	// Встроенный редактор считает высоту до первой раскладки, поэтому
+	// берём те отступы, которые будут применены, а не уже применённые.
+	const QMargins margins = d->marginsForWidth(qMax(1, width));
+
+	// Раскладка повторяет проверку попадания мыши: та же ширина текста и
+	// та же сетка экранных строк.
+	const int layoutWidth = qMax(1, qMax(1, width)
+		- margins.left() - margins.right()
+		- d->gutterWidth() - 8);
+
+	int total = 0;
+	const int lines = d->lines;
+	for (int line = 0; line < lines; line = d->nextVisibleLine(line)) {
+		TextLayout layout = d->layoutForLine(line, layoutWidth);
+		const int count = qMax(1, layout.lineCount());
+		for (int visual = 0; visual < count; visual++) {
+			const QTextLine textLine = layout.lineAt(visual);
+			total += textLine.isValid()
+				? qMax(1, qCeil(textLine.height())) : d->lineHeight();
+		}
+	}
+
+	// Верхний и нижний отступы — тоже высота: без них блок отрезает
+	// первую и последнюю строку, а карточка получает заниженную высоту.
+	return qMax(d->lineHeight(), total) + margins.top() + margins.bottom();
+}
+
 bool PagedTextEditor::setText(const QString& text) {
 	// Встроенному редактору документ могут не открывать: пустой создаётся
 	// сам, как кнопкой «Новый файл».
@@ -4380,12 +4493,110 @@ bool PagedTextEditor::setEncoding(const QString& encoding) {
 }
 
 bool PagedTextEditor::isReadOnly() const {
-	// Явный режим «только чтение» либо общий буфер занят другим писателем.
-	return d->readOnly || !d->canWrite();
+	// Явный режим «только чтение», заморозка либо общий буфер занят другим
+	// писателем.
+	return d->readOnly || d->frozen || !d->canWrite();
 }
 
 void PagedTextEditor::setReadOnly(bool readOnly) {
 	d->readOnly = readOnly;
+}
+
+bool PagedTextEditor::isFrozen() const {
+	return d->frozen;
+}
+
+void PagedTextEditor::setFrozen(bool frozen) {
+	if (d->frozen == frozen) {
+		return;
+	}
+
+	d->frozen = frozen;
+}
+
+bool PagedTextEditor::isMouseSelectionEnabled() const {
+	return d->mouseSelectionEnabled;
+}
+
+void PagedTextEditor::setMouseSelectionEnabled(bool enabled) {
+	if (d->mouseSelectionEnabled == enabled) {
+		return;
+	}
+
+	d->mouseSelectionEnabled = enabled;
+	if (!enabled) {
+		// Начатый жест не должен продолжиться после выключения.
+		d->selecting = false;
+		d->blockSelecting = false;
+		d->gutterSelecting = false;
+	}
+}
+
+bool PagedTextEditor::isSelectionAutoScrollEnabled() const {
+	return d->selectionAutoScrollEnabled;
+}
+
+void PagedTextEditor::setSelectionAutoScrollEnabled(bool enabled) {
+	d->selectionAutoScrollEnabled = enabled;
+}
+
+int PagedTextEditor::offsetAt(const QPoint& point) const {
+	if (!d->ready) {
+		return 0;
+	}
+
+	// Точка выше или ниже текста не даёт позиции: тогда место — его начало
+	// или конец. Так протяжка за край области выделяет всё до конца, не
+	// теряя выделение на непришедшей раскладке.
+	if (d->lines <= 0) {
+		return 0;
+	}
+
+	int line = 0;
+	int column = 0;
+	if (d->positionAt(point.x(), point.y(), line, column)) {
+		return d->offsetOf(line, column);
+	}
+
+	return point.y() < 0
+		? 0 : d->offsetOf(d->lines - 1, d->lineAt(d->lines - 1).size());
+}
+
+void PagedTextEditor::setSelectionOffsets(int from, int to) {
+	if (!d->ready) {
+		return;
+	}
+
+	if (from > to) {
+		qSwap(from, to);
+	}
+
+	// Длину берём без сборки всего текста: карточка зовёт этот метод на
+	// каждом движении мыши, а блок кода бывает очень длинным.
+	const int length = d->lines > 0
+		? d->offsetOf(d->lines - 1, d->lineAt(d->lines - 1).size()) : 0;
+	from = qBound(0, from, length);
+	to = qBound(0, to, length);
+
+	int startLine = 0;
+	int startColumn = 0;
+	d->lineColumnAt(from, startLine, startColumn);
+	int endLine = 0;
+	int endColumn = 0;
+	d->lineColumnAt(to, endLine, endColumn);
+
+	// Прокрутку не трогаем: выделение задаёт владелец, и сдвиг вида под
+	// его рукой выглядел бы причудой. Курсор остаётся в конце диапазона,
+	// поэтому `selectedText()` и копирование работают как обычно.
+	d->clearExtraCursors();
+	d->clearBlockState();
+	d->anchorLine = startLine;
+	d->anchorColumn = startColumn;
+	d->cursorLine = endLine;
+	d->cursorColumn = endColumn;
+	d->searchSelectionActive = false;
+	d->updateCurrentForCursor();
+	viewport()->update();
 }
 
 QByteArray PagedTextEditor::exportBufferState() const {
@@ -5032,6 +5243,12 @@ int PagedTextEditor::fontSize() const {
 }
 
 void PagedTextEditor::setFontSize(int size) {
+	// Замороженный редактор размер шрифта не меняет: величина задаётся
+	// владельцем до заморозки, и жест колеса или параметр её не трогают.
+	if (d->frozen) {
+		return;
+	}
+
 	if (size <= 0 || size == font().pointSize()) {
 		return;
 	}
@@ -5689,19 +5906,7 @@ void PagedTextEditor::updateViewportMargins() {
 		return;
 	}
 
-	// Сначала отступы темы, затем центрирование колонки: freeSpace — то, что
-	// осталось сверх максимальной ширины. Остаток от деления отдаём правой
-	// стороне, чтобы колонка не смещалась больше чем на пиксель.
-	QMargins margins = d->contentMargins;
-	if (d->contentMaxWidth > 0) {
-		const int freeSpace = width() - d->contentMaxWidth;
-		if (freeSpace > 0) {
-			const int leftSide = freeSpace / 2;
-			margins.setLeft(margins.left() + leftSide);
-			margins.setRight(margins.right() + (freeSpace - leftSide));
-		}
-	}
-
+	const QMargins margins = d->marginsForWidth(width());
 	if (margins == d->appliedViewportMargins) {
 		return;
 	}
@@ -5721,6 +5926,14 @@ void PagedTextEditor::scrollContentsBy(int dx, int dy) {
 }
 
 void PagedTextEditor::wheelEvent(QWheelEvent* event) {
+	// Заморозка: ни масштаба, ни собственной прокрутки. Событие остаётся
+	// необработанным, и Qt передаёт его родителю — прокручивается то, во
+	// что вложен редактор (лента, карточка).
+	if (d->frozen) {
+		event->ignore();
+		return;
+	}
+
 	if (event->modifiers() & Qt::ControlModifier) {
 		const int delta = event->angleDelta().y();
 		if (delta != 0) {
@@ -5734,6 +5947,14 @@ void PagedTextEditor::wheelEvent(QWheelEvent* event) {
 }
 
 void PagedTextEditor::mousePressEvent(QMouseEvent* event) {
+	// Выделение мышью выключено (встроенный редактор): щелчок не ставит
+	// курсор и не забирает фокус — событие уходит владельцу, в ленте жест
+	// ведёт карточка.
+	if (!d->mouseSelectionEnabled) {
+		event->ignore();
+		return;
+	}
+
 	if (event->button() != Qt::LeftButton || !d->ready) {
 		QAbstractScrollArea::mousePressEvent(event);
 		return;
@@ -5826,6 +6047,12 @@ void PagedTextEditor::mousePressEvent(QMouseEvent* event) {
 }
 
 void PagedTextEditor::mouseMoveEvent(QMouseEvent* event) {
+	// Выделение мышью выключено: событие уходит владельцу.
+	if (!d->mouseSelectionEnabled) {
+		event->ignore();
+		return;
+	}
+
 	if (!d->ready) {
 		QAbstractScrollArea::mouseMoveEvent(event);
 		return;
@@ -5842,11 +6069,13 @@ void PagedTextEditor::mouseMoveEvent(QMouseEvent* event) {
 	// горизонтальная координата не важна, поэтому тянем даже за полосу.
 	if (d->gutterSelecting) {
 		const int y = int(event->position().y());
-		if (y < 0 && verticalScrollBar()->value() > 0) {
-			verticalScrollBar()->setValue(verticalScrollBar()->value() - 1);
-		}
-		else if (y > viewport()->height()) {
-			verticalScrollBar()->setValue(verticalScrollBar()->value() + 1);
+		if (d->selectionAutoScrollEnabled) {
+			if (y < 0 && verticalScrollBar()->value() > 0) {
+				verticalScrollBar()->setValue(verticalScrollBar()->value() - 1);
+			}
+			else if (y > viewport()->height()) {
+				verticalScrollBar()->setValue(verticalScrollBar()->value() + 1);
+			}
 		}
 
 		const int clampedY = qBound(0, y, qMax(0, viewport()->height() - 1));
@@ -5875,14 +6104,30 @@ void PagedTextEditor::mouseMoveEvent(QMouseEvent* event) {
 		return;
 	}
 
-	if (event->position().y() < 0 && verticalScrollBar()->value() > 0) {
-		verticalScrollBar()->setValue(verticalScrollBar()->value() - 1);
+	// Автопрокрутка при протяжке за краем — отдельный режим: встроенному
+	// редактору без своей полосы она не нужна и даже вредна, потому что
+	// прокручивается вложивший его виджет, а не текст.
+	if (d->selectionAutoScrollEnabled) {
+		if (event->position().y() < 0 && verticalScrollBar()->value() > 0) {
+			verticalScrollBar()->setValue(verticalScrollBar()->value() - 1);
+		}
+		else if (event->position().y() > viewport()->height()) {
+			verticalScrollBar()->setValue(verticalScrollBar()->value() + 1);
+		}
+
+		setCursorPosition(line, column, true);
 	}
-	else if (event->position().y() > viewport()->height()) {
-		verticalScrollBar()->setValue(verticalScrollBar()->value() + 1);
+	else {
+		// Без автопрокрутки вид остаётся на месте, но курсор уходит
+		// туда, куда его ведут: `setCursorPosition` трогает прокрутку
+		// через `ensureCursorVisible`, поэтому ставим состояние сами.
+		d->cursorLine = line;
+		d->cursorColumn = column;
+		d->updateCurrentForCursor();
+		viewport()->update();
+		emit cursorPositionChanged(line, column);
 	}
 
-	setCursorPosition(line, column, true);
 	event->accept();
 }
 
@@ -5895,6 +6140,12 @@ void PagedTextEditor::leaveEvent(QEvent* event) {
 }
 
 void PagedTextEditor::mouseReleaseEvent(QMouseEvent* event) {
+	// Выделения мышью не было — событие отдаём владельцу.
+	if (!d->mouseSelectionEnabled) {
+		event->ignore();
+		return;
+	}
+
 	d->selecting = false;
 	d->blockSelecting = false;
 	d->gutterSelecting = false;
@@ -5903,6 +6154,12 @@ void PagedTextEditor::mouseReleaseEvent(QMouseEvent* event) {
 }
 
 void PagedTextEditor::mouseDoubleClickEvent(QMouseEvent* event) {
+	// Выделение мышью выключено — событие уходит владельцу.
+	if (!d->mouseSelectionEnabled) {
+		event->ignore();
+		return;
+	}
+
 	if (event->button() != Qt::LeftButton || !d->ready) {
 		QAbstractScrollArea::mouseDoubleClickEvent(event);
 		return;
@@ -5959,6 +6216,14 @@ void PagedTextEditor::mouseDoubleClickEvent(QMouseEvent* event) {
 void PagedTextEditor::keyPressEvent(QKeyEvent* event) {
 	if (!d->ready) {
 		QAbstractScrollArea::keyPressEvent(event);
+		return;
+	}
+
+	// Заморозка: клавиши не двигают ни курсор, ни прокрутку. Копирование и
+	// выделение всего остаются — они состояние не меняют.
+	if (d->frozen && !event->matches(QKeySequence::Copy)
+		&& !event->matches(QKeySequence::SelectAll)) {
+		event->ignore();
 		return;
 	}
 

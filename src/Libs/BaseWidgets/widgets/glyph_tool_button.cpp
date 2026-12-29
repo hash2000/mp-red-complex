@@ -1,4 +1,4 @@
-#include "Libs/DocumentsUI/ui/glyph_tool_button.h"
+#include "Libs/BaseWidgets/widgets/glyph_tool_button.h"
 
 GlyphToolButton::GlyphToolButton(const QString& glyph, const QString& toolTip,
 	QWidget* parent, const char* objectName)

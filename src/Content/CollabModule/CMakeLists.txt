@@ -1,5 +1,7 @@
 message(STATUS "> Build CollabModule")
 
+find_package(ZLIB REQUIRED)
+
 set(CollabModule-Sources
 	${RedComplex_SOURCE_DIR}/src/Content/CollabModule
 )
@@ -27,6 +29,7 @@ target_link_libraries(RedComplexCollabModule
 		RedComplexReplica
 		RedComplexCollab
 		RedComplexBoard
+		RedComplexFeed
 		RedComplexDatabaseModule
 		RedComplexBaseWidgets
 		RedComplexUsersModule
@@ -35,6 +38,7 @@ target_link_libraries(RedComplexCollabModule
 		RedComplexDiag
 		RedComplexIdentity
 		unofficial-sodium::sodium
+		ZLIB::ZLIB
 )
 
 target_include_directories(RedComplexCollabModule PRIVATE ${SODIUM_INCLUDE_DIRS})

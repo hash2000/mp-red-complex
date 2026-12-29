@@ -1,6 +1,6 @@
 #include "Libs/DocumentsUI/ui/properties_panel.h"
 #include "Libs/DocumentsUI/documents_ui_controller.h"
-#include "Libs/DocumentsUI/ui/glyph_tool_button.h"
+#include "Libs/BaseWidgets/widgets/glyph_tool_button.h"
 #include "Libs/DocumentsUI/ui/doc_widget.h"
 #include "Libs/BaseWidgets/properties/elided_path_field.h"
 #include "Libs/BaseWidgets/properties/properties_group_widget.h"

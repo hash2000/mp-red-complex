@@ -13,9 +13,11 @@ public:
 	~RelayPeerLink() override;
 
 	void setReceiver(IPeerLinkReceiver* receiver) override;
-	void send(const QByteArray& data) override;
+	SendStatus send(const QByteArray& data,
+		Reliability reliability = Reliability::ReliableOrdered) override;
 	void close() override;
 	bool isOpen() const override;
+	qint64 pendingBytes() const override { return pending.size(); }
 
 	void setConnected();
 	void notifyClosed();

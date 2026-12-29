@@ -141,6 +141,7 @@ private slots:
 	void documentTabThemeFromConfigurations();
 	void panelKeepsManualOrder();
 	void panelTabToolTipFromContextVariable();
+	void modifiedMarkerIsUniformAcrossDocumentTypes();
 	void panelContextMenuClosesAndCopiesVariables();
 	void panelMovesDocument();
 	void panelGroupsByColor();
@@ -412,6 +413,60 @@ void TestDocumentTabs::panelTabToolTipFromContextVariable() {
 
 	// Сам документ (рабочая область) подсказку не получает.
 	QVERIFY(document.toolTip().isEmpty());
+}
+
+void TestDocumentTabs::modifiedMarkerIsUniformAcrossDocumentTypes() {
+	TestCommandController controller;
+	DocumentTabsPanel panel;
+	panel.resize(500, 400);
+
+	DocumentWidget editor;
+	DocumentWidget nodeView;
+	editor.setXtype(QStringLiteral("text-editor"));
+	nodeView.setXtype(QStringLiteral("system-router-node-view"));
+	editor.setTitle(QStringLiteral("Файл.txt"));
+	nodeView.setTitle(QStringLiteral("Узел"));
+
+	auto editorContext = controller.globalContext()->createDocumentContext(
+		QStringLiteral("editor-modified-test"));
+	auto nodeContext = controller.globalContext()->createDocumentContext(
+		QStringLiteral("node-modified-test"));
+	QVERIFY(editorContext && nodeContext);
+	editor.setContext(editorContext);
+	nodeView.setContext(nodeContext);
+
+	panel.addDocument(&editor);
+	panel.addDocument(&nodeView);
+	panel.show();
+	QCoreApplication::processEvents();
+
+	const auto labels = [&panel]() {
+		QStringList result;
+		for (auto* item : tabItems(panel)) {
+			if (auto* label = item->findChild<QLabel*>(QStringLiteral("DocTabTitle"))) {
+				result << label->text();
+			}
+		}
+		return result;
+	};
+
+	QCOMPARE(labels(), QStringList({ QStringLiteral("Файл.txt"), QStringLiteral("Узел") }));
+
+	// Переменная контекста `modified` меняет только текст вкладки, но не `title`.
+	editorContext->setVariable(QStringLiteral("modified"), true);
+	QVERIFY(editor.isModified());
+	QCOMPARE(editor.title(), QStringLiteral("Файл.txt"));
+	QCOMPARE(labels(), QStringList({ QStringLiteral("*Файл.txt"), QStringLiteral("Узел") }));
+
+	nodeContext->setVariable(QStringLiteral("modified"), true);
+	QCOMPARE(labels(), QStringList({ QStringLiteral("*Файл.txt"), QStringLiteral("*Узел") }));
+
+	// setModified сбрасывает переменную контекста и тот же маркер у всех типов.
+	editor.setModified(false);
+	nodeView.setModified(false);
+	QVERIFY(!editorContext->variable(QStringLiteral("modified")).toBool());
+	QVERIFY(!nodeContext->variable(QStringLiteral("modified")).toBool());
+	QCOMPARE(labels(), QStringList({ QStringLiteral("Файл.txt"), QStringLiteral("Узел") }));
 }
 
 void TestDocumentTabs::panelContextMenuClosesAndCopiesVariables() {

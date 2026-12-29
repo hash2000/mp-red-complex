@@ -58,9 +58,10 @@ void registerCollabSystemOptions(SystemOptionsRegistry& registry) {
 		SystemOptions::kCollabListenPortDefault, 0, 65535);
 
 	registerCollabOption(registry, SystemOptions::kCollabDiscovery,
-		QStringLiteral("Обнаружение в локальной сети"),
-		QStringLiteral("Рассылать маяк узла в локальной сети."),
-		SystemOptionType::Boolean, true);
+		QStringLiteral("Автообнаружение в локальной сети"),
+		QStringLiteral("Автоматически искать узлы рядом и объявлять себя маяком в LAN. "
+			"По умолчанию выключено и не включается вместе с сервером."),
+		SystemOptionType::Boolean, SystemOptions::kCollabDiscoveryDefault);
 
 	registerCollabIntOption(registry, SystemOptions::kCollabMaxPeers,
 		QStringLiteral("Предел пиров узла"),
@@ -118,4 +119,60 @@ void registerCollabSystemOptions(SystemOptionsRegistry& registry) {
 			QString::fromLatin1(SystemOptions::kCollabFanoutRelayTree) },
 		{ QStringLiteral("Звезда"), QStringLiteral("Дерево ретрансляторов") },
 		QString::fromLatin1(SystemOptions::kCollabFanoutStar));
+
+	registerCollabEnumOption(registry, SystemOptions::kCollabNatMode,
+		QStringLiteral("Доступ к серверу из-за NAT"),
+		QStringLiteral("off — только локальная сеть/прямой адрес; auto — маппинг порта "
+			"UPnP/NAT-PMP и P2P ICE через custom signaling. По умолчанию выключено."),
+		{ QString::fromLatin1(SystemOptions::kCollabNatModeOff),
+			QString::fromLatin1(SystemOptions::kCollabNatModeAuto) },
+		{ QStringLiteral("Выключено"),
+			QStringLiteral("Автоматически (UPnP / NAT-PMP + ICE)") },
+		QString::fromLatin1(SystemOptions::kCollabNatModeOff));
+
+	registerCollabOption(registry, SystemOptions::kCollabStunServers,
+		QStringLiteral("STUN-серверы"),
+		QStringLiteral("Список STUN-серверов host:port через запятую для ICE. "
+			"По умолчанию пусто — внешние STUN-запросы не выполняются."),
+		SystemOptionType::Text, QString());
+
+	registerCollabIntOption(registry, SystemOptions::kChatMediaMaxBytes,
+		QStringLiteral("Квота медиа-хранилища, байт"),
+		QStringLiteral("Общий предел базы медиа-кеша (тип collab_media, по умолчанию "
+			"512 МиБ). При превышении удаляются самые давно не используемые файлы."),
+		SystemOptions::kChatMediaMaxBytesDefault,
+		SystemOptions::kChatMediaMaxBytesMinimum, 2147483647);
+
+	registerCollabIntOption(registry, SystemOptions::kChatMediaCacheDays,
+		QStringLiteral("Срок жизни медиа в кеше, дней"),
+		QStringLiteral("Файлы медиа-хранилища, которые не открывались дольше этого "
+			"срока, удаляются при очистке кеша (по умолчанию 30 дней)."),
+		SystemOptions::kChatMediaCacheDaysDefault, 1, 3650);
+
+	registerCollabIntOption(registry, SystemOptions::kChatAttachmentMaxBytes,
+		QStringLiteral("Максимальный размер вложения, байт"),
+		QStringLiteral("Предел размера одной картинки или видео, добавляемого в чат "
+			"(по умолчанию 16 МиБ). Большие файлы отклоняются до сохранения."),
+		SystemOptions::kChatAttachmentMaxBytesDefault,
+		SystemOptions::kChatAttachmentMaxBytesMinimum,
+		SystemOptions::kChatAttachmentMaxBytesMaximum);
+
+	registerCollabIntOption(registry, SystemOptions::kChatHistoryMaxBytes,
+		QStringLiteral("Квота истории чата, байт"),
+		QStringLiteral("Целевая квота локальной истории сообщений вместе со "
+			"связанными метаданными (по умолчанию 64 МиБ)."),
+		SystemOptions::kChatHistoryMaxBytesDefault, 1048576, 2147483647);
+
+	registerCollabOption(registry, SystemOptions::kChatMediaAutoDownload,
+		QStringLiteral("Загружать недостающие медиа по сети"),
+		QStringLiteral("Если картинки, видео или стикера нет в локальном кеше медиа, "
+			"запрашивать его у участников комнаты при открытии сообщения."),
+		SystemOptionType::Boolean, true);
+
+	registerCollabOption(registry, SystemOptions::kChatMediaDbAlias,
+		QStringLiteral("База медиа-хранилища (алиас)"),
+		QStringLiteral("Имя базы типа collab_media из реестра баз (по умолчанию "
+			"collab_media — база data/collab_media.db профиля)."),
+		SystemOptionType::Text,
+		QString::fromLatin1(SystemOptions::kChatMediaDbAliasDefault));
 }

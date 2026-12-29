@@ -1,0 +1,21 @@
+# Стикер-паки: самодостаточная база с таблицами packs и stickers.
+# Байты картинок, gif и коротких видео хранятся прямо в таблице stickers (data),
+# никаких ссылок на внешнее медиа-хранилище — паки можно свободно переносить и
+# обмениваться ими. База незашифрованная (encrypted: false).
+name: stickers
+description: Самодостаточные стикер-паки (картинки, gif и короткие видео в BLOB базы)
+encrypted: false
+
+wal:
+  checkInterval: 60000
+  maxSizeMb: 20
+
+migrations:
+  - version: 20261225121000
+    description: Initialize stickers database
+    up: database_types/migrations/stickers/20261225121000-up-Initialize-stickers.sql
+    down: database_types/migrations/stickers/20261225121000-down.sql
+  - version: 20261226120000
+    description: Store sticker media inside stickers database
+    up: database_types/migrations/stickers/20261226120000-up-Add-self-contained-media.sql
+    down: database_types/migrations/stickers/20261226120000-down.sql

@@ -29,3 +29,5 @@ database-types:
     - game
     - collab
     - collab_chat
+    - collab_media
+    - stickers

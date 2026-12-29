@@ -68,6 +68,16 @@ CollabNetworkDocument::CollabNetworkDocument(CollabNetworkService* service,
 				"documents action=create, target=collab-audit"));
 		}
 	});
+	connect(d->widget, &CollabNetworkWidget::openInvitesRequested, this, [this] {
+		auto* controller = context() ? context()->commandController() : nullptr;
+		if (controller) {
+			controller->executeCommand(QStringLiteral("documents"), {
+				{ QStringLiteral("action"), QStringLiteral("create") },
+				{ QStringLiteral("target"), QStringLiteral("collab-invites") },
+				{ QStringLiteral("collab.service"), QString() }
+			});
+		}
+	});
 	connect(d->widget, &CollabNetworkWidget::openDevToolsRequested, this,
 		[this] {
 			auto* controller = context() ? context()->commandController() : nullptr;
@@ -81,6 +91,8 @@ CollabNetworkDocument::CollabNetworkDocument(CollabNetworkService* service,
 		connect(service, &CollabNetworkService::statusChanged, this,
 			[this] { publishVariables(); });
 		connect(service, &CollabNetworkService::peersChanged, this,
+			[this] { publishVariables(); });
+		connect(service, &CollabNetworkService::natStatusChanged, this,
 			[this] { publishVariables(); });
 	}
 }
@@ -118,4 +130,22 @@ void CollabNetworkDocument::publishVariables() {
 		d->service->discoveredPeers().size());
 	documentContext->setVariable(QStringLiteral("network.connections"),
 		d->service->peers().size());
+	documentContext->setVariable(QStringLiteral("network.discovery"),
+		d->service->isDiscoveryEnabled());
+	documentContext->setVariable(QStringLiteral("nat.mode"),
+		d->service->natMode());
+	documentContext->setVariable(QStringLiteral("nat.mapped"),
+		d->service->natMapping().mapped);
+	documentContext->setVariable(QStringLiteral("nat.externalAddress"),
+		d->service->natMapping().externalAddress.toString());
+	documentContext->setVariable(QStringLiteral("nat.externalPort"),
+		static_cast<int>(d->service->natMapping().externalPort));
+	documentContext->setVariable(QStringLiteral("nat.endpoint"),
+		d->service->externalEndpointText());
+	documentContext->setVariable(QStringLiteral("nat.method"),
+		d->service->natMapping().method);
+	documentContext->setVariable(QStringLiteral("nat.status"),
+		d->service->natMapping().status);
+	documentContext->setVariable(QStringLiteral("nat.cgnat"),
+		d->service->natMapping().cgnatOrDoubleNat);
 }

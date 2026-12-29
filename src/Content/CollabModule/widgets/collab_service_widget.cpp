@@ -137,6 +137,8 @@ CollabServiceWidget::CollabServiceWidget(CollabHostService* host,
 	auto* documentButton = new QPushButton(QStringLiteral("Открыть документ"), this);
 	auto* guestButton = new QPushButton(QStringLiteral("Гостевая комната"), this);
 	auto* auditButton = new QPushButton(QStringLiteral("Аудит"), this);
+	auto* invitesButton = new QPushButton(QStringLiteral("Приглашения"), this);
+	invitesButton->setToolTip(QStringLiteral("Выданные приглашения сервиса и их статусы"));
 	auto* ejectButton = new QPushButton(QStringLiteral("🚪 Выгнать всех"), this);
 	ejectButton->setToolTip(QStringLiteral(
 		"Исключить из комнаты всех, кроме администраторов и модераторов"));
@@ -144,6 +146,7 @@ CollabServiceWidget::CollabServiceWidget(CollabHostService* host,
 	buttons->addWidget(documentButton);
 	buttons->addWidget(guestButton);
 	buttons->addWidget(auditButton);
+	buttons->addWidget(invitesButton);
 	buttons->addWidget(ejectButton);
 	buttons->addStretch(1);
 
@@ -179,6 +182,9 @@ CollabServiceWidget::CollabServiceWidget(CollabHostService* host,
 	});
 	connect(auditButton, &QPushButton::clicked, this, [this] {
 		emit openAuditRequested(d->serviceId);
+	});
+	connect(invitesButton, &QPushButton::clicked, this, [this] {
+		emit openInvitesRequested(d->serviceId);
 	});
 	connect(ejectButton, &QPushButton::clicked, this, [this] {
 		if (QMessageBox::question(this, QStringLiteral("Выгнать всех"),

@@ -3,8 +3,8 @@
 Документ модуля `DatabaseModule` создаёт копии файлов баз, зарегистрированных в
 `DatabasesService`, и восстанавливает базу из копии. Реестр баз — тот же, что
 использует приложение: типы описаны в `database_types/<тип>.yaml`, базы по
-умолчанию создаются для каждого типа, а дополнительные базы хранятся в
-`<path.profile>/databases.yaml`.
+умолчанию создаются для каждого типа, а дополнительные базы хранятся в общем
+`<path.profile>/databases.yaml` и личном реестре `path.databases.registry`.
 
 Основные классы:
 
@@ -19,9 +19,9 @@
 `DatabasesService::databases()`:
 
 ```text
-system_router   type=system_router   path=<профиль>/data/system_router.db
-router_2        type=system_router   path=<профиль>/data/router_2.db
-game            type=game            path=<профиль>/data/game.db, encrypted=true
+system_router   type=system_router   path=<общий data>/system_router.db
+router_2        type=system_router   path=<каталог data своей области>/router_2.db
+game            type=game            path=<каталог data пользователя>/game.db, encrypted=true
 ...
 ```
 
@@ -32,7 +32,8 @@ game            type=game            path=<профиль>/data/game.db, encrypt
 | `alias` | имя базы (`DatabaseInfo::name`) |
 | `type` | тип базы (`DatabaseInfo::type`) |
 | `path` | `DatabaseInfo::resolvedPath` (пусто в реестре — `data/<имя>.db`) |
-| `encrypted`, `walCheckInterval`, `walMaxSizeMb` | описание типа (`DatabaseTypeInfo`) |
+| `encrypted` | итоговый признак шифрования базы (`DatabaseInfo::encrypted`) |
+| `walCheckInterval`, `walMaxSizeMb` | описание типа (`DatabaseTypeInfo`) |
 | `fileExists`, `fileSize` | файловая система |
 | `backupCount`, `lastBackupAt` | каталог копий |
 

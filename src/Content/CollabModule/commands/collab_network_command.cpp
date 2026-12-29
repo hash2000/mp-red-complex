@@ -13,6 +13,8 @@ constexpr auto kActionStatus = "status";
 constexpr auto kActionRefresh = "refresh";
 constexpr auto kActionConnect = "connect";
 constexpr auto kActionDisconnect = "disconnect";
+constexpr auto kActionDiscovery = "discovery";
+constexpr auto kActionNat = "nat";
 
 QString boolText(bool value) {
 	return value ? QStringLiteral("да") : QStringLiteral("нет");
@@ -29,6 +31,12 @@ void printStatus(CommandController* controller, CollabNetworkService* service) {
 	table.addRow({ QStringLiteral("Пиров"), QString::number(service->peers().size()) });
 	table.addRow({ QStringLiteral("Рядом"),
 		QString::number(service->discoveredPeers().size()) });
+	table.addRow({ QStringLiteral("Автообнаружение"),
+		boolText(service->isDiscoveryEnabled()) });
+	table.addRow({ QStringLiteral("NAT"), service->natStatusText() });
+	if (!service->externalEndpointText().isEmpty()) {
+		table.addRow({ QStringLiteral("Внешний адрес"), service->externalEndpointText() });
+	}
 	controller->print(table);
 }
 
@@ -49,12 +57,16 @@ QString CollabNetworkCommand::description() const {
 QString CollabNetworkCommand::help() const {
 	return QStringLiteral(
 		"collab-network action=enable|disable|status|refresh\n"
+		"collab-network action=discovery, value=true|false\n"
+		"collab-network action=nat[, mode=off|auto]\n"
 		"collab-network action=connect|disconnect[, address=<host:port>]"
 		"[, password=<пароль>][, peer=<peerId>]\n"
 		"  enable  — включить сетевой режим и поднять транспорт узла\n"
 		"  disable — выключить режим и закрыть порт\n"
-		"  status  — состояние, peerId, порт, подключения и соседи\n"
-		"  connect — подключиться к узлу по адресу host:port\n"
+		"  status  — состояние, peerId, порт, подключения, соседи и NAT\n"
+		"  discovery — включить или выключить автообнаружение в локальной сети\n"
+		"  nat — показать состояние NAT или переключить mode=off|auto (UPnP/NAT-PMP + ICE)\n"
+		"  connect — подключиться по host:port, [IPv6]:port, доменному имени или p2p:<peerId>\n"
 		"  disconnect — отключиться от пира или от всех");
 }
 
@@ -96,6 +108,42 @@ bool CollabNetworkCommand::execute(std::shared_ptr<CommandContext> context) {
 		controller->printSuccess(enabled
 			? QStringLiteral("Сетевой режим включён.")
 			: QStringLiteral("Сетевой режим выключен."));
+		printStatus(controller, service);
+		return true;
+	}
+
+	if (action == QLatin1String(kActionDiscovery)) {
+		const QString value = context->variable(QStringLiteral("value"))
+			.toString().trimmed().toLower();
+		if (value != QStringLiteral("true") && value != QStringLiteral("false")) {
+			controller->printError(QStringLiteral(
+				"collab-network discovery: нужен value=true|false"));
+			return false;
+		}
+		QString error;
+		const bool enabled = value == QStringLiteral("true");
+		if (!service->setDiscoveryEnabled(enabled, &error)) {
+			controller->printError(QStringLiteral("collab-network discovery: %1")
+				.arg(error));
+			return false;
+		}
+		controller->printSuccess(enabled
+			? QStringLiteral("Автообнаружение включено.")
+			: QStringLiteral("Автообнаружение выключено."));
+		printStatus(controller, service);
+		return true;
+	}
+
+	if (action == QLatin1String(kActionNat)) {
+		const QString mode = context->variable(QStringLiteral("mode")).toString().trimmed();
+		if (!mode.isEmpty()) {
+			QString error;
+			if (!service->setNatMode(mode, &error)) {
+				controller->printError(QStringLiteral("collab-network nat: %1").arg(error));
+				return false;
+			}
+			controller->printSuccess(QStringLiteral("NAT-режим изменён: %1").arg(service->natMode()));
+		}
 		printStatus(controller, service);
 		return true;
 	}

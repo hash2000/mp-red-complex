@@ -136,23 +136,27 @@ public:
 	std::vector<DatabaseInfo> userDatabases;
 	bool loaded = false;
 
-	QString registryFilePath() const {
+	QString sharedRegistryFilePath() const {
 		if (!resources) {
 			return {};
 		}
 
-		// У вошедшего пользователя реестр свой: <users>/<hash>/databases.yaml.
+		const auto profile = resources->Directories.get(QStringLiteral("path.profile"));
+		return profile ? profile->filePath(kRegistryFileName) : QString();
+	}
+
+	QString personalRegistryFilePath() const {
+		if (!resources) {
+			return {};
+		}
+
+		// У вошедшего пользователя реестр личных баз свой: <users>/<hash>/databases.yaml.
 		if (const auto registry = resources->Directories.get(
 				QStringLiteral("path.databases.registry"))) {
 			return registry->absolutePath();
 		}
 
-		const auto profile = resources->Directories.get(QStringLiteral("path.profile"));
-		if (!profile) {
-			return {};
-		}
-
-		return profile->filePath(kRegistryFileName);
+		return sharedRegistryFilePath();
 	}
 
 	std::optional<QDir> databasesDirectory() const {
@@ -161,6 +165,15 @@ public:
 		}
 
 		return resources->Directories.get(QStringLiteral("path.databases"));
+	}
+
+	std::optional<QDir> sharedDatabasesDirectory() const {
+		if (!resources) {
+			return std::nullopt;
+		}
+
+		const auto shared = resources->Directories.get(QStringLiteral("path.databases.shared"));
+		return shared ? shared : databasesDirectory();
 	}
 
 	std::shared_ptr<CommandContext> typeContext(const QString& type) const {
@@ -180,9 +193,9 @@ public:
 	}
 
 	/// Абсолютный путь к файлу базы. Пустой `path` — `data/<имя>.db`;
-	/// относительный путь — от каталога `data` профиля.
-	QString resolvePath(const QString& name, const QString& path) const {
-		const auto databases = databasesDirectory();
+	/// относительный путь — от каталога `data` (общего для `shared`, иначе профиля).
+	QString resolvePath(const QString& name, const QString& path, bool shared = false) const {
+		const auto databases = shared ? sharedDatabasesDirectory() : databasesDirectory();
 		if (!databases) {
 			qCritical() << "Database directory is not configured";
 			return {};
@@ -237,14 +250,19 @@ public:
 	}
 
 	DatabaseInfo makeInfo(const QString& name, const QString& type, const QString& path,
-		bool system, bool isDefault) const {
+		bool system, bool isDefault, bool shared = false,
+		std::optional<bool> encrypted = std::nullopt) const {
 		DatabaseInfo info;
 		info.name = name;
 		info.type = type;
 		info.path = path;
 		info.system = system;
 		info.isDefault = isDefault;
-		info.resolvedPath = resolvePath(name, path);
+		info.shared = shared;
+		const auto typeIt = types.find(type);
+		const bool typeEncrypted = typeIt != types.end() && typeIt->second.encrypted;
+		info.encrypted = shared ? false : encrypted.value_or(typeEncrypted);
+		info.resolvedPath = resolvePath(name, path, shared);
 		updateFileInfo(info);
 		return info;
 	}
@@ -278,10 +296,8 @@ public:
 		}
 	}
 
-	bool saveRegistry() const {
-		const auto path = registryFilePath();
+	bool saveRegistryFile(const QString& path, bool shared, bool singleFile) const {
 		if (path.isEmpty()) {
-			qCritical() << "Profile directory is not configured; database registry is not saved";
 			return false;
 		}
 
@@ -290,12 +306,16 @@ public:
 		emitter << YAML::BeginMap;
 		emitter << YAML::Key << "databases" << YAML::Value << YAML::BeginSeq;
 		for (const auto& info : userDatabases) {
+			if (!singleFile && info.shared != shared) {
+				continue;
+			}
 			emitter << YAML::BeginMap;
 			emitter << YAML::Key << "name" << YAML::Value << info.name.toStdString();
 			emitter << YAML::Key << "type" << YAML::Value << info.type.toStdString();
 			if (!info.path.trimmed().isEmpty()) {
 				emitter << YAML::Key << "path" << YAML::Value << info.path.toStdString();
 			}
+			emitter << YAML::Key << "encrypted" << YAML::Value << info.encrypted;
 			emitter << YAML::EndMap;
 		}
 		emitter << YAML::EndSeq;
@@ -321,7 +341,7 @@ public:
 		const auto header = QStringLiteral(
 			"# Базы данных, созданные пользователем.\n"
 			"# Типы баз описаны в database_types/<тип>.yaml; путь может быть\n"
-			"# абсолютным или относительным (от каталога data профиля).\n");
+			"# абсолютным или относительным (от каталога data общего или личного реестра).\n");
 		file.write(header.toUtf8());
 		file.write(QByteArray(emitter.c_str(), static_cast<int>(emitter.size())));
 		file.write("\n");
@@ -333,10 +353,25 @@ public:
 		return true;
 	}
 
-	void loadRegistry() {
-		userDatabases.clear();
+	bool saveRegistry() const {
+		const auto sharedPath = sharedRegistryFilePath();
+		const auto personalPath = personalRegistryFilePath();
+		if (sharedPath.isEmpty() && personalPath.isEmpty()) {
+			qCritical() << "Profile directory is not configured; database registry is not saved";
+			return false;
+		}
 
-		const auto path = registryFilePath();
+		if (!personalPath.isEmpty() && personalPath != sharedPath) {
+			const bool sharedOk = sharedPath.isEmpty() || saveRegistryFile(sharedPath, true, false);
+			const bool personalOk = saveRegistryFile(personalPath, false, false);
+			return sharedOk && personalOk;
+		}
+
+		// Отдельного личного реестра нет: все записи лежат в одном файле.
+		return saveRegistryFile(personalPath, false, true);
+	}
+
+	void loadRegistry(const QString& path, bool shared) {
 		if (path.isEmpty() || !QFile::exists(path)) {
 			return;
 		}
@@ -394,7 +429,8 @@ public:
 				qWarning() << "Invalid database registry entry:" << name << type;
 				continue;
 			}
-			if (types.find(type) == types.end()) {
+			const auto typeIt = types.find(type);
+			if (typeIt == types.end()) {
 				qWarning() << "Database registry entry refers to unknown type:" << name << type;
 				continue;
 			}
@@ -403,7 +439,18 @@ public:
 				continue;
 			}
 
-			auto info = makeInfo(name, type, databasePath, false, false);
+			bool encrypted = shared ? false : typeIt->second.encrypted;
+			if (!shared && item["encrypted"]) {
+				try {
+					encrypted = item["encrypted"].as<bool>();
+				}
+				catch (const YAML::Exception&) {
+					qWarning() << "Invalid encrypted flag in database registry:" << name;
+					continue;
+				}
+			}
+
+			auto info = makeInfo(name, type, databasePath, false, false, shared, encrypted);
 			if (info.resolvedPath.isEmpty()) {
 				continue;
 			}
@@ -421,25 +468,36 @@ public:
 		loadTypes();
 
 		// База по умолчанию для каждого объявленного типа: имя совпадает с
-		// типом, файл — data/<тип>.db. Она есть всегда и не удаляется.
+		// типом, файл — data/<тип>.db (или явный путь из Directories).
+		// Она есть всегда и не удаляется.
 		for (const auto& [type, typeInfo] : types) {
 			Q_UNUSED(typeInfo);
-			auto info = makeInfo(type, type, QString(), true, true);
+			const bool sharedDefault = type == QLatin1String("system_router")
+				|| type == QLatin1String("stickers");
+			auto info = makeInfo(type, type, QString(), true, true, sharedDefault);
 			aliases[type] = std::move(info);
 		}
 
-		loadRegistry();
+		userDatabases.clear();
+		const auto sharedPath = sharedRegistryFilePath();
+		const auto personalPath = personalRegistryFilePath();
+		if (!personalPath.isEmpty() && personalPath != sharedPath) {
+			loadRegistry(sharedPath, true);
+			loadRegistry(personalPath, false);
+		}
+		else {
+			loadRegistry(personalPath, false);
+		}
 	}
 
-	SQLiteConnection* openConnection(const QString& type, const QString& absolutePath) {
-		const auto typeIt = types.find(type);
-		if (typeIt == types.end()) {
+	SQLiteConnection* openConnection(const QString& type, const QString& absolutePath,
+		bool encrypted) {
+		if (types.find(type) == types.end()) {
 			qCritical() << "Unknown database type:" << type;
 			return nullptr;
 		}
 
 		const auto context = typeContext(type);
-		const bool encrypted = typeIt->second.encrypted;
 		// Проверка профиля стоит до поиска открытого соединения: смена
 		// профиля не должна оставлять доступ к ранее открытой зашифрованной
 		// базе.
@@ -527,10 +585,14 @@ public:
 	bool ensurePathFree(const QString& name, const QString& resolvedPath,
 		QString* error) const {
 		for (const auto& [aliasName, info] : aliases) {
-			if (aliasName == name || info.resolvedPath.isEmpty()) {
+			if (aliasName == name) {
 				continue;
 			}
-			if (info.resolvedPath.compare(resolvedPath, Qt::CaseInsensitive) == 0) {
+			const auto otherPath = resolvePath(info.name, info.path, info.shared);
+			if (otherPath.isEmpty()) {
+				continue;
+			}
+			if (otherPath.compare(resolvedPath, Qt::CaseInsensitive) == 0) {
 				assignError(error, DatabasesService::tr(
 					"Путь уже используется базой «%1»").arg(info.name));
 				return false;
@@ -605,8 +667,8 @@ QList<DatabaseInfo> DatabasesService::databases() const {
 		Q_UNUSED(name);
 		auto info = cached;
 		// Каталоги профиля могут смениться (вход/выход пользователя):
-		// путь пересчитывается от текущих `path.databases`.
-		info.resolvedPath = d->resolvePath(info.name, info.path);
+		// путь пересчитывается от текущих каталогов данных.
+		info.resolvedPath = d->resolvePath(info.name, info.path, info.shared);
 		d->updateFileInfo(info);
 		result.append(info);
 	}
@@ -637,7 +699,7 @@ std::optional<DatabaseInfo> DatabasesService::database(const QString& name) cons
 
 	auto info = d->alias(name);
 	if (info) {
-		info->resolvedPath = d->resolvePath(info->name, info->path);
+		info->resolvedPath = d->resolvePath(info->name, info->path, info->shared);
 		d->updateFileInfo(*info);
 	}
 	return info;
@@ -658,7 +720,7 @@ QList<OpenDatabaseInfo> DatabasesService::openDatabases() const {
 			if (cached.type != entry.type) {
 				continue;
 			}
-			const auto resolved = d->resolvePath(cached.name, cached.path);
+			const auto resolved = d->resolvePath(cached.name, cached.path, cached.shared);
 			if (resolved.compare(entry.path, Qt::CaseInsensitive) == 0) {
 				info.name = cached.name;
 				break;
@@ -691,25 +753,26 @@ SQLiteConnection* DatabasesService::connection(const QString& name) {
 		return nullptr;
 	}
 
-	return d->openConnection(info->type, info->resolvedPath);
+	return d->openConnection(info->type, info->resolvedPath, info->encrypted);
 }
 
 SQLiteConnection* DatabasesService::connection(const QString& type, const QString& path) {
 	d->ensureLoaded();
 
 	const auto normalizedType = normalizedName(type);
-	if (d->types.find(normalizedType) == d->types.end()) {
+	const auto typeIt = d->types.find(normalizedType);
+	if (typeIt == d->types.end()) {
 		qCritical() << "Unknown database type:" << type;
 		return nullptr;
 	}
 
-	const auto resolved = d->resolvePath(QString(), path);
+	const auto resolved = d->resolvePath(QString(), path, false);
 	if (resolved.isEmpty()) {
 		qCritical() << "Database path is not configured:" << path;
 		return nullptr;
 	}
 
-	return d->openConnection(normalizedType, resolved);
+	return d->openConnection(normalizedType, resolved, typeIt->second.encrypted);
 }
 
 QString DatabasesService::databasePath(const QString& name) const {
@@ -727,7 +790,7 @@ bool DatabasesService::closeDatabase(const QString& name) {
 }
 
 bool DatabasesService::closeDatabase(const QString& type, const QString& path) {
-	const auto resolved = d->resolvePath(QString(), path);
+	const auto resolved = d->resolvePath(QString(), path, false);
 	if (resolved.isEmpty()) {
 		return false;
 	}
@@ -736,7 +799,7 @@ bool DatabasesService::closeDatabase(const QString& type, const QString& path) {
 }
 
 bool DatabasesService::verifyDatabaseFileOfType(const QString& type, const QString& path,
-	QString* error) const {
+	QString* error, std::optional<bool> encrypted) const {
 	const auto fail = [error](const QString& message) {
 		assignError(error, message);
 		return false;
@@ -756,12 +819,12 @@ bool DatabasesService::verifyDatabaseFileOfType(const QString& type, const QStri
 		return fail(tr("Файл не найден или пуст"));
 	}
 
-	const bool encrypted = typeIt->second.encrypted;
-	if (encrypted && d->resources && !d->resources->allowsEncryptedStores()) {
+	const bool useEncryption = encrypted.value_or(typeIt->second.encrypted);
+	if (useEncryption && d->resources && !d->resources->allowsEncryptedStores()) {
 		return fail(tr("Зашифрованная база недоступна для текущего профиля"));
 	}
 	QString connectionString = QStringLiteral("file=%1;").arg(file.absoluteFilePath());
-	if (encrypted) {
+	if (useEncryption) {
 		if (!d->encryptionKey || d->encryptionKey->isEmpty()) {
 			return fail(tr("Ключ шифрования не установлен"));
 		}
@@ -800,11 +863,15 @@ bool DatabasesService::verifyDatabaseFile(const QString& name, const QString& pa
 		return false;
 	}
 
-	return verifyDatabaseFileOfType(info->type, path, error);
+	return verifyDatabaseFileOfType(info->type, path, error, info->encrypted);
+}
+
+Resources* DatabasesService::resources() const {
+	return d->resources;
 }
 
 bool DatabasesService::createDatabase(const QString& name, const QString& type,
-	const QString& path, QString* error) {
+	const QString& path, QString* error, std::optional<bool> encrypted, bool shared) {
 	assignError(error, QString());
 	d->ensureLoaded();
 
@@ -814,7 +881,8 @@ bool DatabasesService::createDatabase(const QString& name, const QString& type,
 		assignError(error, tr("Недопустимое имя базы данных «%1»").arg(name));
 		return false;
 	}
-	if (d->types.find(normalizedType) == d->types.end()) {
+	const auto typeIt = d->types.find(normalizedType);
+	if (typeIt == d->types.end()) {
 		assignError(error, tr("Неизвестный тип базы данных «%1»").arg(type));
 		return false;
 	}
@@ -823,7 +891,14 @@ bool DatabasesService::createDatabase(const QString& name, const QString& type,
 		return false;
 	}
 
-	auto info = d->makeInfo(normalized, normalizedType, path.trimmed(), false, false);
+	const bool useEncryption = shared ? false : encrypted.value_or(typeIt->second.encrypted);
+	if (useEncryption && (!d->resources || !d->resources->allowsEncryptedStores())) {
+		assignError(error, tr("Личная зашифрованная база доступна только после входа пользователя"));
+		return false;
+	}
+
+	auto info = d->makeInfo(normalized, normalizedType, path.trimmed(), false, false,
+		shared, useEncryption);
 	if (info.resolvedPath.isEmpty()) {
 		assignError(error, tr("Не удалось определить путь к файлу базы"));
 		return false;
@@ -838,7 +913,7 @@ bool DatabasesService::createDatabase(const QString& name, const QString& type,
 	}
 
 	// Создание файла и применение миграций: база сразу пригодна к работе.
-	if (!d->openConnection(info.type, info.resolvedPath)) {
+	if (!d->openConnection(info.type, info.resolvedPath, info.encrypted)) {
 		if (!fileExisted) {
 			QFile::remove(info.resolvedPath);
 			removeSidecars(info.resolvedPath);
@@ -849,11 +924,13 @@ bool DatabasesService::createDatabase(const QString& name, const QString& type,
 	}
 	d->closeConnection(info.type, info.resolvedPath);
 
+	const auto previousUserDatabases = d->userDatabases;
+	const auto previousAliases = d->aliases;
 	d->userDatabases.push_back(info);
 	d->aliases[normalized] = info;
 	if (!d->saveRegistry()) {
-		d->userDatabases.pop_back();
-		d->aliases.erase(normalized);
+		d->userDatabases = previousUserDatabases;
+		d->aliases = previousAliases;
 		if (!fileExisted) {
 			QFile::remove(info.resolvedPath);
 			removeSidecars(info.resolvedPath);
@@ -867,13 +944,18 @@ bool DatabasesService::createDatabase(const QString& name, const QString& type,
 }
 
 bool DatabasesService::copyDatabase(const QString& source, const QString& name,
-	const QString& path, QString* error) {
+	const QString& path, QString* error, std::optional<bool> encrypted, bool shared) {
 	assignError(error, QString());
 	d->ensureLoaded();
 
 	const auto sourceInfo = database(source);
 	if (!sourceInfo) {
 		assignError(error, tr("База «%1» не зарегистрирована").arg(source));
+		return false;
+	}
+	const auto typeIt = d->types.find(sourceInfo->type);
+	if (typeIt == d->types.end()) {
+		assignError(error, tr("Неизвестный тип базы данных «%1»").arg(sourceInfo->type));
 		return false;
 	}
 
@@ -887,7 +969,15 @@ bool DatabasesService::copyDatabase(const QString& source, const QString& name,
 		return false;
 	}
 
-	auto info = d->makeInfo(normalized, sourceInfo->type, path.trimmed(), false, false);
+	const bool useEncryption = shared ? false
+		: encrypted.value_or(typeIt->second.encrypted);
+	if (useEncryption && (!d->resources || !d->resources->allowsEncryptedStores())) {
+		assignError(error, tr("Личная зашифрованная база доступна только после входа пользователя"));
+		return false;
+	}
+
+	auto info = d->makeInfo(normalized, sourceInfo->type, path.trimmed(), false, false,
+		shared, useEncryption);
 	if (info.resolvedPath.isEmpty()) {
 		assignError(error, tr("Не удалось определить путь к файлу базы"));
 		return false;
@@ -925,7 +1015,31 @@ bool DatabasesService::copyDatabase(const QString& source, const QString& name,
 		return false;
 	}
 	removeSidecars(info.resolvedPath);
-	if (!QFile::copy(sourceInfo->resolvedPath, info.resolvedPath)) {
+	bool copied = false;
+	if (sourceInfo->encrypted == info.encrypted) {
+		copied = QFile::copy(sourceInfo->resolvedPath, info.resolvedPath);
+	}
+	else {
+		// Разный формат шифрования: переносим схему и данные через SQLCipher,
+		// а не побайтовой копией файла.
+		const QString escapedPath = QString(info.resolvedPath)
+			.replace(QStringLiteral("'"), QStringLiteral("''"));
+		const QString keyClause = info.encrypted
+			? QStringLiteral(" KEY \"x'%1'\"")
+				.arg(QString::fromLatin1(d->encryptionKey ? d->encryptionKey->toHex() : QByteArray()))
+			: QStringLiteral(" KEY ''");
+		const bool attached = sourceConnection->execute(QStringLiteral(
+			"ATTACH DATABASE '%1' AS copy_target%2").arg(escapedPath, keyClause));
+		const bool exported = attached && sourceConnection->execute(
+			QStringLiteral("SELECT sqlcipher_export('copy_target')"));
+		if (attached) {
+			sourceConnection->execute(QStringLiteral("DETACH DATABASE copy_target"));
+		}
+		copied = exported;
+	}
+	if (!copied) {
+		QFile::remove(info.resolvedPath);
+		removeSidecars(info.resolvedPath);
 		assignError(error, tr("Не удалось скопировать файл базы «%1»")
 			.arg(sourceInfo->name));
 		return false;
@@ -933,7 +1047,7 @@ bool DatabasesService::copyDatabase(const QString& source, const QString& name,
 
 	// Проверяем копию до записи в реестр: повреждённая копия не должна
 	// появиться в списке баз.
-	if (!d->openConnection(info.type, info.resolvedPath)) {
+	if (!d->openConnection(info.type, info.resolvedPath, info.encrypted)) {
 		QFile::remove(info.resolvedPath);
 		removeSidecars(info.resolvedPath);
 		assignError(error, tr("Скопированная база не открывается: проверьте ключ "
@@ -942,11 +1056,13 @@ bool DatabasesService::copyDatabase(const QString& source, const QString& name,
 	}
 	d->closeConnection(info.type, info.resolvedPath);
 
+	const auto previousUserDatabases = d->userDatabases;
+	const auto previousAliases = d->aliases;
 	d->userDatabases.push_back(info);
 	d->aliases[normalized] = info;
 	if (!d->saveRegistry()) {
-		d->userDatabases.pop_back();
-		d->aliases.erase(normalized);
+		d->userDatabases = previousUserDatabases;
+		d->aliases = previousAliases;
 		QFile::remove(info.resolvedPath);
 		removeSidecars(info.resolvedPath);
 		assignError(error, tr("Не удалось сохранить реестр баз данных"));
@@ -973,7 +1089,7 @@ bool DatabasesService::removeDatabase(const QString& name, bool removeFile, QStr
 	}
 
 	auto info = it->second;
-	info.resolvedPath = d->resolvePath(info.name, info.path);
+	info.resolvedPath = d->resolvePath(info.name, info.path, info.shared);
 	d->closeConnection(info.type, info.resolvedPath);
 	d->aliases.erase(it);
 	for (auto userIt = d->userDatabases.begin(); userIt != d->userDatabases.end(); ++userIt) {
@@ -996,15 +1112,16 @@ bool DatabasesService::removeDatabase(const QString& name, bool removeFile, QStr
 		return true;
 	}
 
-	bool shared = false;
+	bool usedByOtherAlias = false;
 	for (const auto& [aliasName, other] : d->aliases) {
 		Q_UNUSED(aliasName);
-		if (other.resolvedPath.compare(info.resolvedPath, Qt::CaseInsensitive) == 0) {
-			shared = true;
+		if (d->resolvePath(other.name, other.path, other.shared)
+			.compare(info.resolvedPath, Qt::CaseInsensitive) == 0) {
+			usedByOtherAlias = true;
 			break;
 		}
 	}
-	if (shared) {
+	if (usedByOtherAlias) {
 		return true;
 	}
 

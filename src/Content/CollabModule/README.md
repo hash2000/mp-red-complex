@@ -29,9 +29,36 @@
   «В лобби»; отключённый узел остаётся строкой со статусом «отключен».
   В шапке — кнопки «Сервисы», «Лобби», «Гостевая комната», «Аудит».
   «Рядом» имеет журнал подключений, справку по причинам отключения и
-  глиф-кнопку обновления. Узел без hosted-сервисов по умолчанию только
-  слушает обнаружение и не объявляет себя; для тестов есть
-  «Принудительное обнаружение».
+  глиф-кнопку обновления. Автообнаружение в LAN независимо от сетевого режима:
+  системный параметр и глобальная переменная `collab.discovery` по умолчанию
+  `false`, управляется чекбоксом «Автообнаружение (LAN)» в шапке и командой
+  `collab-network action=discovery, value=true|false` (переключается на ходу
+  без перезапуска транспорта и сохраняется в `options.yaml`; ручное подключение
+  по `host:port` работает при выключенном автообнаружении). Открытые из лобби
+  или карточки сервиса сервисные чат и доска берут имя вкладки (`title`) и
+  шапку чата из `ServiceDescriptor::name` и обновляют его при переименовании.
+  Доступ из интернета (шаг 19) независим от `collab.discovery`: системный параметр
+  `collab.natMode` (`off`/`auto`, по умолчанию `off`) управляется группой
+  «Доступ из интернета (NAT / ICE)» на вкладке «Сеть» и командой
+  `collab-network action=nat[, mode=off|auto]`. В `auto` при запущенной сети
+  `NatPortMapper` (`Libs/Net/nat`) пробует UPnP IGD (SSDP + SOAP `AddPortMapping`
+  UDP `localPort`, перебор до 8 внешних портов при конфликте 718, продление аренды),
+  при недоступности UPnP — NAT-PMP шлюза по умолчанию и удаляет маппинг при
+  выключении сети/смене режима в `off` (или штатной остановке транспорта).
+  Внешний адрес и сравнение с публичным IP показывают статус и признак
+  двойного NAT/CGNAT (`cgnatOrDoubleNat`). Параметр `collab.stunServers` (список
+  STUN `host:port` через запятую, по умолчанию пуст — скрытых внешних STUN нет)
+  подаётся в GNS `P2P_STUN_ServerList`. P2P-соединение по `peerId` идёт через
+  `ConnectP2PCustomSignaling` (Valve SDR и голый `ConnectP2P` не используются):
+  сигнальные пакеты едут в E2E-конверте `p2p-signal` (`from`/`to`/`ttl`, канал 0)
+  напрямую через сессию с пиром или через общего пира/соседа (`signalNextHop`),
+  либо вручную кодом `RCSI1` (кнопка «ICE-код» — обмен без общего сервера, в JSON-код
+  встроен `peerId` отправителя; поле `peerId` в диалоге позволяет начать с нуля).
+  `connectTo` понимает `p2p:<peerId>`, `[IPv6]:port` и доменные имена. Состояние
+  публикуется в переменных `nat.mode`, `nat.mapped`, `nat.externalAddress`,
+  `nat.externalPort`, `nat.endpoint`, `nat.method`, `nat.status`, `nat.cgnat`.
+  Ограничения: Valve SDR в open-source GNS отсутствует, PCP и `P2P_TURN_*` не
+  подключены, при симметричном NAT/CGNAT без внешнего TURN/релея ICE не гарантирован.
 - `storage/collab_storage.*` — сервисы узла в зашифрованной базе типа `collab`
   (data/collab.db, SQLCipher):
   `collab_services`, `collab_service_documents`, `collab_deputies`, `collab_access`;
@@ -47,7 +74,9 @@
   Политика доступа хранится по сервису (`AccessPolicy`), проверяется при
   подключении и перед операциями; хозяин рассылает `access-effective` /
   `access-updated`, а `access-denied` сообщает об отказе.
-  Presence идёт каналом 7: хозяин хранит кадры участников с монотонным `seq`,
+  Presence идёт каналом 7 (`Reliability::Unreliable` — доведён до GNS флагом
+  `Unreliable` с отбрасыванием при перегрузке, без очереди повторов; хозяин
+  учитывает пропуски в монотонном `seq`): хозяин хранит кадры участников с монотонным `seq`,
   отбрасывает устаревшие, рассылает их с учётом `board.view` и AOI
   (`collab.presence.aoi`), удаляет по TTL/отключению и при выключении сети.
 - `Libs/Collab/access/document_rights.*` — объявления прав для
@@ -164,12 +193,20 @@ undo/redo и контент карточек реализованы в `Libs/Boa
   включено.
 - `Libs/Collab/invite/invite_token.*` — подписанный `InvitePayload`
   (`service`, `role`, `jti`, `iat`/`exp`, `maxUses`) и `InviteToken` с карточкой
-  издателя; проверяются карточка, подпись, срок и роль. Таблица
-  `collab_invites`, `createInvite`/`verifyInvite`/`revokeInvite` и команда
-  `collab-invite` реализованы; `redeemInvite` списывает использование и
-  назначает роль. Сетевой обмен `invite-redeem`/`invite-accepted`/
-  `invite-denied` реализован; автоматическое подключение по ссылке и TOFU —
-  следующий шаг.
+  издателя; `InviteRecord` хранит и сам `token` в зашифрованной `collab.db`,
+  а статусы считает чистая `inviteStatus` (`Active`/`Exhausted`/`Expired`/
+  `Revoked` с приоритетом отзыва и исчерпания над сроком). Миграция
+  `20261229120000` добавляет колонку `token` и таблицу `collab_invite_uses`;
+  `consumeInvite` атомарно расходует квоту (`uses < max_uses` в SQL) и пишет
+  принявшего. Команда `collab-invite` (`create`/`list` всех или сервиса/`open`/
+  `revoke`/`verify`/`accept`) и сетевой `invite-redeem`/`accepted`/`denied`
+  работают. Документ-синглтон `collab-invites` (`CollabInvitesDocument` +
+  `CollabInvitesWidget`) показывает таблицу выданных приглашений со статусами,
+  кем приняты и фильтром `collab.service`, позволяет выдать (с копированием
+  токена в буфер), скопировать позже, отозвать и принять приглашение через
+  неблокирующий `acceptInviteAsync` (выбирает пир по `host:port` из полей
+  `PeerSessionInfo::address/port`, а не первого подключённого). Кнопки входа —
+  в «Сети» и «Сервисе»; в DevTools токен маскируется `redactDebugObject`.
 - TOFU: `ServiceTrustMode` (`open`/`guest-room`/`approval`) в дескрипторе,
   `pendingGuests`, `approveGuest`/`denyGuest`/`setTrustMode`, сигналы
   `guestRequested`/`guestChanged`; команды
@@ -178,7 +215,12 @@ undo/redo и контент карточек реализованы в `Libs/Boa
 - Чат: `Libs/Collab/chat/chat_message.*`, `ChatJournal` поверх
   `ReplicaEngine`/`JournalStrategy`; каждый чат хранится в отдельной
   зашифрованной базе типа `collab_chat`. `collab.db` больше не содержит
-  сообщений чата.
+  сообщений чата. Свои сообщения правятся и удаляются из контекстного меню
+  ленты (`editChatMessage`/`deleteChatMessage`, сигналы `chatMessageReceived`
+  и `chatMessageRemoved`); удаление хранится tombstone (`version`, `deleted`)
+  и скрывается у всех. При конфликте копия автора и присланное от автора
+  состояние (`chat-update` с `sync=true` при `joinService`) главнее локальной
+  БД и снимков хоста; чужие правки/удаления отклоняются и локально, и хостом.
 - `CollabServiceDocument` — настройки сервиса: участники и полный список прав
   выбранного участника через `PropertiesListWidget`, описание права и
   глиф-кнопки сохранения/отмены справа от области «Участники / права»
@@ -205,6 +247,90 @@ undo/redo и контент карточек реализованы в `Libs/Boa
   быть много, каждый можно опубликовать как сервис. Без боковой панели
   каналов: история, сообщения и поле ввода. Standalone-чат хранит историю по
   `chat.id`, расшаренный — по `storageRef` единственного документа сервиса.
+  В меню «＋» строки ввода — «Изображение…», «Видео…» и «Файл…» (произвольный
+  файл, множественный выбор). Картинки, видео, любые локальные файлы из DnD и
+  ссылки на локальные файлы из буфера обмена, а также картинка буфера по
+  `Ctrl+V`/`Shift+Insert` и пунктом «Вставить» не попадают в текст черновика:
+  они добавляются карточками в область вложений (`ChatAttachmentsArea`) над
+  полем ввода. У каждой карточки есть превью/значок, имя, размер и кнопка `✕`
+  (`ChatAttachmentRemoveButton`) для удаления. Отправка объединяет текст и
+  markdown вложений в одно сообщение; отправить одни вложения без текста можно
+  (Enter или кнопка отправки). После успешной отправки черновик и область
+  вложений очищаются, при ошибке остаются. Одиночная картинка и видео рисуются
+  своими блоками, произвольный файл — `!file[имя файла](media:<hash>)`; пачка из
+  двух и более соседних вложений рисуется единой группой `AttachmentGroupWidget`
+  (мозаика медиа и компактные строки файлов). Перетаскивание локальных файлов
+  работает в **любой** точке `CollabChatWidget` (шапка, история, viewport ленты,
+  редактор, область вложений и новые карточки через `ChildAdded`): сам виджет
+  имеет `acceptDrops(true)` вместо ближайшего предка `DocumentArea`, а фильтр
+  потомков пакетно добавляет все файлы через `ChatInput::addFileAttachments`
+  (без ограничения первым файлом или лимита 20) и поглощает событие до глобального
+  открытия документа. Сброс вне чата по-прежнему уходит `DocumentArea`. Открытие
+  файла из истории запрашивает байты у пиров, сохраняет их во временный файл с
+  исходным именем (`materializeFile(hash, fileName)`) и открывает системным
+  приложением. Кнопка `😊` (`ChatInputEmojiButton`) открывает пикер эмодзи и
+  стикеров (сетки выровнены слева вверх, заполнение слева направо сверху вниз):
+  эмодзи вставляются в строку ввода, а стикер **сразу отправляется** отдельным
+  сообщением `:пак/имя:` без изменения черновика в строке ввода. В истории
+  такой токен — отдельный `Markdown::StickerBlock` с виджетом
+  `StickerBlockWidget` крупным размером без артефактов текстовой строки; размеры
+  берутся из `chat.yaml` (`metrics.stickerMaxWidth`, `stickerMaxHeight`,
+  `stickerPlaceholderHeight`). Кнопка «Стикер-паки…» открывает `StickerPackDocument`.
+- Медиа и стикеры (2026-12-25):
+  - тип базы `collab_media` (`encrypted: false`, таблица `media_items`; личный
+    медиа-кеш в `path.databases` текущего профиля для пересылаемых в чате
+    картинок/видео, которые могут содержать личную информацию; общего пина
+    `path.databases.collab_media.file` нет; старый SQLCipher-файл конвертируется
+    или откладывается в `.encrypted.bak`) и
+    `storage/collab_media_store.*` (`CollabMediaStore`): sha256-хеши,
+    `media:<hash>` ссылки, дедупликация, лимит `chat.attachment.maxBytes`,
+    квота `chat.media.maxBytes`, срок `chat.media.cacheDays`, LRU-очистка;
+    при недоступной БД — сеансовый кеш в памяти. Сервис в `ServicesFactory`.
+  - глобальные параметры (`services/collab_options.*`, константы в
+    `SystemOptions`): `chat.media.maxBytes`, `chat.media.cacheDays`,
+    `chat.attachment.maxBytes`, `chat.history.maxBytes`,
+    `chat.media.autoDownload`, `chat.media.dbAlias`.
+  - передача медиа в `CollabHostService`: `media-request`/`media-chunk` по
+    32 КиБ на канале `assets` (2; fallback на `control` 0 только если канал 2
+    не согласован). В `GnsPeerLink` есть FIFO-очередь исходящих кадров с
+    досылкой на тиках `GnsRuntime` при `LimitExceeded` GNS (буфер GNS 512 КиБ),
+    поэтому многокомпонентные пуши не теряют чанки; недостающие запрошенные
+    объекты `CollabHostService` перезапрашивает каждые 3.5 с до 120 с. Сборка с проверкой
+    `sha256` (`sendMediaToPeer`, `requestMedia`), пуш мелких статичных
+    картинок с сообщением и снимком истории; `ChatMessage` хранит `kind` и
+    `attachments[]`, журнал сохраняет их и `color`.
+  - тип базы `stickers` (`packs`, `stickers`, `encrypted: false`) и
+    `services/sticker_pack_service.*` (`StickerPackService`): CRUD паков и
+    стикеров, добавление из файла/байтов (картинки, gif и короткие видео),
+    токены `:пак/имя:` и `:<UUID пака>/имя:`, экспорт и импорт ZIP
+    (`storage/zip_archive.*`, zlib CRC32/deflate). Стикер-паки самодостаточны:
+    байты лежат в BLOB `stickers.data` с `mime` и `duration_ms`, от
+    `CollabMediaStore` паки не зависят (указатель медиа-магазина нужен сервису
+    только для разового бэкфилла строк старого формата с пустым `data`).
+    `media_hash` (sha256) считается один раз при добавлении/приёме и хранится
+    в строке. Чужие стикеры из сообщений (`kind="sticker"` или вложение
+    `kind="sticker"`, байты передаются как обычное медиа через транспортный
+    `CollabMediaStore`) получатель сохраняет в специальный пак `downloads`
+    (`ensureDownloadsPack`, `saveDownloadedSticker`) с дедупликацией по
+    `(pack_id, media_hash)`, обновлением `last_used_at` и LRU-пределом 500
+    (`kDownloadsMaxStickers`); собственные стикеры туда не копируются.
+    В ленте `CollabChatWidget` подаёт полное медиа через
+    `BlockContext::stickerMedia` (gif — `QMovie`, видео — плей-карточка и
+    `openStickerMedia` во временный файл для системного плеера).
+  - `documents/sticker_pack_document.*` — `StickerPackDocument`
+    (`xtype collab-sticker-pack`, класс `Content.Collab.StickerPackDocument`):
+    управление через `DocumentRibbon` (новый пак через `NewStickerPackDialog`,
+    открытие любой незашифрованной базы `stickers` или стандартной, сохранение в
+    открытую или стандартную базу, комбо паков, группа «Стикеры» и «Обмен»).
+    Документ владеет отдельным экземпляром `StickerPackService` для открытой БД,
+    а чат всегда использует общий сервис стандартной базы `stickers`. Правки
+    хранятся в рабочей модели до `save()`, закрытие изменённого документа
+    предлагает сохранить; выделение Ctrl/рамкой, удаление Del/Backspace/Ctrl+X/меню,
+    вставка Ctrl+V/Shift+Insert/меню («Вставить», «Вставить…»), переименование
+    стикера диалогом `RenameStickerDialog` (двойной щелчок, меню или кнопка риббона). Экспорт берёт
+    выделенные стикеры или все при пустом выделении. Информация и предупреждения
+    выводятся через `controller->print*`, параметры пака также в «Свойствах».
+    Теги `collab`, `collab-sticker-pack`, `collab-settings` (миграция `documents`).
 - Видимость комнаты в коридоре — `ServiceDescriptor::visibleInLobby`
   (миграция `visible_in_lobby`). «Выгнать всех» исключает участников, кроме
   owner/admin/moderator, и не трогает их подключения.

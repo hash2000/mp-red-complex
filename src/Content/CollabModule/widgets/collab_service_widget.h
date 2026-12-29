@@ -26,6 +26,7 @@ signals:
 		const QString& documentId);
 	void openGuestRoomRequested(const QString& serviceId);
 	void openAuditRequested(const QString& serviceId);
+	void openInvitesRequested(const QString& serviceId);
 
 private:
 	bool save();

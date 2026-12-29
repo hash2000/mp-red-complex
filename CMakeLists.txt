@@ -13,6 +13,29 @@ include("cmake/modules.cmake")
 
 string(REGEX MATCH "^[^-]+" RedComplex_TARGET_ARCHITECTURE "${VCPKG_TARGET_TRIPLET}" )
 
+# Плагин qjpeg подгружается в рантайме, поэтому его транзитивная зависимость
+# jpeg62.dll не копируется vcpkg applocal. Без неё рядом с .exe Qt молча
+# не загружает JPEG, хотя PNG (прилинкованный к QtGui) продолжает работать.
+if(WIN32 AND VCPKG_INSTALLED_DIR AND VCPKG_TARGET_TRIPLET)
+	set(RedComplex_PLUGIN_RUNTIME_BIN_DIR
+		"${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin")
+	if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+		set(RedComplex_PLUGIN_RUNTIME_BIN_DIR
+			"${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/debug/bin")
+	endif()
+	if(EXISTS "${RedComplex_PLUGIN_RUNTIME_BIN_DIR}/jpeg62.dll")
+		set(RedComplex_JPEG_PLUGIN_RUNTIME_DLL
+			"${RedComplex_PLUGIN_RUNTIME_BIN_DIR}/jpeg62.dll")
+		set(_RedComplexRuntimeDir "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")
+		if(NOT _RedComplexRuntimeDir)
+			set(_RedComplexRuntimeDir "${CMAKE_BINARY_DIR}")
+		endif()
+		file(COPY "${RedComplex_JPEG_PLUGIN_RUNTIME_DLL}"
+			DESTINATION "${_RedComplexRuntimeDir}")
+		unset(_RedComplexRuntimeDir)
+	endif()
+endif()
+
 
 include_directories(
 	${RedComplex_SOURCE_DIR}/src

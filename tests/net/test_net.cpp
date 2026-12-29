@@ -10,13 +10,31 @@
 #include "Libs/Net/protocol/handshake_frame.h"
 #include "Libs/Net/relay/relay_server.h"
 #include "Libs/Net/relay/relay_transport.h"
+#include "Libs/Net/session/peer_connection.h"
+#include "Libs/Net/i_peer_channel.h"
+#include "Libs/Net/nat/nat_port_mapper.h"
+#include "Libs/Net/nat/p2p_signal_codec.h"
 
 #ifdef REDCOMPLEX_WITH_GNS
+#include "Libs/Net/gns/gns_peer_link.h"
 #include "Libs/Net/gns/gns_peer_transport.h"
 #include "Libs/Net/gns/gns_runtime.h"
+#include <steam/steamnetworkingtypes.h>
 #endif
 
+#include <QDataStream>
+#include <QIODevice>
+#include <QtEndian>
+#include <cstdio>
 #include <QJsonDocument>
+#include <QNetworkDatagram>
+#include <QPointer>
+#include <QProcess>
+#include <QTextStream>
+#include <QTimer>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QUdpSocket>
 
 namespace {
 
@@ -103,6 +121,344 @@ public:
 	int openedChannels = 0;
 };
 
+/// Тестовый IPeerLink между двумя PeerConnection с управляемым backpressure:
+/// фиксирует надёжность, с которой PeerConnection обращается к линку.
+class RecordingLink final : public IPeerLink {
+public:
+	void setReceiver(IPeerLinkReceiver* newReceiver) override {
+		receiver = newReceiver;
+	}
+
+	SendStatus send(const QByteArray& data, Reliability reliability) override {
+		sentReliabilities.append(reliability);
+		if (!open) {
+			return SendStatus::ChannelClosed;
+		}
+		if (simulateBackpressure) {
+			return SendStatus::Backpressure;
+		}
+		const QPointer<PeerConnection> guard(target);
+		if (guard) {
+			QTimer::singleShot(0, guard.data(), [guard, data] {
+				if (guard) {
+					guard->onLinkData(data);
+				}
+			});
+		}
+		return SendStatus::Ok;
+	}
+
+	void close() override { open = false; }
+	bool isOpen() const override { return open; }
+	qint64 pendingBytes() const override { return simulatedPendingBytes; }
+
+	QPointer<PeerConnection> target;
+	IPeerLinkReceiver* receiver = nullptr;
+	QVector<Reliability> sentReliabilities;
+	bool simulateBackpressure = false;
+	qint64 simulatedPendingBytes = 0;
+	bool open = true;
+};
+
+class RecordingConnectionHost final : public PeerConnectionHost {
+public:
+	void onPeerConnected(PeerConnection& connection,
+		const HandshakeMessage& remote) override {
+		Q_UNUSED(connection);
+		Q_UNUSED(remote);
+		connectedCount++;
+	}
+	void onPeerDisconnected(PeerConnection& connection,
+		DisconnectReason reason) override {
+		Q_UNUSED(connection);
+		Q_UNUSED(reason);
+		disconnectedCount++;
+	}
+	void onConnectionMessage(PeerConnection& connection, ChannelId channel,
+		const QByteArray& payload) override {
+		Q_UNUSED(connection);
+		channels.append(channel);
+		payloads.append(payload);
+	}
+	void onConnectionError(PeerConnection& connection,
+		const QString& error) override {
+		Q_UNUSED(connection);
+		errors.append(error);
+	}
+
+	int connectedCount = 0;
+	int disconnectedCount = 0;
+	QVector<ChannelId> channels;
+	QVector<QByteArray> payloads;
+	QStringList errors;
+};
+
+class FakeUpnpRouter final : public QObject {
+public:
+	QTcpServer* server = nullptr;
+	quint16 occupiedPort = 0;
+	int conflictCount = 0;
+	quint16 lastInternalPort = 0;
+	bool deleteCalled = false;
+
+	explicit FakeUpnpRouter(QObject* parent = nullptr) : QObject(parent) {
+	}
+
+	bool start() {
+		server = new QTcpServer(this);
+		connect(server, &QTcpServer::newConnection, this, [this] {
+			while (server->hasPendingConnections()) {
+				QTcpSocket* socket = server->nextPendingConnection();
+				buffers.insert(socket, QByteArray());
+				connect(socket, &QTcpSocket::readyRead, this,
+					[this, socket] { handleSocket(socket); });
+				connect(socket, &QTcpSocket::disconnected, this,
+					[this, socket] {
+						buffers.remove(socket);
+						socket->deleteLater();
+					});
+			}
+		});
+		return server->listen(QHostAddress::LocalHost, 0);
+	}
+
+	QUrl descriptionUrl() const {
+		return QUrl(QStringLiteral("http://127.0.0.1:%1/root.xml")
+			.arg(server->serverPort()));
+	}
+
+private:
+	QHash<QTcpSocket*, QByteArray> buffers;
+
+	void reply(QTcpSocket* socket, int status, const QByteArray& body) {
+		QByteArray head = QByteArray("HTTP/1.1 ")
+			+ QByteArray::number(status)
+			+ (status == 200 ? " OK" : " Internal Server Error")
+			+ "\r\nContent-Type: text/xml\r\nContent-Length: "
+			+ QByteArray::number(body.size())
+			+ "\r\nConnection: close\r\n\r\n";
+		socket->write(head + body);
+		socket->flush();
+		socket->disconnectFromHost();
+	}
+
+	void handleSocket(QTcpSocket* socket) {
+		if (!buffers.contains(socket)) {
+			return;
+		}
+		QByteArray& data = buffers[socket];
+		data.append(socket->readAll());
+		const int headerEnd = data.indexOf("\r\n\r\n");
+		if (headerEnd < 0) {
+			return;
+		}
+		const QList<QByteArray> lines = data.left(headerEnd).split('\n');
+		qint64 contentLength = 0;
+		QByteArray soapAction;
+		for (const QByteArray& rawLine : lines) {
+			const QByteArray line = rawLine.trimmed();
+			if (line.toLower().startsWith("content-length:")) {
+				contentLength = line.mid(15).trimmed().toLongLong();
+			}
+			else if (line.toLower().startsWith("soapaction:")) {
+				soapAction = line.mid(11).trimmed();
+			}
+		}
+		if (data.size() < headerEnd + 4 + contentLength) {
+			return;
+		}
+		const QByteArray body = data.mid(headerEnd + 4, contentLength);
+		const QByteArray firstLine = lines.value(0).trimmed();
+
+		if (firstLine.startsWith("GET ") && firstLine.contains("/root.xml")) {
+			reply(socket, 200, QByteArrayLiteral(
+				"<?xml version=\"1.0\"?><root xmlns=\"urn:schemas-upnp-org:device-1-0\">"
+				"<device><serviceList><service>"
+				"<serviceType>urn:schemas-upnp-org:service:WANIPConnection:1</serviceType>"
+				"<controlURL>/ctl/igd</controlURL>"
+				"</service></serviceList></device></root>"));
+			return;
+		}
+		if (soapAction.contains("AddPortMapping")) {
+			const quint16 externalPort = UpnpCodec::extractSoapValue(body,
+				QStringLiteral("NewExternalPort")).toUShort();
+			lastInternalPort = UpnpCodec::extractSoapValue(body,
+				QStringLiteral("NewInternalPort")).toUShort();
+			if (occupiedPort != 0 && externalPort == occupiedPort) {
+				++conflictCount;
+				reply(socket, 500, QByteArrayLiteral(
+					"<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\">"
+					"<s:Body><s:Fault><faultcode>s:Client</faultcode>"
+					"<faultstring>UPnPError</faultstring><detail>"
+					"<UPnPError xmlns=\"urn:schemas-upnp-org:control-1-0\">"
+					"<errorCode>718</errorCode>"
+					"<errorDescription>ConflictInMappingEntry</errorDescription>"
+					"</UPnPError></detail></s:Fault></s:Body></s:Envelope>"));
+				return;
+			}
+			reply(socket, 200, QByteArrayLiteral(
+				"<u:AddPortMappingResponse xmlns:u=\"urn:schemas-upnp-org:service:WANIPConnection:1\">"
+				"</u:AddPortMappingResponse>"));
+			return;
+		}
+		if (soapAction.contains("GetExternalIPAddress")) {
+			reply(socket, 200, QByteArrayLiteral(
+				"<u:GetExternalIPAddressResponse xmlns:u=\"urn:schemas-upnp-org:service:WANIPConnection:1\">"
+				"<NewExternalIPAddress>203.0.113.45</NewExternalIPAddress>"
+				"</u:GetExternalIPAddressResponse>"));
+			return;
+		}
+		if (soapAction.contains("DeletePortMapping")) {
+			deleteCalled = true;
+			reply(socket, 200, QByteArrayLiteral(
+				"<u:DeletePortMappingResponse xmlns:u=\"urn:schemas-upnp-org:service:WANIPConnection:1\">"
+				"</u:DeletePortMappingResponse>"));
+			return;
+		}
+		reply(socket, 500, QByteArrayLiteral("<error/>"));
+	}
+};
+
+#ifdef REDCOMPLEX_WITH_GNS
+int runGnsP2PChild(const QCoreApplication& app, const QStringList& args) {
+	const auto optionValue = [&args](const QString& key) {
+		const int index = args.indexOf(key);
+		return index >= 0 && index + 1 < args.size() ? args.at(index + 1) : QString();
+	};
+	const QString role = optionValue(QStringLiteral("--role"));
+	const quint16 relayPort = optionValue(QStringLiteral("--relay-port")).toUShort();
+	const quint8 serverSeed = static_cast<quint8>(
+		optionValue(QStringLiteral("--server-seed")).toUInt());
+	const bool isServer = role == QLatin1String("server");
+
+	const auto serverKeys = Identity::fromMasterSeed(makeSeed(serverSeed));
+	const auto clientKeys = Identity::fromMasterSeed(makeSeed(serverSeed + 1));
+	if (!serverKeys || !clientKeys) {
+		return 10;
+	}
+	const QByteArray serverPeerId = Identity::peerId(serverKeys->signPublicKey).toLatin1();
+	const QByteArray clientPeerId = Identity::peerId(clientKeys->signPublicKey).toLatin1();
+	const QByteArray otherPeerId = isServer ? clientPeerId : serverPeerId;
+
+	GnsPeerTransport transport;
+	QTcpSocket tcp;
+	QByteArray rxBuffer;
+
+	QObject::connect(&tcp, &QTcpSocket::readyRead, &app,
+		[&tcp, &rxBuffer, &transport, otherPeerId] {
+			rxBuffer.append(tcp.readAll());
+			while (rxBuffer.size() >= 4) {
+				QDataStream stream(rxBuffer);
+				stream.setByteOrder(QDataStream::BigEndian);
+				quint32 length = 0;
+				stream >> length;
+				if (length == 0 || length > 65536) {
+					QCoreApplication::exit(4);
+					return;
+				}
+				if (rxBuffer.size() < int(4 + length)) {
+					break;
+				}
+				rxBuffer.remove(0, 4);
+				const QByteArray packet = rxBuffer.left(int(length));
+				rxBuffer.remove(0, int(length));
+				transport.receiveCustomSignal(otherPeerId, packet);
+			}
+		});
+	QObject::connect(&tcp, &QTcpSocket::disconnected, &app, [] {
+		QCoreApplication::exit(3);
+	});
+
+	transport.setCustomSignalCallback(
+		[&tcp](const PeerId&, const QByteArray& packet) {
+			QByteArray frame;
+			QDataStream stream(&frame, QIODevice::WriteOnly);
+			stream.setByteOrder(QDataStream::BigEndian);
+			stream << static_cast<quint32>(packet.size());
+			frame.append(packet);
+			tcp.write(frame);
+		});
+
+	TransportConfig config = makeConfig(isServer ? *serverKeys : *clientKeys,
+		isServer ? QStringLiteral("P2PServer") : QStringLiteral("P2PClient"),
+		QByteArrayLiteral("redcomplex.tools"), QStringList{});
+	config.listenPort = 0;
+	config.enableP2P = true;
+	config.p2pVirtualPort = 0;
+	config.lanDiscovery = false;
+	config.discoveryAnnounce = false;
+	config.stunServers.clear();
+
+	RecordingListener listener;
+	transport.setListener(&listener);
+	if (!transport.start(config)) {
+		return 2;
+	}
+
+	tcp.connectToHost(QHostAddress::LocalHost, relayPort);
+
+	bool connectedToServer = false;
+	bool pingSent = false;
+	int handledMessages = 0;
+	bool finished = false;
+	QTimer pollTimer;
+	pollTimer.setInterval(20);
+	QObject::connect(&pollTimer, &QTimer::timeout, &app,
+		[&] {
+			if (finished) {
+				return;
+			}
+			if (isServer) {
+				while (handledMessages < listener.messages.size()) {
+					const auto message = listener.messages.at(handledMessages++);
+					if (message.payload == QByteArrayLiteral("gns-p2p-ping")) {
+						if (auto* ch = transport.channel(message.peer, 0)) {
+							ch->send(QByteArrayLiteral("gns-p2p-pong"));
+						}
+						fputs("SERVER_P2P_OK\n", stdout);
+						fflush(stdout);
+						finished = true;
+						pollTimer.stop();
+						QTimer::singleShot(100, &app, [] { QCoreApplication::exit(0); });
+						return;
+					}
+				}
+				return;
+			}
+			if (!connectedToServer && tcp.state() == QAbstractSocket::ConnectedState) {
+				PeerInfo info;
+				info.id = serverPeerId;
+				info.appId = QByteArrayLiteral("redcomplex.tools");
+				connectedToServer = transport.connectTo(info, QString());
+			}
+			if (connectedToServer && !pingSent && !listener.connected.isEmpty()) {
+				if (auto* ch = transport.channel(serverPeerId, 0)) {
+					ch->send(QByteArrayLiteral("gns-p2p-ping"));
+					pingSent = true;
+				}
+			}
+			for (const auto& message : listener.messages) {
+				if (message.payload == QByteArrayLiteral("gns-p2p-pong")) {
+					fputs("CLIENT_P2P_OK\n", stdout);
+					fflush(stdout);
+					finished = true;
+					pollTimer.stop();
+					QTimer::singleShot(100, &app, [] { QCoreApplication::exit(0); });
+					return;
+				}
+			}
+		});
+	QTimer::singleShot(25000, &app, [&listener] {
+		QStringList detail = listener.errors;
+		fprintf(stderr, "GNS P2P child timeout: %s\n",
+			detail.join(QStringLiteral("; ")).toUtf8().constData());
+		QCoreApplication::exit(2);
+	});
+	pollTimer.start();
+	return app.exec();
+}
+#endif
+
 } // namespace
 
 class TestNet : public QObject {
@@ -123,11 +479,19 @@ private slots:
 	void testDiscovery_FindsPeer();
 	void testDiscovery_FiltersAppId();
 	void testRelay_ConnectsAndExchangesMessages();
+	void testReliability_ReachesLinkAndDropsUnreliableOnBackpressure();
+	void testNat_ProtocolCodecs();
+	void testNat_SignalCodec();
+	void testNat_UpnpMappingRetriesAndRemoves();
+	void testNat_NatPmpMappingAndLeaseRemoval();
 #ifdef REDCOMPLEX_WITH_GNS
 	void testGns_PeerIdIdentity();
 	void testGns_P2PListen();
 	void testGns_ConnectsOverLocalhost();
 	void testGns_ConnectsByAddressWithoutPeerId();
+	void testGns_ReliabilityFlagsAndUnreliableChannel();
+	void testGns_LanDiscoveryLiveToggle();
+	void testGns_P2PCustomSignalingOverStreamRelay();
 #endif
 };
 
@@ -574,6 +938,98 @@ void TestNet::testRelay_ConnectsAndExchangesMessages() {
 	server.stop();
 }
 
+void TestNet::testReliability_ReachesLinkAndDropsUnreliableOnBackpressure() {
+	const auto keysA = Identity::fromMasterSeed(makeSeed(41));
+	const auto keysB = Identity::fromMasterSeed(makeSeed(42));
+	QVERIFY(keysA.has_value() && keysB.has_value());
+
+	auto configA = makeConfig(*keysA, QStringLiteral("Alice"),
+		QByteArrayLiteral("redcomplex.tools"), { QStringLiteral("doc.chat") });
+	auto configB = makeConfig(*keysB, QStringLiteral("Bob"),
+		QByteArrayLiteral("redcomplex.tools"), { QStringLiteral("doc.chat") });
+	const QVector<ChannelSpec> channels = {
+		{ 0, QStringLiteral("control"), Reliability::ReliableOrdered, 64 * 1024 },
+		{ 2, QStringLiteral("assets"), Reliability::Reliable, 64 * 1024 },
+		{ 7, QStringLiteral("presence"), Reliability::Unreliable, 16 * 1024 },
+	};
+	configA.channels = channels;
+	configB.channels = channels;
+	configA.role = PeerRole::Guest;
+	configB.role = PeerRole::Host;
+
+	RecordingConnectionHost hostA;
+	RecordingConnectionHost hostB;
+	PeerConnection connectionA(configA, &hostA);
+	PeerConnection connectionB(configB, &hostB);
+
+	auto linkA = std::make_unique<RecordingLink>();
+	auto* rawA = linkA.get();
+	auto linkB = std::make_unique<RecordingLink>();
+	auto* rawB = linkB.get();
+	rawA->target = &connectionB;
+	rawB->target = &connectionA;
+	connectionA.setLink(std::move(linkA));
+	connectionB.setLink(std::move(linkB));
+
+	connectionA.startInitiator();
+	connectionB.startResponder();
+	QTRY_VERIFY_WITH_TIMEOUT(connectionA.isConnected()
+		&& connectionB.isConnected(), 5000);
+	QVERIFY(connectionA.channel(7));
+	QVERIFY(connectionA.channel(2));
+
+	rawA->sentReliabilities.clear();
+	// Надёжность по умолчанию берётся из спецификации канала 7 (presence).
+	QCOMPARE(connectionA.channel(7)->send(QByteArrayLiteral("p1")),
+		SendStatus::Ok);
+	QCOMPARE(rawA->sentReliabilities.size(), 1);
+	QCOMPARE(rawA->sentReliabilities.first(), Reliability::Unreliable);
+
+	QCOMPARE(connectionA.channel(2)->send(QByteArrayLiteral("f1")),
+		SendStatus::Ok);
+	QCOMPARE(rawA->sentReliabilities.last(), Reliability::Reliable);
+	QCOMPARE(connectionA.channel(0)->send(QByteArrayLiteral("c1")),
+		SendStatus::Ok);
+	QCOMPARE(rawA->sentReliabilities.last(), Reliability::ReliableOrdered);
+
+	// Явная надёжность одного сообщения тоже доходит до линка.
+	QCOMPARE(connectionA.channel(2)->send(QByteArrayLiteral("u1"),
+		Reliability::Unreliable), SendStatus::Ok);
+	QCOMPARE(rawA->sentReliabilities.last(), Reliability::Unreliable);
+
+	rawA->simulatedPendingBytes = 4321;
+	QCOMPARE(connectionA.pendingBytes(), qint64(4321));
+	QCOMPARE(connectionA.channel(7)->pendingBytes(), qint64(4321));
+	rawA->simulatedPendingBytes = 0;
+
+	// Для Unreliable перегрузка линка — штатное отбрасывание: наружу Ok,
+	// счётчик messagesDropped растёт, messagesSent и приём не растут.
+	rawA->simulateBackpressure = true;
+	const ChannelStats beforeUnreliable = connectionA.channel(7)->stats();
+	QCOMPARE(connectionA.channel(7)->send(QByteArrayLiteral("dropped")),
+		SendStatus::Ok);
+	const ChannelStats afterUnreliable = connectionA.channel(7)->stats();
+	QCOMPARE(afterUnreliable.messagesDropped,
+		beforeUnreliable.messagesDropped + 1);
+	QCOMPARE(afterUnreliable.messagesSent, beforeUnreliable.messagesSent);
+
+	// Для Reliable backpressure пробрасывается вызывающему, кадр не отбрасывается.
+	const ChannelStats beforeReliable = connectionA.channel(2)->stats();
+	QCOMPARE(connectionA.channel(2)->send(QByteArrayLiteral("kept")),
+		SendStatus::Backpressure);
+	const ChannelStats afterReliable = connectionA.channel(2)->stats();
+	QCOMPARE(afterReliable.messagesSent, beforeReliable.messagesSent);
+	QCOMPARE(afterReliable.messagesDropped, beforeReliable.messagesDropped);
+	rawA->simulateBackpressure = false;
+
+	QTRY_VERIFY_WITH_TIMEOUT(hostB.channels.contains(7)
+		&& hostB.payloads.contains(QByteArrayLiteral("p1")), 3000);
+	QVERIFY(!hostB.payloads.contains(QByteArrayLiteral("dropped")));
+
+	connectionA.disconnect(DisconnectReason::LocalRequest);
+	connectionB.disconnect(DisconnectReason::LocalRequest);
+}
+
 #ifdef REDCOMPLEX_WITH_GNS
 void TestNet::testGns_PeerIdIdentity() {
 	const auto keys = Identity::fromMasterSeed(makeSeed(23));
@@ -693,8 +1149,432 @@ void TestNet::testGns_ConnectsByAddressWithoutPeerId() {
 		&& bobListener.connected.size() == 1, 10000);
 	QCOMPARE(aliceListener.connected.first().id, bob.localPeerId());
 }
+
+void TestNet::testGns_ReliabilityFlagsAndUnreliableChannel() {
+	QCOMPARE(GnsPeerLink::sendFlagsForReliability(Reliability::Unreliable),
+		int(k_nSteamNetworkingSend_Unreliable));
+	QCOMPARE(GnsPeerLink::sendFlagsForReliability(Reliability::UnreliableOrdered),
+		int(k_nSteamNetworkingSend_Unreliable));
+	QCOMPARE(GnsPeerLink::sendFlagsForReliability(Reliability::Reliable),
+		int(k_nSteamNetworkingSend_Reliable));
+	QCOMPARE(GnsPeerLink::sendFlagsForReliability(Reliability::ReliableOrdered),
+		int(k_nSteamNetworkingSend_Reliable));
+	QVERIFY(!(GnsPeerLink::sendFlagsForReliability(Reliability::Unreliable)
+		& k_nSteamNetworkingSend_Reliable));
+	QVERIFY(GnsPeerLink::sendFlagsForReliability(Reliability::Reliable)
+		& k_nSteamNetworkingSend_Reliable);
+
+	const auto aliceKeys = Identity::fromMasterSeed(makeSeed(51));
+	const auto bobKeys = Identity::fromMasterSeed(makeSeed(52));
+	QVERIFY(aliceKeys.has_value() && bobKeys.has_value());
+
+	GnsPeerTransport alice;
+	GnsPeerTransport bob;
+	RecordingListener aliceListener;
+	RecordingListener bobListener;
+	alice.setListener(&aliceListener);
+	bob.setListener(&bobListener);
+
+	auto aliceConfig = makeConfig(*aliceKeys, QStringLiteral("Alice"),
+		QByteArrayLiteral("redcomplex.tools"), { QStringLiteral("doc.chat") });
+	auto bobConfig = makeConfig(*bobKeys, QStringLiteral("Bob"),
+		QByteArrayLiteral("redcomplex.tools"), { QStringLiteral("doc.chat") });
+	const QVector<ChannelSpec> channels = {
+		{ 0, QStringLiteral("control"), Reliability::ReliableOrdered, 64 * 1024 },
+		{ 2, QStringLiteral("assets"), Reliability::Reliable, 64 * 1024 },
+		{ 7, QStringLiteral("presence"), Reliability::Unreliable, 16 * 1024 },
+	};
+	aliceConfig.channels = channels;
+	bobConfig.channels = channels;
+	aliceConfig.lanDiscovery = false;
+	bobConfig.lanDiscovery = false;
+	QVERIFY(alice.start(aliceConfig));
+	QVERIFY(bob.start(bobConfig));
+
+	PeerInfo peer;
+	peer.address = QHostAddress::LocalHost;
+	peer.port = bob.localPort();
+	QVERIFY(alice.connectTo(peer));
+	QTRY_VERIFY_WITH_TIMEOUT(aliceListener.connected.size() == 1
+		&& bobListener.connected.size() == 1, 10000);
+
+	auto* presenceChannel = alice.channel(bob.localPeerId(), 7);
+	QVERIFY(presenceChannel);
+	const QByteArray presencePayload = QByteArrayLiteral("unreliable-presence");
+	QCOMPARE(presenceChannel->send(presencePayload), SendStatus::Ok);
+	const auto hasPresence = [&]() {
+		for (const auto& message : bobListener.messages) {
+			if (message.channel == 7 && message.payload == presencePayload) {
+				return true;
+			}
+		}
+		return false;
+	};
+	QTRY_VERIFY_WITH_TIMEOUT(hasPresence(), 5000);
+
+	// Соседний надёжный канал через ту же GNS-линку продолжает доставлять крупные
+	// данные без потерь (совместная работа очереди reliable и прямой отправки).
+	auto* assetsChannel = alice.channel(bob.localPeerId(), 2);
+	QVERIFY(assetsChannel);
+	const QByteArray assetPayload(48 * 1024, 'A');
+	QCOMPARE(assetsChannel->send(assetPayload), SendStatus::Ok);
+	const auto hasAsset = [&]() {
+		for (const auto& message : bobListener.messages) {
+			if (message.channel == 2 && message.payload == assetPayload) {
+				return true;
+			}
+		}
+		return false;
+	};
+	QTRY_VERIFY_WITH_TIMEOUT(hasAsset(), 5000);
+	QVERIFY(!assetsChannel->stats().messagesDropped);
+
+	alice.disconnect(bob.localPeerId(), DisconnectReason::LocalRequest);
+	QTRY_VERIFY_WITH_TIMEOUT(!bobListener.disconnected.isEmpty(), 5000);
+}
+
+void TestNet::testGns_LanDiscoveryLiveToggle() {
+	const auto senderKeys = Identity::fromMasterSeed(makeSeed(71));
+	const auto receiverKeys = Identity::fromMasterSeed(makeSeed(72));
+	QVERIFY(senderKeys.has_value());
+	QVERIFY(receiverKeys.has_value());
+	const QByteArray senderId = Identity::peerId(senderKeys->signPublicKey).toLatin1();
+	const quint16 discoveryPort = randomDiscoveryPort();
+
+	LanDiscovery sender;
+	LanDiscoveryConfig senderConfig;
+	senderConfig.appId = QByteArrayLiteral("redcomplex.tools");
+	senderConfig.peerId = senderId;
+	senderConfig.displayName = QStringLiteral("Sender");
+	senderConfig.appVersion = QStringLiteral("test");
+	senderConfig.listenPort = 41999;
+	senderConfig.port = discoveryPort;
+	senderConfig.announceIntervalMs = 100;
+	senderConfig.peerTimeoutMs = 800;
+	QString error;
+	QVERIFY2(sender.start(senderConfig, &error), qPrintable(error));
+
+	auto receiverConfig = makeConfig(*receiverKeys, QStringLiteral("Receiver"),
+		QByteArrayLiteral("redcomplex.tools"), QStringList{});
+	receiverConfig.listenPort = 0;
+	receiverConfig.lanDiscovery = false;
+	receiverConfig.discoveryAnnounce = false;
+	receiverConfig.discoveryPort = discoveryPort;
+	receiverConfig.discoveryIntervalMs = 100;
+	receiverConfig.discoveryTimeoutMs = 800;
+
+	GnsPeerTransport transport;
+	QVERIFY2(transport.start(receiverConfig), "GNS transport did not start");
+
+	const auto seesSender = [&]() {
+		for (const auto& peer : transport.discoveredPeers()) {
+			if (peer.id == senderId) {
+				return true;
+			}
+		}
+		return false;
+	};
+
+	QVERIFY(transport.discoveredPeers().isEmpty());
+	QTest::qWait(300);
+	QVERIFY(!seesSender());
+
+	transport.setLanDiscoveryEnabled(true);
+	QTRY_VERIFY_WITH_TIMEOUT(seesSender(), 5000);
+
+	transport.setLanDiscoveryEnabled(false);
+	QVERIFY(transport.discoveredPeers().isEmpty());
+	QTest::qWait(200);
+	QVERIFY(!seesSender());
+
+	transport.setLanDiscoveryEnabled(true);
+	QTRY_VERIFY_WITH_TIMEOUT(seesSender(), 5000);
+
+	transport.stop();
+	sender.stop();
+}
 #endif
 
-QTEST_MAIN(TestNet)
+void TestNet::testNat_ProtocolCodecs() {
+	const QByteArray ssdp = UpnpCodec::buildSsdpSearch();
+	QVERIFY(ssdp.contains("M-SEARCH * HTTP/1.1\r\n"));
+	QVERIFY(ssdp.contains("HOST: 239.255.255.250:1900\r\n"));
+
+	QCOMPARE(UpnpCodec::parseLocation(QByteArrayLiteral(
+		"HTTP/1.1 200 OK\r\nlocation: http://192.168.1.1:1900/root.xml\r\n"
+		"ST: urn:schemas-upnp-org:device:InternetGatewayDevice:1\r\n\r\n")),
+		QStringLiteral("http://192.168.1.1:1900/root.xml"));
+	QVERIFY(UpnpCodec::parseLocation(QByteArrayLiteral(
+		"HTTP/1.1 200 OK\r\nST: ssdp:all\r\n\r\n")).isEmpty());
+
+	QUrl controlUrl;
+	QString serviceType;
+	QVERIFY(UpnpCodec::parseServiceFromDescription(QByteArrayLiteral(
+		"<?xml version=\"1.0\"?><root><device><serviceList><service>"
+		"<serviceType>urn:schemas-upnp-org:service:WANIPConnection:1</serviceType>"
+		"<controlURL>/ctl/igd</controlURL></service></serviceList></device></root>"),
+		QUrl(QStringLiteral("http://192.168.1.1:1900/root.xml")), &controlUrl, &serviceType));
+	QCOMPARE(controlUrl.toString(), QStringLiteral("http://192.168.1.1:1900/ctl/igd"));
+	QCOMPARE(serviceType, QStringLiteral("urn:schemas-upnp-org:service:WANIPConnection:1"));
+	QVERIFY(!UpnpCodec::parseServiceFromDescription(QByteArrayLiteral("<root/>"),
+		QUrl(QStringLiteral("http://192.168.1.1/")), &controlUrl, &serviceType));
+
+	const QByteArray soap = UpnpCodec::buildSoapEnvelope(
+		QStringLiteral("urn:test:1"), QStringLiteral("AddPortMapping"), {
+			{ QStringLiteral("NewDescription"), QStringLiteral("a&b<c>") }
+		});
+	QVERIFY(soap.contains("<u:AddPortMapping xmlns:u=\"urn:test:1\">"));
+	QVERIFY(soap.contains("a&amp;b&lt;c&gt;"));
+
+	const QByteArray fault = QByteArrayLiteral(
+		"<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Body><s:Fault>"
+		"<detail><UPnPError><errorCode>718</errorCode>"
+		"<errorDescription>ConflictInMappingEntry</errorDescription></UPnPError></detail>"
+		"</s:Fault></s:Body></s:Envelope>");
+	int faultCode = 0;
+	QString faultDescription;
+	QVERIFY(UpnpCodec::parseSoapError(fault, &faultCode, &faultDescription));
+	QCOMPARE(faultCode, 718);
+	QCOMPARE(faultDescription, QStringLiteral("ConflictInMappingEntry"));
+	QVERIFY(!UpnpCodec::parseSoapError(QByteArrayLiteral("<ok/>"), &faultCode, nullptr));
+
+	QCOMPARE(NatPmpCodec::buildExternalAddressRequest(), QByteArray(2, '\0'));
+	const QByteArray mapReq = NatPmpCodec::buildMappingRequest(0x1234, 0x5678, 3600);
+	QCOMPARE(mapReq.size(), 12);
+	QCOMPARE(quint8(mapReq[4]), quint8(0x12));
+	QCOMPARE(quint8(mapReq[5]), quint8(0x34));
+	QCOMPARE(quint8(mapReq[6]), quint8(0x56));
+	QCOMPARE(quint8(mapReq[7]), quint8(0x78));
+
+	QByteArray addrResp(12, '\0');
+	uchar* addrPtr = reinterpret_cast<uchar*>(addrResp.data());
+	addrPtr[1] = 128;
+	qToBigEndian<quint32>(77, addrPtr + 4);
+	qToBigEndian<quint32>(0xc6336416u, addrPtr + 8);
+	const auto decodedAddr = NatPmpCodec::decodeAddressResponse(addrResp);
+	QVERIFY(decodedAddr.valid);
+	QCOMPARE(decodedAddr.externalAddress, QHostAddress(QStringLiteral("198.51.100.22")));
+	addrResp[1] = char(129);
+	QVERIFY(!NatPmpCodec::decodeAddressResponse(addrResp).valid);
+
+	QByteArray mapResp(16, '\0');
+	uchar* mapPtr = reinterpret_cast<uchar*>(mapResp.data());
+	mapPtr[1] = 130;
+	qToBigEndian<quint32>(77, mapPtr + 4);
+	qToBigEndian<quint16>(12345, mapPtr + 8);
+	qToBigEndian<quint16>(23456, mapPtr + 10);
+	qToBigEndian<quint32>(3600, mapPtr + 12);
+	const auto decodedMap = NatPmpCodec::decodeMappingResponse(mapResp);
+	QVERIFY(decodedMap.valid);
+	QCOMPARE(decodedMap.internalPort, quint16(12345));
+	QCOMPARE(decodedMap.externalPort, quint16(23456));
+	QCOMPARE(decodedMap.lifetimeSeconds, quint32(3600));
+	QVERIFY(!NatPmpCodec::decodeMappingResponse(mapResp.left(10)).valid);
+
+	QVERIFY(isNonPublicWanAddress(QHostAddress(QStringLiteral("10.1.2.3"))));
+	QVERIFY(isNonPublicWanAddress(QHostAddress(QStringLiteral("172.16.0.1"))));
+	QVERIFY(isNonPublicWanAddress(QHostAddress(QStringLiteral("192.168.1.1"))));
+	QVERIFY(isNonPublicWanAddress(QHostAddress(QStringLiteral("100.64.0.7"))));
+	QVERIFY(isNonPublicWanAddress(QHostAddress(QStringLiteral("169.254.1.1"))));
+	QVERIFY(!isNonPublicWanAddress(QHostAddress(QStringLiteral("172.32.0.1"))));
+	QVERIFY(!isNonPublicWanAddress(QHostAddress(QStringLiteral("203.0.113.45"))));
+	QVERIFY(!isNonPublicWanAddress(QHostAddress(QStringLiteral("8.8.8.8"))));
+}
+
+void TestNet::testNat_SignalCodec() {
+	const QVector<QByteArray> packets = {
+		QByteArray::fromHex("00ff1045"),
+		QByteArray("hello p2p signaling", 19)
+	};
+	const QByteArray encoded = P2pSignalCodec::encodeList(packets);
+	QVector<QByteArray> decoded;
+	QString error;
+	QVERIFY2(P2pSignalCodec::decodeList(QString::fromLatin1(encoded), &decoded, &error),
+		qPrintable(error));
+	QCOMPARE(decoded, packets);
+
+	QVector<QByteArray> ignored;
+	QVERIFY(!P2pSignalCodec::decodeList(QString(), &ignored, &error));
+	QVERIFY(!P2pSignalCodec::decodeList(QStringLiteral("not a code"), &ignored, &error));
+
+	QByteArray rawWrongMagic = QByteArrayLiteral("XXXXX") + QByteArray(10, '\0');
+	QVERIFY(!P2pSignalCodec::decodeList(QString::fromLatin1(
+		rawWrongMagic.toBase64(QByteArray::Base64UrlEncoding)), &ignored, &error));
+
+	QByteArray brokenRaw = QByteArrayLiteral("RCSI1");
+	brokenRaw.append(char(0)).append(char(1));
+	brokenRaw.append(char(0)).append(char(0)).append(char(0)).append(char(10));
+	brokenRaw.append(QByteArray("ab", 2));
+	QVERIFY(!P2pSignalCodec::decodeList(QString::fromLatin1(
+		brokenRaw.toBase64(QByteArray::Base64UrlEncoding)), &ignored, &error));
+}
+
+void TestNet::testNat_UpnpMappingRetriesAndRemoves() {
+	FakeUpnpRouter router;
+	router.occupiedPort = 23456;
+	QVERIFY(router.start());
+
+	NatMapperOptions options;
+	options.allowUpnp = true;
+	options.allowNatPmp = false;
+	options.descriptionUrlOverride = router.descriptionUrl();
+	options.responseTimeoutMs = 2000;
+	options.leaseSeconds = 1200;
+
+	NatPortMapper mapper(nullptr, options);
+	mapper.startMapping(12345, 23456);
+	QTRY_VERIFY_WITH_TIMEOUT(mapper.isMapped(), 5000);
+	QCOMPARE(router.conflictCount, 1);
+	QCOMPARE(router.lastInternalPort, quint16(12345));
+	QCOMPARE(mapper.info().externalPort, quint16(23457));
+	QCOMPARE(mapper.info().method, QStringLiteral("upnp"));
+	QCOMPARE(mapper.info().externalAddress, QHostAddress(QStringLiteral("203.0.113.45")));
+	QCOMPARE(mapper.info().status, QStringLiteral("mapped"));
+
+	mapper.evaluateObservation(QHostAddress(QStringLiteral("203.0.113.45")));
+	QVERIFY(!mapper.info().cgnatOrDoubleNat);
+	mapper.evaluateObservation(QHostAddress(QStringLiteral("198.51.100.9")));
+	QVERIFY(mapper.info().cgnatOrDoubleNat);
+	QCOMPARE(mapper.info().status, QStringLiteral("double-nat"));
+
+	mapper.removeMapping();
+	QVERIFY(!mapper.isMapped());
+	QTRY_VERIFY_WITH_TIMEOUT(router.deleteCalled, 3000);
+	QCOMPARE(mapper.info().status, QStringLiteral("off"));
+}
+
+void TestNet::testNat_NatPmpMappingAndLeaseRemoval() {
+	QUdpSocket gatewaySocket;
+	QVERIFY(gatewaySocket.bind(QHostAddress::LocalHost, 0));
+
+	quint32 lastLifetime = 1;
+	quint16 lastExternalPort = 0;
+	connect(&gatewaySocket, &QUdpSocket::readyRead, &gatewaySocket, [&] {
+		while (gatewaySocket.hasPendingDatagrams()) {
+			const QNetworkDatagram datagram = gatewaySocket.receiveDatagram();
+			const QByteArray request = datagram.data();
+			if (request == NatPmpCodec::buildExternalAddressRequest()) {
+				QByteArray response(12, '\0');
+				uchar* out = reinterpret_cast<uchar*>(response.data());
+				out[1] = 128;
+				qToBigEndian<quint32>(10, out + 4);
+				qToBigEndian<quint32>(0xcb00712du, out + 8);
+				gatewaySocket.writeDatagram(response, datagram.senderAddress(),
+					datagram.senderPort());
+			}
+			else if (request.size() == 12 && quint8(request.at(1)) == 2) {
+				const uchar* in = reinterpret_cast<const uchar*>(request.constData());
+				const quint16 internalPort = qFromBigEndian<quint16>(in + 4);
+				const quint16 externalPort = qFromBigEndian<quint16>(in + 6);
+				const quint32 lifetime = qFromBigEndian<quint32>(in + 8);
+				lastLifetime = lifetime;
+				lastExternalPort = externalPort;
+
+				QByteArray response(16, '\0');
+				uchar* out = reinterpret_cast<uchar*>(response.data());
+				out[1] = 130;
+				qToBigEndian<quint32>(10, out + 4);
+				qToBigEndian<quint16>(internalPort, out + 8);
+				qToBigEndian<quint16>(externalPort, out + 10);
+				qToBigEndian<quint32>(lifetime == 0 ? 0 : 3600, out + 12);
+				gatewaySocket.writeDatagram(response, datagram.senderAddress(),
+					datagram.senderPort());
+			}
+		}
+	});
+
+	NatMapperOptions options;
+	options.allowUpnp = false;
+	options.allowNatPmp = true;
+	options.gatewayOverride = QHostAddress::LocalHost;
+	options.natPmpPort = gatewaySocket.localPort();
+	options.leaseSeconds = 1200;
+	options.responseTimeoutMs = 2000;
+
+	NatPortMapper mapper(nullptr, options);
+	mapper.startMapping(12345, 24500);
+	QTRY_VERIFY_WITH_TIMEOUT(mapper.isMapped(), 3000);
+	QCOMPARE(mapper.info().method, QStringLiteral("nat-pmp"));
+	QCOMPARE(mapper.info().externalPort, quint16(24500));
+	QCOMPARE(mapper.info().externalAddress, QHostAddress(QStringLiteral("203.0.113.45")));
+	QCOMPARE(mapper.info().leaseSeconds, 3600);
+
+	mapper.removeMapping();
+	QVERIFY(!mapper.isMapped());
+	QTRY_COMPARE_WITH_TIMEOUT(lastLifetime, quint32(0), 3000);
+	QCOMPARE(lastExternalPort, quint16(24500));
+}
+
+#ifdef REDCOMPLEX_WITH_GNS
+void TestNet::testGns_P2PCustomSignalingOverStreamRelay() {
+	QTcpServer relay;
+	QVERIFY(relay.listen(QHostAddress::LocalHost, 0));
+	QVector<QTcpSocket*> peers;
+	QObject::connect(&relay, &QTcpServer::newConnection, &relay, [&] {
+		while (relay.hasPendingConnections()) {
+			QTcpSocket* socket = relay.nextPendingConnection();
+			peers.append(socket);
+			QObject::connect(socket, &QTcpSocket::readyRead, &relay, [&, socket] {
+				if (peers.size() != 2) {
+					return;
+				}
+				QTcpSocket* other = peers.at(0) == socket ? peers.at(1) : peers.at(0);
+				other->write(socket->readAll());
+			});
+		}
+	});
+
+	QProcess serverProcess;
+	QProcess clientProcess;
+	serverProcess.setProcessChannelMode(QProcess::SeparateChannels);
+	clientProcess.setProcessChannelMode(QProcess::SeparateChannels);
+	const QString exe = QCoreApplication::applicationFilePath();
+	const QString relayPort = QString::number(relay.serverPort());
+	serverProcess.start(exe, { QStringLiteral("--gns-p2p-child"),
+		QStringLiteral("server"), QStringLiteral("--role"), QStringLiteral("server"),
+		QStringLiteral("--relay-port"), relayPort, QStringLiteral("--server-seed"),
+		QStringLiteral("301") });
+	clientProcess.start(exe, { QStringLiteral("--gns-p2p-child"),
+		QStringLiteral("client"), QStringLiteral("--role"), QStringLiteral("client"),
+		QStringLiteral("--relay-port"), relayPort, QStringLiteral("--server-seed"),
+		QStringLiteral("301") });
+
+	QTRY_VERIFY_WITH_TIMEOUT(
+		serverProcess.state() == QProcess::NotRunning
+		&& clientProcess.state() == QProcess::NotRunning, 30000);
+	QVERIFY(serverProcess.state() == QProcess::NotRunning);
+	QVERIFY(clientProcess.state() == QProcess::NotRunning);
+
+	const QByteArray serverOut = serverProcess.readAllStandardOutput();
+	const QByteArray clientOut = clientProcess.readAllStandardOutput();
+	const QByteArray serverErr = serverProcess.readAllStandardError();
+	const QByteArray clientErr = clientProcess.readAllStandardError();
+	qInfo("P2P server stdout: %s", serverOut.constData());
+	qInfo("P2P client stdout: %s", clientOut.constData());
+	if (serverProcess.exitCode() != 0 || clientProcess.exitCode() != 0
+		|| serverProcess.exitStatus() != QProcess::NormalExit
+		|| clientProcess.exitStatus() != QProcess::NormalExit) {
+		qWarning("P2P server stderr: %s", serverErr.constData());
+		qWarning("P2P client stderr: %s", clientErr.constData());
+	}
+	QCOMPARE(serverProcess.exitStatus(), QProcess::NormalExit);
+	QCOMPARE(clientProcess.exitStatus(), QProcess::NormalExit);
+	QCOMPARE(serverProcess.exitCode(), 0);
+	QCOMPARE(clientProcess.exitCode(), 0);
+	QVERIFY(serverOut.contains("SERVER_P2P_OK"));
+	QVERIFY(clientOut.contains("CLIENT_P2P_OK"));
+}
+#endif
+
+int main(int argc, char* argv[]) {
+	QCoreApplication app(argc, argv);
+#ifdef REDCOMPLEX_WITH_GNS
+	if (app.arguments().contains(QStringLiteral("--gns-p2p-child"))) {
+		return runGnsP2PChild(app, app.arguments());
+	}
+#endif
+	TestNet testObject;
+	return QTest::qExec(&testObject, argc, argv);
+}
 
 #include "test_net.moc"

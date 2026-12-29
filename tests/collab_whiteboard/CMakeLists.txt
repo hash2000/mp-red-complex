@@ -21,11 +21,16 @@ target_link_libraries(TestCollabWhiteboard PRIVATE
 	Qt6::Widgets
 	Qt6::Test
 	RedComplexCollabModule
+	RedComplexTextEditorModule
 	RedComplexDocumentsUI
 	RedComplexEngine
 	RedComplexDatabaseModule
 	RedComplexBaseWidgets
 	RedComplexResources
+)
+
+target_compile_definitions(TestCollabWhiteboard PRIVATE
+	REDCOMPLEX_CONFIGURATIONS_DIR="${CMAKE_SOURCE_DIR}/src/Configurations"
 )
 
 add_test(NAME TestCollabWhiteboard COMMAND TestCollabWhiteboard)

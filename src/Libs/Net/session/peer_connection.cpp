@@ -35,7 +35,9 @@ public:
 		return send(payload, spec.defaultReliability);
 	}
 
-	qint64 pendingBytes() const override { return 0; }
+	qint64 pendingBytes() const override {
+		return connection ? connection->pendingBytes() : 0;
+	}
 	quint32 maxPayloadBytes() const override { return spec.maxPayloadBytes; }
 	ChannelStats stats() const override { return channelStats; }
 
@@ -220,6 +222,12 @@ PeerSessionInfo PeerConnection::session() const {
 	info.rttMs = rttMs;
 	info.connectedAtMs = connectedAtMs;
 	info.identity = remoteMessage.card;
+	if (peerLink) {
+		if (const auto endpoint = peerLink->remoteEndpoint()) {
+			info.address = endpoint->first;
+			info.port = endpoint->second;
+		}
+	}
 	return info;
 }
 
@@ -241,7 +249,7 @@ IPeerChannel* PeerConnection::channel(ChannelId id) const {
 }
 
 qint64 PeerConnection::pendingBytes() const {
-	return 0;
+	return peerLink ? peerLink->pendingBytes() : 0;
 }
 
 SendStatus PeerConnection::send(ChannelId id, const QByteArray& payload,
@@ -266,7 +274,19 @@ SendStatus PeerConnection::send(ChannelId id, const QByteArray& payload,
 	body.append(header);
 	body.append(payload);
 
-	sendFrame(FrameType::ChannelData, body);
+	const SendStatus status = sendFrame(FrameType::ChannelData, body, reliability);
+	const bool unreliable = reliability == Reliability::Unreliable
+		|| reliability == Reliability::UnreliableOrdered;
+	if (unreliable && status == SendStatus::Backpressure) {
+		// Штатное отбрасывание при перегрузке для Unreliable: учитываем в
+		// статистике канала, но не выдаём наверх как ошибку (иначе presence
+		// и подобные потоки порождали бы ложные ошибки и лишние повторы).
+		it.value()->noteDropped();
+		return SendStatus::Ok;
+	}
+	if (status != SendStatus::Ok) {
+		return status;
+	}
 	it.value()->noteSent(payload.size());
 	return SendStatus::Ok;
 }
@@ -582,12 +602,13 @@ void PeerConnection::failHandshake(const QString& error, DisconnectReason reason
 	disconnect(reason);
 }
 
-void PeerConnection::sendFrame(FrameType type, const QByteArray& body) {
+SendStatus PeerConnection::sendFrame(FrameType type, const QByteArray& body,
+	Reliability reliability) {
 	if (!peerLink || !peerLink->isOpen()) {
-		return;
+		return SendStatus::ChannelClosed;
 	}
 
-	peerLink->send(HandshakeFrameCodec::encode(type, body));
+	return peerLink->send(HandshakeFrameCodec::encode(type, body), reliability);
 }
 
 void PeerConnection::sendError(const QString& code, const QString& message) {

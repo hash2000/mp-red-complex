@@ -699,6 +699,73 @@ bool CollabStorage::removeAlias(const QString& subject, QString* error) {
 	return true;
 }
 
+bool CollabStorage::loadParticipantColors(QHash<QString, int>* colors,
+	QString* error) const {
+	errorText.clear();
+	if (error) {
+		error->clear();
+	}
+	if (!colors) {
+		assignError(error, QStringLiteral("Не задан приёмник цветов"));
+		return false;
+	}
+	colors->clear();
+	auto* db = connection(error);
+	if (!db) {
+		return false;
+	}
+	auto reader = db->executeQuery(QStringLiteral(
+		"SELECT subject, color FROM collab_participant_colors"));
+	if (!reader) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	while (reader->next()) {
+		const QString subject = reader->value(QStringLiteral("subject")).toString();
+		if (!subject.isEmpty()) {
+			colors->insert(subject,
+				reader->value(QStringLiteral("color")).toInt());
+		}
+	}
+	return true;
+}
+
+bool CollabStorage::saveParticipantColor(const QString& subject, int color,
+	QString* error) {
+	errorText.clear();
+	if (error) {
+		error->clear();
+	}
+	if (subject.trimmed().isEmpty() || color < 0) {
+		assignError(error, QStringLiteral("Нужны субъект и номер цвета."));
+		return false;
+	}
+	auto* db = connection(error);
+	if (!db) {
+		return false;
+	}
+	auto statement = db->prepare(QStringLiteral(
+		"INSERT INTO collab_participant_colors (subject, color, updated_at)"
+		" VALUES (:subject, :color, :updated_at)"
+		" ON CONFLICT(subject) DO UPDATE SET color = excluded.color,"
+		" updated_at = excluded.updated_at"));
+	if (!statement) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	statement->bindValues({
+		{ QStringLiteral(":subject"), subject },
+		{ QStringLiteral(":color"), color },
+		{ QStringLiteral(":updated_at"),
+			QVariant::fromValue<qint64>(QDateTime::currentMSecsSinceEpoch()) },
+	});
+	if (!statement->exec()) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	return true;
+}
+
 bool CollabStorage::loadPeerAccess(QHash<QString, PeerAccessRecord>* records,
 	QString* error) const {
 	errorText.clear();
@@ -976,11 +1043,13 @@ bool CollabStorage::saveInvite(const InviteRecord& invite, QString* error) {
 	auto statement = db->prepare(QStringLiteral(
 		"INSERT INTO collab_invites"
 		" (jti, service_id, role, issuer, issued_at, expires_at,"
-		" max_uses, uses, revoked)"
+		" max_uses, uses, revoked, token)"
 		" VALUES (:jti, :service_id, :role, :issuer, :issued_at, :expires_at,"
-		" :max_uses, :uses, :revoked)"
+		" :max_uses, :uses, :revoked, :token)"
 		" ON CONFLICT(jti) DO UPDATE SET revoked = excluded.revoked,"
-		" uses = excluded.uses"));
+		" uses = excluded.uses,"
+		" token = CASE WHEN excluded.token <> '' THEN excluded.token"
+		" ELSE collab_invites.token END"));
 	if (!statement) {
 		assignError(error, db->lastError());
 		return false;
@@ -995,6 +1064,7 @@ bool CollabStorage::saveInvite(const InviteRecord& invite, QString* error) {
 		{ QStringLiteral(":max_uses"), invite.maxUses },
 		{ QStringLiteral(":uses"), invite.uses },
 		{ QStringLiteral(":revoked"), invite.revoked ? 1 : 0 },
+		{ QStringLiteral(":token"), invite.token },
 	});
 	if (!statement->exec()) {
 		assignError(error, db->lastError());
@@ -1020,8 +1090,9 @@ bool CollabStorage::loadInvites(const QString& serviceId,
 	}
 	auto statement = db->prepare(QStringLiteral(
 		"SELECT jti, service_id, role, issuer, issued_at, expires_at,"
-		" max_uses, uses, revoked FROM collab_invites"
-		" WHERE service_id = :service_id ORDER BY issued_at DESC"));
+		" max_uses, uses, revoked, token FROM collab_invites"
+		" WHERE (:service_id = '' OR service_id = :service_id)"
+		" ORDER BY issued_at DESC"));
 	if (!statement) {
 		assignError(error, db->lastError());
 		return false;
@@ -1042,6 +1113,7 @@ bool CollabStorage::loadInvites(const QString& serviceId,
 		invite.maxUses = statement->value(QStringLiteral("max_uses")).toInt();
 		invite.uses = statement->value(QStringLiteral("uses")).toInt();
 		invite.revoked = statement->value(QStringLiteral("revoked")).toInt() != 0;
+		invite.token = statement->value(QStringLiteral("token")).toString();
 		invites->append(invite);
 	}
 	return true;
@@ -1070,8 +1142,8 @@ bool CollabStorage::revokeInvite(const QString& jti, QString* error) {
 	return true;
 }
 
-bool CollabStorage::consumeInvite(const QString& jti, qint64 nowMs,
-	QString* error) {
+bool CollabStorage::consumeInvite(const QString& jti, const QString& subject,
+	qint64 nowMs, QString* error) {
 	errorText.clear();
 	if (error) {
 		error->clear();
@@ -1080,40 +1152,121 @@ bool CollabStorage::consumeInvite(const QString& jti, qint64 nowMs,
 	if (!db) {
 		return false;
 	}
-	auto reader = db->prepare(QStringLiteral(
-		"SELECT uses, max_uses, revoked, expires_at"
-		" FROM collab_invites WHERE jti = :jti"));
-	if (!reader) {
+	const bool wasInTransaction = db->inTransaction();
+	if (!wasInTransaction && !db->beginTransaction()) {
 		assignError(error, db->lastError());
 		return false;
 	}
-	reader->bindValue(QStringLiteral(":jti"), jti);
-	if (!reader->execQuesry()) {
-		assignError(error, db->lastError());
+	auto fail = [this, db, error, wasInTransaction](const QString& message) {
+		if (!wasInTransaction) {
+			db->rollback();
+		}
+		assignError(error, message);
 		return false;
-	}
-	if (!reader->next()) {
-		assignError(error, QStringLiteral("Приглашение не найдено."));
-		return false;
-	}
-	const int uses = reader->value(QStringLiteral("uses")).toInt();
-	const int maxUses = reader->value(QStringLiteral("max_uses")).toInt();
-	const bool revoked = reader->value(QStringLiteral("revoked")).toInt() != 0;
-	const qint64 expiresAt = reader->value(QStringLiteral("expires_at")).toLongLong();
-	if (revoked || nowMs > expiresAt || uses >= maxUses) {
-		assignError(error, QStringLiteral("Приглашение отозвано или исчерпано."));
-		return false;
-	}
+	};
+
+	// Одно условное UPDATE сериализуется блокировкой записи SQLite: параллельные
+	// попытки погасить последний слот не превысят max_uses.
 	auto update = db->prepare(QStringLiteral(
-		"UPDATE collab_invites SET uses = uses + 1 WHERE jti = :jti"));
+		"UPDATE collab_invites SET uses = uses + 1"
+		" WHERE jti = :jti AND revoked = 0 AND expires_at >= :now AND uses < max_uses"));
 	if (!update) {
+		return fail(db->lastError());
+	}
+	update->bindValues({
+		{ QStringLiteral(":jti"), jti },
+		{ QStringLiteral(":now"), nowMs },
+	});
+	if (!update->exec()) {
+		return fail(db->lastError());
+	}
+
+	int changed = 0;
+	auto changedReader = db->prepare(QStringLiteral("SELECT changes()"));
+	if (changedReader && changedReader->execQuesry() && changedReader->next()) {
+		changed = changedReader->value(0).toInt();
+	}
+
+	if (changed != 1) {
+		QString reason = QStringLiteral("Приглашение не найдено.");
+		auto reader = db->prepare(QStringLiteral(
+			"SELECT uses, max_uses, revoked, expires_at"
+			" FROM collab_invites WHERE jti = :jti"));
+		if (reader) {
+			reader->bindValue(QStringLiteral(":jti"), jti);
+			if (reader->execQuesry() && reader->next()) {
+				if (reader->value(QStringLiteral("revoked")).toInt() != 0) {
+					reason = QStringLiteral("Приглашение отозвано.");
+				}
+				else if (nowMs > reader->value(QStringLiteral("expires_at")).toLongLong()) {
+					reason = QStringLiteral("Срок приглашения истёк.");
+				}
+				else if (reader->value(QStringLiteral("uses")).toInt()
+					>= reader->value(QStringLiteral("max_uses")).toInt()) {
+					reason = QStringLiteral("Приглашение исчерпано.");
+				}
+			}
+		}
+		return fail(reason);
+	}
+
+	auto insertUse = db->prepare(QStringLiteral(
+		"INSERT INTO collab_invite_uses (jti, subject, used_at)"
+		" VALUES (:jti, :subject, :used_at)"));
+	if (!insertUse) {
+		return fail(db->lastError());
+	}
+	insertUse->bindValues({
+		{ QStringLiteral(":jti"), jti },
+		{ QStringLiteral(":subject"), subject },
+		{ QStringLiteral(":used_at"), nowMs },
+	});
+	if (!insertUse->exec()) {
+		return fail(db->lastError());
+	}
+
+	if (!wasInTransaction && !db->commit()) {
+		return fail(db->lastError());
+	}
+	return true;
+}
+
+bool CollabStorage::loadInviteUses(const QString& serviceId,
+	QVector<InviteUse>* uses, QString* error) const {
+	errorText.clear();
+	if (error) {
+		error->clear();
+	}
+	if (!uses) {
+		assignError(error, QStringLiteral("Не задан приёмник использований приглашений."));
+		return false;
+	}
+	uses->clear();
+	auto* db = connection(error);
+	if (!db) {
+		return false;
+	}
+	auto statement = db->prepare(QStringLiteral(
+		"SELECT u.jti AS jti, u.subject AS subject, u.used_at AS used_at"
+		" FROM collab_invite_uses u"
+		" INNER JOIN collab_invites i ON i.jti = u.jti"
+		" WHERE (:service_id = '' OR i.service_id = :service_id)"
+		" ORDER BY u.used_at ASC, u.id ASC"));
+	if (!statement) {
 		assignError(error, db->lastError());
 		return false;
 	}
-	update->bindValue(QStringLiteral(":jti"), jti);
-	if (!update->exec()) {
+	statement->bindValue(QStringLiteral(":service_id"), serviceId);
+	if (!statement->execQuesry()) {
 		assignError(error, db->lastError());
 		return false;
+	}
+	while (statement->next()) {
+		InviteUse use;
+		use.jti = statement->value(QStringLiteral("jti")).toString();
+		use.subject = statement->value(QStringLiteral("subject")).toString();
+		use.usedAtMs = statement->value(QStringLiteral("used_at")).toLongLong();
+		uses->append(use);
 	}
 	return true;
 }

@@ -23,6 +23,19 @@ void saveChatProjection(SQLiteConnection* db, const ReplicaOp& op) {
 		return;
 	}
 	const QJsonObject payload = op.payload;
+	QString messageId = payload.value(QStringLiteral("messageId")).toString();
+	if (messageId.isEmpty()) {
+		messageId = op.id;
+	}
+	if (payload.value(QStringLiteral("deleted")).toBool(false)) {
+		auto remove = db->prepare(QStringLiteral(
+			"DELETE FROM chat_messages WHERE id = :id"));
+		if (remove) {
+			remove->bindValue(QStringLiteral(":id"), messageId);
+			remove->exec();
+		}
+		return;
+	}
 	auto projection = db->prepare(QStringLiteral(
 		"INSERT OR REPLACE INTO chat_messages"
 		" (id, service_id, author, author_name, text, created_at)"
@@ -31,7 +44,7 @@ void saveChatProjection(SQLiteConnection* db, const ReplicaOp& op) {
 		return;
 	}
 	projection->bindValues({
-		{ QStringLiteral(":id"), op.id },
+		{ QStringLiteral(":id"), messageId },
 		{ QStringLiteral(":service_id"),
 			payload.value(QStringLiteral("service")).toString() },
 		{ QStringLiteral(":author"),
@@ -244,6 +257,20 @@ bool CollabReplicaStorage::loadAll(const QString& streamId,
 	if (!statement->execQuesry()) {
 		setError(error, &errorText, db->lastError());
 		return false;
+	}
+	if (databaseType == QStringLiteral("collab_chat")) {
+		// Проекция `chat_messages` полностью пересобирается из журнала: так
+		// исправляются и ручные правки самой таблицы, и старые строки удалённых.
+		QString serviceFilter = streamId;
+		if (serviceFilter.startsWith(QStringLiteral("chat:"))) {
+			serviceFilter = serviceFilter.mid(5);
+		}
+		auto clear = db->prepare(QStringLiteral(
+			"DELETE FROM chat_messages WHERE service_id = :service_id"));
+		if (clear) {
+			clear->bindValue(QStringLiteral(":service_id"), serviceFilter);
+			clear->exec();
+		}
 	}
 	while (statement->next()) {
 		ReplicaOp op;

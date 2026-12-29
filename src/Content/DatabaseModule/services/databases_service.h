@@ -18,12 +18,15 @@ class Resources;
 /// Тип базы — строгое описание того, что и как хранится: схема (миграции),
 /// шифрование и настройки WAL. База (алиас) — это имя, тип и путь к файлу.
 /// Базы по умолчанию создаются для каждого объявленного типа: имя совпадает с
-/// именем типа, файл лежит в `data/<имя>.db` профиля. Дополнительные базы
-/// хранятся в `<path.profile>/databases.yaml` и создаются пользователем.
+/// именем типа, файл лежит в `data/<имя>.db` (для общих типов, таких как
+/// `accounts`, `stickers` и `system_router`, — в общем каталоге `data` через
+/// `path.databases.<имя>.file`). Общие дополнительные базы хранятся в
+/// `<path.profile>/databases.yaml` и лежат в общем каталоге `data`, личные — в
+/// реестре `path.databases.registry` и в каталоге `data` пользователя.
 ///
 /// Путь к файлу может быть абсолютным или относительным. Относительный путь
-/// разрешается от каталога `data` профиля (`path.databases`), поэтому база
-/// всегда создаётся внутри профиля приложения.
+/// разрешается от каталога `data` области базы (общего `path.databases.shared`
+/// для общих баз, иначе `path.databases`) с проверкой выхода за его пределы.
 class DatabasesService : public QObject {
 	Q_OBJECT
 public:
@@ -77,15 +80,20 @@ public:
 	bool verifyDatabaseFile(const QString& name, const QString& path,
 		QString* error = nullptr) const;
 	bool verifyDatabaseFileOfType(const QString& type, const QString& path,
-		QString* error = nullptr) const;
+		QString* error = nullptr, std::optional<bool> encrypted = std::nullopt) const;
 
-	/// Зарегистрировать новую базу и создать файл со схемой типа.
+	/// Ресурсы, по которым вычисляются каталоги баз (может быть nullptr).
+	Resources* resources() const;
+	/// Зарегистрировать новую базу и создать файл со схемой типа. `encrypted`
+	/// переопределяет шифрование типа (общие базы `shared` всегда открыты).
 	bool createDatabase(const QString& name, const QString& type, const QString& path,
-		QString* error = nullptr);
-	/// Создать копию базы (файл копируется как есть, затем регистрируется новая
-	/// база того же типа).
+		QString* error = nullptr, std::optional<bool> encrypted = std::nullopt,
+		bool shared = false);
+	/// Создать копию базы (одинаковый режим шифрования копируется файлом, разный —
+	/// экспортом содержимого; затем регистрируется новая база того же типа).
 	bool copyDatabase(const QString& source, const QString& name, const QString& path,
-		QString* error = nullptr);
+		QString* error = nullptr, std::optional<bool> encrypted = std::nullopt,
+		bool shared = false);
 	/// Удалить базу из реестра; removeFile — удалить и файл базы.
 	bool removeDatabase(const QString& name, bool removeFile, QString* error = nullptr);
 

@@ -23,7 +23,8 @@ QString CollabInviteCommand::help() const {
 	return QStringLiteral(
 		"collab-invite action=create, service=<id>, role=guest|member|moderator,"
 		" [ttl=3600], [uses=1]\n"
-		"collab-invite action=list, service=<id>\n"
+		"collab-invite action=list, [service=<id>]\n"
+		"collab-invite action=open, [service=<id>]\n"
 		"collab-invite action=revoke, jti=<id>\n"
 		"collab-invite action=verify, token=<base64url>\n"
 		"collab-invite action=accept, address=host:port, token=<base64url>");
@@ -68,17 +69,30 @@ bool CollabInviteCommand::execute(std::shared_ptr<CommandContext> context) {
 	if (action == QStringLiteral("list")) {
 		const QString serviceId = context->variable(QStringLiteral("service"))
 			.toString().trimmed();
-		ConsoleTable table({ QStringLiteral("JTI"), QStringLiteral("Роль"),
-			QStringLiteral("Использовано"), QStringLiteral("Истекает"),
-			QStringLiteral("Отозвано") });
+		ConsoleTable table({ QStringLiteral("JTI"), QStringLiteral("Сервис"),
+			QStringLiteral("Роль"), QStringLiteral("Статус"),
+			QStringLiteral("Использовано"), QStringLiteral("Истекает") });
+		const qint64 now = QDateTime::currentMSecsSinceEpoch();
 		for (const auto& invite : host->invites(serviceId)) {
-			table.addRow({ invite.jti, invite.role,
+			table.addRow({ invite.jti, invite.serviceId, invite.role,
+				inviteStatusTitle(inviteStatus(invite, now)),
 				QStringLiteral("%1/%2").arg(invite.uses).arg(invite.maxUses),
 				QDateTime::fromMSecsSinceEpoch(invite.expiresAtMs)
-					.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")),
-				invite.revoked ? QStringLiteral("да") : QStringLiteral("нет") });
+					.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")) });
 		}
 		controller->print(table);
+		return true;
+	}
+
+	if (action == QStringLiteral("open")) {
+		const QString serviceId = context->variable(QStringLiteral("service"))
+			.toString().trimmed();
+		controller->executeCommand(QStringLiteral("documents"), {
+			{ QStringLiteral("action"), QStringLiteral("create") },
+			{ QStringLiteral("target"), QStringLiteral("collab-invites") },
+			{ QStringLiteral("collab.service"), serviceId }
+		});
+		controller->printSuccess(QStringLiteral("Документ приглашений открыт."));
 		return true;
 	}
 

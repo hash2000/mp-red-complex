@@ -60,6 +60,7 @@ constexpr const char* kCollabEnabled = "collab.enabled";
 constexpr const char* kCollabListenPort = "collab.listenPort";
 constexpr int kCollabListenPortDefault = 0;
 constexpr const char* kCollabDiscovery = "collab.discovery";
+constexpr bool kCollabDiscoveryDefault = false;
 constexpr const char* kCollabMaxPeers = "collab.maxPeers";
 constexpr int kCollabMaxPeersDefault = 16;
 constexpr int kCollabMaxPeersMinimum = 2;
@@ -80,6 +81,26 @@ constexpr const char* kCollabPresenceAoi = "collab.presence.aoi";
 constexpr const char* kCollabFanout = "collab.fanout";
 constexpr const char* kCollabFanoutStar = "star";
 constexpr const char* kCollabFanoutRelayTree = "relay-tree";
+constexpr const char* kCollabNatMode = "collab.natMode";
+constexpr const char* kCollabNatModeOff = "off";
+constexpr const char* kCollabNatModeAuto = "auto";
+constexpr const char* kCollabStunServers = "collab.stunServers";
+
+/// Квоты и настройки медиа-хранилища чата (тип базы collab_media).
+constexpr const char* kChatHistoryMaxBytes = "chat.history.maxBytes";
+constexpr int kChatHistoryMaxBytesDefault = 64 * 1024 * 1024;
+constexpr const char* kChatMediaMaxBytes = "chat.media.maxBytes";
+constexpr int kChatMediaMaxBytesDefault = 512 * 1024 * 1024;
+constexpr int kChatMediaMaxBytesMinimum = 16 * 1024 * 1024;
+constexpr const char* kChatMediaCacheDays = "chat.media.cacheDays";
+constexpr int kChatMediaCacheDaysDefault = 30;
+constexpr const char* kChatAttachmentMaxBytes = "chat.attachment.maxBytes";
+constexpr int kChatAttachmentMaxBytesDefault = 16 * 1024 * 1024;
+constexpr int kChatAttachmentMaxBytesMinimum = 64 * 1024;
+constexpr int kChatAttachmentMaxBytesMaximum = 512 * 1024 * 1024;
+constexpr const char* kChatMediaAutoDownload = "chat.media.autoDownload";
+constexpr const char* kChatMediaDbAlias = "chat.media.dbAlias";
+constexpr const char* kChatMediaDbAliasDefault = "collab_media";
 } // namespace SystemOptions
 
 /// Тип значения системного параметра: по нему выбирается редактор в UI.

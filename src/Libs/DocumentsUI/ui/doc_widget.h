@@ -39,6 +39,10 @@ public:
 	QString title() const;
 	void setTitle(const QString& title);
 
+	/// Текст вкладки: чистый title, а при isModified() — с префиксом «*»
+	/// перед названием. Сама переменная title маркера не содержит.
+	QString tabTitle() const;
+
 	QString glyph() const;               // UTF-8 значок вкладки (действующий)
 	/// Явный глиф документа; пустая строка — глиф не задан, берётся из темы
 	/// или глиф по умолчанию.

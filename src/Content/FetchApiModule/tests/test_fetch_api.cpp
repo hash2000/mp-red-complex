@@ -8,16 +8,29 @@
 #include "Content/FetchApiModule/widgets/fetch_api_widget.h"
 #include "Content/FetchApiModule/widgets/fetch_header_dialog.h"
 #include "Content/DatabaseModule/services/databases_service.h"
+#include "Content/TextEditorModule/data_providers/language_db_provider.h"
+#include "Content/TextEditorModule/documents/paged_text_document.h"
+#include "Libs/BaseWidgets/editor/formatters/formatter_plugin_manager.h"
+#include "Libs/BaseWidgets/editor/highlights/highlight_language.h"
+#include "Libs/BaseWidgets/editor/languages/language_service.h"
 #include "Libs/BaseWidgets/editor/widgets/paged_text_editor.h"
 #include "Libs/BaseWidgets/key_value/key_value_editor_widget.h"
 #include "Libs/BaseWidgets/properties/properties_list_widget.h"
 #include "Libs/BaseWidgets/ribbon/document_ribbon.h"
 #include "Libs/BaseWidgets/ribbon/ribbon_button.h"
+#include "Libs/DocumentsUI/documents_ui_controller.h"
+#include "Libs/DocumentsUI/scripting/widgets/widget_registry.h"
+#include "Libs/DocumentsUI/ui/main_window.h"
+#include "Libs/DocumentsUI/ui/main_window/new_document_dialog.h"
 #include "Libs/Engine/scripting/command_context.h"
+#include "Libs/Engine/scripting/command_context/context_buffer.h"
 #include "Libs/Engine/scripting/command_controller.h"
 #include "Libs/Engine/scripting/command_processor.h"
+#include "Libs/Engine/services/services_registry.h"
 #include "Libs/Resources/resources.h"
+#include "basewidgets/test_language_database.h"
 
+#include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDir>
@@ -34,6 +47,7 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QTextOption>
 #include <QToolButton>
 #include <QUrlQuery>
@@ -280,6 +294,8 @@ private slots:
 	void metadataContainsHeaders();
 	void metadataRestoreVariables();
 	void documentRibbonSendsRequest();
+	void externalRequestBodyEditorKeepsLanguageBufferAndSave();
+	void externalResponseCopyKeepsContentTypeLanguage();
 };
 
 void TestFetchApi::keyValuesParsing() {
@@ -1536,6 +1552,249 @@ void TestFetchApi::widgetShowsResponseInTextEditor() {
 
 	widget.showResult(encoded);
 	QCOMPARE(body->text(), text);
+}
+
+namespace {
+
+class ExternalEditorServices : public ServicesRegistry {
+public:
+	template<typename T>
+	void put(std::unique_ptr<T> service) {
+		registerService<T>(std::move(service));
+	}
+};
+
+class ExternalEditorController : public DocumentsUiController {
+public:
+	ExternalEditorController(Resources* resources, ServicesRegistry* services)
+		: DocumentsUiController(resources), _services(services) {
+	}
+
+	CommandProcessor* commandProcessor() const override {
+		return nullptr;
+	}
+
+	ServicesRegistry* services() const override {
+		return _services;
+	}
+
+private:
+	void initContext() override {
+	}
+
+	ServicesRegistry* _services;
+};
+
+/// Модальный `NewDocumentDialog` подтверждается с выбранным `xtype`: таймер
+/// повторяется, пока диалог не откроется на event loop `exec()`.
+void acceptDialogWithType(const QString& xtype, int attempt = 0) {
+	QTimer::singleShot(0, [xtype, attempt] {
+		auto* dialog = qobject_cast<NewDocumentDialog*>(
+			QApplication::activeModalWidget());
+		if (!dialog) {
+			if (attempt < 50) {
+				acceptDialogWithType(xtype, attempt + 1);
+			}
+			return;
+		}
+
+		auto* list = dialog->findChild<QListWidget*>(
+			QStringLiteral("NewDocumentDialogTypes"));
+		if (list) {
+			for (int i = 0; i < list->count(); ++i) {
+				list->setCurrentRow(i);
+				if (dialog->documentType() == xtype) {
+					break;
+				}
+			}
+		}
+		dialog->accept();
+	});
+}
+
+struct ExternalEditorFixture {
+	TestLanguageDatabase database;
+	Resources resources;
+	std::unique_ptr<ExternalEditorServices> services;
+	std::unique_ptr<ExternalEditorController> controller;
+	std::unique_ptr<MainWindow> window;
+
+	ExternalEditorFixture() {
+		resources.Directories.set(QStringLiteral("path.theme"),
+			QDir(QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR "/assets/themes/dark")));
+
+		auto languages = std::make_unique<LanguageService>(&resources);
+		languages->setDefinitionProvider(std::make_unique<LanguageDbProvider>(
+			database.databasesService()));
+		languagesPtr = languages.get();
+		services = std::make_unique<ExternalEditorServices>();
+		services->put<LanguageService>(std::move(languages));
+		services->put<FormatterPluginManager>(
+			std::make_unique<FormatterPluginManager>(&resources));
+
+		controller = std::make_unique<ExternalEditorController>(
+			&resources, services.get());
+		window = std::make_unique<MainWindow>(controller->globalContext(), nullptr, false);
+		auto* registry = controller->widgets();
+		registry->registerFactory({ "Content.FetchApi.FetchApi", "fetch-api", false,
+			QStringLiteral("Fetch") },
+			[](const QString&, const WidgetBuildHandler& h) -> QWidget* {
+				return new FetchApiDocument(nullptr, h.parent);
+			});
+		registry->registerFactory({ "Content.TextEditor.PagedText", "text-editor", false,
+			QStringLiteral("Текстовый редактор") },
+			[this](const QString&, const WidgetBuildHandler& h) -> QWidget* {
+				return new PagedTextDocument(languagesPtr,
+					services->get<FormatterPluginManager>(), h.parent);
+			});
+	}
+
+	FetchApiDocument* createFetchDocument(const QString& id,
+		const QVariantMap& variables = {}) {
+		auto* registry = controller->widgets();
+		auto* widget = window->createWidget(id, MainWindow::WidgetKind::Document,
+			QStringLiteral("Fetch"), QString(), [registry] {
+				WidgetBuildHandler buildHandler;
+				return registry->build(QStringLiteral("fetch-api"), buildHandler);
+			}, QString(), QStringLiteral("fetch-api"), nullptr, variables);
+		return qobject_cast<FetchApiDocument*>(widget);
+	}
+
+	PagedTextDocument* onlyTextEditorDocument(QString* id = nullptr) const {
+		PagedTextDocument* found = nullptr;
+		for (const auto& docId : window->widgetIds(MainWindow::WidgetKind::Document)) {
+			if (auto* doc = qobject_cast<PagedTextDocument*>(
+				window->document(docId))) {
+				found = doc;
+				if (id) {
+					*id = docId;
+				}
+			}
+		}
+		return found;
+	}
+
+private:
+	LanguageService* languagesPtr = nullptr;
+};
+
+} // namespace
+
+void TestFetchApi::externalRequestBodyEditorKeepsLanguageBufferAndSave() {
+	ExternalEditorFixture fixture;
+	QVERIFY2(fixture.database.isValid(), qPrintable(fixture.database.error()));
+
+	QVariantMap fetchVariables;
+	fetchVariables.insert(QStringLiteral("request-editor.font-size"), 15);
+	fetchVariables.insert(QStringLiteral("request-editor.word-wrap"), true);
+	fetchVariables.insert(QStringLiteral("request-editor.line-numbers"), true);
+	fetchVariables.insert(QStringLiteral("request-editor.folding"), false);
+	fetchVariables.insert(QStringLiteral("request-editor.language"), QString());
+	auto* fetchDoc = fixture.createFetchDocument(QStringLiteral("fetch"), fetchVariables);
+	QVERIFY(fetchDoc);
+	auto* apiWidget = fetchDoc->findChild<FetchApiWidget*>();
+	QVERIFY(apiWidget);
+	const QString initialBody = QStringLiteral("{\"key\": \"value\"}");
+	apiWidget->setBodyMode(FetchApiBodyMode::Json);
+	apiWidget->setBodyText(initialBody);
+	QCOMPARE(apiWidget->requestHighlightLanguage(), QStringLiteral("json"));
+
+	acceptDialogWithType(QStringLiteral("text-editor"));
+	auto* editButton = fetchDoc->findChild<QToolButton*>(
+		QStringLiteral("FetchEditRequestBody"));
+	QVERIFY(editButton);
+	editButton->click();
+
+	QString editorId;
+	auto* bodyDoc = fixture.onlyTextEditorDocument(&editorId);
+	QVERIFY2(bodyDoc != nullptr, "внешний text-editor не создан");
+	const auto editorContext = bodyDoc->context();
+	QVERIFY(editorContext);
+	QCOMPARE(editorContext->owningDocumentContext(), fetchDoc->context());
+	QVERIFY(editorContext->hasVariable(QStringLiteral("language")));
+	QCOMPARE(editorContext->variable(QStringLiteral("language")).toString(),
+		QStringLiteral("json"));
+	QVERIFY(bodyDoc->editor()->highlightingLanguage() != nullptr);
+	QCOMPARE(bodyDoc->editor()->highlightingLanguage()->info.id,
+		QStringLiteral("json"));
+	QCOMPARE(bodyDoc->editor()->fontSize(), 15);
+	QVERIFY(bodyDoc->editor()->wordWrap());
+	QVERIFY(bodyDoc->editor()->lineNumbersVisible());
+
+	const auto fetchBuffer = fetchDoc->context()->buffer(QStringLiteral("data"));
+	QVERIFY(fetchBuffer != nullptr);
+	QCOMPARE(editorContext->buffer(QStringLiteral("data")), fetchBuffer);
+	QVERIFY(bodyDoc->editor()->hasAttachedBuffer());
+	QVERIFY(bodyDoc->editor()->hasBufferWriteAccess());
+	QCOMPARE(bodyDoc->editor()->text(), initialBody);
+
+	QSignalSpy saveSpy(editorContext.get(), &CommandContext::eventFired);
+	bodyDoc->editor()->setCursorPosition(0, 0);
+	QVERIFY(bodyDoc->editor()->insertText(QStringLiteral("\n")));
+	QVERIFY(bodyDoc->isModified());
+	QVERIFY(bodyDoc->save());
+
+	QCOMPARE(bodyDoc->editor()->text(), QStringLiteral("\n") + initialBody);
+	QCOMPARE(apiWidget->bodyText(), bodyDoc->editor()->text());
+	QCOMPARE(fetchBuffer->text(), bodyDoc->editor()->text());
+	QVERIFY(!bodyDoc->isModified());
+	bool saveEventSeen = false;
+	for (const auto& call : saveSpy) {
+		if (call.at(0).toString() == CommandContext::documentSaveCompleteEvent()) {
+			saveEventSeen = true;
+		}
+	}
+	QVERIFY(saveEventSeen);
+
+	// После сохранения тело запроса подставляется обратно во встроенный редактор.
+	QCOMPARE(fixture.window->documentContext(editorId)->variable(
+		QStringLiteral("language")).toString(), QStringLiteral("json"));
+}
+
+void TestFetchApi::externalResponseCopyKeepsContentTypeLanguage() {
+	ExternalEditorFixture fixture;
+	QVERIFY2(fixture.database.isValid(), qPrintable(fixture.database.error()));
+
+	auto* fetchDoc = fixture.createFetchDocument(QStringLiteral("fetch-copy"));
+	QVERIFY(fetchDoc);
+	auto* apiWidget = fetchDoc->findChild<FetchApiWidget*>();
+	QVERIFY(apiWidget);
+
+	FetchApiResult result;
+	result.statusCode = 200;
+	result.failed = false;
+	result.headers.append(QStringLiteral("Content-Type"), QStringLiteral("application/json"));
+	result.data = QByteArrayLiteral("{\"answer\": 42}");
+	apiWidget->showResult(result);
+	QCOMPARE(apiWidget->responseHighlightLanguage(), QStringLiteral("json"));
+	const QString responseText = apiWidget->responseBodyText();
+	QVERIFY(responseText.contains(QStringLiteral("\"answer\": 42")));
+
+	acceptDialogWithType(QStringLiteral("text-editor"));
+	auto* copyButton = fetchDoc->findChild<QToolButton*>(
+		QStringLiteral("FetchCopyResponseToDocument"));
+	QVERIFY(copyButton);
+	copyButton->click();
+
+	auto* bodyDoc = fixture.onlyTextEditorDocument();
+	QVERIFY2(bodyDoc != nullptr, "документ копии ответа не создан");
+	const auto editorContext = bodyDoc->context();
+	QVERIFY(editorContext);
+	QCOMPARE(editorContext->variable(QStringLiteral("language")).toString(),
+		QStringLiteral("json"));
+	QVERIFY(bodyDoc->editor()->highlightingLanguage() != nullptr);
+	QCOMPARE(bodyDoc->editor()->highlightingLanguage()->info.id,
+		QStringLiteral("json"));
+	QCOMPARE(bodyDoc->editor()->text(), responseText);
+
+	// Копия независима: общего буфера с fetch-api нет, сохранение пишет в `data`.
+	QVERIFY(!bodyDoc->editor()->hasAttachedBuffer());
+	bodyDoc->editor()->setCursorPosition(0, 0);
+	QVERIFY(bodyDoc->editor()->insertText(QStringLiteral("\n")));
+	QVERIFY(bodyDoc->save());
+	QCOMPARE(editorContext->variable(QStringLiteral("data")).toString(),
+		QStringLiteral("\n") + responseText);
+	QCOMPARE(apiWidget->responseBodyText(), responseText);
 }
 
 QTEST_MAIN(TestFetchApi)

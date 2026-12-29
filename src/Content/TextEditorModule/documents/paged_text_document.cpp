@@ -152,6 +152,9 @@ struct PagedTextDocument::Private {
 	/// Идёт восстановление из кеша: автосохранение не должно перезаписать
 	/// состояние до того, как выставлены курсоры и прокрутка.
 	bool restoring = false;
+	/// При привязке контекста редактор только применяет стартовые переменные;
+	/// сигналы редактора не должны перезаписывать их до завершения настройки.
+	bool attachingContext = false;
 	/// Пользователь отказался от несохранённых правок: сессию не сохранять.
 	bool discarded = false;
 	/// Вкладка закрыта пользователем: таймер автосохранения больше не должен
@@ -1289,7 +1292,7 @@ void PagedTextDocument::Private::applyRequestedEditorFormat() {
 
 void PagedTextDocument::Private::syncEditorContextVariables() {
 	const auto context = q->context();
-	if (!context || !editor) {
+	if (!context || !editor || attachingContext) {
 		return;
 	}
 
@@ -2497,6 +2500,8 @@ void PagedTextDocument::refresh() {
 }
 
 void PagedTextDocument::onContextAttached() {
+	d->attachingContext = true;
+
 	// Стандартное имя `location` — алиас собственного `path`: документ
 	// находится по стандартному имени, значение при этом одно.
 	if (const auto ctx = context()) {
@@ -2527,6 +2532,7 @@ void PagedTextDocument::onContextAttached() {
 	if (const auto session = d->sessionId(); !session.isEmpty()) {
 		setVariable(QStringLiteral("text.session"), session);
 	}
+	d->attachingContext = false;
 	d->syncEditorContextVariables();
 	d->setupBlockLink();
 	if (d->cache) {

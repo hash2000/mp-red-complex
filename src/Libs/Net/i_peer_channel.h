@@ -11,7 +11,9 @@ public:
 	virtual QString name() const = 0;
 	virtual bool isOpen() const = 0;
 
-	/// Неблокирующая отправка. payload копируется.
+	/// Неблокирующая отправка. payload копируется. Для Unreliable отбрасывание
+	/// при перегрузке считается штатным: возвращается Ok, а число пропусков
+	/// отражается в `stats().messagesDropped`.
 	virtual SendStatus send(const QByteArray& payload, Reliability reliability) = 0;
 	virtual SendStatus send(const QByteArray& payload) = 0;
 

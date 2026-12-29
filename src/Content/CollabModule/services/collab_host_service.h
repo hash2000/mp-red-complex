@@ -20,12 +20,15 @@
 #include <QString>
 #include <QVector>
 
+#include <functional>
 #include <memory>
 #include <optional>
 
 class CollabNetworkService;
 class CollabNamesService;
 class ChatJournal;
+class StickerPackService;
+class CollabMediaStore;
 class DatabasesService;
 class TextReplica;
 class UsersService;
@@ -100,6 +103,10 @@ public:
 	bool sendReplicaSyncRequest(const PeerId& peer,
 		const ReplicaSyncRequest& request, QString* error = nullptr);
 	std::optional<ServiceDescriptor> service(const QString& id) const;
+	/// Дескриптор для отображения общего документа (локального или подключённого):
+	/// учитывает каталог конкретного hostPeer, каталог владельца join и локальный каталог.
+	std::optional<ServiceDescriptor> sharedServiceDescriptor(
+		const QString& serviceId, const PeerId& hostPeer = {}) const;
 	ServiceCatalog catalog() const;
 	ServiceCatalog advertisedCatalog() const;
 	quint64 catalogRevision() const;
@@ -173,7 +180,8 @@ public:
 		int maxUses, QString* token, QString* error = nullptr);
 	bool verifyInvite(const QString& token, InvitePayload* payload,
 		QString* error = nullptr) const;
-	QVector<InviteRecord> invites(const QString& serviceId) const;
+	QVector<InviteRecord> invites(const QString& serviceId = {}) const;
+	QVector<InviteUse> inviteUses(const QString& serviceId = {}) const;
 	bool revokeInvite(const QString& jti, QString* error = nullptr);
 	bool redeemInvite(const PeerId& peer, const QString& token,
 		QString* error = nullptr);
@@ -181,6 +189,11 @@ public:
 		QString* error = nullptr);
 	bool acceptInvite(const QString& address, const QString& token,
 		QString* error = nullptr);
+	/// Асинхронное принятие приглашения без блокировки потока UI.
+	/// Callback вызывается один раз при успехе, отказе или таймауте (не при
+	/// разрушении службы до завершения).
+	void acceptInviteAsync(const QString& address, const QString& token,
+		std::function<void(bool, const QString&)> callback);
 	QVector<PendingGuest> pendingGuests(const QString& serviceId) const;
 	bool approveGuest(const QString& serviceId, const PeerId& peer,
 		ServiceRole role, QString* error = nullptr);
@@ -195,6 +208,27 @@ public:
 	QVector<ChatMessage> localChatHistory(const QString& chatId,
 		int limit = 200) const;
 	bool appendLocalChat(const QString& chatId, const QString& text,
+		QString* error = nullptr);
+	/// Редактировать или удалить своё сообщение в чате/локальной истории.
+	/// `roomId` совпадает с ключом истории (`serviceId` для комнаты, `chatId`
+	/// для личного чата). Чужие сообщения отклоняются.
+	bool editChatMessage(const QString& roomId, const QString& messageId,
+		const QString& text, QString* error = nullptr);
+	bool deleteChatMessage(const QString& roomId, const QString& messageId,
+		QString* error = nullptr);
+
+	/// Общее медиа-хранилище вложений (sha256, тип БД collab_media). Если
+	/// владелец не подключил внешнее, создаёт собственный экземпляр при первом обращении.
+	CollabMediaStore* mediaStore() const;
+	void setMediaStore(CollabMediaStore* store);
+	void setStickerPackService(StickerPackService* service);
+	/// Отправить объект медиа конкретному пиру чанками (по каналу assets, при
+	/// его отсутствии — по control). Перед отправкой целостность известна хранилищу.
+	bool sendMediaToPeer(const PeerId& peer, const QString& hash,
+		QString* error = nullptr);
+	/// Запросить недостающий медиа-объект у пиров комнаты `serviceId` (или у всех
+	/// подключённых пиров, если комната не задана). Повторные запросы троттлятся.
+	bool requestMedia(const QString& hash, const QString& serviceId = {},
 		QString* error = nullptr);
 	bool canEditAllRules(const QString& serviceId,
 		const QString& subject = {}) const;
@@ -223,6 +257,10 @@ public:
 		const QString& itemId) const;
 	void clearLocks(const QString& serviceId = {});
 	QString lockHolderName(const LockLease& lease) const;
+
+	/// Ключ текущего пользователя: им подписаны свои сообщения чата.
+	/// Пусто — пользователь не определён, и свои сообщения не отличаются.
+	QString localSubject() const;
 
 	/// Состояние авторитета локального или подключённого сервиса.
 	std::optional<AuthorityState> authority(const QString& serviceId) const;
@@ -270,10 +308,17 @@ signals:
 	void rolesChanged(const QString& serviceId);
 	void inviteRedeemed(const QString& serviceId, const QString& role);
 	void inviteDenied(const QString& serviceId, const QString& reason);
+	/// Изменение записи выданного приглашения (создание, отзыв, погашение).
+	void invitesChanged(const QString& serviceId);
+	/// Ответ сервера на redeem конкретному узлу: для адресного сопоставления.
+	void inviteRedeemResponse(const PeerId& peer, const QString& serviceId,
+		bool accepted, const QString& role, const QString& reason);
 	void guestRequested(const QString& serviceId, const PeerId& peer,
 		const QString& displayName);
 	void guestChanged(const QString& serviceId);
+	/// Новое или отредактированное сообщение (при редактировании id уже известен).
 	void chatMessageReceived(const QString& serviceId, const ChatMessage& message);
+	void chatMessageRemoved(const QString& serviceId, const QString& messageId);
 	void serverGuestsChanged();
 	void lobbyAccessGranted(const PeerId& peer);
 	void guestChatMessageReceived(const PeerId& peer, const QString& author,

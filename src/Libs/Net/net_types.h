@@ -13,6 +13,28 @@
 using PeerId = QByteArray;   ///< 16 байт отпечатка ключа подписи, hex
 using ChannelId = quint16;
 
+/// Канонический PeerId — 32 строчных ASCII hex-символа. Принимает также
+/// строку повторного hex (64 символа) от старых вызовов с лишним toHex().
+inline PeerId normalizePeerId(const QByteArray& value) {
+	QByteArray trimmed = value.trimmed().toLower();
+	if (trimmed.size() == 64) {
+		trimmed = QByteArray::fromHex(trimmed).toLower();
+	}
+	if (trimmed.size() != 32) {
+		return {};
+	}
+	for (const char c : trimmed) {
+		if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+			return {};
+		}
+	}
+	return trimmed;
+}
+
+inline PeerId peerIdFromHexString(const QString& value) {
+	return normalizePeerId(value.toLatin1());
+}
+
 enum class PeerRole { Host, Guest };
 
 enum class Reliability {
@@ -63,6 +85,8 @@ struct PeerSessionInfo {
 	qint64 rttMs = 0;
 	qint64 connectedAtMs = 0;
 	IdentityCard identity;
+	QHostAddress address;         ///< удалённый адрес сессии (если известен)
+	quint16 port = 0;             ///< удалённый порт сессии (если известен)
 };
 
 struct TransportStats {
@@ -110,6 +134,9 @@ struct TransportConfig {
 	/// Идентичность GNS выводится из peerId; P2P-listen использует virtual port.
 	bool enableP2P = false;
 	quint16 p2pVirtualPort = 0;
+	/// Список STUN-серверов через запятую (host:port) для GNS ICE.
+	/// По умолчанию пусто — GNS не ходит на внешний STUN без явной настройки.
+	QString stunServers;
 
 	/// Резервный TCP-релей (RelayTransport/RelayServer).
 	QHostAddress relayAddress = QHostAddress::LocalHost;

@@ -29,7 +29,9 @@ struct InviteToken {
 	QByteArray signature;
 };
 
-/// Серверная запись выпущенного приглашения (без самого токена).
+/// Серверная запись выпущенного приглашения.
+/// Токен хранится в зашифрованной SQLCipher-базе для повторного копирования;
+/// у старых записей до миграции он пустой.
 struct InviteRecord {
 	QString jti;
 	QString serviceId;
@@ -40,7 +42,27 @@ struct InviteRecord {
 	int maxUses = 1;
 	int uses = 0;
 	bool revoked = false;
+	QString token;
 };
+
+/// Факт одного погашенного использования приглашения.
+struct InviteUse {
+	QString jti;
+	QString subject;
+	qint64 usedAtMs = 0;
+};
+
+enum class InviteStatus {
+	Active,
+	Exhausted,
+	Expired,
+	Revoked,
+};
+
+/// Статус токена с детерминированным приоритетом: отзыв > исчерпание > срок.
+InviteStatus inviteStatus(const InviteRecord& invite, qint64 nowMs);
+QString inviteStatusName(InviteStatus status);
+QString inviteStatusTitle(InviteStatus status);
 
 /// Создаёт base64url-токен, подписанный ключом владельца/админа.
 QByteArray createInviteToken(const InvitePayload& payload,

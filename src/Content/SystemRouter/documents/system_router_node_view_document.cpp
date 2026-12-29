@@ -43,7 +43,7 @@ public:
 	void applyTheme();
 	void loadNode();
 	void updateTitle();
-	/// Применить режим к заголовку и переменной контекста (виджет уже
+	/// Применить режим к виджету и переменной контекста (виджет уже
 	/// переключён или переключается отдельно).
 	void applyEditMode();
 	/// Перечитать узел после завершения текущей операции.
@@ -76,7 +76,7 @@ void SystemRouterNodeViewDocument::Private::setupUi() {
 			launchNodeCommand(node, propertyName);
 		});
 	// Кнопка в заголовке виджета переключает режим: документ обновляет
-	// заголовок вкладки и переменную контекста.
+	// переменную контекста.
 	QObject::connect(view, &SystemRouterNodeViewWidget::editModeChanged, q,
 		[this](bool edit) {
 			editMode = edit;
@@ -156,7 +156,6 @@ void SystemRouterNodeViewDocument::Private::applyEditMode() {
 		q->setVariable(kEditVariable, editMode);
 	}
 
-	updateTitle();
 }
 
 void SystemRouterNodeViewDocument::Private::launchNodeCommands(const TreeNodePtr& node) {
@@ -210,12 +209,9 @@ void SystemRouterNodeViewDocument::Private::updateTitle() {
 		return;
 	}
 
-	// Вкладка узла не называет режим словами: просмотр — это имя узла,
-	// а редактирование отмечается звёздочкой перед именем. Так заголовок
-	// остаётся коротким, а режим виден по отметке.
-	const auto title = editMode
-		? QStringLiteral("*") + node->name()
-		: node->name();
+	// Заголовок хранит только имя узла: маркер modified добавляется во вкладку
+	// централизованно, а режим редактирования хранится в переменной `edit`.
+	const auto title = node->name();
 	if (title == q->title()) {
 		generatedTitle = title;
 		return;
@@ -249,8 +245,8 @@ SystemRouterNodeViewDocument::SystemRouterNodeViewDocument(SystemRouterService* 
 	setObjectName(QStringLiteral("SystemRouterNodeViewDocument"));
 	setGlyph(QStringLiteral("🔍"));
 	// Заголовок по умолчанию — для документа без узла; у вкладки с узлом
-	// заголовком становится имя узла (в редактировании — с отметкой '*').
-	setTitle(editMode ? tr("Редактирование узла") : tr("Просмотр узла"));
+	// заголовком становится имя узла.
+	setTitle(tr("Просмотр узла"));
 	d->generatedTitle = title();
 
 	d->setupUi();

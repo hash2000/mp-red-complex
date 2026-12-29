@@ -106,6 +106,7 @@ private slots:
 	void testProfile_SelectsProfileDirectory();
 	void testProfile_HidesEncryptedStoresWithoutAccess();
 	void testProfile_BootstrapManagerAppliesProfile();
+	void testProfile_BootstrapManagerSyncsEncryptedFlag();
 	void testProfile_LaunchOverridesHavePriority();
 	void testProfile_LaunchOverridesAreNotPersisted();
 	void testProfile_LaunchOverrideRejectsMissingApplication();

@@ -5,17 +5,24 @@
 #include <memory>
 
 class CollabHostService;
+class LanguageService;
+class StickerPackService;
 
 /// Документ чата сервиса (xtype collab-chat).
+///
+/// Сам чат — виджет библиотеки `Libs/CollabChat`; документ связывает его с
+/// сетевым слоем: передаёт хранилище поверх журнала коллаборации, тему,
+/// подсветку и открытие внешнего редактора длинного сообщения.
 class CollabChatDocument final : public DocumentWidget {
 	Q_OBJECT
 
 public:
 	explicit CollabChatDocument(CollabHostService* host,
 		const QString& chatId, const QString& serviceId = {},
-		QWidget* parent = nullptr);
+		LanguageService* languages = nullptr, QWidget* parent = nullptr);
 	~CollabChatDocument() override;
 
+	void setStickerService(StickerPackService* service);
 	void refresh() override;
 
 protected:

@@ -59,6 +59,17 @@ CollabServiceDocument::CollabServiceDocument(CollabHostService* host,
 				"documents action=create, target=collab-audit, id=%1-audit,"
 				" collab.service=%1").arg(serviceId));
 		});
+	connect(d->widget, &CollabServiceWidget::openInvitesRequested, this,
+		[this](const QString& serviceId) {
+			auto* controller = context() ? context()->commandController() : nullptr;
+			if (controller) {
+				controller->executeCommand(QStringLiteral("documents"), {
+					{ QStringLiteral("action"), QStringLiteral("create") },
+					{ QStringLiteral("target"), QStringLiteral("collab-invites") },
+					{ QStringLiteral("collab.service"), serviceId }
+				});
+			}
+		});
 	connect(d->widget, &CollabServiceWidget::openSharedDocumentRequested, this,
 		[this](const QString& serviceId, const QString& documentId) {
 			auto* controller = context() ? context()->commandController() : nullptr;

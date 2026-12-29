@@ -36,6 +36,8 @@ private slots:
   void encryptedDatabase();
   void encryptedDatabaseRestrictedByProfile();
   void registryCreateCopyRemove();
+  void commonDefaultPathsSurviveLogin();
+  void perAliasEncryptionAndSharedRegistry();
   void rollbackIsAtomic();
 
 private:
@@ -307,6 +309,174 @@ void TestDatabasesService::registryCreateCopyRemove() {
   service.reloadDatabases();
   QVERIFY(service.database("router_2"));
   QVERIFY(!service.database("router_copy"));
+}
+
+namespace {
+
+struct ProfileDirEnvGuard {
+  bool wasSet = qEnvironmentVariableIsSet("REDCOMPLEX_PROFILE_DIR");
+  QByteArray previous = qgetenv("REDCOMPLEX_PROFILE_DIR");
+
+  ~ProfileDirEnvGuard() {
+    if (wasSet) {
+      qputenv("REDCOMPLEX_PROFILE_DIR", previous);
+    } else {
+      qunsetenv("REDCOMPLEX_PROFILE_DIR");
+    }
+  }
+};
+
+bool isPlaintextSqliteFile(const QString& path) {
+  QFile file(path);
+  if (!file.open(QIODevice::ReadOnly)) {
+    return false;
+  }
+  const QByteArray header = file.read(16);
+  return header == QByteArray("SQLite format 3\0", 16);
+}
+
+} // namespace
+
+void TestDatabasesService::commonDefaultPathsSurviveLogin() {
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  ProfileDirEnvGuard envGuard;
+  qputenv("REDCOMPLEX_PROFILE_DIR", QDir(dir.path()).absolutePath().toUtf8());
+
+  Resources resources;
+  QVERIFY(resources.load());
+  TestController controller(&resources);
+  addType(controller, "system_router", false,
+    {migration(1, "CREATE TABLE nodes (id INTEGER PRIMARY KEY);")});
+  addType(controller, "stickers", false,
+    {migration(1, "CREATE TABLE packs (id INTEGER PRIMARY KEY);")});
+  DatabasesService service(&resources, controller.globalContext());
+
+  const QString commonData = QDir(dir.path()).filePath("data");
+  const QString expectedRouter = QFileInfo(
+    QDir(commonData).filePath("system_router.db")).absoluteFilePath();
+  const QString expectedStickers = QFileInfo(
+    QDir(commonData).filePath("stickers.db")).absoluteFilePath();
+  QCOMPARE(service.databasePath("system_router"), expectedRouter);
+  QCOMPARE(service.databasePath("stickers"), expectedStickers);
+  QVERIFY(service.connection("stickers"));
+  QVERIFY(service.connection("system_router"));
+
+  service.setEncryptionKey(QByteArray(32, 'u'));
+  const QString hash1 = QStringLiteral("a1b2c3");
+  const QString hash2 = QStringLiteral("b2c3d4");
+  QVERIFY(resources.loadProfile(hash1));
+  QCOMPARE(service.databasePath("system_router"), expectedRouter);
+  QCOMPARE(service.databasePath("stickers"), expectedStickers);
+  service.reloadDatabases();
+
+  QString error;
+  QVERIFY2(service.createDatabase("router_common", "system_router", {}, &error,
+    false, true), qPrintable(error));
+  QVERIFY2(service.createDatabase("router_personal", "system_router", {}, &error,
+    true, false), qPrintable(error));
+  const auto commonInfo = service.database("router_common");
+  const auto personalInfo = service.database("router_personal");
+  QVERIFY(commonInfo && personalInfo);
+  QCOMPARE(commonInfo->resolvedPath, QDir(commonData).filePath("router_common.db"));
+  QVERIFY(commonInfo->shared && !commonInfo->encrypted);
+  QVERIFY(isPlaintextSqliteFile(commonInfo->resolvedPath));
+  QCOMPARE(personalInfo->resolvedPath,
+    QDir(QDir(dir.path()).filePath("users/" + hash1 + "/data"))
+      .filePath("router_personal.db"));
+  QVERIFY(!personalInfo->shared && personalInfo->encrypted);
+  QVERIFY(!isPlaintextSqliteFile(personalInfo->resolvedPath));
+
+  QVERIFY(resources.loadProfile(hash2));
+  service.reloadDatabases();
+  QVERIFY(service.database("router_common"));
+  QVERIFY(!service.database("router_personal"));
+  QCOMPARE(service.databasePath("system_router"), expectedRouter);
+  QCOMPARE(service.databasePath("stickers"), expectedStickers);
+
+  QVERIFY(resources.loadProfile());
+  service.cleadEncryptionKey();
+  service.reloadDatabases();
+  QVERIFY(!resources.allowsEncryptedStores());
+  QVERIFY(service.database("router_common"));
+  QVERIFY(!service.database("router_personal"));
+  QVERIFY(service.connection("stickers"));
+  QVERIFY(service.connection("system_router"));
+  QVERIFY(!service.createDatabase("router_forbidden", "system_router", {}, &error,
+    true, false));
+}
+
+void TestDatabasesService::perAliasEncryptionAndSharedRegistry() {
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  Resources resources;
+  const QString user1Data = QDir(dir.path()).filePath("users/u1/data");
+  resources.Directories.set("path.profile", dir.path());
+  resources.Directories.set("path.databases", user1Data);
+  resources.Directories.set("path.databases.shared", QDir(dir.path()).filePath("data"));
+  resources.Directories.set("path.databases.registry",
+    QDir(dir.path()).filePath("users/u1/databases.yaml"));
+  resources.Directories.set("path.profiles", QDir(dir.path()).filePath("profiles"));
+  TestController controller(&resources);
+  addType(controller, "system_router", false,
+    {migration(1, "CREATE TABLE nodes (id INTEGER PRIMARY KEY, name TEXT);")});
+  DatabasesService service(&resources, controller.globalContext());
+  service.setEncryptionKey(QByteArray(32, 'a'));
+  QVERIFY(resources.selectProfile("u1"));
+
+  QString error;
+  QVERIFY2(service.createDatabase("router_pub", "system_router", {}, &error,
+    false, true), qPrintable(error));
+  QVERIFY2(service.createDatabase("router_priv", "system_router", {}, &error,
+    true, false), qPrintable(error));
+
+  const auto pub = service.database("router_pub");
+  const auto priv = service.database("router_priv");
+  QVERIFY(pub && priv);
+  QVERIFY(pub->shared && !pub->encrypted);
+  QVERIFY(!priv->shared && priv->encrypted);
+  QVERIFY(isPlaintextSqliteFile(pub->resolvedPath));
+  QVERIFY(!isPlaintextSqliteFile(priv->resolvedPath));
+  QVERIFY(QFile::exists(QDir(dir.path()).filePath("databases.yaml")));
+  QVERIFY(QFile::exists(QDir(dir.path()).filePath("users/u1/databases.yaml")));
+  QVERIFY2(service.verifyDatabaseFile("router_priv", priv->resolvedPath, &error),
+    qPrintable(error));
+
+  QVERIFY(service.connection("router_pub")->execute(
+    "INSERT INTO nodes (name) VALUES ('shared-row');"));
+  QVERIFY(service.connection("router_priv")->execute(
+    "INSERT INTO nodes (name) VALUES ('private-row');"));
+
+  // Копирование между открытым и зашифрованным форматом идёт через содержимое,
+  // а не побайтовой копией файла.
+  QVERIFY2(service.copyDatabase("router_pub", "pub_to_priv", {}, &error,
+    true, false), qPrintable(error));
+  QVERIFY2(service.copyDatabase("router_priv", "priv_to_pub", {}, &error,
+    false, true), qPrintable(error));
+  QVERIFY(!isPlaintextSqliteFile(service.databasePath("pub_to_priv")));
+  QVERIFY(isPlaintextSqliteFile(service.databasePath("priv_to_pub")));
+
+  auto checkRow = [](SQLiteConnection* db, const QString& expected) {
+    if (!db) return false;
+    auto reader = db->executeQuery("SELECT name FROM nodes LIMIT 1");
+    return reader && reader->next() && reader->value(0).toString() == expected;
+  };
+  QVERIFY(checkRow(service.connection("pub_to_priv"), QStringLiteral("shared-row")));
+  QVERIFY(checkRow(service.connection("priv_to_pub"), QStringLiteral("private-row")));
+  service.reloadDatabases();
+  QVERIFY(service.database("router_pub") && service.database("router_priv"));
+  QVERIFY(service.database("pub_to_priv")->encrypted);
+  QVERIFY(service.database("priv_to_pub")->shared);
+
+  // Второй пользователь видит общие базы, но не личные базы первого.
+  resources.Directories.set("path.databases", QDir(dir.path()).filePath("users/u2/data"));
+  resources.Directories.set("path.databases.registry",
+    QDir(dir.path()).filePath("users/u2/databases.yaml"));
+  service.reloadDatabases();
+  QVERIFY(service.database("router_pub"));
+  QVERIFY(service.database("priv_to_pub"));
+  QVERIFY(!service.database("router_priv"));
+  QVERIFY(!service.database("pub_to_priv"));
 }
 
 void TestDatabasesService::rollbackIsAtomic() {

@@ -1,5 +1,5 @@
 #include "Libs/DocumentsUI/ui/side_host_panel.h"
-#include "Libs/DocumentsUI/ui/glyph_tool_button.h"
+#include "Libs/BaseWidgets/widgets/glyph_tool_button.h"
 
 #include <QHBoxLayout>
 #include <QHash>

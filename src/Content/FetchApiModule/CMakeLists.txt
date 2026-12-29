@@ -51,6 +51,7 @@ target_link_libraries(TestFetchApi PRIVATE
 	Qt6::Test
 
 	RedComplexFetchApiModule
+	RedComplexTextEditorModule
 	RedComplexEngine
 	RedComplexBase
 	RedComplexBaseWidgets

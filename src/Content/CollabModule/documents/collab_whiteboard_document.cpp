@@ -111,6 +111,7 @@ struct CollabWhiteboardDocument::Private {
 	QPointer<CollabHostService> collabHost;
 	QString collabServiceId;
 	QString collabDocumentId;
+	PeerId hostPeer;
 
 	CollabWhiteboardWidget* widget = nullptr;
 	BoardView* view = nullptr;
@@ -177,6 +178,7 @@ struct CollabWhiteboardDocument::Private {
 	void applyRemoteLocks();
 	void releaseLocalLocks();
 	void bindSharedStorage();
+	void syncSharedTitle();
 	void ensureDefaultStorage();
 	void unlockOfflineBoard();
 	QString boardStreamId() const;
@@ -408,6 +410,26 @@ void CollabWhiteboardDocument::Private::bindSharedStorage() {
 		markSaved();
 		registerBoardDatabase(path);
 	}
+	syncSharedTitle();
+}
+
+void CollabWhiteboardDocument::Private::syncSharedTitle() {
+	if (!q || !collabHost || collabServiceId.isEmpty()) {
+		return;
+	}
+	const auto descriptor = collabHost->sharedServiceDescriptor(
+		collabServiceId, hostPeer);
+	if (!descriptor || descriptor->name.trimmed().isEmpty()) {
+		return;
+	}
+	const QString name = descriptor->name.trimmed();
+	if (q->title() != name) {
+		q->setTitle(name);
+	}
+	if (auto documentContext = q->context(); documentContext
+		&& documentContext->variable(QStringLiteral("location")).toString() != name) {
+		documentContext->setVariable(QStringLiteral("location"), name);
+	}
 }
 
 void CollabWhiteboardDocument::Private::registerBoardDatabase(
@@ -476,6 +498,9 @@ void CollabWhiteboardDocument::Private::ensureDefaultStorage() {
 	registerBoardDatabase(path);
 	setPathVariable(path);
 	q->setTitle(QFileInfo(path).fileName());
+	if (!collabServiceId.isEmpty()) {
+		syncSharedTitle();
+	}
 	autosaveTimer.start();
 }
 
@@ -771,6 +796,9 @@ bool CollabWhiteboardDocument::Private::reloadCurrent() {
 	if (!state.title.isEmpty()) {
 		q->setTitle(state.title);
 	}
+	if (!collabServiceId.isEmpty()) {
+		syncSharedTitle();
+	}
 	if (state.hasView && view) {
 		view->setViewState(state.zoom, state.origin);
 	}
@@ -881,7 +909,9 @@ void CollabWhiteboardDocument::Private::applyRights() {
 void CollabWhiteboardDocument::Private::setPathVariable(const QString& value) {
 	updatingPath = true;
 	q->setVariable(QString::fromLatin1(kPathVariable), value);
-	q->setVariable(QStringLiteral("location"), value);
+	if (collabServiceId.isEmpty()) {
+		q->setVariable(QStringLiteral("location"), value);
+	}
 	updatingPath = false;
 }
 
@@ -1455,6 +1485,12 @@ CollabWhiteboardDocument::CollabWhiteboardDocument(CollabService* service,
 					d->applyRights();
 				}
 			});
+		QObject::connect(d->collabHost, &CollabHostService::servicesChanged,
+			this, [this] { d->syncSharedTitle(); });
+		QObject::connect(d->collabHost, &CollabHostService::remoteCatalogChanged,
+			this, [this](const PeerId&) { d->syncSharedTitle(); });
+		QObject::connect(d->collabHost, &CollabHostService::joinedServicesChanged,
+			this, [this] { d->syncSharedTitle(); });
 		QObject::connect(d->collabHost, &CollabHostService::lockDenied,
 			this, [this](const QString& serviceId, const QString& documentId,
 				const QString& itemId, const QString&, qint64,
@@ -1619,6 +1655,7 @@ bool CollabWhiteboardDocument::openFile(const QString& path) {
 	d->lastDirectory = info.absolutePath();
 	d->setPathVariable(absolute);
 	setTitle(state.title.isEmpty() ? info.fileName() : state.title);
+	d->syncSharedTitle();
 	if (state.hasView && d->view) {
 		d->view->setViewState(state.zoom, state.origin);
 	}
@@ -1660,6 +1697,7 @@ bool CollabWhiteboardDocument::openBuffer(const QString& name) {
 	d->setPathVariable(QString());
 	setTitle(state.title.isEmpty()
 		? displayTitleForBuffer(bufferName) : state.title);
+	d->syncSharedTitle();
 	if (state.hasView && d->view) {
 		d->view->setViewState(state.zoom, state.origin);
 	}
@@ -2049,8 +2087,12 @@ QList<DocumentPropertyGroup> CollabWhiteboardDocument::createPropertyGroups(QWid
 void CollabWhiteboardDocument::onContextAttached() {
 	d->initialized = false;
 	if (auto context = this->context()) {
-		context->setVariableAlias(QStringLiteral("location"),
-			QString::fromLatin1(kPathVariable));
+		d->hostPeer = normalizePeerId(
+			context->variable(QStringLiteral("collab.host")).toByteArray());
+		if (d->collabServiceId.isEmpty()) {
+			context->setVariableAlias(QStringLiteral("location"),
+				QString::fromLatin1(kPathVariable));
+		}
 	}
 
 	d->loadTheme();
@@ -2074,7 +2116,10 @@ void CollabWhiteboardDocument::onContextAttached() {
 	}
 	d->initBoardReplica();
 	d->applyRights();
+	d->syncSharedTitle();
 	d->initialized = true;
+	// MainWindow перезаписывает title типовым «Доска» уже после setContext.
+	QTimer::singleShot(0, this, [this] { d->syncSharedTitle(); });
 }
 
 void CollabWhiteboardDocument::onContextVariableChanged(const QString& name,
