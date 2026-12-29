@@ -57,6 +57,34 @@ constexpr qint64 kMediaTransferTtlMs = 120000;
 constexpr qint64 kMediaRequestThrottleMs = 3000;
 constexpr const char* kGuestChatService = "__guest-room__";
 
+bool parseInviteAddress(const QString& text, QHostAddress* host, quint16* port) {
+	const QString trimmed = text.trimmed();
+	const int separator = trimmed.lastIndexOf(QLatin1Char(':'));
+	if (separator <= 0 || separator >= trimmed.size() - 1) {
+		return false;
+	}
+	QString hostPart = trimmed.left(separator).trimmed();
+	if (hostPart.startsWith(QLatin1Char('[')) && hostPart.endsWith(QLatin1Char(']'))) {
+		hostPart = hostPart.mid(1, hostPart.size() - 2);
+	}
+	bool ok = false;
+	const quint16 parsedPort = trimmed.mid(separator + 1).toUShort(&ok);
+	QHostAddress parsedHost;
+	if (!ok || parsedPort == 0 || !parsedHost.setAddress(hostPart)) {
+		return false;
+	}
+	*host = parsedHost;
+	*port = parsedPort;
+	return true;
+}
+
+bool sameInviteAddress(const QHostAddress& a, const QHostAddress& b) {
+	if (a == b) {
+		return true;
+	}
+	return a.isLoopback() && b.isLoopback();
+}
+
 QString cleanMediaMime(const QString& value) {
 	if (value.size() < 3 || value.size() > 80) {
 		return QStringLiteral("application/octet-stream");
@@ -1631,12 +1659,16 @@ public:
 			const auto accepted = InviteMessages::decodeAccepted(body, &error);
 			if (accepted) {
 				emit q->inviteRedeemed(accepted->serviceId, accepted->role);
+				emit q->inviteRedeemResponse(peer, accepted->serviceId, true,
+					accepted->role, QString());
 			}
 			return;
 		}
 		if (type == QStringLiteral("invite-denied")) {
-			emit q->inviteDenied(body.value(QStringLiteral("service")).toString(),
-				InviteMessages::decodeDeniedReason(body));
+			const QString serviceId = body.value(QStringLiteral("service")).toString();
+			const QString reason = InviteMessages::decodeDeniedReason(body);
+			emit q->inviteDenied(serviceId, reason);
+			emit q->inviteRedeemResponse(peer, serviceId, false, QString(), reason);
 		}
 	}
 
@@ -2607,6 +2639,44 @@ QVector<ServiceDescriptor> CollabHostService::services() const {
 
 std::optional<ServiceDescriptor> CollabHostService::service(const QString& id) const {
 	return d->localCatalog.service(id);
+}
+
+std::optional<ServiceDescriptor> CollabHostService::sharedServiceDescriptor(
+	const QString& serviceId, const PeerId& hostPeer) const {
+	if (serviceId.trimmed().isEmpty()) {
+		return std::nullopt;
+	}
+	const PeerId wantedPeer = normalizePeerId(hostPeer);
+	if (!wantedPeer.isEmpty()) {
+		const auto it = d->remoteCatalogs.constFind(wantedPeer);
+		if (it != d->remoteCatalogs.constEnd()) {
+			const auto descriptor = it.value().service(serviceId);
+			if (descriptor) {
+				return descriptor;
+			}
+		}
+	}
+	if (const auto* runtime = d->runtimeFor(serviceId); runtime
+		&& !runtime->hosting && !runtime->hostPeer.isEmpty()
+		&& (wantedPeer.isEmpty() || normalizePeerId(runtime->hostPeer) == wantedPeer)) {
+		const auto it = d->remoteCatalogs.constFind(normalizePeerId(runtime->hostPeer));
+		if (it != d->remoteCatalogs.constEnd()) {
+			const auto descriptor = it.value().service(serviceId);
+			if (descriptor) {
+				return descriptor;
+			}
+		}
+	}
+	if (const auto local = d->localCatalog.service(serviceId)) {
+		return local;
+	}
+	for (auto it = d->remoteCatalogs.constBegin(); it != d->remoteCatalogs.constEnd(); ++it) {
+		const auto descriptor = it.value().service(serviceId);
+		if (descriptor) {
+			return descriptor;
+		}
+	}
+	return std::nullopt;
 }
 
 QVector<LobbyService> CollabHostService::lobby() const {
@@ -3715,11 +3785,13 @@ bool CollabHostService::createInvite(const QString& serviceId, ServiceRole role,
 	record.issuedAtMs = payload.issuedAtMs;
 	record.expiresAtMs = payload.expiresAtMs;
 	record.maxUses = payload.maxUses;
+	record.token = QString::fromLatin1(encoded);
 	if (d->storage && !d->storage->saveInvite(record, error)) {
 		return fail(error ? *error : QStringLiteral("Не удалось сохранить приглашение."));
 	}
 	d->recordAudit(serviceId, QStringLiteral("invite.create"), payload.jti,
 		payload.role);
+	emit invitesChanged(payload.serviceId);
 	if (token) {
 		*token = QString::fromLatin1(encoded);
 	}
@@ -3780,6 +3852,15 @@ QVector<InviteRecord> CollabHostService::invites(const QString& serviceId) const
 	return records;
 }
 
+QVector<InviteUse> CollabHostService::inviteUses(const QString& serviceId) const {
+	QVector<InviteUse> uses;
+	if (d->storage) {
+		QString error;
+		d->storage->loadInviteUses(serviceId, &uses, &error);
+	}
+	return uses;
+}
+
 bool CollabHostService::revokeInvite(const QString& jti, QString* error) {
 	if (!d->storage) {
 		if (error) {
@@ -3787,9 +3868,17 @@ bool CollabHostService::revokeInvite(const QString& jti, QString* error) {
 		}
 		return false;
 	}
+	QString serviceId;
+	for (const auto& record : invites()) {
+		if (record.jti == jti) {
+			serviceId = record.serviceId;
+			break;
+		}
+	}
 	if (!d->storage->revokeInvite(jti, error)) {
 		return false;
 	}
+	emit invitesChanged(serviceId);
 	return true;
 }
 
@@ -3806,11 +3895,11 @@ bool CollabHostService::redeemInvite(const PeerId& peer, const QString& token,
 		}
 		return false;
 	}
-	if (d->storage && !d->storage->consumeInvite(payload.jti,
+	const QString subject = subjectForPeer(peer);
+	if (d->storage && !d->storage->consumeInvite(payload.jti, subject,
 		QDateTime::currentMSecsSinceEpoch(), error)) {
 		return false;
 	}
-	const QString subject = subjectForPeer(peer);
 	if (d->storage && !d->storage->saveRole(payload.serviceId, subject,
 		*role, error)) {
 		return false;
@@ -3819,6 +3908,7 @@ bool CollabHostService::redeemInvite(const PeerId& peer, const QString& token,
 	d->recordAudit(payload.serviceId, QStringLiteral("invite.redeem"),
 		subject, payload.jti);
 	emit rolesChanged(payload.serviceId);
+	emit invitesChanged(payload.serviceId);
 	return true;
 }
 
@@ -3843,8 +3933,18 @@ bool CollabHostService::acceptInvite(const QString& address, const QString& toke
 		return false;
 	}
 	PeerId target;
+	QHostAddress targetHost;
+	quint16 targetPort = 0;
+	const bool parsedTarget = parseInviteAddress(address, &targetHost, &targetPort);
 	const auto connected = d->network->peers();
-	if (!connected.isEmpty()) {
+	for (const auto& session : connected) {
+		if (parsedTarget && session.port == targetPort
+			&& sameInviteAddress(session.address, targetHost)) {
+			target = session.id;
+			break;
+		}
+	}
+	if (target.isEmpty() && !parsedTarget && !connected.isEmpty()) {
 		target = connected.first().id;
 	}
 	else {
@@ -3904,6 +4004,121 @@ bool CollabHostService::acceptInvite(const QString& address, const QString& toke
 		return false;
 	}
 	return true;
+}
+
+void CollabHostService::acceptInviteAsync(const QString& address,
+	const QString& token, std::function<void(bool, const QString&)> callback) {
+	if (!callback) {
+		return;
+	}
+	if (!d->network) {
+		callback(false, QStringLiteral("Сетевой режим недоступен."));
+		return;
+	}
+	QHostAddress targetHost;
+	quint16 targetPort = 0;
+	if (!parseInviteAddress(address, &targetHost, &targetPort)) {
+		callback(false, QStringLiteral("Адрес сервера должен быть в формате host:port."));
+		return;
+	}
+	const QString cleanToken = token.trimmed();
+	QString error;
+	const auto parsedToken = parseInviteToken(cleanToken.toLatin1(), &error);
+	if (!parsedToken) {
+		callback(false, error);
+		return;
+	}
+	const QString expectedServiceId = parsedToken->payload.serviceId;
+
+	if (!d->network->isRunning() && !d->network->setEnabled(true, &error)) {
+		callback(false, error.isEmpty()
+			? QStringLiteral("Не удалось включить сетевой режим.") : error);
+		return;
+	}
+
+	struct State {
+		int phase = 0;
+		bool finished = false;
+		PeerId targetPeer;
+	};
+	auto state = std::make_shared<State>();
+
+	auto* jobContext = new QObject(this);
+	auto* timer = new QTimer(jobContext);
+	timer->setSingleShot(true);
+	timer->setInterval(5000);
+
+	auto finish = [state, jobContext, timer, callback](bool ok,
+		const QString& message) {
+		if (state->finished) {
+			return;
+		}
+		state->finished = true;
+		timer->stop();
+		jobContext->deleteLater();
+		callback(ok, message);
+	};
+
+	auto startRedeem = [this, state, cleanToken, timer, finish]() {
+		if (state->finished || state->targetPeer.isEmpty()) {
+			return;
+		}
+		QString sendError;
+		if (!sendInvite(state->targetPeer, cleanToken, &sendError)) {
+			finish(false, sendError);
+			return;
+		}
+		timer->start();
+	};
+
+	const auto matchesSession = [targetHost, targetPort](const PeerSessionInfo& session) {
+		return session.port == targetPort
+			&& sameInviteAddress(session.address, targetHost);
+	};
+
+	QObject::connect(d->network.data(), &CollabNetworkService::peerConnected,
+		jobContext, [state, matchesSession, startRedeem](const PeerSessionInfo& session) {
+			if (state->finished || state->phase != 0 || !matchesSession(session)) {
+				return;
+			}
+			state->targetPeer = session.id;
+			state->phase = 1;
+			startRedeem();
+		});
+
+	QObject::connect(this, &CollabHostService::inviteRedeemResponse, jobContext,
+		[state, expectedServiceId, finish](const PeerId& peer, const QString& serviceId,
+			bool accepted, const QString&, const QString& reason) {
+			if (state->finished || state->phase != 1 || peer != state->targetPeer
+				|| serviceId != expectedServiceId) {
+				return;
+			}
+			finish(accepted, accepted ? QString()
+				: (reason.isEmpty() ? QStringLiteral("Приглашение отклонено.") : reason));
+		});
+
+	QObject::connect(timer, &QTimer::timeout, jobContext, [state, finish] {
+		finish(false, state->phase == 0
+			? QStringLiteral("Не удалось подключиться к серверу приглашения.")
+			: QStringLiteral("Приглашение не подтверждено сервером."));
+	});
+
+	PeerId existingPeer;
+	for (const auto& session : d->network->peers()) {
+		if (matchesSession(session)) {
+			existingPeer = session.id;
+			break;
+		}
+	}
+	if (!existingPeer.isEmpty()) {
+		state->targetPeer = existingPeer;
+		state->phase = 1;
+		startRedeem();
+	}
+	else if (!d->network->connectTo(targetHost, targetPort, QString(), &error)) {
+		finish(false, error);
+	}
+	timer->start();
 }
 
 QVector<PendingGuest> CollabHostService::pendingGuests(

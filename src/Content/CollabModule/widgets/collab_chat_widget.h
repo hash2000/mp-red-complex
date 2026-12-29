@@ -1,5 +1,6 @@
 #pragma once
 #include "Content/CollabModule/chat/chat_theme.h"
+#include "Libs/Net/net_types.h"
 
 #include <QString>
 #include <QWidget>
@@ -30,6 +31,10 @@ public:
 
 	/// Перечитать историю и заголовок комнаты.
 	void refresh();
+	/// Обновить только заголовок комнаты без перезагрузки модели ленты.
+	void refreshTitle();
+	/// Узел-хост комнаты для резолва дескриптора удалённого сервиса.
+	void setCollabHostPeer(const PeerId& hostPeer);
 
 	/// Тема оформления. Читает её документ: у виджета нет профиля, а документ
 	/// знает, откуда взять `path.theme`.

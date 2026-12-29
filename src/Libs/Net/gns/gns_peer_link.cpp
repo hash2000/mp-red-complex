@@ -5,6 +5,8 @@
 
 #include <QDebug>
 
+#include <cstring>
+
 namespace {
 
 // Локальный предел очереди на кадры в памяти (не буфер GNS): ограничивает
@@ -174,6 +176,29 @@ void GnsPeerLink::deliver(const QByteArray& data) {
 		return;
 	}
 	receiver->onLinkData(data);
+}
+
+std::optional<QPair<QHostAddress, quint16>> GnsPeerLink::remoteEndpoint() const {
+	if (connection == k_HSteamNetConnection_Invalid || !SteamNetworkingSockets()) {
+		return std::nullopt;
+	}
+	SteamNetConnectionInfo_t info;
+	if (!SteamNetworkingSockets()->GetConnectionInfo(connection, &info)) {
+		return std::nullopt;
+	}
+	QHostAddress address;
+	if (info.m_addrRemote.IsIPv4()) {
+		address = QHostAddress(info.m_addrRemote.GetIPv4());
+	}
+	else {
+		Q_IPV6ADDR ipv6;
+		memcpy(ipv6.c, info.m_addrRemote.m_ipv6, 16);
+		address = QHostAddress(ipv6);
+	}
+	if (address.isNull()) {
+		return std::nullopt;
+	}
+	return qMakePair(address, static_cast<quint16>(info.m_addrRemote.m_port));
 }
 
 HSteamNetConnection GnsPeerLink::handle() const {

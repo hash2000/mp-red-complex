@@ -29,9 +29,14 @@
   «В лобби»; отключённый узел остаётся строкой со статусом «отключен».
   В шапке — кнопки «Сервисы», «Лобби», «Гостевая комната», «Аудит».
   «Рядом» имеет журнал подключений, справку по причинам отключения и
-  глиф-кнопку обновления. Узел без hosted-сервисов по умолчанию только
-  слушает обнаружение и не объявляет себя; для тестов есть
-  «Принудительное обнаружение».
+  глиф-кнопку обновления. Автообнаружение в LAN независимо от сетевого режима:
+  системный параметр и глобальная переменная `collab.discovery` по умолчанию
+  `false`, управляется чекбоксом «Автообнаружение (LAN)» в шапке и командой
+  `collab-network action=discovery, value=true|false` (переключается на ходу
+  без перезапуска транспорта и сохраняется в `options.yaml`; ручное подключение
+  по `host:port` работает при выключенном автообнаружении). Открытые из лобби
+  или карточки сервиса сервисные чат и доска берут имя вкладки (`title`) и
+  шапку чата из `ServiceDescriptor::name` и обновляют его при переименовании.
 - `storage/collab_storage.*` — сервисы узла в зашифрованной базе типа `collab`
   (data/collab.db, SQLCipher):
   `collab_services`, `collab_service_documents`, `collab_deputies`, `collab_access`;
@@ -166,12 +171,20 @@ undo/redo и контент карточек реализованы в `Libs/Boa
   включено.
 - `Libs/Collab/invite/invite_token.*` — подписанный `InvitePayload`
   (`service`, `role`, `jti`, `iat`/`exp`, `maxUses`) и `InviteToken` с карточкой
-  издателя; проверяются карточка, подпись, срок и роль. Таблица
-  `collab_invites`, `createInvite`/`verifyInvite`/`revokeInvite` и команда
-  `collab-invite` реализованы; `redeemInvite` списывает использование и
-  назначает роль. Сетевой обмен `invite-redeem`/`invite-accepted`/
-  `invite-denied` реализован; автоматическое подключение по ссылке и TOFU —
-  следующий шаг.
+  издателя; `InviteRecord` хранит и сам `token` в зашифрованной `collab.db`,
+  а статусы считает чистая `inviteStatus` (`Active`/`Exhausted`/`Expired`/
+  `Revoked` с приоритетом отзыва и исчерпания над сроком). Миграция
+  `20261229120000` добавляет колонку `token` и таблицу `collab_invite_uses`;
+  `consumeInvite` атомарно расходует квоту (`uses < max_uses` в SQL) и пишет
+  принявшего. Команда `collab-invite` (`create`/`list` всех или сервиса/`open`/
+  `revoke`/`verify`/`accept`) и сетевой `invite-redeem`/`accepted`/`denied`
+  работают. Документ-синглтон `collab-invites` (`CollabInvitesDocument` +
+  `CollabInvitesWidget`) показывает таблицу выданных приглашений со статусами,
+  кем приняты и фильтром `collab.service`, позволяет выдать (с копированием
+  токена в буфер), скопировать позже, отозвать и принять приглашение через
+  неблокирующий `acceptInviteAsync` (выбирает пир по `host:port` из полей
+  `PeerSessionInfo::address/port`, а не первого подключённого). Кнопки входа —
+  в «Сети» и «Сервисе»; в DevTools токен маскируется `redactDebugObject`.
 - TOFU: `ServiceTrustMode` (`open`/`guest-room`/`approval`) в дескрипторе,
   `pendingGuests`, `approveGuest`/`denyGuest`/`setTrustMode`, сигналы
   `guestRequested`/`guestChanged`; команды

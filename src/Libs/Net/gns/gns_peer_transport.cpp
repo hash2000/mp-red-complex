@@ -148,6 +148,7 @@ PeerId GnsPeerTransport::localPeerId() const {
 
 void GnsPeerTransport::setLanDiscoveryEnabled(bool enabled) {
 	discoveryEnabled = enabled;
+	config.lanDiscovery = enabled;
 	if (!running) {
 		return;
 	}

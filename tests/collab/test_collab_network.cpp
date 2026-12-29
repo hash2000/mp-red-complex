@@ -21,10 +21,27 @@
 #include "Libs/BaseWidgets/ribbon/document_ribbon.h"
 #include "Libs/BaseWidgets/ribbon/ribbon_button.h"
 #include "Libs/Engine/scripting/system_options/system_options_registry.h"
+#include "Libs/Engine/scripting/system_options/system_options_store.h"
 #include "Libs/Engine/scripting/system_options/system_option.h"
+#include "Libs/Engine/services/services_registry.h"
 #include "Libs/BaseWidgets/editor/widgets/paged_text_editor.h"
 #include "Libs/Engine/scripting/parser/markdown/markdown.h"
 #include "Content/CollabModule/services/collab_network_service.h"
+#include "Content/CollabModule/commands/collab_network_command.h"
+#include "Content/CollabModule/documents/collab_network_document.h"
+#include "Content/CollabModule/documents/collab_lobby_document.h"
+#include "Content/CollabModule/documents/collab_chat_document.h"
+#include "Content/CollabModule/documents/collab_whiteboard_document.h"
+#include "Content/CollabModule/documents/collab_invites_document.h"
+#include "Content/CollabModule/widgets/collab_invites_widget.h"
+#include "Content/CollabModule/documents/collab_invites_document.h"
+#include "Content/CollabModule/widgets/collab_invites_widget.h"
+#include "Content/CollabModule/widgets/collab_network_widget.h"
+#include "Libs/DocumentsUI/documents_ui_controller.h"
+#include "Libs/DocumentsUI/ui/main_window.h"
+#include "Libs/DocumentsUI/scripting/widgets/widget_registry.h"
+#include "Libs/DocumentsUI/commands/widget_zone_command.h"
+#include "Libs/Engine/scripting/command_processor.h"
 #include "Content/CollabModule/services/collab_host_service.h"
 #include "Content/CollabModule/services/collab_e2e.h"
 #include "Content/CollabModule/services/collab_names_service.h"
@@ -61,6 +78,7 @@
 #include <QAbstractScrollArea>
 #include <QApplication>
 #include <QBuffer>
+#include <QCheckBox>
 #include <QClipboard>
 #include <QComboBox>
 #include <QContextMenuEvent>
@@ -89,6 +107,8 @@
 #include <QThread>
 #include <QTimer>
 #include <QToolButton>
+#include <QTreeWidget>
+#include <QTableWidget>
 #include <QUrl>
 
 #include <memory>
@@ -111,6 +131,28 @@ public:
 private:
 	void initContext() override {
 	}
+};
+
+class NetworkCommandRegistry : public ServicesRegistry {
+public:
+	template<typename T>
+	void put(std::unique_ptr<T> service) {
+		registerService<T>(std::move(service));
+	}
+};
+
+class NetworkCommandController final : public TestController {
+public:
+	explicit NetworkCommandController(ServicesRegistry* services)
+		: servicesRegistry(services) {
+	}
+
+	ServicesRegistry* services() const override {
+		return servicesRegistry;
+	}
+
+private:
+	ServicesRegistry* servicesRegistry = nullptr;
 };
 
 QByteArray makeSeed(quint8 start) {
@@ -259,7 +301,7 @@ public:
 		}
 		out->clear();
 		for (const auto& invite : invites) {
-			if (invite.serviceId == serviceId) {
+			if (serviceId.isEmpty() || invite.serviceId == serviceId) {
 				out->append(invite);
 			}
 		}
@@ -271,7 +313,8 @@ public:
 		}
 		return true;
 	}
-	bool consumeInvite(const QString& jti, qint64 nowMs, QString*) override {
+	bool consumeInvite(const QString& jti, const QString& subject, qint64 nowMs,
+		QString*) override {
 		auto it = invites.find(jti);
 		if (it == invites.end() || it.value().revoked
 			|| nowMs > it.value().expiresAtMs
@@ -279,8 +322,29 @@ public:
 			return false;
 		}
 		it.value().uses++;
+		InviteUse use;
+		use.jti = jti;
+		use.subject = subject;
+		use.usedAtMs = nowMs;
+		usesLog.append(use);
 		return true;
 	}
+	bool loadInviteUses(const QString& serviceId, QVector<InviteUse>* out,
+		QString*) const override {
+		if (!out) {
+			return false;
+		}
+		out->clear();
+		for (const auto& use : usesLog) {
+			const auto invite = invites.constFind(use.jti);
+			if (invite != invites.constEnd()
+				&& (serviceId.isEmpty() || invite->serviceId == serviceId)) {
+				out->append(use);
+			}
+		}
+		return true;
+	}
+	QVector<InviteUse> usesLog;
 };
 
 ServiceDescriptor makeServiceDescriptor(const QString& id, const QString& owner,
@@ -327,12 +391,14 @@ std::optional<CollabPresence> findPresence(const QVector<CollabPresence>& list,
 	return std::nullopt;
 }
 
-std::unique_ptr<CollabNetworkService> makeService(TestController& controller,
+std::unique_ptr<CollabNetworkService> makeService(CommandController& controller,
 	LoopbackNetwork& network, quint8 seedStart, const QString& name,
-	bool e2e = false) {
+	bool e2e = false, bool lanDiscovery = true) {
 	// В loopback-тестах порт узла берём случайным, чтобы два узла не
-	// занимали один и тот же номер.
+	// занимали один и тот же номер; автообнаружение явно задано фикстурой.
 	controller.globalContext()->setVariable(QStringLiteral("collab.listenPort"), 0);
+	controller.globalContext()->setVariable(QStringLiteral("collab.discovery"),
+		lanDiscovery);
 
 	const auto keys = Identity::fromMasterSeed(makeSeed(seedStart));
 	if (!keys) {
@@ -379,6 +445,7 @@ std::unique_ptr<CollabNetworkService> makeService(TestController& controller,
 std::unique_ptr<CollabNetworkService> makeGnsService(
 	TestController& controller, quint8 seedStart, const QString& name) {
 	controller.globalContext()->setVariable(QStringLiteral("collab.listenPort"), 0);
+	controller.globalContext()->setVariable(QStringLiteral("collab.discovery"), false);
 	const auto keys = Identity::fromMasterSeed(makeSeed(seedStart));
 	if (!keys) {
 		return nullptr;
@@ -476,6 +543,105 @@ QByteArray makePngBytes(const QColor& color, int width = 40, int height = 32) {
 	return bytes;
 }
 
+class RoomUiController final : public DocumentsUiController {
+public:
+	RoomUiController() : DocumentsUiController(nullptr, nullptr), processor(nullptr) {
+		processor.registerCommand(std::make_unique<WidgetZoneCommand>(
+			QStringLiteral("documents"), MainWindow::WidgetKind::Document));
+	}
+
+	CommandProcessor* commandProcessor() const override {
+		return const_cast<CommandProcessor*>(&processor);
+	}
+	ServicesRegistry* services() const override {
+		return nullptr;
+	}
+
+private:
+	void initContext() override {
+	}
+
+	CommandProcessor processor;
+};
+
+void registerRoomFactories(DocumentsUiController& controller,
+	CollabHostService* host) {
+	auto* registry = controller.widgets();
+	registry->registerFactory({ QStringLiteral("Content.Collab.CollabChatDocument"),
+		QStringLiteral("collab-chat"), false, QStringLiteral("Чат") },
+		[host](const QString&, const WidgetBuildHandler& h) -> QWidget* {
+			const QString serviceId = h.context
+				? h.context->variable(QStringLiteral("collab.service")).toString()
+				: QString();
+			const QString chatId = h.context
+				? h.context->variable(QStringLiteral("chat.id"), h.name).toString()
+				: h.name;
+			return new CollabChatDocument(host, chatId, serviceId, nullptr, h.parent);
+		});
+	registry->registerFactory({
+		QStringLiteral("Content.Collab.CollabWhiteboardDocument"),
+		QStringLiteral("collab-whiteboard"), false, QStringLiteral("Доска") },
+		[host](const QString&, const WidgetBuildHandler& h) -> QWidget* {
+			const QString serviceId = h.context
+				? h.context->variable(QStringLiteral("collab.service")).toString()
+				: QString();
+			const QString documentId = h.context
+				? h.context->variable(QStringLiteral("collab.document"), h.name).toString()
+				: h.name;
+			return new CollabWhiteboardDocument(nullptr, nullptr, nullptr, h.parent,
+				host, serviceId, documentId);
+		});
+	registry->registerFactory({ QStringLiteral("Content.Collab.CollabInvitesDocument"),
+		QStringLiteral("collab-invites"), true, QStringLiteral("Приглашения") },
+		[host](const QString&, const WidgetBuildHandler& h) -> QWidget* {
+			return new CollabInvitesDocument(host, h.parent);
+		});
+}
+
+DocumentWidget* openLobbyOnWindow(MainWindow& window, CollabHostService* host,
+	const QString& id) {
+	return qobject_cast<DocumentWidget*>(window.createWidget(id,
+		MainWindow::WidgetKind::Document, QStringLiteral("Лобби"), QString(),
+		[host]() -> QWidget* { return new CollabLobbyDocument(host, nullptr); },
+		QString(), QStringLiteral("collab-lobby")));
+}
+
+bool clickLobbyEnter(QWidget* lobbyDocument, const QString& serviceId) {
+	auto* tree = lobbyDocument
+		? lobbyDocument->findChild<QTreeWidget*>(QStringLiteral("CollabLobbyTree"))
+		: nullptr;
+	if (!tree) {
+		return false;
+	}
+	for (int i = 0; i < tree->topLevelItemCount(); ++i) {
+		auto* item = tree->topLevelItem(i);
+		if (item && item->data(0, Qt::UserRole).toString() == serviceId) {
+			auto* button = qobject_cast<QToolButton*>(tree->itemWidget(item, 1));
+			if (!button || !button->isEnabled()) {
+				return false;
+			}
+			button->click();
+			return true;
+		}
+	}
+	return false;
+}
+
+ServiceDescriptor makeRoomDescriptor(const QString& id, const QString& name,
+	const QString& documentId, const QString& documentClass,
+	const QString& storageRef = QString()) {
+	auto descriptor = makeServiceDescriptor(id, QStringLiteral("alice"));
+	descriptor.name = name;
+	descriptor.document.id = documentId;
+	descriptor.document.documentClass = documentClass;
+	descriptor.document.title = name;
+	if (!storageRef.isEmpty()) {
+		descriptor.document.storageKind = QStringLiteral("file");
+		descriptor.document.storageRef = storageRef;
+	}
+	return descriptor;
+}
+
 } // namespace
 
 class TestCollabNetwork : public QObject {
@@ -485,6 +651,11 @@ private slots:
 	void testNetwork_DisabledByDefault();
 	void testNetwork_SavedEnabledDoesNotStart();
 	void testNetwork_DiscoversAndConnects();
+	void testNetwork_DiscoveryDisabledByDefaultAndIndependent();
+	void testNetwork_DiscoveryWidgetDocumentCommandAndStore();
+	void testPeerId_NormalizeCanonicalForm();
+	void testDocuments_SharedTitleOwnerLobbyAndRename();
+	void testDocuments_SharedTitleGuestRemoteCatalog();
 	void testHost_ServerGuestApproval();
 	void testHost_PersistsAndManagesServices();
 	void testHost_CatalogExchange();
@@ -509,6 +680,10 @@ private slots:
 	void testInvite_TokenSignAndVerify();
 	void testInvite_RedeemOnce();
 	void testInvite_NetworkRedeem();
+	void testInvite_StatusPriorityAndStorageMigration();
+	void testInvite_HostSignalsAndWidgetTable();
+	void testInvite_SingletonDocumentAndThemeAndTags();
+	void testInvite_AsyncAcceptTargetsAddressWithoutBlocking();
 	void testTofu_GuestRoomApprove();
 	void testChat_RelayAndHistory();
 	void testChatJournal_EditDeleteAndAuthorConflict();
@@ -616,6 +791,329 @@ void TestCollabNetwork::testNetwork_DiscoversAndConnects() {
 	QVERIFY2(bob->setEnabled(false, &error), qPrintable(error));
 	QTRY_VERIFY_WITH_TIMEOUT(bob->peers().isEmpty(), 3000);
 	QTRY_VERIFY_WITH_TIMEOUT(alice->peers().isEmpty(), 3000);
+}
+
+void TestCollabNetwork::testNetwork_DiscoveryDisabledByDefaultAndIndependent() {
+	SystemOptionsRegistry registry;
+	registerCollabSystemOptions(registry);
+	const auto option = registry.option(QStringLiteral("collab.discovery"));
+	QVERIFY(option.has_value());
+	QCOMPARE(option->defaultValue.toBool(), false);
+	{
+		TestController freshController;
+		registry.applyDefaults(*freshController.globalContext());
+		QVERIFY(!freshController.globalContext()
+			->variable(QStringLiteral("collab.discovery")).toBool());
+	}
+
+	LoopbackNetwork network;
+	TestController aliceController;
+	TestController bobController;
+	auto alice = makeService(aliceController, network, 53, QStringLiteral("Alice"),
+		false, false);
+	auto bob = makeService(bobController, network, 54, QStringLiteral("Bob"),
+		false, false);
+	QVERIFY(alice && bob);
+	QVERIFY(!alice->isDiscoveryEnabled());
+	QVERIFY(!bob->isDiscoveryEnabled());
+
+	aliceController.globalContext()->setVariable(QStringLiteral("collab.server"), true);
+	QString error;
+	QVERIFY2(alice->setEnabled(true, &error), qPrintable(error));
+	QVERIFY2(bob->setEnabled(true, &error), qPrintable(error));
+	QVERIFY(!alice->isDiscoveryEnabled());
+	QVERIFY(!bob->isDiscoveryEnabled());
+	QVERIFY(alice->discoveredPeers().isEmpty());
+	QVERIFY(bob->discoveredPeers().isEmpty());
+
+	// Ручное подключение по адресу работает при выключенном автообнаружении.
+	QVERIFY2(bob->connectTo(QHostAddress::LocalHost, alice->localPort(), QString(),
+		&error), qPrintable(error));
+	QTRY_COMPARE_WITH_TIMEOUT(bob->peers().size(), 1, 3000);
+	QTRY_COMPARE_WITH_TIMEOUT(alice->peers().size(), 1, 3000);
+	QVERIFY(!bob->isDiscoveryEnabled());
+	QVERIFY(bob->discoveredPeers().isEmpty());
+
+	// Живое включение не перезапускает транспорт и не рвёт существующую сессию.
+	const quint16 bobPortBefore = bob->localPort();
+	QVERIFY2(bob->setDiscoveryEnabled(true, &error), qPrintable(error));
+	QVERIFY(bob->isDiscoveryEnabled());
+	QVERIFY(!bob->discoveredPeers().isEmpty());
+	QCOMPARE(bob->localPort(), bobPortBefore);
+	QCOMPARE(bob->peers().size(), 1);
+
+	// Прямая запись системного параметра в глобальный контекст тоже применяется.
+	bobController.globalContext()->setVariable(QStringLiteral("collab.discovery"), false);
+	QVERIFY(!bob->isDiscoveryEnabled());
+	QVERIFY(bob->discoveredPeers().isEmpty());
+	QCOMPARE(bob->peers().size(), 1);
+
+	aliceController.globalContext()->setVariable(QStringLiteral("collab.discovery"), true);
+	QVERIFY(alice->isDiscoveryEnabled());
+	QVERIFY(!alice->discoveredPeers().isEmpty());
+	aliceController.globalContext()->setVariable(QStringLiteral("collab.discovery"), false);
+	QVERIFY(!alice->isDiscoveryEnabled());
+	QVERIFY(alice->discoveredPeers().isEmpty());
+	QCOMPARE(alice->peers().size(), 1);
+}
+
+void TestCollabNetwork::testNetwork_DiscoveryWidgetDocumentCommandAndStore() {
+	QTemporaryDir dir;
+	QVERIFY(dir.isValid());
+	Resources resources;
+	resources.Directories.set(QStringLiteral("path.profiles.current"),
+		QDir(dir.path()));
+
+	SystemOptionsRegistry registry;
+	registerCollabSystemOptions(registry);
+	TestController storeController;
+	registry.applyDefaults(*storeController.globalContext());
+	QVERIFY(SystemOptionsStore::save(resources, registry,
+		*storeController.globalContext()));
+	storeController.globalContext()->setVariable(
+		QStringLiteral("collab.discovery"), true);
+	QVERIFY(SystemOptionsStore::load(resources, registry,
+		*storeController.globalContext()));
+	QVERIFY(!storeController.globalContext()
+		->variable(QStringLiteral("collab.discovery")).toBool());
+
+	LoopbackNetwork network;
+	TestController controller;
+	auto service = makeService(controller, network, 55, QStringLiteral("Widget"),
+		false, false);
+	QVERIFY(service);
+	QString error;
+	QVERIFY2(service->setEnabled(true, &error), qPrintable(error));
+
+	CollabNetworkWidget widget(service.get(), nullptr);
+	auto* check = widget.findChild<QCheckBox*>(
+		QStringLiteral("CollabNetworkDiscoveryCheck"));
+	QVERIFY(check != nullptr);
+	QVERIFY(!check->isChecked());
+
+	CollabNetworkDocument document(service.get(), nullptr);
+	document.setContext(controller.globalContext()
+		->createScopedContext(QStringLiteral("netdoc")));
+	QVERIFY(!document.context()->variable(QStringLiteral("network.discovery")).toBool());
+
+	check->click();
+	QVERIFY(check->isChecked());
+	QVERIFY(service->isDiscoveryEnabled());
+	QCOMPARE(document.context()->variable(QStringLiteral("network.discovery")).toBool(),
+		true);
+
+	service->setDiscoveryEnabled(false, &error);
+	QVERIFY(!check->isChecked());
+	QVERIFY(!document.context()->variable(QStringLiteral("network.discovery")).toBool());
+
+	LoopbackNetwork commandNetwork;
+	NetworkCommandRegistry commandRegistry;
+	NetworkCommandController commandController(&commandRegistry);
+	auto commandNetworkService = makeService(commandController, commandNetwork, 56,
+		QStringLiteral("Cmd"), false, false);
+	QVERIFY(commandNetworkService);
+	CollabNetworkService* rawService = commandNetworkService.get();
+	commandRegistry.put(std::move(commandNetworkService));
+	QVERIFY2(rawService->setEnabled(true, &error), qPrintable(error));
+
+	CollabNetworkCommand command;
+	auto commandContext = std::make_shared<CommandContext>(&commandController,
+		commandController.globalContext(), QStringLiteral("cmd"));
+	commandContext->setVariable(QStringLiteral("action"), QStringLiteral("discovery"));
+	commandContext->setVariable(QStringLiteral("value"), QStringLiteral("true"));
+	QVERIFY(command.execute(commandContext));
+	QVERIFY(rawService->isDiscoveryEnabled());
+	QVERIFY(rawService->isNetworkEnabled());
+
+	commandContext->setVariable(QStringLiteral("value"), QStringLiteral("false"));
+	QVERIFY(command.execute(commandContext));
+	QVERIFY(!rawService->isDiscoveryEnabled());
+
+	commandContext->setVariable(QStringLiteral("value"), QStringLiteral("bad"));
+	QVERIFY(!command.execute(commandContext));
+}
+
+void TestCollabNetwork::testPeerId_NormalizeCanonicalForm() {
+	const QByteArray canonical("0123456789abcdef0123456789abcdef");
+	QCOMPARE(normalizePeerId(canonical), canonical);
+	QCOMPARE(normalizePeerId(canonical.toUpper()), canonical);
+	QCOMPARE(normalizePeerId(canonical.toHex()), canonical);
+	QVERIFY(normalizePeerId(QByteArray("short")).isEmpty());
+	QVERIFY(normalizePeerId(QByteArray(32, 'z')).isEmpty());
+	QCOMPARE(peerIdFromHexString(QString::fromLatin1(canonical)), canonical);
+}
+
+void TestCollabNetwork::testDocuments_SharedTitleOwnerLobbyAndRename() {
+	QTemporaryDir chatDir;
+	QVERIFY(chatDir.isValid());
+
+	RoomUiController controller;
+	LoopbackNetwork network;
+	auto networkService = makeService(controller, network, 101, QStringLiteral("Owner"));
+	QVERIFY(networkService);
+	CollabHostService host(networkService.get(), nullptr,
+		std::make_unique<MemoryStorage>());
+
+	QString error;
+	QVERIFY2(host.createService(makeRoomDescriptor(QStringLiteral("svc-board"),
+		QStringLiteral("Доска релиза Альфа"), QStringLiteral("board-1"),
+		QStringLiteral("Content.Collab.CollabWhiteboardDocument")), &error),
+		qPrintable(error));
+	QVERIFY2(host.createService(makeRoomDescriptor(QStringLiteral("svc-chat"),
+		QStringLiteral("Чат команды Альфа"), QStringLiteral("chat-1"),
+		QStringLiteral("Content.Collab.CollabChatDocument"),
+		chatDir.filePath(QStringLiteral("chat-1.db"))), &error), qPrintable(error));
+
+	MainWindow window(controller.globalContext(), nullptr, false);
+	controller.setMainWindow(&window);
+	window.resize(1000, 700);
+	registerRoomFactories(controller, &host);
+
+	auto* lobbyDoc = openLobbyOnWindow(window, &host, QStringLiteral("owner-lobby"));
+	QVERIFY(lobbyDoc);
+	QVERIFY(clickLobbyEnter(lobbyDoc, QStringLiteral("svc-chat")));
+	QVERIFY(clickLobbyEnter(lobbyDoc, QStringLiteral("svc-board")));
+
+	auto* chatDoc = qobject_cast<CollabChatDocument*>(
+		window.document(QStringLiteral("svc-chat-doc-chat-1")));
+	auto* boardDoc = qobject_cast<CollabWhiteboardDocument*>(
+		window.document(QStringLiteral("svc-board-doc-board-1")));
+	QVERIFY(chatDoc != nullptr);
+	QVERIFY(boardDoc != nullptr);
+
+	QTRY_COMPARE_WITH_TIMEOUT(chatDoc->title(),
+		QStringLiteral("Чат команды Альфа"), 2000);
+	QCOMPARE(chatDoc->tabTitle(), QStringLiteral("Чат команды Альфа"));
+	QCOMPARE(window.widgetTitle(QStringLiteral("svc-chat-doc-chat-1")),
+		QStringLiteral("Чат команды Альфа"));
+	QCOMPARE(chatDoc->context()->variable(QStringLiteral("title")).toString(),
+		QStringLiteral("Чат команды Альфа"));
+	auto* channelLabel = chatDoc->findChild<QLabel*>(QStringLiteral("CollabChatChannel"));
+	QVERIFY(channelLabel != nullptr);
+	QTRY_COMPARE(channelLabel->text(), QStringLiteral("Чат команды Альфа"));
+
+	QTRY_COMPARE_WITH_TIMEOUT(boardDoc->title(),
+		QStringLiteral("Доска релиза Альфа"), 2000);
+	QCOMPARE(boardDoc->context()->variable(QStringLiteral("location")).toString(),
+		QStringLiteral("Доска релиза Альфа"));
+	QVERIFY(!boardDoc->isModified());
+
+	// Путь открытия из карточки сервиса (target по полному имени класса).
+	QVERIFY(controller.execute(QStringLiteral(
+		"documents action=create, target=Content.Collab.CollabChatDocument,"
+		" id=via-service-card, collab.service=svc-chat, chat.id=chat-1")));
+	auto* cardChatDoc = qobject_cast<CollabChatDocument*>(
+		window.document(QStringLiteral("via-service-card")));
+	QVERIFY(cardChatDoc != nullptr);
+	QTRY_COMPARE_WITH_TIMEOUT(cardChatDoc->title(),
+		QStringLiteral("Чат команды Альфа"), 2000);
+
+	// Переименование сервиса меняет вкладку и шапку чата, но не другие сервисы.
+	auto renamed = host.service(QStringLiteral("svc-chat")).value();
+	renamed.name = QStringLiteral("Чат команды Бета");
+	QVERIFY2(host.updateService(renamed, &error), qPrintable(error));
+	QTRY_COMPARE_WITH_TIMEOUT(chatDoc->title(),
+		QStringLiteral("Чат команды Бета"), 2000);
+	QTRY_COMPARE(channelLabel->text(), QStringLiteral("Чат команды Бета"));
+	QCOMPARE(boardDoc->title(), QStringLiteral("Доска релиза Альфа"));
+	QCOMPARE(window.size(), QSize(1000, 700));
+
+	controller.setMainWindow(nullptr);
+}
+
+void TestCollabNetwork::testDocuments_SharedTitleGuestRemoteCatalog() {
+	QTemporaryDir chatDir;
+	QVERIFY(chatDir.isValid());
+
+	LoopbackNetwork network;
+	TestController aliceController;
+	auto aliceNet = makeService(aliceController, network, 103, QStringLiteral("Server"),
+		false, false);
+	QVERIFY(aliceNet);
+	CollabHostService aliceHost(aliceNet.get(), nullptr,
+		std::make_unique<MemoryStorage>());
+
+	QString error;
+	QVERIFY2(aliceHost.createService(makeRoomDescriptor(
+		QStringLiteral("svc-remote-chat"), QStringLiteral("Серверный чат планов"),
+		QStringLiteral("chat-1"), QStringLiteral("Content.Collab.CollabChatDocument"),
+		chatDir.filePath(QStringLiteral("server-chat.db"))), &error), qPrintable(error));
+	QVERIFY2(aliceHost.createService(makeRoomDescriptor(
+		QStringLiteral("svc-remote-board"), QStringLiteral("Серверная доска проектов"),
+		QStringLiteral("board-1"),
+		QStringLiteral("Content.Collab.CollabWhiteboardDocument")), &error),
+		qPrintable(error));
+
+	RoomUiController bobController;
+	auto bobNet = makeService(bobController, network, 104, QStringLiteral("Guest"),
+		false, false);
+	QVERIFY(bobNet);
+	CollabHostService bobHost(bobNet.get(), nullptr,
+		std::make_unique<MemoryStorage>());
+
+	QVERIFY2(aliceNet->setEnabled(true, &error), qPrintable(error));
+	QVERIFY2(bobNet->setEnabled(true, &error), qPrintable(error));
+	QVERIFY(!aliceNet->isDiscoveryEnabled());
+	QVERIFY(!bobNet->isDiscoveryEnabled());
+	QVERIFY2(bobNet->connectTo(QHostAddress::LocalHost, aliceNet->localPort(),
+		QString(), &error), qPrintable(error));
+
+	const PeerId alicePeer = aliceNet->localPeerId();
+	QTRY_VERIFY_WITH_TIMEOUT(bobHost.remoteCatalog(alicePeer).has_value()
+		&& bobHost.remoteCatalog(alicePeer)->service(QStringLiteral("svc-remote-chat")).has_value()
+		&& bobHost.remoteCatalog(alicePeer)->service(QStringLiteral("svc-remote-board")).has_value(),
+		3000);
+
+	MainWindow window(bobController.globalContext(), nullptr, false);
+	bobController.setMainWindow(&window);
+	window.resize(1000, 700);
+	registerRoomFactories(bobController, &bobHost);
+
+	auto* lobbyDoc = openLobbyOnWindow(window, &bobHost, QStringLiteral("guest-lobby"));
+	QVERIFY(lobbyDoc);
+	QVERIFY(clickLobbyEnter(lobbyDoc, QStringLiteral("svc-remote-chat")));
+	QVERIFY(clickLobbyEnter(lobbyDoc, QStringLiteral("svc-remote-board")));
+
+	auto* chatDoc = qobject_cast<CollabChatDocument*>(
+		window.document(QStringLiteral("svc-remote-chat-doc-chat-1")));
+	auto* boardDoc = qobject_cast<CollabWhiteboardDocument*>(
+		window.document(QStringLiteral("svc-remote-board-doc-board-1")));
+	QVERIFY(chatDoc != nullptr);
+	QVERIFY(boardDoc != nullptr);
+	QVERIFY(bobHost.isServiceJoined(QStringLiteral("svc-remote-chat")));
+	QVERIFY(bobHost.isServiceJoined(QStringLiteral("svc-remote-board")));
+
+	QTRY_COMPARE_WITH_TIMEOUT(chatDoc->title(),
+		QStringLiteral("Серверный чат планов"), 3000);
+	QCOMPARE(window.widgetTitle(QStringLiteral("svc-remote-chat-doc-chat-1")),
+		QStringLiteral("Серверный чат планов"));
+	auto* channelLabel = chatDoc->findChild<QLabel*>(QStringLiteral("CollabChatChannel"));
+	QVERIFY(channelLabel != nullptr);
+	QTRY_COMPARE(channelLabel->text(), QStringLiteral("Серверный чат планов"));
+
+	QTRY_COMPARE_WITH_TIMEOUT(boardDoc->title(),
+		QStringLiteral("Серверная доска проектов"), 3000);
+	QCOMPARE(boardDoc->context()->variable(QStringLiteral("location")).toString(),
+		QStringLiteral("Серверная доска проектов"));
+
+	// Переименование на сервере приходит через catalog-changed в открытые вкладки.
+	auto renamedChat = aliceHost.service(QStringLiteral("svc-remote-chat")).value();
+	renamedChat.name = QStringLiteral("Чат релиза обновлён");
+	QVERIFY2(aliceHost.updateService(renamedChat, &error), qPrintable(error));
+	auto renamedBoard = aliceHost.service(QStringLiteral("svc-remote-board")).value();
+	renamedBoard.name = QStringLiteral("Доска релиза обновлённая");
+	QVERIFY2(aliceHost.updateService(renamedBoard, &error), qPrintable(error));
+
+	QTRY_COMPARE_WITH_TIMEOUT(chatDoc->title(),
+		QStringLiteral("Чат релиза обновлён"), 3000);
+	QTRY_COMPARE(channelLabel->text(), QStringLiteral("Чат релиза обновлён"));
+	QTRY_COMPARE_WITH_TIMEOUT(boardDoc->title(),
+		QStringLiteral("Доска релиза обновлённая"), 3000);
+	QCOMPARE(boardDoc->context()->variable(QStringLiteral("location")).toString(),
+		QStringLiteral("Доска релиза обновлённая"));
+	QCOMPARE(window.size(), QSize(1000, 700));
+
+	bobController.setMainWindow(nullptr);
 }
 
 void TestCollabNetwork::testHost_ServerGuestApproval() {
@@ -1860,6 +2358,442 @@ void TestCollabNetwork::testInvite_NetworkRedeem() {
 		ServiceRole::Moderator);
 }
 
+void TestCollabNetwork::testInvite_StatusPriorityAndStorageMigration() {
+	const qint64 now = 100000;
+	InviteRecord record;
+	record.maxUses = 2;
+	record.expiresAtMs = now + 10000;
+	QCOMPARE(inviteStatus(record, now), InviteStatus::Active);
+	QCOMPARE(inviteStatus(record, record.expiresAtMs), InviteStatus::Active);
+	record.uses = 2;
+	QCOMPARE(inviteStatus(record, now), InviteStatus::Exhausted);
+	QCOMPARE(inviteStatus(record, now + 20000), InviteStatus::Exhausted);
+	record.revoked = true;
+	QCOMPARE(inviteStatus(record, now), InviteStatus::Revoked);
+	QCOMPARE(inviteStatus(record, now + 20000), InviteStatus::Revoked);
+	record.revoked = false;
+	record.uses = 0;
+	QCOMPARE(inviteStatus(record, now + 20000), InviteStatus::Expired);
+	QVERIFY(!inviteStatusTitle(InviteStatus::Active).isEmpty());
+	QVERIFY(!inviteStatusTitle(InviteStatus::Exhausted).isEmpty());
+	QVERIFY(!inviteStatusTitle(InviteStatus::Expired).isEmpty());
+	QVERIFY(!inviteStatusTitle(InviteStatus::Revoked).isEmpty());
+	QCOMPARE(inviteStatusName(InviteStatus::Active), QStringLiteral("active"));
+
+	QTemporaryDir directory;
+	QVERIFY(directory.isValid());
+	Resources resources;
+	resources.Directories.set(QStringLiteral("path.databases"), QDir(directory.path()));
+	TestController controller;
+	const auto global = controller.globalContext();
+	auto types = makeTypesScope(global);
+	const auto collabType = addDbTypeToScope(types, QStringLiteral("collab"),
+		{}, {}, false);
+	QVERIFY(collabType != nullptr);
+
+	DatabasesService databases(&resources, global);
+	CollabStorage storage(&databases);
+	QString error;
+
+	const qint64 dbNow = QDateTime::currentMSecsSinceEpoch();
+	InviteRecord first;
+	first.jti = QStringLiteral("jti-first");
+	first.serviceId = QStringLiteral("svc-1");
+	first.role = QStringLiteral("member");
+	first.issuer = QStringLiteral("alice");
+	first.issuedAtMs = dbNow - 1000;
+	first.expiresAtMs = dbNow + 60000;
+	first.maxUses = 2;
+	first.token = QStringLiteral("saved-token-1");
+	QVERIFY2(storage.saveInvite(first, &error), qPrintable(error));
+
+	InviteRecord second = first;
+	second.jti = QStringLiteral("jti-second");
+	second.serviceId = QStringLiteral("svc-2");
+	second.token = QStringLiteral("saved-token-2");
+	second.maxUses = 1;
+	QVERIFY2(storage.saveInvite(second, &error), qPrintable(error));
+
+	QVector<InviteRecord> loaded;
+	QVERIFY2(storage.loadInvites(QStringLiteral("svc-1"), &loaded, &error), qPrintable(error));
+	QCOMPARE(loaded.size(), 1);
+	QCOMPARE(loaded.first().token, QStringLiteral("saved-token-1"));
+
+	// Повторное сохранение без токена не стирает уже сохранённый.
+	InviteRecord withoutToken = first;
+	withoutToken.token.clear();
+	QVERIFY2(storage.saveInvite(withoutToken, &error), qPrintable(error));
+	QVERIFY2(storage.loadInvites(QStringLiteral("svc-1"), &loaded, &error), qPrintable(error));
+	QCOMPARE(loaded.first().token, QStringLiteral("saved-token-1"));
+
+	QVERIFY2(storage.loadInvites(QString(), &loaded, &error), qPrintable(error));
+	QCOMPARE(loaded.size(), 2);
+
+	// Два слота расходуются последовательно и фиксируют принявших, третий — отказ.
+	QVERIFY2(storage.consumeInvite(first.jti, QStringLiteral("user:bob"),
+		QDateTime::currentMSecsSinceEpoch(), &error), qPrintable(error));
+	QVERIFY2(storage.consumeInvite(first.jti, QStringLiteral("user:carol"),
+		QDateTime::currentMSecsSinceEpoch(), &error), qPrintable(error));
+	QVERIFY(!storage.consumeInvite(first.jti, QStringLiteral("user:dave"),
+		QDateTime::currentMSecsSinceEpoch(), &error));
+	QVERIFY(!error.isEmpty());
+
+	QVector<InviteUse> uses;
+	QVERIFY2(storage.loadInviteUses(QStringLiteral("svc-1"), &uses, &error), qPrintable(error));
+	QCOMPARE(uses.size(), 2);
+	QCOMPARE(uses.first().subject, QStringLiteral("user:bob"));
+	QCOMPARE(uses.at(1).subject, QStringLiteral("user:carol"));
+	QVERIFY2(storage.loadInviteUses(QString(), &uses, &error), qPrintable(error));
+	QCOMPARE(uses.size(), 2);
+	QVERIFY2(storage.loadInviteUses(QStringLiteral("svc-2"), &uses, &error), qPrintable(error));
+	QVERIFY(uses.isEmpty());
+}
+
+void TestCollabNetwork::testInvite_HostSignalsAndWidgetTable() {
+	LoopbackNetwork network;
+	TestController controller;
+	auto networkService = makeService(controller, network, 231, QStringLiteral("Host"));
+	auto storage = std::make_unique<MemoryStorage>();
+	auto* storageRaw = storage.get();
+	CollabHostService host(networkService.get(), nullptr, std::move(storage));
+
+	QString error;
+	auto serviceA = makeServiceDescriptor(QStringLiteral("svc-a"), QStringLiteral("alice"));
+	serviceA.name = QStringLiteral("Сервис А");
+	QVERIFY2(host.createService(serviceA, &error), qPrintable(error));
+	auto serviceB = makeServiceDescriptor(QStringLiteral("svc-b"), QStringLiteral("alice"));
+	serviceB.name = QStringLiteral("Сервис Б");
+	QVERIFY2(host.createService(serviceB, &error), qPrintable(error));
+
+	const qint64 now = QDateTime::currentMSecsSinceEpoch();
+	const auto addRecord = [&](const QString& jti, const QString& serviceId,
+		int uses, int maxUses, qint64 expires, bool revoked) {
+		InviteRecord record;
+		record.jti = jti;
+		record.serviceId = serviceId;
+		record.role = QStringLiteral("member");
+		record.issuedAtMs = now - 10000;
+		record.expiresAtMs = expires;
+		record.maxUses = maxUses;
+		record.uses = uses;
+		record.revoked = revoked;
+		record.token = QStringLiteral("secret-token-") + jti;
+		return storageRaw->saveInvite(record, nullptr);
+	};
+	QVERIFY(addRecord(QStringLiteral("inv-active"), QStringLiteral("svc-a"), 0, 2,
+		now + 3600000, false));
+	QVERIFY(addRecord(QStringLiteral("inv-exhausted"), QStringLiteral("svc-a"), 1, 1,
+		now + 3600000, false));
+	QVERIFY(addRecord(QStringLiteral("inv-revoked"), QStringLiteral("svc-a"), 0, 2,
+		now - 5000, true));
+	QVERIFY(addRecord(QStringLiteral("inv-expired-b"), QStringLiteral("svc-b"), 0, 1,
+		now - 5000, false));
+
+	QSignalSpy invitesSpy(&host, &CollabHostService::invitesChanged);
+	InviteUse use;
+	use.jti = QStringLiteral("inv-exhausted");
+	use.subject = QStringLiteral("user:boris");
+	use.usedAtMs = now - 1000;
+	storageRaw->usesLog.append(use);
+
+	CollabInvitesDocument document(&host);
+	auto scope = controller.globalContext()->createScopedContext(QStringLiteral("invites"));
+	scope->setVariable(QStringLiteral("collab.service"), QStringLiteral("svc-a"));
+	document.setContext(scope);
+
+	QCOMPARE(document.title(), QStringLiteral("Приглашения"));
+	QCOMPARE(document.widget()->rowCount(), 3);
+	QCOMPARE(document.context()->variable(QStringLiteral("invites.count")).toInt(), 3);
+	QCOMPARE(document.context()->variable(QStringLiteral("invites.active")).toInt(), 1);
+	QCOMPARE(document.context()->variable(QStringLiteral("location")).toString(),
+		QStringLiteral("Приглашения · Сервис А"));
+
+	auto* table = document.widget()->findChild<QTableWidget*>(
+		QStringLiteral("CollabInvitesTable"));
+	QVERIFY(table != nullptr);
+	QCOMPARE(table->columnCount(), 7);
+
+	const auto statusFor = [&](const QString& jti) -> QString {
+		for (int row = 0; row < table->rowCount(); ++row) {
+			const auto* item = table->item(row, 0);
+			if (item && item->data(Qt::UserRole + 1).toString() == jti) {
+				return table->item(row, 2)->data(Qt::UserRole).toString();
+			}
+		}
+		return {};
+	};
+	const auto textContains = [&](const QString& needle) {
+		for (int r = 0; r < table->rowCount(); ++r) {
+			for (int c = 0; c < table->columnCount(); ++c) {
+				if (table->item(r, c)->text().contains(needle)) {
+					return true;
+				}
+			}
+		}
+		return false;
+	};
+
+	QCOMPARE(statusFor(QStringLiteral("inv-active")), QStringLiteral("active"));
+	QCOMPARE(statusFor(QStringLiteral("inv-exhausted")), QStringLiteral("exhausted"));
+	QCOMPARE(statusFor(QStringLiteral("inv-revoked")), QStringLiteral("revoked"));
+	QVERIFY(!statusFor(QStringLiteral("inv-expired-b")).size());
+	QVERIFY(!textContains(QStringLiteral("secret-token-")));
+
+	// Кто принял показан по таблице использований.
+	bool foundUserBoris = false;
+	for (int row = 0; row < table->rowCount(); ++row) {
+		if (table->item(row, 0)->data(Qt::UserRole + 1).toString()
+			== QStringLiteral("inv-exhausted")) {
+			foundUserBoris = table->item(row, 6)->text().contains(QStringLiteral("boris"))
+				|| table->item(row, 6)->text().contains(QStringLiteral("Boris"));
+		}
+	}
+	QVERIFY(foundUserBoris);
+
+	// Отзыв через виджет без диалога обновляет таблицу и статистику через сигнал.
+	document.widget()->revokeInviteId(QStringLiteral("inv-active"));
+	QTRY_VERIFY_WITH_TIMEOUT(invitesSpy.count() >= 1, 1000);
+	QTRY_COMPARE(statusFor(QStringLiteral("inv-active")), QStringLiteral("revoked"));
+	QTRY_COMPARE(document.context()->variable(QStringLiteral("invites.active")).toInt(), 0);
+
+	// Изменение переменной контекста меняет фильтр таблицы; пустой фильтр — все.
+	scope->setVariable(QStringLiteral("collab.service"), QStringLiteral("svc-b"));
+	QTRY_COMPARE(document.widget()->rowCount(), 1);
+	QCOMPARE(statusFor(QStringLiteral("inv-expired-b")), QStringLiteral("expired"));
+	QCOMPARE(document.context()->variable(QStringLiteral("location")).toString(),
+		QStringLiteral("Приглашения · Сервис Б"));
+
+	scope->setVariable(QStringLiteral("collab.service"), QString());
+	QTRY_COMPARE(document.widget()->rowCount(), 4);
+
+	// В debug-событиях DevTools поле token маскируется и в invite-конвертах.
+	const QByteArray rawInvite = QJsonDocument(QJsonObject{
+		{ QStringLiteral("v"), 1 },
+		{ QStringLiteral("type"), QStringLiteral("invite-redeem") },
+		{ QStringLiteral("token"), QStringLiteral("leak-me-not") }
+	}).toJson(QJsonDocument::Compact);
+	QVector<QByteArray> debugPayloads;
+	QObject::connect(&host, &CollabHostService::debugEvent, &document,
+		[&debugPayloads](const CollabDebugEvent& event) {
+			debugPayloads.append(event.payload);
+		});
+	emit networkService->messageReceived(QByteArrayLiteral("peer-x"), 0, rawInvite);
+	QVERIFY(!debugPayloads.isEmpty());
+	for (const auto& payload : debugPayloads) {
+		QVERIFY(!payload.contains("leak-me-not"));
+	}
+	QVERIFY(debugPayloads.first().contains("[secret]"));
+}
+
+void TestCollabNetwork::testInvite_SingletonDocumentAndThemeAndTags() {
+	QTemporaryDir tagDir;
+	QVERIFY(tagDir.isValid());
+
+	LoopbackNetwork network;
+	RoomUiController controller;
+	auto networkService = makeService(controller, network, 241, QStringLiteral("Owner"));
+	auto storage = std::make_unique<MemoryStorage>();
+	auto* storageRaw = storage.get();
+	CollabHostService host(networkService.get(), nullptr, std::move(storage));
+	MainWindow window(controller.globalContext(), nullptr, false);
+	controller.setMainWindow(&window);
+	registerRoomFactories(controller, &host);
+
+	QString error;
+	auto serviceA = makeServiceDescriptor(QStringLiteral("svc-1"), QStringLiteral("alice"));
+	serviceA.name = QStringLiteral("Сервис А");
+	QVERIFY2(host.createService(serviceA, &error), qPrintable(error));
+	auto serviceB = makeServiceDescriptor(QStringLiteral("svc-2"), QStringLiteral("alice"));
+	serviceB.name = QStringLiteral("Сервис Б");
+	QVERIFY2(host.createService(serviceB, &error), qPrintable(error));
+
+	const qint64 now = QDateTime::currentMSecsSinceEpoch();
+	const auto seed = [&](const QString& jti, const QString& serviceId) {
+		InviteRecord record;
+		record.jti = jti;
+		record.serviceId = serviceId;
+		record.role = QStringLiteral("member");
+		record.issuedAtMs = now - 1000;
+		record.expiresAtMs = now + 60000;
+		record.token = jti + QStringLiteral("-token");
+		return storageRaw->saveInvite(record, &error);
+	};
+	QVERIFY(seed(QStringLiteral("jti-a1"), QStringLiteral("svc-1")));
+	QVERIFY(seed(QStringLiteral("jti-a2"), QStringLiteral("svc-1")));
+	QVERIFY(seed(QStringLiteral("jti-b1"), QStringLiteral("svc-2")));
+
+	const QMap<QString, QString> openA{
+		{ QStringLiteral("action"), QStringLiteral("create") },
+		{ QStringLiteral("target"), QStringLiteral("collab-invites") },
+		{ QStringLiteral("collab.service"), QStringLiteral("svc-1") }
+	};
+	QVERIFY(controller.executeCommand(QStringLiteral("documents"), openA));
+	auto* firstDoc = qobject_cast<CollabInvitesDocument*>(
+		window.document(QStringLiteral("collab-invites")));
+	QVERIFY(firstDoc != nullptr);
+	QCOMPARE(firstDoc->title(), QStringLiteral("Приглашения"));
+	QCOMPARE(firstDoc->widget()->rowCount(), 2);
+
+	QMap<QString, QString> openB = openA;
+	openB.insert(QStringLiteral("collab.service"), QStringLiteral("svc-2"));
+	QVERIFY(controller.executeCommand(QStringLiteral("documents"), openB));
+	auto* secondDoc = qobject_cast<CollabInvitesDocument*>(
+		window.document(QStringLiteral("collab-invites")));
+	QCOMPARE(secondDoc, firstDoc);
+	QCOMPARE(firstDoc->context()->variable(QStringLiteral("collab.service")).toString(),
+		QStringLiteral("svc-2"));
+	QTRY_COMPARE(firstDoc->widget()->rowCount(), 1);
+	QCOMPARE(firstDoc->context()->variable(QStringLiteral("invites.count")).toInt(), 1);
+
+	QFile themeFile(QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR)
+		+ QStringLiteral("/assets/themes/dark/documents.yaml"));
+	QVERIFY(themeFile.open(QIODevice::ReadOnly | QIODevice::Text));
+	const QString themeText = QString::fromUtf8(themeFile.readAll());
+	QCOMPARE(themeText.count(QStringLiteral("Content.Collab.CollabInvitesDocument")), 2);
+	const QRegularExpression xtypeColorLine(
+		QStringLiteral("(?m)^\\s*collab-invites:\\s*\"#[0-9a-fA-F]{6}\"\\s*$"));
+	const QRegularExpression xtypeGlyphLine(
+		QStringLiteral("(?m)^\\s*collab-invites:\\s*\"[^\"]+\"\\s*$"));
+	QVERIFY(xtypeColorLine.match(themeText).hasMatch());
+	QVERIFY(xtypeGlyphLine.match(themeText).hasMatch());
+
+	SQLiteConnection tagsDb;
+	QVERIFY(tagsDb.open(QStringLiteral("file=%1;")
+		.arg(tagDir.filePath(QStringLiteral("tags.db")))));
+	QVERIFY(tagsDb.execute(QStringLiteral(
+		"CREATE TABLE \"document_tags\" (\"class_name\" TEXT NOT NULL,"
+		" \"tag\" TEXT NOT NULL, PRIMARY KEY (\"class_name\", \"tag\"));")));
+	QFile tagUp(QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR)
+		+ QStringLiteral("/database_types/migrations/documents/"
+			"20261229120000-up-Add-collab-invites-tags.sql"));
+	QVERIFY(tagUp.open(QIODevice::ReadOnly | QIODevice::Text));
+	QVERIFY(tagsDb.execute(QString::fromUtf8(tagUp.readAll())));
+	auto tagsReader = tagsDb.prepare(QStringLiteral(
+		"SELECT COUNT(*) AS n FROM document_tags"
+		" WHERE class_name = 'Content.Collab.CollabInvitesDocument'"
+		" AND tag IN ('collab', 'collab-settings')"));
+	QVERIFY(tagsReader != nullptr);
+	QVERIFY(tagsReader->execQuesry());
+	QVERIFY(tagsReader->next());
+	QCOMPARE(tagsReader->value(QStringLiteral("n")).toInt(), 2);
+	auto sharedTagsReader = tagsDb.prepare(QStringLiteral(
+		"SELECT COUNT(*) AS n FROM document_tags"
+		" WHERE class_name = 'Content.Collab.CollabInvitesDocument'"
+		" AND tag = 'collab-shared-doc'"));
+	QVERIFY(sharedTagsReader != nullptr);
+	QVERIFY(sharedTagsReader->execQuesry());
+	QVERIFY(sharedTagsReader->next());
+	QCOMPARE(sharedTagsReader->value(QStringLiteral("n")).toInt(), 0);
+
+	controller.setMainWindow(nullptr);
+}
+
+void TestCollabNetwork::testInvite_AsyncAcceptTargetsAddressWithoutBlocking() {
+	LoopbackNetwork network;
+	TestController decoyController;
+	TestController targetController;
+	TestController guestController;
+	auto decoyNet = makeService(decoyController, network, 251, QStringLiteral("Decoy"), true, false);
+	auto targetNet = makeService(targetController, network, 252, QStringLiteral("Target"), true, false);
+	auto guestNet = makeService(guestController, network, 253, QStringLiteral("Guest"), true, false);
+	QVERIFY(decoyNet && targetNet && guestNet);
+
+	auto decoyStorage = std::make_unique<MemoryStorage>();
+	auto* decoyStorageRaw = decoyStorage.get();
+	auto targetStorage = std::make_unique<MemoryStorage>();
+	auto* targetStorageRaw = targetStorage.get();
+	CollabHostService decoyHost(decoyNet.get(), nullptr, std::move(decoyStorage));
+	CollabHostService targetHost(targetNet.get(), nullptr, std::move(targetStorage));
+	CollabHostService guestHost(guestNet.get(), nullptr,
+		std::make_unique<MemoryStorage>());
+
+	QString error;
+	QVERIFY2(decoyHost.createService(makeServiceDescriptor(QStringLiteral("svc-1"),
+		QStringLiteral("decoy")), &error), qPrintable(error));
+	QVERIFY2(targetHost.createService(makeServiceDescriptor(QStringLiteral("svc-1"),
+		QStringLiteral("target")), &error), qPrintable(error));
+
+	const auto keys = Identity::fromMasterSeed(makeSeed(254));
+	QVERIFY(keys.has_value());
+	InvitePayload payload;
+	payload.serviceId = QStringLiteral("svc-1");
+	payload.role = QStringLiteral("member");
+	payload.jti = QStringLiteral("jti-async-target");
+	payload.issuedAtMs = QDateTime::currentMSecsSinceEpoch();
+	payload.expiresAtMs = payload.issuedAtMs + 120000;
+	payload.maxUses = 1;
+	const QString token = QString::fromLatin1(createInviteToken(payload, *keys,
+		QStringLiteral("TargetOwner")));
+
+	InviteRecord record;
+	record.jti = payload.jti;
+	record.serviceId = payload.serviceId;
+	record.role = payload.role;
+	record.issuedAtMs = payload.issuedAtMs;
+	record.expiresAtMs = payload.expiresAtMs;
+	record.maxUses = 1;
+	record.token = token;
+	QVERIFY(decoyStorageRaw->saveInvite(record, &error));
+	QVERIFY(targetStorageRaw->saveInvite(record, &error));
+
+	QVERIFY(decoyNet->setEnabled(true, &error));
+	QVERIFY(targetNet->setEnabled(true, &error));
+	QVERIFY(guestNet->setEnabled(true, &error));
+	// Гостевой узел сначала подключается к «не тому» серверу, потом к целевому.
+	QVERIFY(guestNet->connectTo(QHostAddress::LocalHost, decoyNet->localPort(), QString(), &error));
+	QTRY_COMPARE_WITH_TIMEOUT(guestNet->peers().size(), 1, 3000);
+	QVERIFY(guestNet->connectTo(QHostAddress::LocalHost, targetNet->localPort(), QString(), &error));
+	QTRY_COMPARE_WITH_TIMEOUT(guestNet->peers().size(), 2, 3000);
+
+	const QString targetAddress = QStringLiteral("127.0.0.1:%1").arg(targetNet->localPort());
+	bool callbackCalled = false;
+	bool callbackOk = false;
+	QString callbackMessage;
+	guestHost.acceptInviteAsync(targetAddress, token,
+		[&](bool ok, const QString& message) {
+			callbackCalled = true;
+			callbackOk = ok;
+			callbackMessage = message;
+		});
+	// Метод не блокирует поток и не вызывает callback синхронно на сетевом пути.
+	QVERIFY(!callbackCalled);
+	QTRY_VERIFY_WITH_TIMEOUT(callbackCalled, 5000);
+	QVERIFY2(callbackOk, qPrintable(callbackMessage));
+
+	QVector<InviteRecord> targetInvites = targetHost.invites(QStringLiteral("svc-1"));
+	QVector<InviteRecord> decoyInvites = decoyHost.invites(QStringLiteral("svc-1"));
+	QCOMPARE(targetInvites.size(), 1);
+	QCOMPARE(decoyInvites.size(), 1);
+	QCOMPARE(targetInvites.first().uses, 1);
+	QCOMPARE(decoyInvites.first().uses, 0);
+	QCOMPARE(targetHost.inviteUses(QStringLiteral("svc-1")).size(), 1);
+	QCOMPARE(targetHost.serviceRole(QStringLiteral("svc-1"),
+		targetHost.subjectForPeer(guestNet->localPeerId())), ServiceRole::Member);
+
+	// Повторное принятие исчерпанного токена завершается отказом и одним callback.
+	callbackCalled = false;
+	callbackOk = true;
+	guestHost.acceptInviteAsync(targetAddress, token,
+		[&](bool ok, const QString&) {
+			callbackCalled = true;
+			callbackOk = ok;
+		});
+	QTRY_VERIFY_WITH_TIMEOUT(callbackCalled, 5000);
+	QVERIFY(!callbackOk);
+	QCOMPARE(targetHost.invites(QStringLiteral("svc-1")).first().uses, 1);
+
+	// Неверный формат адреса — честная ошибка без ожидания таймаута.
+	bool badAddressCalled = false;
+	bool badAddressOk = true;
+	guestHost.acceptInviteAsync(QStringLiteral("not-an-address"), token,
+		[&](bool ok, const QString&) {
+			badAddressCalled = true;
+			badAddressOk = ok;
+		});
+	QVERIFY(badAddressCalled);
+	QVERIFY(!badAddressOk);
+}
+
 void TestCollabNetwork::testTofu_GuestRoomApprove() {
 	LoopbackNetwork network;
 	TestController aliceController;
@@ -3045,9 +3979,24 @@ void TestCollabNetwork::testStorage_RoundTrip() {
 		QString::fromUtf8(lobbyMigrationFile.readAll()));
 	lobbyMigration.insert(QStringLiteral("down"),
 		QStringLiteral("ALTER TABLE collab_services DROP COLUMN visible_in_lobby;"));
+	QFile inviteTokenMigrationFile(QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR)
+		+ QStringLiteral("/database_types/migrations/collab/"
+			"20261229120000-up-Invite-token-and-uses.sql"));
+	QVERIFY2(inviteTokenMigrationFile.open(QIODevice::ReadOnly | QIODevice::Text),
+		qPrintable(inviteTokenMigrationFile.fileName()));
+	QVariantMap inviteTokenMigration;
+	inviteTokenMigration.insert(QStringLiteral("version"),
+		QVariant::fromValue<qint64>(20261229120000));
+	inviteTokenMigration.insert(QStringLiteral("description"),
+		QStringLiteral("invite-token-and-uses"));
+	inviteTokenMigration.insert(QStringLiteral("up"),
+		QString::fromUtf8(inviteTokenMigrationFile.readAll()));
+	inviteTokenMigration.insert(QStringLiteral("down"),
+		QStringLiteral("DROP TABLE IF EXISTS collab_invite_uses;"));
 	collabType->setVariable(QStringLiteral("migrations"),
 		QVariantList{ migration, roleMigration, participantsMigration, auditMigration,
-			invitesMigration, trustMigration, chatMigration, lobbyMigration });
+			invitesMigration, trustMigration, chatMigration, lobbyMigration,
+			inviteTokenMigration });
 
 	DatabasesService databases(&resources, global);
 	CollabStorage storage(&databases);
@@ -3129,10 +4078,14 @@ void TestCollabNetwork::testStorage_RoundTrip() {
 	invite.issuedAtMs = 1000;
 	invite.expiresAtMs = 2000;
 	invite.maxUses = 1;
+	invite.token = QStringLiteral("token-one");
 	QVERIFY2(storage.saveInvite(invite, &error), qPrintable(error));
 	QVector<InviteRecord> invites;
 	QVERIFY2(storage.loadInvites(QStringLiteral("svc-1"), &invites, &error),
 		qPrintable(error));
+	QCOMPARE(invites.size(), 1);
+	QCOMPARE(invites.first().token, QStringLiteral("token-one"));
+	QVERIFY2(storage.loadInvites(QString(), &invites, &error), qPrintable(error));
 	QCOMPARE(invites.size(), 1);
 	QVERIFY2(storage.revokeInvite(QStringLiteral("invite-1"), &error),
 		qPrintable(error));

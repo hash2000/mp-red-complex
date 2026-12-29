@@ -96,6 +96,7 @@ public:
 	LanguageService* languages = nullptr;
 	QString serviceId;
 	QString chatId;
+	PeerId hostPeer;
 	QLabel* channelTitle = nullptr;
 	QPushButton* shareButton = nullptr;
 	ChatWidget* chat = nullptr;
@@ -524,12 +525,19 @@ void CollabChatWidget::Private::updateTitle() {
 	}
 
 	if (isPersonal()) {
-		channelTitle->setText(CollabChatWidget::tr("Чат"));
+		if (channelTitle->text() != CollabChatWidget::tr("Чат")) {
+			channelTitle->setText(CollabChatWidget::tr("Чат"));
+		}
 		return;
 	}
 
-	const auto service = host ? host->service(serviceId) : std::nullopt;
-	channelTitle->setText(service ? service->name : CollabChatWidget::tr("Чат"));
+	const auto service = host
+		? host->sharedServiceDescriptor(serviceId, hostPeer) : std::nullopt;
+	const QString text = service && !service->name.isEmpty()
+		? service->name : CollabChatWidget::tr("Чат");
+	if (channelTitle->text() != text) {
+		channelTitle->setText(text);
+	}
 }
 
 CollabChatStorage* CollabChatWidget::Private::storage() const {
@@ -750,6 +758,14 @@ CollabChatWidget::CollabChatWidget(CollabHostService* host,
 	connect(d->model, &Feed::Model::appended, this, [this](const Feed::Entry&) {
 		d->updateTitle();
 	});
+	if (d->host) {
+		connect(d->host, &CollabHostService::servicesChanged, this,
+			[this] { d->updateTitle(); });
+		connect(d->host, &CollabHostService::remoteCatalogChanged, this,
+			[this](const PeerId&) { d->updateTitle(); });
+		connect(d->host, &CollabHostService::joinedServicesChanged, this,
+			[this] { d->updateTitle(); });
+	}
 
 	d->chat->setOwnAuthor(host ? host->localSubject() : QString());
 	refresh();
@@ -838,6 +854,19 @@ void CollabChatWidget::refresh() {
 	if (d->model) {
 		d->model->reload();
 	}
+}
+
+void CollabChatWidget::refreshTitle() {
+	d->updateTitle();
+}
+
+void CollabChatWidget::setCollabHostPeer(const PeerId& hostPeer) {
+	const PeerId normalized = normalizePeerId(hostPeer);
+	if (d->hostPeer == normalized) {
+		return;
+	}
+	d->hostPeer = normalized;
+	d->updateTitle();
 }
 
 const ChatTheme& CollabChatWidget::theme() const {

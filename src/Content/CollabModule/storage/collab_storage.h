@@ -53,8 +53,10 @@ public:
 	bool loadInvites(const QString& serviceId,
 		QVector<InviteRecord>* invites, QString* error = nullptr) const override;
 	bool revokeInvite(const QString& jti, QString* error = nullptr) override;
-	bool consumeInvite(const QString& jti, qint64 nowMs,
+	bool consumeInvite(const QString& jti, const QString& subject, qint64 nowMs,
 		QString* error = nullptr) override;
+	bool loadInviteUses(const QString& serviceId,
+		QVector<InviteUse>* uses, QString* error = nullptr) const override;
 
 private:
 	SQLiteConnection* connection(QString* error) const;

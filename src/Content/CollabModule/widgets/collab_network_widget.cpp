@@ -49,7 +49,7 @@ public:
 	CollabNetworkService* service = nullptr;
 	CollabHostService* host = nullptr;
 	QCheckBox* enabledCheck = nullptr;
-	QCheckBox* forceDiscoveryCheck = nullptr;
+	QCheckBox* discoveryCheck = nullptr;
 	QLabel* statusValue = nullptr;
 	QLabel* peerIdValue = nullptr;
 	QLabel* portValue = nullptr;
@@ -88,12 +88,15 @@ CollabNetworkWidget::CollabNetworkWidget(CollabNetworkService* service,
 	d->enabledCheck = new QCheckBox(QStringLiteral("Сетевой режим"), networkTab);
 	auto* networkHeader = new QHBoxLayout();
 	networkHeader->addWidget(d->enabledCheck);
-	d->forceDiscoveryCheck = new QCheckBox(
-		QStringLiteral("Принудительное обнаружение"), networkTab);
-	d->forceDiscoveryCheck->setToolTip(QStringLiteral(
-		"Объявлять узел в локальной сети, даже если у него нет сервисов. "
-		"Только для тестирования."));
-	networkHeader->addWidget(d->forceDiscoveryCheck);
+	d->discoveryCheck = new QCheckBox(
+		QStringLiteral("Автообнаружение (LAN)"), networkTab);
+	d->discoveryCheck->setObjectName(
+		QStringLiteral("CollabNetworkDiscoveryCheck"));
+	d->discoveryCheck->setToolTip(QStringLiteral(
+		"Автоматически искать узлы в локальной сети и объявлять себя маяком. "
+		"По умолчанию выключено и не зависит от сетевого режима; "
+		"подключение по адресу работает всегда."));
+	networkHeader->addWidget(d->discoveryCheck);
 	networkHeader->addStretch(1);
 	auto* servicesButton = new QPushButton(
 		QStringLiteral("🧩  Сервисы"), networkTab);
@@ -109,6 +112,9 @@ CollabNetworkWidget::CollabNetworkWidget(CollabNetworkService* service,
 	auto* auditButton = new QPushButton(QStringLiteral("🧾  Аудит"), networkTab);
 	auditButton->setToolTip(QStringLiteral("Аудит сервера"));
 	auditButton->setAccessibleName(QStringLiteral("Аудит"));
+	auto* invitesButton = new QPushButton(QStringLiteral("✉  Приглашения"), networkTab);
+	invitesButton->setToolTip(QStringLiteral("Выданные приглашения и их статусы"));
+	invitesButton->setAccessibleName(QStringLiteral("Приглашения"));
 	networkLayout->addLayout(networkHeader);
 
 	auto* form = new QFormLayout();
@@ -121,7 +127,7 @@ CollabNetworkWidget::CollabNetworkWidget(CollabNetworkService* service,
 	form->addRow(QStringLiteral("Порт"), d->portValue);
 	networkLayout->addLayout(form);
 	auto* actionColumn = new QVBoxLayout();
-	for (auto* button : { servicesButton, lobbyButton, guestButton, auditButton }) {
+	for (auto* button : { servicesButton, lobbyButton, guestButton, auditButton, invitesButton }) {
 		button->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
 		actionColumn->addWidget(button);
 	}
@@ -194,20 +200,20 @@ CollabNetworkWidget::CollabNetworkWidget(CollabNetworkService* service,
 			: QStringLiteral("Сетевой режим выключен."), false);
 		refresh();
 	});
-	connect(d->forceDiscoveryCheck, &QCheckBox::toggled, this, [this](bool checked) {
+	connect(d->discoveryCheck, &QCheckBox::toggled, this, [this](bool checked) {
 		if (d->updating || !d->service) {
 			return;
 		}
 		QString error;
-		if (!d->service->setForceDiscovery(checked, &error)) {
-			emit statusMessage(QStringLiteral("Обнаружение не изменено: %1").arg(error),
+		if (!d->service->setDiscoveryEnabled(checked, &error)) {
+			emit statusMessage(QStringLiteral("Автообнаружение не изменено: %1").arg(error),
 				true);
 			refresh();
 			return;
 		}
 		emit statusMessage(checked
-			? QStringLiteral("Принудительное обнаружение включено.")
-			: QStringLiteral("Принудительное обнаружение выключено."), false);
+			? QStringLiteral("Автообнаружение включено.")
+			: QStringLiteral("Автообнаружение выключено."), false);
 	});
 	connect(refreshButton, &QPushButton::clicked, this,
 		&CollabNetworkWidget::refresh);
@@ -290,6 +296,8 @@ CollabNetworkWidget::CollabNetworkWidget(CollabNetworkService* service,
 		&CollabNetworkWidget::openGuestRoomRequested);
 	connect(auditButton, &QPushButton::clicked, this,
 		&CollabNetworkWidget::openAuditRequested);
+	connect(invitesButton, &QPushButton::clicked, this,
+		&CollabNetworkWidget::openInvitesRequested);
 
 	if (d->service) {
 		connect(d->service, &CollabNetworkService::statusChanged, this,
@@ -363,7 +371,7 @@ void CollabNetworkWidget::refresh() {
 
 	d->updating = true;
 	d->enabledCheck->setChecked(d->service->isNetworkEnabled());
-	d->forceDiscoveryCheck->setChecked(d->service->isForceDiscovery());
+	d->discoveryCheck->setChecked(d->service->isDiscoveryEnabled());
 	d->updating = false;
 
 	const bool running = d->service->isRunning();

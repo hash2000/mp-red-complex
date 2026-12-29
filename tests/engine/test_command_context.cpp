@@ -789,13 +789,17 @@ void TestEngine::testContext_ReferenceBootstrap() {
 	const auto* collab = findStore(QStringLiteral("collab"));
 	QVERIFY(collab);
 	QVERIFY(collab->encrypted);
-	QCOMPARE(collab->migrations.size(), size_t(2));
+	QCOMPARE(collab->migrations.size(), size_t(3));
 	QVERIFY(collab->migrations.front().up.contains(
 		QStringLiteral("CREATE TABLE IF NOT EXISTS \"collab_services\"")));
 	QVERIFY(collab->migrations.front().up.contains(
 		QStringLiteral("CREATE TABLE IF NOT EXISTS \"collab_access\"")));
-	QVERIFY(collab->migrations.back().up.contains(
+	auto colorsMigration = collab->migrations.begin();
+	std::advance(colorsMigration, 1);
+	QVERIFY(colorsMigration->up.contains(
 		QStringLiteral("CREATE TABLE IF NOT EXISTS \"collab_participant_colors\"")));
+	QVERIFY(collab->migrations.back().up.contains(
+		QStringLiteral("collab_invite_uses")));
 	QVERIFY(collab->migrations.front().up.contains(
 		QStringLiteral("visible_in_lobby")));
 	QVERIFY(collab->migrations.front().up.contains(

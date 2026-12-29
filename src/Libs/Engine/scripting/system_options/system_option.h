@@ -60,6 +60,7 @@ constexpr const char* kCollabEnabled = "collab.enabled";
 constexpr const char* kCollabListenPort = "collab.listenPort";
 constexpr int kCollabListenPortDefault = 0;
 constexpr const char* kCollabDiscovery = "collab.discovery";
+constexpr bool kCollabDiscoveryDefault = false;
 constexpr const char* kCollabMaxPeers = "collab.maxPeers";
 constexpr int kCollabMaxPeersDefault = 16;
 constexpr int kCollabMaxPeersMinimum = 2;

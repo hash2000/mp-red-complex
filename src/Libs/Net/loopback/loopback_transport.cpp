@@ -98,12 +98,22 @@ bool LoopbackTransport::connectTo(const PeerInfo& peer, const QString& roomPassw
 		return false;
 	}
 
-	auto* target = network->find(peer.id);
+	auto* target = peer.id.isEmpty() ? nullptr : network->find(peer.id);
+	if (!target && peer.port != 0) {
+		for (auto* candidate : network->transports()) {
+			if (candidate && candidate != this && candidate->isRunning()
+				&& candidate->localPort() == peer.port) {
+				target = candidate;
+				break;
+			}
+		}
+	}
 	if (!target || !target->isRunning() || target == this) {
 		return false;
 	}
+	const PeerId targetId = target->localPeerId();
 
-	if (connections.contains(peer.id) || target->connections.contains(localId)) {
+	if (connections.contains(targetId) || target->connections.contains(localId)) {
 		return false;
 	}
 	if (static_cast<quint32>(connections.size()) >= config.maxPeers
@@ -131,7 +141,7 @@ bool LoopbackTransport::connectTo(const PeerInfo& peer, const QString& roomPassw
 	initiator->setLink(std::move(initiatorLink));
 	responder->setLink(std::move(responderLink));
 
-	connections.insert(peer.id, initiator);
+	connections.insert(targetId, initiator);
 	target->connections.insert(localId, responder);
 
 	initiator->startInitiator();
@@ -156,7 +166,14 @@ QVector<PeerSessionInfo> LoopbackTransport::peers() const {
 	QVector<PeerSessionInfo> result;
 	for (const auto& connection : connections) {
 		if (connection && connection->isConnected()) {
-			result.append(connection->session());
+			auto info = connection->session();
+			info.address = QHostAddress::LocalHost;
+			if (network) {
+				if (const auto* remote = network->find(connection->peerId())) {
+					info.port = remote->localPort();
+				}
+			}
+			result.append(info);
 		}
 	}
 	return result;

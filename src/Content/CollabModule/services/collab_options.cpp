@@ -58,9 +58,10 @@ void registerCollabSystemOptions(SystemOptionsRegistry& registry) {
 		SystemOptions::kCollabListenPortDefault, 0, 65535);
 
 	registerCollabOption(registry, SystemOptions::kCollabDiscovery,
-		QStringLiteral("Обнаружение в локальной сети"),
-		QStringLiteral("Рассылать маяк узла в локальной сети."),
-		SystemOptionType::Boolean, true);
+		QStringLiteral("Автообнаружение в локальной сети"),
+		QStringLiteral("Автоматически искать узлы рядом и объявлять себя маяком в LAN. "
+			"По умолчанию выключено и не включается вместе с сервером."),
+		SystemOptionType::Boolean, SystemOptions::kCollabDiscoveryDefault);
 
 	registerCollabIntOption(registry, SystemOptions::kCollabMaxPeers,
 		QStringLiteral("Предел пиров узла"),

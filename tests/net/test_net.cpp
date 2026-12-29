@@ -206,6 +206,7 @@ private slots:
 	void testGns_ConnectsOverLocalhost();
 	void testGns_ConnectsByAddressWithoutPeerId();
 	void testGns_ReliabilityFlagsAndUnreliableChannel();
+	void testGns_LanDiscoveryLiveToggle();
 #endif
 };
 
@@ -945,6 +946,67 @@ void TestNet::testGns_ReliabilityFlagsAndUnreliableChannel() {
 
 	alice.disconnect(bob.localPeerId(), DisconnectReason::LocalRequest);
 	QTRY_VERIFY_WITH_TIMEOUT(!bobListener.disconnected.isEmpty(), 5000);
+}
+
+void TestNet::testGns_LanDiscoveryLiveToggle() {
+	const auto senderKeys = Identity::fromMasterSeed(makeSeed(71));
+	const auto receiverKeys = Identity::fromMasterSeed(makeSeed(72));
+	QVERIFY(senderKeys.has_value());
+	QVERIFY(receiverKeys.has_value());
+	const QByteArray senderId = Identity::peerId(senderKeys->signPublicKey).toLatin1();
+	const quint16 discoveryPort = randomDiscoveryPort();
+
+	LanDiscovery sender;
+	LanDiscoveryConfig senderConfig;
+	senderConfig.appId = QByteArrayLiteral("redcomplex.tools");
+	senderConfig.peerId = senderId;
+	senderConfig.displayName = QStringLiteral("Sender");
+	senderConfig.appVersion = QStringLiteral("test");
+	senderConfig.listenPort = 41999;
+	senderConfig.port = discoveryPort;
+	senderConfig.announceIntervalMs = 100;
+	senderConfig.peerTimeoutMs = 800;
+	QString error;
+	QVERIFY2(sender.start(senderConfig, &error), qPrintable(error));
+
+	auto receiverConfig = makeConfig(*receiverKeys, QStringLiteral("Receiver"),
+		QByteArrayLiteral("redcomplex.tools"), QStringList{});
+	receiverConfig.listenPort = 0;
+	receiverConfig.lanDiscovery = false;
+	receiverConfig.discoveryAnnounce = false;
+	receiverConfig.discoveryPort = discoveryPort;
+	receiverConfig.discoveryIntervalMs = 100;
+	receiverConfig.discoveryTimeoutMs = 800;
+
+	GnsPeerTransport transport;
+	QVERIFY2(transport.start(receiverConfig), "GNS transport did not start");
+
+	const auto seesSender = [&]() {
+		for (const auto& peer : transport.discoveredPeers()) {
+			if (peer.id == senderId) {
+				return true;
+			}
+		}
+		return false;
+	};
+
+	QVERIFY(transport.discoveredPeers().isEmpty());
+	QTest::qWait(300);
+	QVERIFY(!seesSender());
+
+	transport.setLanDiscoveryEnabled(true);
+	QTRY_VERIFY_WITH_TIMEOUT(seesSender(), 5000);
+
+	transport.setLanDiscoveryEnabled(false);
+	QVERIFY(transport.discoveredPeers().isEmpty());
+	QTest::qWait(200);
+	QVERIFY(!seesSender());
+
+	transport.setLanDiscoveryEnabled(true);
+	QTRY_VERIFY_WITH_TIMEOUT(seesSender(), 5000);
+
+	transport.stop();
+	sender.stop();
 }
 #endif
 

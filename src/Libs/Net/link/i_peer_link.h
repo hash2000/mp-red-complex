@@ -2,6 +2,9 @@
 #include "Libs/Net/net_types.h"
 
 #include <QByteArray>
+#include <QPair>
+
+#include <optional>
 
 class IPeerLinkReceiver {
 public:
@@ -27,4 +30,8 @@ public:
 	virtual bool isOpen() const = 0;
 	/// Байты, ожидающие фактической передачи в очереди линка (для backpressure).
 	virtual qint64 pendingBytes() const = 0;
+	/// Удалённый адрес и порт линка, если транспорт их знает.
+	virtual std::optional<QPair<QHostAddress, quint16>> remoteEndpoint() const {
+		return std::nullopt;
+	}
 };

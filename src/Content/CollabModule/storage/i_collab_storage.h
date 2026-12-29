@@ -77,6 +77,8 @@ public:
 		QVector<InviteRecord>* invites, QString* error = nullptr) const = 0;
 	virtual bool revokeInvite(const QString& jti,
 		QString* error = nullptr) = 0;
-	virtual bool consumeInvite(const QString& jti, qint64 nowMs,
-		QString* error = nullptr) = 0;
+	virtual bool consumeInvite(const QString& jti, const QString& subject,
+		qint64 nowMs, QString* error = nullptr) = 0;
+	virtual bool loadInviteUses(const QString& serviceId,
+		QVector<InviteUse>* uses, QString* error = nullptr) const = 0;
 };

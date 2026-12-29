@@ -20,6 +20,7 @@
 #include <QString>
 #include <QVector>
 
+#include <functional>
 #include <memory>
 #include <optional>
 
@@ -102,6 +103,10 @@ public:
 	bool sendReplicaSyncRequest(const PeerId& peer,
 		const ReplicaSyncRequest& request, QString* error = nullptr);
 	std::optional<ServiceDescriptor> service(const QString& id) const;
+	/// Дескриптор для отображения общего документа (локального или подключённого):
+	/// учитывает каталог конкретного hostPeer, каталог владельца join и локальный каталог.
+	std::optional<ServiceDescriptor> sharedServiceDescriptor(
+		const QString& serviceId, const PeerId& hostPeer = {}) const;
 	ServiceCatalog catalog() const;
 	ServiceCatalog advertisedCatalog() const;
 	quint64 catalogRevision() const;
@@ -175,7 +180,8 @@ public:
 		int maxUses, QString* token, QString* error = nullptr);
 	bool verifyInvite(const QString& token, InvitePayload* payload,
 		QString* error = nullptr) const;
-	QVector<InviteRecord> invites(const QString& serviceId) const;
+	QVector<InviteRecord> invites(const QString& serviceId = {}) const;
+	QVector<InviteUse> inviteUses(const QString& serviceId = {}) const;
 	bool revokeInvite(const QString& jti, QString* error = nullptr);
 	bool redeemInvite(const PeerId& peer, const QString& token,
 		QString* error = nullptr);
@@ -183,6 +189,11 @@ public:
 		QString* error = nullptr);
 	bool acceptInvite(const QString& address, const QString& token,
 		QString* error = nullptr);
+	/// Асинхронное принятие приглашения без блокировки потока UI.
+	/// Callback вызывается один раз при успехе, отказе или таймауте (не при
+	/// разрушении службы до завершения).
+	void acceptInviteAsync(const QString& address, const QString& token,
+		std::function<void(bool, const QString&)> callback);
 	QVector<PendingGuest> pendingGuests(const QString& serviceId) const;
 	bool approveGuest(const QString& serviceId, const PeerId& peer,
 		ServiceRole role, QString* error = nullptr);
@@ -297,6 +308,11 @@ signals:
 	void rolesChanged(const QString& serviceId);
 	void inviteRedeemed(const QString& serviceId, const QString& role);
 	void inviteDenied(const QString& serviceId, const QString& reason);
+	/// Изменение записи выданного приглашения (создание, отзыв, погашение).
+	void invitesChanged(const QString& serviceId);
+	/// Ответ сервера на redeem конкретному узлу: для адресного сопоставления.
+	void inviteRedeemResponse(const PeerId& peer, const QString& serviceId,
+		bool accepted, const QString& role, const QString& reason);
 	void guestRequested(const QString& serviceId, const PeerId& peer,
 		const QString& displayName);
 	void guestChanged(const QString& serviceId);

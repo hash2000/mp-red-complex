@@ -44,6 +44,24 @@
 
 ## Фактическое состояние на 2026-12-28
 
+> **Обновление 2026-12-29:** выполнены **шаг 16** (независимое автообнаружение:
+> `collab.discovery` по умолчанию `false`, чекбокс «Автообнаружение (LAN)» в
+> `collab-network`, живое переключение без рестарта транспорта, команда
+> `action=discovery`, удалён тестовый чекбокс «Принудительное обнаружение»),
+> **шаг 17** (`sharedServiceDescriptor` и синхронизация `title`/`location` и
+> шапки чата с `ServiceDescriptor::name` у владельца и гостя, обновление по
+> `catalog-changed`) и **шаг 18** (документ-синглтон `collab-invites` с таблицей
+> выданных приглашений и статусами, миграция `20261229120000` хранения токена и
+> `collab_invite_uses`, сигнал `invitesChanged`, атомарный `consumeInvite`,
+> неблокирующий `acceptInviteAsync` с выбором сервера по `host:port` и исправленный
+> синхронный `acceptInvite`, поля `address`/`port` в `PeerSessionInfo`, кнопки
+> входа из «Сети» и «Сервиса», теги без `collab-shared-doc`, `collab-invite
+> action=open`). Прогон на 2026-12-29: наборы `collab` (3 исполняемых теста, в
+> `TestCollabNetwork` 70 функций), `net`, `ui` (7 исполняемых тестов) и `engine`
+> — 100% зелёные; цель `Launcher` собирается. Ниже в этом разделе сохранён текст среза на
+> 2026-12-28 — формулировки «сейчас не сделано» про discovery и имена вкладок
+> относятся к дате среза, актуальный статус см. в строках 16–17 таблицы раздела 20.
+
 Легенда: ✅ реализовано, 🟡 частично (модель или серверная часть есть, интеграция
 не завершена), ❌ не реализовано. Сборка и тесты при этой ревизии не запускались
 (меняется только документация); выводы сделаны по исходникам, миграциям,
@@ -444,7 +462,7 @@ Libs/Collab
 |---|---|---|
 | `collab.enabled` | `false` | главный выключатель |
 | `collab.listenPort` | `0` | порт узла; `0` — эфемерный (49152–65000). Старое значение 48620 автоматически заменяется на эфемерный, чтобы две копии на одной машине не занимали один UDP-порт |
-| `collab.discovery` | `false` (план шага 16; сейчас в коде `true`) | включать `LanDiscovery` (автообнаружение соседей и объявление по правилу `discoveryAnnounce`); не зависит от `collab.enabled` и `collab.server` |
+| `collab.discovery` | `false` (реализовано в шаге 16) | включать `LanDiscovery` (автообнаружение соседей и объявление маяка); не зависит от `collab.enabled` и `collab.server` |
 | `collab.maxPeers` | `16` | предел одновременных пиров узла; диапазон 2–64; глобальная переменная |
 | `collab.defaultNamePattern` | `{user} · {document}` | шаблон имени нового сервиса |
 | `collab.autoStandby` | `ask` | согласие на роль заместителя: `ask`/`always`/`never` |
@@ -1286,7 +1304,7 @@ P2P не уменьшает суммарный broadcast: всё равно ка
 | `collab-text` | `Content.Collab.CollabTextDocument` | нет | совместный текст старого фасада `CollabService` |
 | `collab-sticker-pack` | `Content.Collab.StickerPackDocument` | нет | пакеты стикеров |
 | `collab-devtools` | `Content.Collab.CollabDevToolsDocument` | да | отладка сетевых событий Collab |
-| `collab-invites` (**план, шаг 18**) | `Content.Collab.CollabInvitesDocument` (план) | да (план) | таблица выданных приглашений и их статусов; выпуск, копирование, отзыв и принятие приглашения |
+| `collab-invites` | `Content.Collab.CollabInvitesDocument` | да | таблица выданных приглашений и их статусов (`active`/`exhausted`/`expired`/`revoked`); фильтр `collab.service`, выпуск, копирование токена, отзыв и принятие приглашения |
 
 Фактическая структура вкладок:
 
@@ -1364,7 +1382,8 @@ collab-authority action=promote, service=<id>
 
 # Приглашения
 collab-invite action=create, service=<id>, role=guest|member|moderator, [ttl=3600], [uses=1]
-collab-invite action=list, [service=<id>]        # при пустом service список сейчас пуст (шаг 18 исправит)
+collab-invite action=list, [service=<id>]        # при пустом service выводит все (реализовано)
+collab-invite action=open, [service=<id>]        # открывает документ collab-invites (реализовано)
 collab-invite action=revoke, jti=<id>
 collab-invite action=verify, token=<base64url>
 collab-invite action=accept, address=<host:port>, token=<base64url>
@@ -1375,11 +1394,11 @@ collab action=host|join|leave|status   # фасад CollabService (port по у�
 ```
 
 Действия из старого плана, которые **не** реализованы (не вызывать как
-существующие): `collab-network action=hidden|alias|alias-reset` и параметр
-`action=discovery` (шаг 16 добавит управление discovery); `collab-service
-action=share`; `collab-access action=grant|revoke` (вместо них `set|remove`);
-`collab-authority action=transfer|handback` и `mode=cold` (шаг 21); действие
-`open` у `collab-invite` (шаг 18).
+существующие): `collab-network action=hidden|alias|alias-reset` (`action=discovery`
+уже реализован в шаге 16); `collab-service action=share`; `collab-access
+action=grant|revoke` (вместо них `set|remove`); `collab-authority
+action=transfer|handback` и `mode=cold` (шаг 21). У `collab-invite` действие
+`open` уже реализовано.
 
 Все значения проверяются теми же сервисами, что и UI: команда не даёт обойти
 права.
@@ -1996,9 +2015,9 @@ UI-проверки: документы и их контексты, редакт
 | 13 | Лобби и видимость | комнаты, вход, `visibleInLobby`, «выгнать всех» | ✅ `CollabLobbyDocument`, миграция `visible_in_lobby`, серверный eject (при approve гостя уточнить политику «лобби ≠ все комнаты» — 18.2) |
 | 14 | Диагностика подключений | журнал GNS, loopback/IPv6, glare | ✅ журнал в «Рядом», `collab.server` для glare, детерминированный выбор сессии (`TestCollabNetwork`) |
 | 15 | Старое «следующая доводка» | ранее объединяло всё несделанное | Заменена конкретными шагами 16–24 ниже (медиа-вложения из неё уже сделаны) |
-| 16 | **Независимое автообнаружение** | `collab.discovery` в глобальном контексте, дефолт `false`, чекбокс в `collab-network`, отвязка от `collab.server`, живой toggle | ❌ открыто — раздел 21. Когда: сеть и сервисы включены, а маяка/сканирования нет; переключатель работает без рестарта транспорта и переживает перезапуск через `options.yaml` |
-| 17 | **Имя вкладки и заголовка по ресурсу** | резолвер локального+удалённого дескриптора, `title`/`location` и шапка чата = `ServiceDescriptor::name` | ❌ открыто — раздел 22. Когда: у владельца (лобби/сервис) и у гостя вкладка чата и доски называется как сервис и обновляется при переименовании |
-| 18 | **Документ `collab-invites`** | таблица выданных приглашений со статусами, хранение токена/принявших, сигнал изменений, выпуск/копия/отзыв и безопасный accept | ❌ открыто — раздел 23. Когда: UI и `collab-invite` показывают корректные статусы, redeem из документа пускает приглашённого в сервис, окно не блокируется |
+| 16 | **Независимое автообнаружение** | `collab.discovery` в глобальном контексте, дефолт `false`, чекбокс в `collab-network`, отвязка от `collab.server`, живой toggle | ✅ 2026-12-29 (раздел 21): `kCollabDiscoveryDefault = false`, `isDiscoveryEnabled`/`setDiscoveryEnabled`, `GnsPeerTransport` обновляет `config.lanDiscovery` (живой off→on), чекбокс `CollabNetworkDiscoveryCheck` и `network.discovery`, `collab-network action=discovery, value=true\|false`, удалён `forceDiscovery`; тесты `testNetwork_Discovery*` и `testGns_LanDiscoveryLiveToggle` |
+| 17 | **Имя вкладки и заголовка по ресурсу** | резолвер локального+удалённого дескриптора, `title`/`location` и шапка чата = `ServiceDescriptor::name` | ✅ 2026-12-29 (раздел 22): `CollabHostService::sharedServiceDescriptor`, `normalizePeerId`, `CollabChatDocument`/`CollabChatWidget`/`CollabWhiteboardDocument` синхронизируют имя с сервисом (в т.ч. после `MainWindow::setTitle` и переименования по `catalog-changed`); `collab.host` передаётся каноническим hex; тесты `testDocuments_SharedTitleOwnerLobbyAndRename` и `testDocuments_SharedTitleGuestRemoteCatalog` |
+| 18 | **Документ `collab-invites`** | таблица выданных приглашений со статусами, хранение токена/принявших, сигнал изменений, выпуск/копия/отзыв и безопасный accept | ✅ 2026-12-29 (раздел 23): `CollabInvitesDocument`/`CollabInvitesWidget` (синглтон с `collab.service`, колонки без вывода самого токена), `InviteStatus` и `inviteStatus*` в `Libs/Collab/invite`, миграции `collab/20261229120000` (`token` + `collab_invite_uses`) и `documents/20261229120000` (теги `collab`/`collab-settings`), атомарный `consumeInvite`, `invitesChanged`, `acceptInviteAsync` без `QEventLoop` и по точному `address` (сессии несут `address`/`port`), кнопки в «Сети» и «Сервисе», тема и `collab-invite open/list`; тесты `testInvite_StatusPriorityAndStorageMigration`, `testInvite_HostSignalsAndWidgetTable`, `testInvite_SingletonDocumentAndThemeAndTags`, `testInvite_AsyncAcceptTargetsAddressWithoutBlocking` |
 | 19 | **Сервер из-за NAT без обязательного сервиса** | UPnP IGD + NAT-PMP/PCP маппинг порта, наблюдаемый адрес, IPv6; затем GNS ICE + custom signaling через пиров/ручной код; опциональный peer/self-релей | ❌ открыто — раздел 24. Когда: внешний клиент (другая сеть, напр. мобильный интернет) подключается к серверу за NAT провайдерского Wi-Fi без нашего облачного сервера; fallback и путь соединения честно показаны |
 | 20 | **Права, presence и доска (доводка 6–8)** | покарточные ключи в серверных операциях и UI, скрытие контента на сервере, панорама/зум в read-only, отправка курсоров и монтирование `CollabPresenceOverlay`, защита `peer` в presence | ❌ открыто — раздел 25. Когда: гость без права не меняет карточку ни действием UI, ни пакетом; контент не приходит в снимке; наблюдатель двигает камеру; курсоры с локальными именами видны на доске |
 | 21 | **Отказоустойчивость (доводка 9)** | подписанные claim/ack и `AuthorityElection` в `CollabHostService`, журнал голосов, fencing ведущего, hot/cold + согласие + снапшот, transfer/handback, reconnect клиентов, уведомления и баннеры | ❌ открыто — раздел 26. Когда: на ≥ 3 голосующих узлах убитый ведущий заменяется выбранным с кворумом ведущим за ≤ 10 с, клиенты переподключаются и продолжают править; transfer/handback и cold работают; переменная и баннер обновляются |
@@ -2420,13 +2439,11 @@ QString inviteStatusTitle(InviteStatus status);     // Активно|Исчер
      точечных операций эмитить реальный `serviceId` — виджет сравнивает
      `signalServiceId` с текущим фильтром и `row.serviceId`) и эмитить его
      после успешных `createInvite`, `revokeInvite` и `redeemInvite`;
-   - **безопасность логов/DevTools:** `Private::recordDebugEvent` сейчас
-     складывает JSON всех исходящих/входящих сообщений в память событий
-     DevTools — для `invite-redeem` туда попадает полный токен. Маскировать
-     значение поля `token` (заменять на `"***"` или `<redacted>`) при записи
-     debug-событий для типов `invite-*` (и в будущих логах, отображающих тело
-     `invite-redeem`), иначе документ/кнопка «Копировать токен» бессмысленно
-     дублируются утечкой в отладочный журнал.
+   - **безопасность логов/DevTools:** проверено при реализации — маскирование
+     **уже работает** в `Private::redactDebugObject` (ключи, содержащие `token`,
+     `password`, `secret`, заменяются на `"[secret]"`). Изменение кода не
+     потребовалось; добавлен регрессионный тест, что в `debugEvent` для
+     `invite-redeem` уходит `"[secret]"`, а не значение токена.
 4. **Исправление `acceptInvite` и команды принятия:**
    - Причина выбора `connected.first()` — в `PeerSessionInfo` нет адреса пира
      (структура хранит только `id`, имя, роль, features, RTT, `connectedAtMs`,

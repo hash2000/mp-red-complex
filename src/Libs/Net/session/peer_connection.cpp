@@ -222,6 +222,12 @@ PeerSessionInfo PeerConnection::session() const {
 	info.rttMs = rttMs;
 	info.connectedAtMs = connectedAtMs;
 	info.identity = remoteMessage.card;
+	if (peerLink) {
+		if (const auto endpoint = peerLink->remoteEndpoint()) {
+			info.address = endpoint->first;
+			info.port = endpoint->second;
+		}
+	}
 	return info;
 }
 

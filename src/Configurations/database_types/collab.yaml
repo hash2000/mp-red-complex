@@ -18,3 +18,7 @@ migrations:
     description: Participant colors
     up: database_types/migrations/collab/20261223120000-up-Participant-colors.sql
     down: database_types/migrations/collab/20261223120000-down.sql
+  - version: 20261229120000
+    description: Invite token and redemption uses
+    up: database_types/migrations/collab/20261229120000-up-Invite-token-and-uses.sql
+    down: database_types/migrations/collab/20261229120000-down.sql

@@ -17,6 +17,7 @@
 #include "Content/CollabModule/documents/collab_network_document.h"
 #include "Content/CollabModule/documents/collab_services_document.h"
 #include "Content/CollabModule/documents/collab_service_document.h"
+#include "Content/CollabModule/documents/collab_invites_document.h"
 #include "Content/CollabModule/documents/collab_guest_room_document.h"
 #include "Content/CollabModule/documents/collab_chat_document.h"
 #include "Content/CollabModule/documents/sticker_pack_document.h"
@@ -402,6 +403,14 @@ void WidgetsBuilder::Private::registerAll() {
 			return host
 				? new CollabServiceDocument(host, handler.name, handler.parent)
 				: nullptr;
+		});
+	registry->registerFactory({ "Content.Collab.CollabInvitesDocument",
+		"collab-invites", /*singletone*/ true, QStringLiteral("Приглашения") },
+		[](const QString& type, const WidgetBuildHandler& handler) -> QWidget* {
+			auto* host = requiredService<CollabHostService>(
+				servicesFor(type, handler), type, "CollabHostService");
+			return host
+				? new CollabInvitesDocument(host, handler.parent) : nullptr;
 		});
 	registry->registerFactory({ "Content.Collab.CollabGuestRoomDocument",
 		"collab-guest-room", /*singletone*/ true,

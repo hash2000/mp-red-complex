@@ -16,6 +16,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QPointer>
+#include <QTimer>
 #include <QUuid>
 #include <QVBoxLayout>
 
@@ -25,6 +26,8 @@ struct CollabChatDocument::Private {
 	LanguageService* languages = nullptr;
 	QString chatId;
 	QString serviceId;
+	PeerId hostPeer;
+	QString lastSharedTitle;
 	CollabChatWidget* widget = nullptr;
 
 	/// Внешний редактор длинного сообщения: один на документ.
@@ -39,6 +42,7 @@ struct CollabChatDocument::Private {
 
 	/// Прочитать тему чата из профиля и отдать её виджету.
 	void loadTheme();
+	void syncSharedTitle();
 	void openEditor(const QString& text);
 	void applyEditorState(const std::shared_ptr<CommandContext>& editorContext,
 		const std::shared_ptr<ContextBuffer>& buffer);
@@ -94,6 +98,14 @@ CollabChatDocument::CollabChatDocument(CollabHostService* host,
 		});
 	connect(d->widget, &CollabChatWidget::manageStickerPacksRequested, this,
 		[this] { d->openStickerPackManager(); });
+	if (host && !serviceId.isEmpty()) {
+		connect(host, &CollabHostService::servicesChanged, this,
+			[this] { d->syncSharedTitle(); });
+		connect(host, &CollabHostService::remoteCatalogChanged, this,
+			[this](const PeerId&) { d->syncSharedTitle(); });
+		connect(host, &CollabHostService::joinedServicesChanged, this,
+			[this] { d->syncSharedTitle(); });
+	}
 }
 
 CollabChatDocument::~CollabChatDocument() = default;
@@ -192,12 +204,17 @@ void CollabChatDocument::refresh() {
 	if (d->widget) {
 		d->widget->refresh();
 	}
+	d->syncSharedTitle();
 }
 
 void CollabChatDocument::onContextAttached() {
 	if (auto documentContext = context()) {
-		const auto service = d->serviceId.isEmpty()
-			? std::nullopt : d->host->service(d->serviceId);
+		d->hostPeer = normalizePeerId(
+			documentContext->variable(QStringLiteral("collab.host")).toByteArray());
+		d->widget->setCollabHostPeer(d->hostPeer);
+		const auto service = (d->serviceId.isEmpty() || !d->host)
+			? std::nullopt
+			: d->host->sharedServiceDescriptor(d->serviceId, d->hostPeer);
 		documentContext->setVariable(QStringLiteral("location"),
 			service ? service->name : QStringLiteral("Чат"));
 		documentContext->setVariable(QStringLiteral("chat.id"), d->chatId);
@@ -206,8 +223,36 @@ void CollabChatDocument::onContextAttached() {
 				d->serviceId);
 		}
 	}
+	d->syncSharedTitle();
 	// Тему читает документ: только у него есть доступ к профилю.
 	d->loadTheme();
+	// MainWindow выставляет title команды («Чат») после setContext/onContextAttached.
+	QTimer::singleShot(0, this, [this] { d->syncSharedTitle(); });
+}
+
+void CollabChatDocument::Private::syncSharedTitle() {
+	if (!widget || serviceId.isEmpty()) {
+		if (widget) {
+			widget->refreshTitle();
+		}
+		return;
+	}
+	if (!host) {
+		return;
+	}
+	const auto descriptor = host->sharedServiceDescriptor(serviceId, hostPeer);
+	if (descriptor && !descriptor->name.trimmed().isEmpty()) {
+		const QString name = descriptor->name.trimmed();
+		lastSharedTitle = name;
+		if (q->title() != name) {
+			q->setTitle(name);
+		}
+		if (auto documentContext = q->context(); documentContext
+			&& documentContext->variable(QStringLiteral("location")).toString() != name) {
+			documentContext->setVariable(QStringLiteral("location"), name);
+		}
+	}
+	widget->refreshTitle();
 }
 
 void CollabChatDocument::Private::openEditor(const QString& text) {

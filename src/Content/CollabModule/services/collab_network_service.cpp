@@ -260,7 +260,8 @@ bool CollabNetworkService::Private::startTransport(QString* error) {
 			probe.close();
 		}
 	}
-	config.lanDiscovery = readBool(SystemOptions::kCollabDiscovery, true);
+	config.lanDiscovery = readBool(SystemOptions::kCollabDiscovery,
+		SystemOptions::kCollabDiscoveryDefault);
 	config.roomPassword = roomPassword.toUtf8();
 	config.maxPeers = static_cast<quint32>(qBound(
 		SystemOptions::kCollabMaxPeersMinimum,
@@ -356,6 +357,14 @@ void CollabNetworkService::Private::connectContext() {
 				}
 				return;
 			}
+			if (name == optionName(SystemOptions::kCollabDiscovery)) {
+				if (transport && transport->isRunning()) {
+					transport->setLanDiscoveryEnabled(value.toBool());
+				}
+				emit q->statusChanged();
+				emit q->peersChanged();
+				return;
+			}
 			if (!enabled) {
 				return;
 			}
@@ -364,12 +373,6 @@ void CollabNetworkService::Private::connectContext() {
 				QString error;
 				if (!restartTransport(&error)) {
 					emit q->errorOccurred(error);
-				}
-			}
-			else if (name == optionName(SystemOptions::kCollabDiscovery)) {
-				if (transport && transport->isRunning()) {
-					transport->setLanDiscoveryEnabled(value.toBool());
-					emit q->statusChanged();
 				}
 			}
 		});
@@ -388,13 +391,7 @@ CollabNetworkService::CollabNetworkService(UsersService* users,
 			config.capabilities.insert(QStringLiteral("collab.server"),
 				context ? context->variable(QStringLiteral("collab.server"), false)
 					.toBool() : false);
-			if (context) {
-				const bool server = context->variable(
-					QStringLiteral("collab.server"), false).toBool();
-				const bool force = context->variable(
-					QStringLiteral("collab.forceDiscovery"), false).toBool();
-				config.discoveryAnnounce = server || force;
-			}
+			config.discoveryAnnounce = true;
 			return true;
 		},
 		std::make_shared<UsersCollabCrypto>(users), parent) {
@@ -586,25 +583,32 @@ void CollabNetworkService::setRoomPassword(const QString& password) {
 	d->roomPassword = password;
 }
 
-bool CollabNetworkService::isForceDiscovery() const {
-	return d->globalContext
-		? d->globalContext->variable(QStringLiteral("collab.forceDiscovery"),
-			false).toBool()
-		: false;
+bool CollabNetworkService::isDiscoveryEnabled() const {
+	return d->readBool(SystemOptions::kCollabDiscovery,
+		SystemOptions::kCollabDiscoveryDefault);
 }
 
-bool CollabNetworkService::setForceDiscovery(bool enabled, QString* error) {
+bool CollabNetworkService::setDiscoveryEnabled(bool enabled, QString* error) {
+	if (error) {
+		error->clear();
+	}
 	if (!d->globalContext) {
 		if (error) {
 			*error = QStringLiteral("Нет глобального контекста.");
 		}
 		return false;
 	}
-	d->globalContext->setVariable(QStringLiteral("collab.forceDiscovery"),
-		enabled);
-	if (isRunning()) {
-		return d->restartTransport(error);
+	if (isDiscoveryEnabled() != enabled) {
+		d->applying = true;
+		d->globalContext->setVariable(optionName(SystemOptions::kCollabDiscovery),
+			enabled);
+		d->applying = false;
 	}
+	if (d->transport && d->transport->isRunning()) {
+		d->transport->setLanDiscoveryEnabled(enabled);
+	}
+	emit statusChanged();
+	emit peersChanged();
 	return true;
 }
 

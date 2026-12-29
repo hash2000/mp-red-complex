@@ -23,6 +23,7 @@ public:
 	void close() override;
 	bool isOpen() const override;
 	qint64 pendingBytes() const override { return outgoingBytes; }
+	std::optional<QPair<QHostAddress, quint16>> remoteEndpoint() const override;
 
 	/// Флаги SendMessageToConnection для надёжности логического канала.
 	static int sendFlagsForReliability(Reliability reliability);
