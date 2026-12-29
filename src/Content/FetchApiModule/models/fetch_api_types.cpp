@@ -35,14 +35,27 @@ qsizetype separatorIndex(const QString& line) {
 }
 
 /// Разделитель списка пар: построчно, затем `;`, затем `&` (query-строка URL).
+/// В записи `имя: значение` символы `&` и `;` (без пробела после `;`) могут
+/// входить в само значение — например, URL с query внутри query-параметра.
 QChar valuesSeparator(const QString& text) {
 	if (text.contains(QLatin1Char('\n'))) {
 		return QLatin1Char('\n');
 	}
+
+	const auto colon = text.indexOf(QLatin1Char(':'));
+	const auto equals = text.indexOf(QLatin1Char('='));
+	const bool colonPair = colon >= 0 && (equals < 0 || colon < equals);
 	if (text.contains(QLatin1Char(';'))) {
-		return QLatin1Char(';');
+		if (!colonPair || text.contains(QStringLiteral("; "))) {
+			return QLatin1Char(';');
+		}
 	}
-	return QLatin1Char('&');
+	if (text.contains(QLatin1Char('&')) && !colonPair) {
+		return QLatin1Char('&');
+	}
+
+	// Одна пара без разделителя списка: split вернёт исходную строку.
+	return QLatin1Char('\n');
 }
 
 /// Имя заголовка в привычном виде: QNetworkReply отдаёт имена в нижнем

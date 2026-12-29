@@ -500,9 +500,10 @@ connect(ribbon, &DocumentRibbon::propertiesRequested, this,  // значок ⚙
 (`IDocumentMetadata`, реализации — `FetchApiDocumentMetadata`,
 `PagedTextDocumentMetadata`, `DatabaseBackupDocumentMetadata`,
 `SingleExplorerDocumentMetadata`, `DualExplorerDocumentMetadata`). Например,
-у fetch-api это `location`, `method`, `timeout-ms`, `connection-timeout-ms`,
-`ssl-policy`, `verbose`, `headers`; `body`/`params` и результат ответа
-(`data`, `response-headers`, `status-code`, …) по умолчанию не отмечаются.
+у fetch-api это `title`, `method`, `headers`, `params`, `body` и остальные
+параметры запроса и его тела, тайм-ауты, `ssl-policy`, `verbose` и `handler`;
+вычисляемый `location` и результат ответа (`data`, `response-headers`,
+`status-code`, …) по умолчанию не отмечаются.
 У текстового редактора — `path` и `data`, у резервного копирования — `store`.
 
 Запуск узла (контекстное меню «Запустить…» в дереве) выполняет

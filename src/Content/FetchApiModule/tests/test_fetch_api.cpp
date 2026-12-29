@@ -18,7 +18,6 @@
 #include "Libs/BaseWidgets/properties/properties_list_widget.h"
 #include "Libs/BaseWidgets/ribbon/document_ribbon.h"
 #include "Libs/BaseWidgets/ribbon/ribbon_button.h"
-#include "Libs/DocumentsUI/commands/widget_zone_command.h"
 #include "Libs/DocumentsUI/documents_ui_controller.h"
 #include "Libs/DocumentsUI/scripting/widgets/widget_registry.h"
 #include "Libs/DocumentsUI/ui/main_window.h"
@@ -287,6 +286,7 @@ private slots:
 	void documentHeadersBidirectional();
 	void documentTitleIsAddressAndLocationIsAssembledUrl();
 	void documentRestoresTitleAndBody();
+	void documentRestoresParams();
 	void documentWritesTitleAndBody();
 	void documentEditorPropertyGroups();
 	void documentPropertiesFieldSurvivesEditorRebuild();
@@ -297,7 +297,6 @@ private slots:
 	void documentRibbonSendsRequest();
 	void externalRequestBodyEditorKeepsLanguageBufferAndSave();
 	void externalResponseCopyKeepsContentTypeLanguage();
-	void probeParamsRestore();
 };
 
 void TestFetchApi::keyValuesParsing() {
@@ -326,6 +325,19 @@ void TestFetchApi::keyValuesParsing() {
 	const auto restored = FetchApiFormat::parseKeyValues(FetchApiFormat::formatKeyValues(lines));
 	QCOMPARE(static_cast<int>(restored.size()), 2);
 	QCOMPARE(valueOf(restored, QStringLiteral("X-Url")), QStringLiteral("https://host/path"));
+
+	// В записи `имя: значение` `&` и `;` внутри значения не разрывают пару:
+	// query-параметры восстанавливаются из `params` без потери части URL.
+	const auto urlValue = QStringLiteral("https://host/cb?a=1&b=2;c");
+	const FetchApiKeyValues single{{ QStringLiteral("redirect"), urlValue }};
+	const auto singleRestored = FetchApiFormat::parseKeyValues(
+		FetchApiFormat::formatKeyValues(single));
+	QCOMPARE(singleRestored, single);
+
+	const auto bareSemicolon = FetchApiFormat::parseKeyValues(
+		QStringLiteral("filter: a=1;b=2"));
+	QCOMPARE(static_cast<int>(bareSemicolon.size()), 1);
+	QCOMPARE(valueOf(bareSemicolon, QStringLiteral("filter")), QStringLiteral("a=1;b=2"));
 }
 
 void TestFetchApi::methodConversions() {
@@ -992,11 +1004,12 @@ void TestFetchApi::metadataRestoreVariables() {
 	const auto names = metadata.restoreVariables();
 
 	// Набор восстановления — параметры запроса, включая введённый адрес
-	// (`title`) и тело (`body`).
+	// (`title`), query-параметры (`params`) и тело (`body`).
 	const QStringList expected = {
 		QStringLiteral("title"),
 		QStringLiteral("method"),
 		QStringLiteral("headers"),
+		QStringLiteral("params"),
 		QStringLiteral("body-mode"),
 		QStringLiteral("body"),
 		QStringLiteral("body-form"),
@@ -1009,10 +1022,9 @@ void TestFetchApi::metadataRestoreVariables() {
 	};
 	QCOMPARE(names, expected);
 
-	// `location` — вычисляемый документом адрес; query-параметры и результат
-	// ответа автоматически не восстанавливаются.
+	// `location` — вычисляемый документом адрес (собирается из `title` и
+	// `params`); результат ответа и путь CA автоматически не восстанавливаются.
 	QVERIFY(!names.contains(QStringLiteral("location")));
-	QVERIFY(!names.contains(QStringLiteral("params")));
 	QVERIFY(!names.contains(QStringLiteral("ssl-ca-file")));
 	QVERIFY(!names.contains(QStringLiteral("data")));
 	QVERIFY(!names.contains(QStringLiteral("response-headers")));
@@ -1281,6 +1293,57 @@ void TestFetchApi::documentRestoresTitleAndBody() {
 		QStringLiteral("https://api.example.com/items"));
 	QCOMPARE(context->variable(QStringLiteral("location")).toString(),
 		QStringLiteral("https://api.example.com/items"));
+}
+
+void TestFetchApi::documentRestoresParams() {
+	auto global = makeGlobalContext();
+	auto context = std::make_shared<CommandContext>(nullptr, global, QStringLiteral("doc"));
+
+	const QString baseUrl = QStringLiteral("https://api.example.com/items");
+	const QString redirectValue = QStringLiteral("https://example.com/cb?a=1&b=2");
+	context->setVariable(QStringLiteral("title"), baseUrl);
+	context->setVariable(QStringLiteral("params"),
+		QStringLiteral("redirect: ") + redirectValue + QStringLiteral("\npage: 2"));
+
+	FetchApiDocument document(nullptr);
+	document.setContext(context);
+
+	QCOMPARE(document.widget()->location(), baseUrl);
+	const auto params = FetchApiFormat::parseKeyValues(document.widget()->parametersFormatted());
+	QCOMPARE(static_cast<int>(params.size()), 2);
+	QCOMPARE(valueOf(params, QStringLiteral("page")), QStringLiteral("2"));
+	QCOMPARE(valueOf(params, QStringLiteral("redirect")), redirectValue);
+
+	// Собранный адрес в контексте совпадает с фактическим URL с query.
+	QCOMPARE(context->variable(QStringLiteral("location")).toString(),
+		document.widget()->requestUrl());
+	QVERIFY(document.widget()->requestUrl().contains(QStringLiteral("page=2")));
+
+	// Внешнее изменение `params` обновляет редактор и пересобирает `location`.
+	context->setVariable(QStringLiteral("params"), QStringLiteral("size=20"));
+	QCOMPARE(document.widget()->parametersFormatted(), QStringLiteral("size: 20"));
+	QCOMPARE(context->variable(QStringLiteral("params")).toString(), QStringLiteral("size: 20"));
+	QCOMPARE(context->variable(QStringLiteral("location")).toString(),
+		document.widget()->requestUrl());
+	QVERIFY(!context->variable(QStringLiteral("location")).toString()
+		.contains(QStringLiteral("page=")));
+
+	// Изменение адреса через `title` пересчитывает собранный адрес с `params`.
+	context->setVariable(QStringLiteral("title"), QStringLiteral("https://api.example.com/v2"));
+	QCOMPARE(context->variable(QStringLiteral("location")).toString(),
+		document.widget()->requestUrl());
+	QVERIFY(context->variable(QStringLiteral("location")).toString()
+		.contains(QStringLiteral("size=20")));
+
+	// Алиас `query` тоже восстанавливает параметры, если `params` не задан.
+	auto aliasContext = std::make_shared<CommandContext>(nullptr, global, QStringLiteral("alias"));
+	aliasContext->setVariable(QStringLiteral("title"), baseUrl);
+	aliasContext->setVariable(QStringLiteral("query"), QStringLiteral("q=test"));
+
+	FetchApiDocument aliasDoc(nullptr);
+	aliasDoc.setContext(aliasContext);
+	QCOMPARE(aliasDoc.widget()->parametersFormatted(), QStringLiteral("q: test"));
+	QCOMPARE(aliasContext->variable(QStringLiteral("params")).toString(), QStringLiteral("q: test"));
 }
 
 void TestFetchApi::documentWritesTitleAndBody() {
@@ -1797,77 +1860,6 @@ void TestFetchApi::externalResponseCopyKeepsContentTypeLanguage() {
 	QCOMPARE(editorContext->variable(QStringLiteral("data")).toString(),
 		QStringLiteral("\n") + responseText);
 	QCOMPARE(apiWidget->responseBodyText(), responseText);
-}
-
-
-void TestFetchApi::probeParamsRestore() {
-	Resources resources;
-	resources.Directories.set(QStringLiteral("path.theme"),
-		QDir(QStringLiteral(REDCOMPLEX_CONFIGURATIONS_DIR "/assets/themes/dark")));
-
-	class ProbeController : public DocumentsUiController {
-	public:
-		ProbeController(Resources* r) : DocumentsUiController(r) {}
-		CommandProcessor* commandProcessor() const override { return nullptr; }
-		ServicesRegistry* services() const override { return nullptr; }
-	private:
-		void initContext() override {}
-	};
-
-	ProbeController controller(&resources);
-	MainWindow window(controller.globalContext(), nullptr, false);
-	auto* registry = controller.widgets();
-	registry->registerFactory({ "Content.FetchApi.FetchApi", "fetch-api", false,
-		QStringLiteral("Fetch API") },
-		[](const QString&, const WidgetBuildHandler& h) -> QWidget* {
-			return new FetchApiDocument(nullptr, h.parent);
-		});
-	registry->registerDocumentMetadata(QStringLiteral("Content.FetchApi.FetchApi"),
-		std::make_unique<FetchApiDocumentMetadata>());
-
-	// 1. Session-like restore: variables from restoreVariables minus reserved.
-	QVariantMap variables;
-	variables.insert(QStringLiteral("method"), QStringLiteral("GET"));
-	variables.insert(QStringLiteral("params"), QStringLiteral("page: 2\nlimit: 10"));
-	variables.insert(QStringLiteral("headers"), QStringLiteral("X-Test: 1"));
-	variables.insert(QStringLiteral("body-mode"), QStringLiteral("json"));
-	variables.insert(QStringLiteral("body"), QString());
-	auto* doc1 = qobject_cast<FetchApiDocument*>(window.createWidget(
-		QStringLiteral("doc-session"), MainWindow::WidgetKind::Document,
-		QStringLiteral("https://api.example.com/items"), QString(),
-		[registry]() { return registry->build(QStringLiteral("fetch-api"), WidgetBuildHandler()); },
-		QString(), QStringLiteral("fetch-api"), controller.globalContext(), variables));
-	QVERIFY(doc1);
-	qInfo() << "SESSION: location=" << doc1->widget()->location()
-		<< "params=" << doc1->widget()->parametersFormatted()
-		<< "url=" << doc1->widget()->requestUrl()
-		<< "ctx.params=" << doc1->context()->variable(QStringLiteral("params")).toString();
-
-	// 2. Command-like restore: node context with mime types.
-	auto execCtx = controller.globalContext()->createScopedContext(QStringLiteral("exec"));
-	execCtx->setVariable(QStringLiteral("action"), QStringLiteral("create"));
-	execCtx->setVariable(QStringLiteral("target"), QStringLiteral("fetch-api"));
-	execCtx->setVariable(QStringLiteral("id"), QStringLiteral("doc-node"));
-	execCtx->setVariable(QStringLiteral("title"), QStringLiteral("https://api.example.com/items"));
-	execCtx->setVariableMimeTypes(QStringLiteral("title"), { QStringLiteral("application/x-mp-context-variable") });
-	execCtx->setVariable(QStringLiteral("params"), QStringLiteral("page: 2\nlimit: 10"));
-	execCtx->setVariableMimeTypes(QStringLiteral("params"), { QStringLiteral("application/x-mp-context-variable") });
-	execCtx->setVariable(QStringLiteral("method"), QStringLiteral("POST"));
-	execCtx->setVariableMimeTypes(QStringLiteral("method"), { QStringLiteral("application/x-mp-context-variable") });
-
-	// Command context: own variables + parent execCtx, Mutable mode.
-	auto cmdCtx = execCtx->createScopedContext(QStringLiteral("cmd"));
-	cmdCtx->setVariablesMode(CommandContext::VariablesMode::Mutable);
-	cmdCtx->setVariable(QStringLiteral("action"), QStringLiteral("create"));
-	cmdCtx->setVariable(QStringLiteral("target"), QStringLiteral("fetch-api"));
-	WidgetZoneCommand cmd(QStringLiteral("documents"), MainWindow::WidgetKind::Document);
-	QVERIFY(cmd.execute(cmdCtx));
-	auto* doc2 = qobject_cast<FetchApiDocument*>(window.document(QStringLiteral("doc-node")));
-	QVERIFY(doc2);
-	qInfo() << "NODE: location=" << doc2->widget()->location()
-		<< "params=" << doc2->widget()->parametersFormatted()
-		<< "url=" << doc2->widget()->requestUrl()
-		<< "ctx.params=" << doc2->context()->variable(QStringLiteral("params")).toString();
 }
 
 QTEST_MAIN(TestFetchApi)

@@ -1382,6 +1382,8 @@ void FetchApiDocument::applyDocumentVariable(const QString& name, const QVariant
 
 	if (name == QLatin1String(FetchApiVariables::kTitle)) {
 		d->widget->setLocation(value.toString());
+		// Поля обновлены внутри защиты applying: собранный адрес пишем сами.
+		setDocumentVariable(FetchApiVariables::kLocation, d->widget->requestUrl());
 		return;
 	}
 
@@ -1424,6 +1426,12 @@ void FetchApiDocument::applyDocumentVariable(const QString& name, const QVariant
 	if (name == QLatin1String(FetchApiVariables::kParams)
 		|| name == QLatin1String(FetchApiVariables::kParamsAlias)) {
 		d->widget->setParametersFormatted(value.toString());
+		// `params` и вычисляемый `location` синхронизированы с полями: иначе
+		// после восстановления или внешней правки `location` хранил бы адрес
+		// без новых query-параметров (или адрес, собранный до их применения).
+		setDocumentVariable(FetchApiVariables::kParams,
+			d->widget->parametersFormatted());
+		setDocumentVariable(FetchApiVariables::kLocation, d->widget->requestUrl());
 		return;
 	}
 
@@ -1540,6 +1548,9 @@ QList<DocumentPropertyGroup> FetchApiDocument::createPropertyGroups(QWidget* par
 void FetchApiDocument::refresh() {
 	d->applyServices();
 	applyContextToWidget();
+	if (context() && d->widget) {
+		setDocumentVariable(FetchApiVariables::kLocation, d->widget->requestUrl());
+	}
 }
 
 bool FetchApiDocument::save() {

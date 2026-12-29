@@ -299,12 +299,13 @@ mime-типу ответа (`setContentType`), без `Content-Type` — обы�
 `location` (вычисляемый собранный адрес), `method`, `body`, `params`,
 `headers`, `ssl-policy`, `ssl-ca-file`, `handler`, `timeout-ms`,
 `connection-timeout-ms`, `verbose`. Набор восстановления
-(`restoreVariables()`) — `title`, `method`, `headers`, `body`, `timeout-ms`,
-`connection-timeout-ms`, `ssl-policy`, `verbose`, `handler`: именно эти
-параметры по умолчанию отмечаются при сохранении в узел SystemRouter и
-восстанавливаются при запуске узла. `location`, `params` и результат ответа
-в набор не входят; `location` документ собирает сам из `title` и `params`,
-подсказка вкладки — `location`, а не адрес ответа.
+(`restoreVariables()`) — `title`, `method`, `headers`, `params`, `body-mode`,
+`body`, `body-form`, `body-multipart`, `timeout-ms`, `connection-timeout-ms`,
+`ssl-policy`, `verbose`, `handler`: именно эти параметры по умолчанию
+отмечаются при сохранении в узел SystemRouter и восстанавливаются при запуске
+узла. `location` и результат ответа в набор не входят; `location` документ
+собирает сам из `title` и `params` (и пересчитывает при их изменении через
+контекст), подсказка вкладки — `location`, а не адрес ответа.
 
 Внешний редактор тела запроса/ответа (`buffer-editor` в `NewDocumentDialog`, например
 `text-editor`) получает параметры переменными контекста `language` (фактический язык
