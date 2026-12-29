@@ -92,6 +92,8 @@ CollabNetworkDocument::CollabNetworkDocument(CollabNetworkService* service,
 			[this] { publishVariables(); });
 		connect(service, &CollabNetworkService::peersChanged, this,
 			[this] { publishVariables(); });
+		connect(service, &CollabNetworkService::natStatusChanged, this,
+			[this] { publishVariables(); });
 	}
 }
 
@@ -130,4 +132,20 @@ void CollabNetworkDocument::publishVariables() {
 		d->service->peers().size());
 	documentContext->setVariable(QStringLiteral("network.discovery"),
 		d->service->isDiscoveryEnabled());
+	documentContext->setVariable(QStringLiteral("nat.mode"),
+		d->service->natMode());
+	documentContext->setVariable(QStringLiteral("nat.mapped"),
+		d->service->natMapping().mapped);
+	documentContext->setVariable(QStringLiteral("nat.externalAddress"),
+		d->service->natMapping().externalAddress.toString());
+	documentContext->setVariable(QStringLiteral("nat.externalPort"),
+		static_cast<int>(d->service->natMapping().externalPort));
+	documentContext->setVariable(QStringLiteral("nat.endpoint"),
+		d->service->externalEndpointText());
+	documentContext->setVariable(QStringLiteral("nat.method"),
+		d->service->natMapping().method);
+	documentContext->setVariable(QStringLiteral("nat.status"),
+		d->service->natMapping().status);
+	documentContext->setVariable(QStringLiteral("nat.cgnat"),
+		d->service->natMapping().cgnatOrDoubleNat);
 }

@@ -1,6 +1,7 @@
 # ADR: сетевой слой и многопользовательские документы
 
-- **Статус:** принято и дополнено. Транспорт (LAN, GNS P2P/ICE/SDR и резервный
+- **Статус:** принято и дополнено. Транспорт (LAN UDP, GNS P2P/ICE custom
+  signaling + STUN без SDR, NAT-модуль UPnP IGD/NAT-PMP и резервный
   TCP-релей), рукопожатие, совместный текст, CRDT штрихов, сервисы и каталог,
   права, presence, блокировки и авторитет реализованы. Доска синхронизируется
   снимком `BoardReplica`/`board-state`, `BoardView` подключён через
@@ -1265,27 +1266,35 @@ collab action=status
 
 ## Интернет: P2P, ICE и релей
 
-- **GNS P2P.** Локальная идентичность GNS — это `peerId`, упакованный в 16 байт
-  `GenericBytes`; она задаётся при первом `GameNetworkingSockets_Init`.
-  При `enableP2P=true` транспорт создаёт `CreateListenSocketP2P(p2pVirtualPort)`,
-  а `connectTo(PeerInfo)` без адреса вызывает `ConnectP2P` по идентичности пира.
-  `InitRelayNetworkAccess()` включает SDR; GNS сам выбирает прямой путь, ICE
-  (STUN/TURN) или зашифрованный SDR-релей. Порт и адрес пира для интернета не
-  нужны — достаточно `peerId`; LAN-обнаружение по-прежнему даёт прямой адрес и
-  используется первым.
+- **GNS P2P (обновлено шагом 19, 2026-12-29).** Локальная идентичность GNS —
+  это `peerId`, упакованный в 16 байт `GenericBytes`; она задаётся при первом
+  `GameNetworkingSockets_Init`. При `enableP2P=true` транспорт создаёт
+  `CreateListenSocketP2P(p2pVirtualPort)`. Подключение по `peerId` без прямого
+  адреса вызывает `connectP2PByIdentity` → `ConnectP2PCustomSignaling` с нашим
+  `ISteamNetworkingConnectionSignaling`, а входящие сигналы передаются через
+  `ReceivedP2PCustomSignal`. Голый `ConnectP2P` без Steamworks signaling не
+  используется, `InitRelayNetworkAccess()` не вызывается: в open-source сборке
+  GNS кода Valve SDR нет (`README_P2P.md` GNS прямо указывает, что SDR-код Valve
+  закрыт и не распространяется). Сигналы в Collab идут в E2E-конвертах
+  `p2p-signal` через существующие сессии/общего пира или ручным кодом `RCSI1`.
+  ICE включает флаги `Public | Private`; `P2P_STUN_ServerList` берётся из
+  `TransportConfig::stunServers` (`collab.stunServers`, по умолчанию пусто).
 - **Ограничение P2P.** GNS-рантайм один на процесс, идентичность фиксируется при
-  старте; для двух P2P-пиров нужны два процесса. В тестах проверены вывод
-  идентичности и P2P-listen; полноценное интернет-соединение требует двух
-  хостов и доступного SDR/ICE.
+  старте; для двух P2P-пиров в тестах используется дочерний процесс
+  (`TestNet --gns-p2p-child`, тест `testGns_P2PCustomSignalingOverStreamRelay`
+  проверяет ICE custom signaling и обмен сообщениями через TCP-релей сигналов).
+  STUN-списки задаются явно; `P2P_TURN_*` в `CollabNetworkService` пока не
+  подключены, поэтому симметричный NAT/CGNAT без своего релея/проброса не гарантирует
+  прямой ICE-путь.
 - **TCP-релей.** `RelayServer` + `RelayTransport` — резервный путь, когда
-  прямой адрес, ICE и SDR недоступны. Кадры `RCR1`: `Hello`, `Connect`,
+  прямой адрес и ICE недоступны. Кадры `RCR1`: `Hello`, `Connect`,
   `Incoming`, `Connected`, `Data`, `Close`, `Error`. Сервер хранит только
   `peerId`, `appId` и пару соединений, полезную нагрузку пересылает сразу и не
   сохраняет. Клиент подключается по `relayAddress:relayPort` и вызывает
   `connectTo` только с `peerId`.
 - **Безопасность релея.** Текущий TCP-релей не добавляет TLS и предназначен для
-  доверенной сети/разработки; для недоверенного интернета используйте GNS
-  SDR/ICE или разверните релей за TLS/VPN. Верхний слой закрывает полезную
+  доверенной сети/разработки; в недоверенном интернете разворачивайте релей за
+  TLS/VPN. Верхний слой закрывает полезную
   нагрузку pair-wise `Identity::seal` и групповым `roomKey` с ротацией.
 
 ## Libs/Collab и документы
@@ -1385,12 +1394,15 @@ collab action=status
 - `tests/collab` (`TestCollab`): сходимость одновременных вставок/удалений,
   снапшоты, LWW доски и сессия текста/доски поверх loopback-рукопожатия.
 
-GNS-адаптер реализован для прямого IPv4 и P2P: `ConnectByIPAddress` +
-`CreateListenSocketIP` для LAN, `ConnectP2P` + `CreateListenSocketP2P` для
-интернета; ICE/STUN/TURN и SDR-релей — внутри GNS. TCP-релей остаётся
-резервным путём для сетей без ICE/SDR. Ограничения: GNS-рантайм один на
-процесс, для двух P2P-пиров нужны два процесса; TCP-релей без TLS — только
-для доверенной сети.
+GNS-адаптер реализован для прямого адреса (UDP `ConnectByIPAddress` +
+`CreateListenSocketIP`) и интернета: `CreateListenSocketP2P` +
+`ConnectP2PCustomSignaling`/`ReceivedP2PCustomSignal` с ICE (STUN из
+`collab.stunServers`, без Valve SDR и без скрытого STUN по умолчанию).
+Дополнительно в `CollabNetworkService` работает UPnP IGD / NAT-PMP маппинг
+внешнего UDP-порта при `collab.natMode=auto` (`NatPortMapper`). TCP-релей
+остаётся резервным путём для сетей, где ICE не пробивается. Ограничения:
+GNS-рантайм один на процесс, для двух P2P-пиров нужны два процесса; TCP-релей
+без TLS — только для доверенной сети или поверх E2E.
 
 ## Этапы
 

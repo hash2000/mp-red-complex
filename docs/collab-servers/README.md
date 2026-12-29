@@ -58,7 +58,10 @@
 > входа из «Сети» и «Сервиса», теги без `collab-shared-doc`, `collab-invite
 > action=open`). Прогон на 2026-12-29: наборы `collab` (3 исполняемых теста, в
 > `TestCollabNetwork` 70 функций), `net`, `ui` (7 исполняемых тестов) и `engine`
-> — 100% зелёные; цель `Launcher` собирается. Ниже в этом разделе сохранён текст среза на
+> — 100% зелёные; цель `Launcher` собирается. В коде также реализована серверная
+> и автотестовая часть **шага 19** (NAT/ICE: см. статус в строке 19 таблицы
+> раздела 20 и блок «Статус реализации» в разделе 24; ручной полевой стенд в
+> двух реальных сетях ещё не выполнялся). Ниже в этом разделе сохранён текст среза на
 > 2026-12-28 — формулировки «сейчас не сделано» про discovery и имена вкладок
 > относятся к дате среза, актуальный статус см. в строках 16–17 таблицы раздела 20.
 
@@ -349,8 +352,8 @@ UI-модель, фактически присутствующая в дерев
 1. **Сеть и автообнаружение выключены по умолчанию.** Пока пользователь не
    включит сетевой режим, нет ни сокета, ни таймера, ни маяка; автостарта при
    запуске приложения нет (реализовано). Включение сети и наличие серверов не
-   включают автообнаружение: `collab.discovery` по умолчанию `false` (плановый
-   контракт шага 16; сейчас в коде дефолт `collab.discovery` ещё `true`).
+   включают автообнаружение: `collab.discovery` по умолчанию `false`
+   (реализовано в шаге 16).
 2. **Один транспорт на процесс.** Сокет, личность и маяк — на узел, а не на
    сервис. Сервисы мультиплексируются по `serviceId`.
 3. **В маяке нет прав, карточки и паролей.** Только идентификатор, адрес, порт,
@@ -463,6 +466,8 @@ Libs/Collab
 | `collab.enabled` | `false` | главный выключатель |
 | `collab.listenPort` | `0` | порт узла; `0` — эфемерный (49152–65000). Старое значение 48620 автоматически заменяется на эфемерный, чтобы две копии на одной машине не занимали один UDP-порт |
 | `collab.discovery` | `false` (реализовано в шаге 16) | включать `LanDiscovery` (автообнаружение соседей и объявление маяка); не зависит от `collab.enabled` и `collab.server` |
+| `collab.natMode` | `off` (шаг 19) | `off`/`auto`: UPnP IGD / NAT-PMP маппинг UDP `collab.listenPort` и P2P-listen сокет GNS для ICE custom signaling; не включает автообнаружение LAN |
+| `collab.stunServers` | `""` (пусто, шаг 19) | список STUN-серверов через запятую (`host:port`) для GNS `P2P_STUN_ServerList`; пустой список не обращается к скрытым внешним серверам (только локальные host-кандидаты). Отдельные TURN-опции GNS (`P2P_TURN_*`) через этот параметр не задаются |
 | `collab.maxPeers` | `16` | предел одновременных пиров узла; диапазон 2–64; глобальная переменная |
 | `collab.defaultNamePattern` | `{user} · {document}` | шаблон имени нового сервиса |
 | `collab.autoStandby` | `ask` | согласие на роль заместителя: `ask`/`always`/`never` |
@@ -1293,7 +1298,7 @@ P2P не уменьшает суммарный broadcast: всё равно ка
 
 | xtype | Класс | Синглтон | Назначение |
 |---|---|---|---|
-| `collab-network` | `Content.Collab.CollabNetworkDocument` | да | выключатель сети, порт/`peerId`, «Принудительное обнаружение», список рядом, журнал, вход в лобби/сервисы/гостевую/аудит/DevTools |
+| `collab-network` | `Content.Collab.CollabNetworkDocument` | да | выключатель сети, порт/`peerId`, «Автообнаружение (LAN)», группа «Доступ из интернета (NAT / ICE)», список рядом, журнал, вход в лобби/сервисы/гостевую/аудит/DevTools/приглашения |
 | `collab-services` | `Content.Collab.CollabServicesDocument` | да | свои сервисы: таблица, создание, включение/удаление, открытие `collab-service` |
 | `collab-service` | `Content.Collab.CollabServiceDocument` | нет | параметры, доступ, участники, гостевая/аудит, «Выгнать всех»; id = `serviceId`, `title` = имя сервиса |
 | `collab-lobby` | `Content.Collab.CollabLobbyDocument` | да | все комнаты (локальные и из каталогов пиров), видимость, участники, вход в комнату |
@@ -1323,7 +1328,7 @@ P2P не уменьшает суммарный broadcast: всё равно ка
 
 | Документ | Переменные |
 |---|---|
-| `collab-network` | `network.enabled`, `network.port`, `network.peerId`, `network.peers` (число обнаруженных пиров), `network.connections` (число сессий); `network.discovery` добавляется шагом 16; `network.instanceId` нет |
+| `collab-network` | `network.enabled`, `network.port`, `network.peerId`, `network.peers` (число обнаруженных пиров), `network.connections` (число сессий), `network.discovery`; переменные шага 19: `nat.mode`, `nat.mapped`, `nat.externalAddress`, `nat.externalPort`, `nat.endpoint` (`host:port` внешнего маппинга или пусто), `nat.method` (`upnp`/`nat-pmp`), `nat.status` (`off`/`probing`/`mapped`/`double-nat`/`failed`), `nat.cgnat`; `network.instanceId` нет |
 | `collab-services` | `services.count`, `services.running`, `services.joined` (`service.selection` не публикуется) |
 | `collab-service` | `service.id`, `service.name`, `service.enabled`, `service.portMode`, `service.port`, `service.accessRevision`, `service.state`, `location`, `title` |
 
@@ -1351,7 +1356,9 @@ P2P не уменьшает суммарный broadcast: всё равно ка
 # Сеть
 collab-network action=status|refresh
 collab-network action=enable|disable
-collab-network action=connect, address=<host:port>, [password=...]   # host — только числовой IPv4/IPv6
+collab-network action=discovery, value=true|false                     # автообнаружение LAN (дефолт false)
+collab-network action=nat[, mode=off|auto]                             # без mode — статус NAT; с mode — переключение
+collab-network action=connect, address=<host:port|p2p:peerId>, [password=...] # IPv4:port, [IPv6]:port, домен:port или p2p:<32 hex>
 collab-network action=disconnect, [peer=<peerIdHex>]                  # без peer — отключить всех
 
 # Сервисы
@@ -2018,7 +2025,7 @@ UI-проверки: документы и их контексты, редакт
 | 16 | **Независимое автообнаружение** | `collab.discovery` в глобальном контексте, дефолт `false`, чекбокс в `collab-network`, отвязка от `collab.server`, живой toggle | ✅ 2026-12-29 (раздел 21): `kCollabDiscoveryDefault = false`, `isDiscoveryEnabled`/`setDiscoveryEnabled`, `GnsPeerTransport` обновляет `config.lanDiscovery` (живой off→on), чекбокс `CollabNetworkDiscoveryCheck` и `network.discovery`, `collab-network action=discovery, value=true\|false`, удалён `forceDiscovery`; тесты `testNetwork_Discovery*` и `testGns_LanDiscoveryLiveToggle` |
 | 17 | **Имя вкладки и заголовка по ресурсу** | резолвер локального+удалённого дескриптора, `title`/`location` и шапка чата = `ServiceDescriptor::name` | ✅ 2026-12-29 (раздел 22): `CollabHostService::sharedServiceDescriptor`, `normalizePeerId`, `CollabChatDocument`/`CollabChatWidget`/`CollabWhiteboardDocument` синхронизируют имя с сервисом (в т.ч. после `MainWindow::setTitle` и переименования по `catalog-changed`); `collab.host` передаётся каноническим hex; тесты `testDocuments_SharedTitleOwnerLobbyAndRename` и `testDocuments_SharedTitleGuestRemoteCatalog` |
 | 18 | **Документ `collab-invites`** | таблица выданных приглашений со статусами, хранение токена/принявших, сигнал изменений, выпуск/копия/отзыв и безопасный accept | ✅ 2026-12-29 (раздел 23): `CollabInvitesDocument`/`CollabInvitesWidget` (синглтон с `collab.service`, колонки без вывода самого токена), `InviteStatus` и `inviteStatus*` в `Libs/Collab/invite`, миграции `collab/20261229120000` (`token` + `collab_invite_uses`) и `documents/20261229120000` (теги `collab`/`collab-settings`), атомарный `consumeInvite`, `invitesChanged`, `acceptInviteAsync` без `QEventLoop` и по точному `address` (сессии несут `address`/`port`), кнопки в «Сети» и «Сервисе», тема и `collab-invite open/list`; тесты `testInvite_StatusPriorityAndStorageMigration`, `testInvite_HostSignalsAndWidgetTable`, `testInvite_SingletonDocumentAndThemeAndTags`, `testInvite_AsyncAcceptTargetsAddressWithoutBlocking` |
-| 19 | **Сервер из-за NAT без обязательного сервиса** | UPnP IGD + NAT-PMP/PCP маппинг порта, наблюдаемый адрес, IPv6; затем GNS ICE + custom signaling через пиров/ручной код; опциональный peer/self-релей | ❌ открыто — раздел 24. Когда: внешний клиент (другая сеть, напр. мобильный интернет) подключается к серверу за NAT провайдерского Wi-Fi без нашего облачного сервера; fallback и путь соединения честно показаны |
+| 19 | **Сервер из-за NAT без обязательного сервиса** | UPnP IGD + NAT-PMP маппинг порта, детект двойного NAT/CGNAT, GNS ICE через `ConnectP2PCustomSignaling` (сигнал через существующие сессии/общего пира, ручной код `RCSI1` или STUN из `collab.stunServers`), IPv6/DNS адреса | 🟡 код и автотесты реализованы 2026-12-29 (раздел 24): `Libs/Net/nat` (`NatPortMapper`, `UpnpCodec`, `NatPmpCodec`, `P2pSignalCodec`), `GnsPeerTransport::connectP2PByIdentity`/`receiveCustomSignal`, `collab.natMode` (`off` по умолчанию) и `collab.stunServers` (`""`), группа NAT в UI, команда `action=nat`, конверт `p2p-signal` с TTL и маршрутизацией через общих пиров, ручной JSON-код с `peerId`; тесты `testNat_*` и `testGns_P2PCustomSignalingOverStreamRelay` (2 дочерних процесса через TCP-релей сигналов) зелёные. **Осталось ручное закрытие:** PCP не реализован (UPnP + NAT-PMP), физический стенд «Wi-Fi провайдера + мобильный интернет» в двух реальных сетях не выполнялся (чек-лист 1–3 раздела 24), тип пути `direct`/`p2p-ice` в `PeerSessionInfo` не выведен, кнопка «Скопировать приглашение» с токеном не добавлена (есть копия внешнего `host:port`) |
 | 20 | **Права, presence и доска (доводка 6–8)** | покарточные ключи в серверных операциях и UI, скрытие контента на сервере, панорама/зум в read-only, отправка курсоров и монтирование `CollabPresenceOverlay`, защита `peer` в presence | ❌ открыто — раздел 25. Когда: гость без права не меняет карточку ни действием UI, ни пакетом; контент не приходит в снимке; наблюдатель двигает камеру; курсоры с локальными именами видны на доске |
 | 21 | **Отказоустойчивость (доводка 9)** | подписанные claim/ack и `AuthorityElection` в `CollabHostService`, журнал голосов, fencing ведущего, hot/cold + согласие + снапшот, transfer/handback, reconnect клиентов, уведомления и баннеры | ❌ открыто — раздел 26. Когда: на ≥ 3 голосующих узлах убитый ведущий заменяется выбранным с кворумом ведущим за ≤ 10 с, клиенты переподключаются и продолжают править; transfer/handback и cold работают; переменная и баннер обновляются |
 | 22 | **Суперпиры / `relay-tree` (часть 10)** | `FanoutRouter` в `Libs/Collab`, `fanout-*` сообщения, выбор/перепривязка ретрансляторов, дедупликация, `collab.fanout` | ❌ открыто — раздел 27. Когда: при `collab.fanout=relay-tree` presence идёт деревом (первый этап — канал 7), корень отдаёт меньше копий, потеря суперпира не рвёт комнату; `fanout.relays`/`copies` реальные |
@@ -2612,6 +2619,62 @@ QString inviteStatusTitle(InviteStatus status);     // Активно|Исчер
   debug-событиях поле `token` замаскировано.
 
 ## 24. Шаг 19. Открытие сервера из-за NAT без обязательного сервиса
+
+> **Статус реализации на 2026-12-29 (код + автотесты готовы, полевой стенд вручную ещё нет):**
+> - Реализовано в коде и покрыто автотестами: собственный асинхронный клиент UPnP IGD
+>   (SSDP → описание `WANIPConnection`/`WANPPPConnection` → SOAP `AddPortMapping` с
+>   повтором до 8 внешних портов при ошибке 718 без удаления чужих маппингов, затем
+>   `GetExternalIPAddress`, продление аренды и асинхронный `DeletePortMapping` при
+>   выключении/смене режима) и NAT-PMP (`op 0` внешний адрес, `op 2` маппинг, аренда 0
+>   при удалении) в `src/Libs/Net/nat/nat_port_mapper.*` — чистый Qt/`iphlpapi`, **без
+>   новых зависимостей vcpkg**. Маппится UDP-порт транспорта (`localPort`); у GNS
+>   `ConnectByIPAddress` также UDP.
+> - GNS ICE переведён на `ConnectP2PCustomSignaling` + `CreateListenSocketP2P` +
+>   `ReceivedP2PCustomSignal` (`GnsPeerTransport`). `SendSignal` маршалится в поток
+>   Qt через `QMetaObject::invokeMethod(..., Qt::QueuedConnection)` и
+>   `aliveToken` (защита от вызова после разрушения транспорта). Обычный `ConnectP2P`
+>   и ожидание Valve SDR не используются.
+> - Сигнальные кадры передаются в E2E-конверте `p2p-signal` (`from`, `to`, `ttl`
+>   0..16, base64url до 64 КиБ) каналом 0 через уже открытые сессии или общего пира
+>   (`signalNextHop` по `origin`, пересылка с `ttl-1` без петель дальше 3 переходов).
+> - Ручной режим (`setManualSignalingEnabled`) кладёт исходящие пакеты в очередь и
+>   выдаёт JSON-код `{type:"rcsi1-manual", v:1, peer:<peerId>, data:<RCSI1>}`
+>   (пакеты внутри `data` — `P2pSignalCodec`, магия `RCSI1`); при приёме `peer`
+>   передаётся в `receiveCustomSignal` как отправитель. В диалоге «ICE-код» есть
+>   поле `peerId` для инициации с нуля, «Обновить мой код», «Скопировать»,
+>   «Принять код» и автообновление кода раз в 0,5 с.
+> - Системные параметры `collab.natMode` (`off`/`auto`, дефолт `off`) и
+>   `collab.stunServers` (дефолт `""` — скрытых внешних STUN нет) зарегистрированы,
+>   переключаются вживую без рестарта транспорта; P2P-listen сокет GNS включается
+>   в `auto` и удаляется маппинг в `off`. `parseAddress` принимает `p2p:<peerId>`,
+>   `[IPv6]:port` и доменное имя (`QHostInfo::lookupHost`).
+> - UI `collab-network`: группа «Доступ из интернета (NAT / ICE)»
+>   (`CollabNetworkNatMode`, `CollabNetworkNatStatus` с `QSizePolicy::Ignored` и
+>   `wordWrap`, кнопки `CollabNetworkNatRefresh`, `CollabNetworkNatCopyEndpoint`,
+>   `CollabNetworkManualCode`); переменные `nat.*` публикуются в контексте
+>   документа; команда `collab-network action=nat[, mode=off|auto]` и статус в
+>   `printStatus` работают.
+> - Автотесты (`tests/net/test_net.cpp`, `tests/collab/test_collab_network.cpp`):
+>   `testNat_ProtocolCodecs`, `testNat_SignalCodec`,
+>   `testNat_UpnpMappingRetriesAndRemoves` (фейковый HTTP/SOAP роутер с 718 и
+>   `DeletePortMapping`), `testNat_NatPmpMappingAndLeaseRemoval` (фейковый
+>   `QUdpSocket` шлюз, проверка lifetime 0), `testGns_P2PCustomSignalingOverStreamRelay`
+>   (два дочерних процесса `TestNet --gns-p2p-child` через чистый TCP-релей потока:
+>   ICE custom signaling, рукопожатие `PeerConnection` и обмен ping/pong по каналу 0)
+>   и `testNetwork_NatOptionsEnvelopeAndCommand`.
+> - Отличия от исходного плана ниже: **PCP не реализован** (только UPnP IGD и
+>   NAT-PMP — этого покрывает большинство домашних/провайдерских роутеров без
+>   новых библиотек); внешние мини-библиотеки не подключались. В GNS
+>   `P2P_STUN_ServerList` задаёт только STUN, а TURN требует отдельных опций
+>   `P2P_TURN_ServerList`/`UserList`/`PassList` и флага ICE `Relay` — в шаге 19
+>   они не подключались. Поэтому при симметричном NAT / CGNAT, когда ICE без TURN
+>   не пробивается, резервом остаются явный TCP-релей
+>   (`RelayServer`/`RelayTransport`) или ручной проброс порта.
+>   Кнопка «Скопировать приглашение» с токеном и колонка типа пути
+>   `direct`/`p2p-ice` (`k_nSteamNetworkingConnectionInfoFlags_Relayed`) не делались.
+>   Ниже сохранена исходная спецификация шага; не закрытые вручную пункты — полевой
+>   стенд 1–3 (между двумя разными сетями, например Wi-Fi провайдера и мобильный
+>   интернет, с проверкой правила Windows Firewall для UDP).
 
 ### Как это делает BitTorrent и где физический предел
 

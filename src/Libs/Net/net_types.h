@@ -134,6 +134,9 @@ struct TransportConfig {
 	/// Идентичность GNS выводится из peerId; P2P-listen использует virtual port.
 	bool enableP2P = false;
 	quint16 p2pVirtualPort = 0;
+	/// Список STUN-серверов через запятую (host:port) для GNS ICE.
+	/// По умолчанию пусто — GNS не ходит на внешний STUN без явной настройки.
+	QString stunServers;
 
 	/// Резервный TCP-релей (RelayTransport/RelayServer).
 	QHostAddress relayAddress = QHostAddress::LocalHost;

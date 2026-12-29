@@ -28,6 +28,15 @@ bool gnsIdentityFromPeerId(const PeerId& peerId, SteamNetworkingIdentity* identi
 	return identity->SetGenericBytes(bytes.constData(), 16);
 }
 
+PeerId peerIdFromGnsIdentity(const SteamNetworkingIdentity& identity) {
+	int size = 0;
+	const uint8* bytes = identity.GetGenericBytes(size);
+	if (!bytes || size != 16) {
+		return {};
+	}
+	return QByteArray(reinterpret_cast<const char*>(bytes), size).toHex();
+}
+
 GnsRuntime& GnsRuntime::instance() {
 	static GnsRuntime runtime;
 	return runtime;

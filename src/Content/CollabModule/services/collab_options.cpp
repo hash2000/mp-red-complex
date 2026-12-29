@@ -120,6 +120,22 @@ void registerCollabSystemOptions(SystemOptionsRegistry& registry) {
 		{ QStringLiteral("Звезда"), QStringLiteral("Дерево ретрансляторов") },
 		QString::fromLatin1(SystemOptions::kCollabFanoutStar));
 
+	registerCollabEnumOption(registry, SystemOptions::kCollabNatMode,
+		QStringLiteral("Доступ к серверу из-за NAT"),
+		QStringLiteral("off — только локальная сеть/прямой адрес; auto — маппинг порта "
+			"UPnP/NAT-PMP и P2P ICE через custom signaling. По умолчанию выключено."),
+		{ QString::fromLatin1(SystemOptions::kCollabNatModeOff),
+			QString::fromLatin1(SystemOptions::kCollabNatModeAuto) },
+		{ QStringLiteral("Выключено"),
+			QStringLiteral("Автоматически (UPnP / NAT-PMP + ICE)") },
+		QString::fromLatin1(SystemOptions::kCollabNatModeOff));
+
+	registerCollabOption(registry, SystemOptions::kCollabStunServers,
+		QStringLiteral("STUN-серверы"),
+		QStringLiteral("Список STUN-серверов host:port через запятую для ICE. "
+			"По умолчанию пусто — внешние STUN-запросы не выполняются."),
+		SystemOptionType::Text, QString());
+
 	registerCollabIntOption(registry, SystemOptions::kChatMediaMaxBytes,
 		QStringLiteral("Квота медиа-хранилища, байт"),
 		QStringLiteral("Общий предел базы медиа-кеша (тип collab_media, по умолчанию "

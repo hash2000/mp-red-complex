@@ -5,16 +5,17 @@
 #include <QHash>
 #include <QObject>
 
+#include <functional>
 #include <memory>
 
 #include <steam/steamnetworkingsockets.h>
 
 class LanDiscovery;
 
-/// Транспорт GNS: прямой ConnectByIPAddress для LAN и ConnectP2P для интернета.
-///
-/// В P2P-режиме GNS сам выполняет ICE (STUN/TURN) и при неудаче уходит в
-/// SDR-релей; рукопожатие и каналы остаются теми же.
+/// Транспорт GNS: прямой ConnectByIPAddress для LAN и P2P/ICE через
+/// custom signaling для интернета. Рукопожатие и каналы выше уровня те же.
+/// Valve SDR в standalone-сборке не используется; fallback-релей задаётся
+/// только явно (TURN или отдельный релей вызывающей стороны).
 class GnsPeerTransport final : public QObject,
 	public IPeerTransport,
 	public PeerConnectionHost {
@@ -44,6 +45,19 @@ public:
 	quint16 p2pVirtualPort() const;
 	bool isP2PListening() const;
 
+	/// Подключение по GNS-идентичности пира через ICE custom signaling.
+	bool connectP2PByIdentity(const PeerId& peerId, const QString& roomPassword = {});
+	bool setP2PEnabled(bool enabled);
+	void setStunServers(const QString& servers);
+	/// Передача входящего кадра custom signaling, полученного от peerId.
+	bool receiveCustomSignal(const PeerId& senderPeer, const QByteArray& packet);
+	/// Исходящие сигнальные кадры GNS; вызывается в GUI-потоке транспорта.
+	void setCustomSignalCallback(
+		std::function<void(const PeerId&, const QByteArray&)> callback);
+	void notifyCustomSignalPacket(const PeerId& remotePeer,
+		const QByteArray& packet);
+	std::shared_ptr<bool> customSignalAliveToken() const;
+
 	// Вызываются рантаймом GNS.
 	bool acceptIncoming(HSteamNetConnection connection);
 	void createIncoming(HSteamNetConnection connection);
@@ -59,8 +73,12 @@ public:
 private:
 	void startDiscovery();
 	void cleanupClosedLater();
+	bool ensureP2PListenSocket();
+	void applyIceConfig();
 
 	TransportConfig config;
+	std::shared_ptr<bool> aliveToken;
+	std::function<void(const PeerId&, const QByteArray&)> customSignalCallback;
 	bool running = false;
 	bool discoveryEnabled = true;
 	PeerId localId;

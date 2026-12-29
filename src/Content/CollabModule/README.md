@@ -37,6 +37,28 @@
   по `host:port` работает при выключенном автообнаружении). Открытые из лобби
   или карточки сервиса сервисные чат и доска берут имя вкладки (`title`) и
   шапку чата из `ServiceDescriptor::name` и обновляют его при переименовании.
+  Доступ из интернета (шаг 19) независим от `collab.discovery`: системный параметр
+  `collab.natMode` (`off`/`auto`, по умолчанию `off`) управляется группой
+  «Доступ из интернета (NAT / ICE)» на вкладке «Сеть» и командой
+  `collab-network action=nat[, mode=off|auto]`. В `auto` при запущенной сети
+  `NatPortMapper` (`Libs/Net/nat`) пробует UPnP IGD (SSDP + SOAP `AddPortMapping`
+  UDP `localPort`, перебор до 8 внешних портов при конфликте 718, продление аренды),
+  при недоступности UPnP — NAT-PMP шлюза по умолчанию и удаляет маппинг при
+  выключении сети/смене режима в `off` (или штатной остановке транспорта).
+  Внешний адрес и сравнение с публичным IP показывают статус и признак
+  двойного NAT/CGNAT (`cgnatOrDoubleNat`). Параметр `collab.stunServers` (список
+  STUN `host:port` через запятую, по умолчанию пуст — скрытых внешних STUN нет)
+  подаётся в GNS `P2P_STUN_ServerList`. P2P-соединение по `peerId` идёт через
+  `ConnectP2PCustomSignaling` (Valve SDR и голый `ConnectP2P` не используются):
+  сигнальные пакеты едут в E2E-конверте `p2p-signal` (`from`/`to`/`ttl`, канал 0)
+  напрямую через сессию с пиром или через общего пира/соседа (`signalNextHop`),
+  либо вручную кодом `RCSI1` (кнопка «ICE-код» — обмен без общего сервера, в JSON-код
+  встроен `peerId` отправителя; поле `peerId` в диалоге позволяет начать с нуля).
+  `connectTo` понимает `p2p:<peerId>`, `[IPv6]:port` и доменные имена. Состояние
+  публикуется в переменных `nat.mode`, `nat.mapped`, `nat.externalAddress`,
+  `nat.externalPort`, `nat.endpoint`, `nat.method`, `nat.status`, `nat.cgnat`.
+  Ограничения: Valve SDR в open-source GNS отсутствует, PCP и `P2P_TURN_*` не
+  подключены, при симметричном NAT/CGNAT без внешнего TURN/релея ICE не гарантирован.
 - `storage/collab_storage.*` — сервисы узла в зашифрованной базе типа `collab`
   (data/collab.db, SQLCipher):
   `collab_services`, `collab_service_documents`, `collab_deputies`, `collab_access`;

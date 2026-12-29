@@ -4,9 +4,15 @@
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/system_options/system_option.h"
 #include "Libs/Net/gns/gns_peer_transport.h"
+#include "Libs/Net/nat/p2p_signal_codec.h"
 
 #include <QHostAddress>
+#include <QHostInfo>
 #include <QDataStream>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QPointer>
+#include <QRegularExpression>
 #include <QUdpSocket>
 
 #include <utility>
@@ -17,7 +23,7 @@ constexpr auto kAppId = "redcomplex.tools";
 constexpr int kBoxPublicKeyBytes = 32;
 
 bool parseAddress(const QString& address, QHostAddress* host, quint16* port,
-	QString* error) {
+	QString* hostName, QString* error) {
 	const auto trimmed = address.trimmed();
 	const int separator = trimmed.lastIndexOf(QLatin1Char(':'));
 	if (separator <= 0 || separator == trimmed.size() - 1) {
@@ -36,17 +42,29 @@ bool parseAddress(const QString& address, QHostAddress* host, quint16* port,
 		return false;
 	}
 
-	QHostAddress parsedHost;
-	if (!parsedHost.setAddress(trimmed.left(separator))) {
-		if (error) {
-			*error = QStringLiteral("Некорректный адрес хоста.");
-		}
-		return false;
+	QString hostPart = trimmed.left(separator).trimmed();
+	if (hostPart.startsWith(QLatin1Char('[')) && hostPart.endsWith(QLatin1Char(']'))) {
+		hostPart = hostPart.mid(1, hostPart.size() - 2);
 	}
 
-	*host = parsedHost;
-	*port = parsedPort;
-	return true;
+	QHostAddress parsedHost;
+	if (parsedHost.setAddress(hostPart)) {
+		*host = parsedHost;
+		*port = parsedPort;
+		if (hostName) {
+			hostName->clear();
+		}
+		return true;
+	}
+	if (hostName && !hostPart.isEmpty() && !hostPart.contains(QLatin1Char(' '))) {
+		*hostName = hostPart;
+		*port = parsedPort;
+		return true;
+	}
+	if (error) {
+		*error = QStringLiteral("Некорректный адрес хоста.");
+	}
+	return false;
 }
 
 bool buildUserConfig(UsersService* users, TransportConfig& config, QString* error) {
@@ -87,6 +105,61 @@ QString optionName(const char* name) {
 
 } // namespace
 
+QByteArray P2PSignalEnvelope::encode(const P2PSignalMessage& message) {
+	QJsonObject object;
+	object.insert(QStringLiteral("v"), 1);
+	object.insert(QStringLiteral("type"), QStringLiteral("p2p-signal"));
+	object.insert(QStringLiteral("from"), QString::fromLatin1(message.from));
+	object.insert(QStringLiteral("to"), QString::fromLatin1(message.to));
+	object.insert(QStringLiteral("ttl"), message.ttl);
+	object.insert(QStringLiteral("data"), QString::fromLatin1(
+		message.data.toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals)));
+	return QJsonDocument(object).toJson(QJsonDocument::Compact);
+}
+
+std::optional<P2PSignalMessage> P2PSignalEnvelope::decode(
+	const QByteArray& payload, QString* error) {
+	if (error) {
+		error->clear();
+	}
+	if (payload.isEmpty() || payload.size() > 128 * 1024) {
+		if (error) {
+			*error = QStringLiteral("Неверный размер p2p-signal.");
+		}
+		return std::nullopt;
+	}
+	const auto document = QJsonDocument::fromJson(payload);
+	if (!document.isObject()) {
+		if (error) {
+			*error = QStringLiteral("p2p-signal не является JSON-объектом.");
+		}
+		return std::nullopt;
+	}
+	const QJsonObject object = document.object();
+	if (object.value(QStringLiteral("type")).toString() != QLatin1String("p2p-signal")) {
+		if (error) {
+			*error = QStringLiteral("Неизвестный тип сигнала.");
+		}
+		return std::nullopt;
+	}
+	P2PSignalMessage result;
+	result.from = normalizePeerId(object.value(QStringLiteral("from")).toString().toLatin1());
+	result.to = normalizePeerId(object.value(QStringLiteral("to")).toString().toLatin1());
+	result.ttl = object.value(QStringLiteral("ttl")).toInt(-1);
+	const QByteArray data = QByteArray::fromBase64(
+		object.value(QStringLiteral("data")).toString().toLatin1(),
+		QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals);
+	if (result.from.isEmpty() || result.to.isEmpty() || result.ttl < 0 || result.ttl > 16
+		|| data.isEmpty() || data.size() > 64 * 1024) {
+		if (error) {
+			*error = QStringLiteral("Некорректные поля p2p-signal.");
+		}
+		return std::nullopt;
+	}
+	result.data = data;
+	return result;
+}
+
 class CollabNetworkService::Private {
 public:
 	Private(CollabNetworkService* q, std::shared_ptr<CommandContext> context,
@@ -108,6 +181,11 @@ public:
 	QString roomPassword;
 	bool enabled = false;
 	bool applying = false;
+	std::unique_ptr<NatPortMapper> natMapper;
+	GnsPeerTransport* gns = nullptr;
+	bool manualSignaling = false;
+	QVector<QByteArray> manualOutbox;
+	QHash<PeerId, PeerId> signalNextHop;
 
 	struct PeerSecurity {
 		QByteArray boxPublicKey;
@@ -200,12 +278,30 @@ public:
 		return globalContext->variable(optionName(name), fallback).toInt();
 	}
 
+	QString readString(const char* name, const QString& fallback) const {
+		if (!globalContext) {
+			return fallback;
+		}
+		return globalContext->variable(optionName(name), fallback).toString();
+	}
+
+	QString normalizedStunServers() const {
+		return readString(SystemOptions::kCollabStunServers, QString())
+			.replace(QRegularExpression(QStringLiteral("[;,\\s]+")), QStringLiteral(","))
+			.trimmed();
+	}
+
 	bool startTransport(QString* error);
 	void stopTransport();
 	bool applyEnabled(bool value, QString* error);
 	bool restartTransport(QString* error);
 	void rollbackEnabled();
 	void connectContext();
+	void applyNatMode();
+	bool sendCustomSignalPacket(const PeerId& remotePeer, const QByteArray& packet);
+	bool handleSignalEnvelope(const PeerId& immediatePeer, ChannelId channel,
+		const QByteArray& payload);
+	bool isPeerSessionConnected(const PeerId& peer) const;
 };
 
 bool CollabNetworkService::Private::startTransport(QString* error) {
@@ -267,6 +363,9 @@ bool CollabNetworkService::Private::startTransport(QString* error) {
 		SystemOptions::kCollabMaxPeersMinimum,
 		readInt(SystemOptions::kCollabMaxPeers, SystemOptions::kCollabMaxPeersDefault),
 		SystemOptions::kCollabMaxPeersMaximum));
+	config.enableP2P = readString(SystemOptions::kCollabNatMode,
+		QString::fromLatin1(SystemOptions::kCollabNatModeOff)) == QLatin1String("auto");
+	config.stunServers = normalizedStunServers();
 
 	created->setListener(q);
 	if (!created->start(config)) {
@@ -279,15 +378,144 @@ bool CollabNetworkService::Private::startTransport(QString* error) {
 	}
 
 	transport = std::move(created);
+	gns = dynamic_cast<GnsPeerTransport*>(transport.get());
+	if (gns) {
+		gns->setCustomSignalCallback([this](const PeerId& remotePeer,
+			const QByteArray& packet) {
+			sendCustomSignalPacket(remotePeer, packet);
+		});
+	}
+	applyNatMode();
 	return true;
 }
 
 void CollabNetworkService::Private::stopTransport() {
-	if (!transport) {
-		return;
+	if (natMapper) {
+		natMapper->removeMapping();
 	}
-	transport->stop();
-	transport.reset();
+	manualOutbox.clear();
+	signalNextHop.clear();
+	if (transport) {
+		if (gns) {
+			gns->setCustomSignalCallback(nullptr);
+		}
+		transport->stop();
+		transport.reset();
+	}
+	gns = nullptr;
+	emit q->natStatusChanged();
+}
+
+bool CollabNetworkService::Private::isPeerSessionConnected(const PeerId& peer) const {
+	if (!transport) {
+		return false;
+	}
+	for (const auto& session : transport->peers()) {
+		if (session.id == peer) {
+			return true;
+		}
+	}
+	return false;
+}
+
+void CollabNetworkService::Private::applyNatMode() {
+	const bool autoMode = readString(SystemOptions::kCollabNatMode,
+		QString::fromLatin1(SystemOptions::kCollabNatModeOff)) == QLatin1String("auto");
+	if (gns && transport && transport->isRunning()) {
+		gns->setP2PEnabled(autoMode);
+		gns->setStunServers(normalizedStunServers());
+	}
+	if (autoMode && transport && transport->isRunning()) {
+		if (!natMapper) {
+			natMapper = std::make_unique<NatPortMapper>(q);
+			QObject::connect(natMapper.get(), &NatPortMapper::mappingChanged, q,
+				[this] { emit q->natStatusChanged(); });
+		}
+		const quint16 keepExternal = natMapper->isMapped()
+			? natMapper->info().externalPort : 0;
+		natMapper->startMapping(q->localPort(), keepExternal);
+	}
+	else if (natMapper) {
+		natMapper->removeMapping();
+	}
+	emit q->natStatusChanged();
+}
+
+bool CollabNetworkService::Private::sendCustomSignalPacket(
+	const PeerId& remotePeer, const QByteArray& packet) {
+	if (!transport || !transport->isRunning() || remotePeer.isEmpty()) {
+		return false;
+	}
+	if (manualSignaling) {
+		if (manualOutbox.size() < 64) {
+			manualOutbox.append(packet);
+		}
+		return true;
+	}
+	const PeerId local = q->localPeerId();
+	const PeerId target = normalizePeerId(remotePeer);
+	PeerId nextHop;
+	if (isPeerSessionConnected(target)) {
+		nextHop = target;
+	}
+	else {
+		nextHop = signalNextHop.value(target);
+	}
+	if (nextHop.isEmpty()) {
+		emit q->connectionLog(QStringLiteral(
+			"p2p-signal: нет маршрута к пиру %1 — нужен общий пир или ручной код RCSI1")
+			.arg(QString::fromLatin1(target.left(8))));
+		return false;
+	}
+	P2PSignalMessage message;
+	message.from = local;
+	message.to = target;
+	message.ttl = 3;
+	message.data = packet;
+	QString error;
+	return q->send(nextHop, 0, P2PSignalEnvelope::encode(message), &error);
+}
+
+bool CollabNetworkService::Private::handleSignalEnvelope(
+	const PeerId& immediatePeer, ChannelId channel, const QByteArray& payload) {
+	if (channel != 0 || !payload.contains("\"p2p-signal\"")) {
+		return false;
+	}
+	const auto message = P2PSignalEnvelope::decode(payload, nullptr);
+	if (!message) {
+		return true;
+	}
+	const PeerId origin = normalizePeerId(message->from);
+	const PeerId dest = normalizePeerId(message->to);
+	const PeerId fromNeighbor = normalizePeerId(immediatePeer);
+	if (!fromNeighbor.isEmpty() && fromNeighbor != origin) {
+		signalNextHop[origin] = fromNeighbor;
+	}
+	const PeerId self = normalizePeerId(q->localPeerId());
+	if (dest == self) {
+		if (gns) {
+			gns->receiveCustomSignal(origin, message->data);
+		}
+		return true;
+	}
+	if (message->ttl <= 1) {
+		return true;
+	}
+	PeerId nextHop;
+	if (isPeerSessionConnected(dest)) {
+		nextHop = dest;
+	}
+	else {
+		nextHop = signalNextHop.value(dest);
+	}
+	if (nextHop.isEmpty() || nextHop == self) {
+		return true;
+	}
+	P2PSignalMessage forward = *message;
+	forward.ttl = message->ttl - 1;
+	QString error;
+	q->send(nextHop, 0, P2PSignalEnvelope::encode(forward), &error);
+	return true;
 }
 
 void CollabNetworkService::Private::rollbackEnabled() {
@@ -363,6 +591,16 @@ void CollabNetworkService::Private::connectContext() {
 				}
 				emit q->statusChanged();
 				emit q->peersChanged();
+				return;
+			}
+			if (name == optionName(SystemOptions::kCollabNatMode)) {
+				applyNatMode();
+				return;
+			}
+			if (name == optionName(SystemOptions::kCollabStunServers)) {
+				if (gns && transport && transport->isRunning()) {
+					gns->setStunServers(normalizedStunServers());
+				}
 				return;
 			}
 			if (!enabled) {
@@ -655,12 +893,239 @@ bool CollabNetworkService::connectTo(const QHostAddress& address, quint16 port,
 
 bool CollabNetworkService::connectTo(const QString& address, const QString& password,
 	QString* error) {
+	if (address.trimmed().startsWith(QLatin1String("p2p:"), Qt::CaseInsensitive)) {
+		return connectP2P(address.trimmed().mid(4), error);
+	}
 	QHostAddress host;
 	quint16 port = 0;
-	if (!parseAddress(address, &host, &port, error)) {
+	QString hostName;
+	if (!parseAddress(address, &host, &port, &hostName, error)) {
 		return false;
 	}
+	if (host.isNull() && !hostName.isEmpty()) {
+		QPointer<CollabNetworkService> guard(this);
+		QHostInfo::lookupHost(hostName, this,
+			[this, guard, port, password](const QHostInfo& info) {
+				if (!guard) {
+					return;
+				}
+				QHostAddress resolved;
+				for (const auto& candidate : info.addresses()) {
+					if (candidate.protocol() == QAbstractSocket::IPv4Protocol) {
+						resolved = candidate;
+						break;
+					}
+					if (resolved.isNull()) {
+						resolved = candidate;
+					}
+				}
+				if (resolved.isNull()) {
+					emit errorOccurred(QStringLiteral("Не удалось разрешить имя хоста (%1).")
+						.arg(info.errorString()));
+					return;
+				}
+				QString connectError;
+				if (!connectTo(resolved, port, password, &connectError)) {
+					emit errorOccurred(connectError);
+				}
+			});
+		return true;
+	}
 	return connectTo(host, port, password, error);
+}
+
+QString CollabNetworkService::natMode() const {
+	return d->readString(SystemOptions::kCollabNatMode,
+		QString::fromLatin1(SystemOptions::kCollabNatModeOff)).trimmed().toLower();
+}
+
+bool CollabNetworkService::setNatMode(const QString& mode, QString* error) {
+	if (error) {
+		error->clear();
+	}
+	const QString normalized = mode.trimmed().toLower();
+	if (normalized != QLatin1String(SystemOptions::kCollabNatModeOff)
+		&& normalized != QLatin1String(SystemOptions::kCollabNatModeAuto)) {
+		if (error) {
+			*error = QStringLiteral("Режим NAT должен быть off или auto.");
+		}
+		return false;
+	}
+	if (!d->globalContext) {
+		if (error) {
+			*error = QStringLiteral("Нет глобального контекста.");
+		}
+		return false;
+	}
+	if (natMode() != normalized) {
+		d->applying = true;
+		d->globalContext->setVariable(optionName(SystemOptions::kCollabNatMode),
+			normalized);
+		d->applying = false;
+	}
+	d->applyNatMode();
+	return true;
+}
+
+void CollabNetworkService::refreshNatMapping() {
+	d->applyNatMode();
+}
+
+NatMappingInfo CollabNetworkService::natMapping() const {
+	return d->natMapper ? d->natMapper->info() : NatMappingInfo{};
+}
+
+QString CollabNetworkService::externalEndpointText() const {
+	const auto mapping = natMapping();
+	if (!mapping.mapped || mapping.externalAddress.isNull()
+		|| mapping.externalPort == 0) {
+		return QString();
+	}
+	bool ipv4 = false;
+	mapping.externalAddress.toIPv4Address(&ipv4);
+	const QString ip = mapping.externalAddress.toString();
+	if (!ipv4 && ip.contains(QLatin1Char(':'))) {
+		return QStringLiteral("[%1]:%2").arg(ip).arg(mapping.externalPort);
+	}
+	return QStringLiteral("%1:%2").arg(ip).arg(mapping.externalPort);
+}
+
+QString CollabNetworkService::natStatusText() const {
+	if (natMode() != QLatin1String(SystemOptions::kCollabNatModeAuto)) {
+		return QStringLiteral("Интернет-доступ выключен");
+	}
+	if (!isRunning()) {
+		return QStringLiteral("Сеть выключена");
+	}
+	const auto mapping = natMapping();
+	if (d->natMapper && d->natMapper->isBusy()) {
+		return QStringLiteral("Открытие порта на роутере (UPnP / NAT-PMP)…");
+	}
+	if (mapping.mapped) {
+		const QString endpoint = externalEndpointText();
+		QString text = QStringLiteral("%1: %2").arg(mapping.method, endpoint);
+		if (mapping.cgnatOrDoubleNat || mapping.status == QLatin1String("double-nat")) {
+			text += QStringLiteral(" (возможен двойной NAT/CGNAT — используйте ICE)");
+		}
+		return text;
+	}
+	if (!mapping.error.isEmpty()) {
+		return QStringLiteral("Маппинг: %1. Для входящих P2P доступен ICE custom signaling.")
+			.arg(mapping.error);
+	}
+	return QStringLiteral("Маппинг не активен — ICE custom signaling доступен");
+}
+
+bool CollabNetworkService::connectP2P(const QString& peerIdHex, QString* error) {
+	if (error) {
+		error->clear();
+	}
+	const PeerId peerId = normalizePeerId(peerIdHex.toLatin1());
+	if (peerId.isEmpty()) {
+		if (error) {
+			*error = QStringLiteral("Некорректный peerId для P2P-подключения.");
+		}
+		return false;
+	}
+	if (!isRunning() && !setEnabled(true, error)) {
+		return false;
+	}
+	if (!d->gns) {
+		if (error) {
+			*error = QStringLiteral("P2P custom signaling доступен только на GNS-транспорте.");
+		}
+		return false;
+	}
+	if (!d->gns->setP2PEnabled(true)) {
+		if (error) {
+			*error = QStringLiteral("Не удалось открыть P2P-listen сокет GNS.");
+		}
+		return false;
+	}
+	if (!d->gns->connectP2PByIdentity(peerId)) {
+		if (error) {
+			*error = QStringLiteral("Не удалось начать P2P-подключение к %1.").arg(peerIdHex);
+		}
+		return false;
+	}
+	emit connectionLog(QStringLiteral("p2p-connect: старт ICE custom signaling к %1")
+		.arg(QString::fromLatin1(peerId)));
+	return true;
+}
+
+void CollabNetworkService::setManualSignalingEnabled(bool enabled) {
+	if (d->manualSignaling == enabled) {
+		return;
+	}
+	d->manualSignaling = enabled;
+	if (!enabled) {
+		d->manualOutbox.clear();
+	}
+	else if (d->gns && isRunning()) {
+		d->gns->setP2PEnabled(true);
+	}
+}
+
+bool CollabNetworkService::isManualSignalingEnabled() const {
+	return d->manualSignaling;
+}
+
+QString CollabNetworkService::takeManualSignalCode() {
+	if (d->manualOutbox.isEmpty()) {
+		return QString();
+	}
+	const QJsonObject object{
+		{ QStringLiteral("type"), QStringLiteral("rcsi1-manual") },
+		{ QStringLiteral("v"), 1 },
+		{ QStringLiteral("peer"), QString::fromLatin1(localPeerId()) },
+		{ QStringLiteral("data"), QString::fromLatin1(
+			P2pSignalCodec::encodeList(d->manualOutbox)) }
+	};
+	return QString::fromUtf8(QJsonDocument(object).toJson(QJsonDocument::Compact));
+}
+
+bool CollabNetworkService::acceptManualSignalCode(const QString& code,
+	QString* error) {
+	QVector<QByteArray> packets;
+	QString senderPeer;
+	const QByteArray trimmedCode = code.trimmed().toUtf8();
+	if (trimmedCode.startsWith('{')) {
+		const QJsonDocument doc = QJsonDocument::fromJson(trimmedCode);
+		const QJsonObject object = doc.object();
+		if (object.value(QStringLiteral("type")).toString()
+			!= QLatin1String("rcsi1-manual")) {
+			if (error) {
+				*error = QStringLiteral("Неизвестный формат кода сигналинга.");
+			}
+			return false;
+		}
+		senderPeer = object.value(QStringLiteral("peer")).toString();
+		if (!P2pSignalCodec::decodeList(object.value(QStringLiteral("data")).toString(),
+			&packets, error)) {
+			return false;
+		}
+	}
+	else if (!P2pSignalCodec::decodeList(code, &packets, error)) {
+		return false;
+	}
+	if (!d->gns || !isRunning()) {
+		if (error) {
+			*error = QStringLiteral("GNS-транспорт не запущен.");
+		}
+		return false;
+	}
+	if (!d->gns->setP2PEnabled(true)) {
+		if (error) {
+			*error = QStringLiteral("Не удалось открыть P2P-listen сокет GNS.");
+		}
+		return false;
+	}
+	d->manualSignaling = true;
+	const PeerId normalizedSender = normalizePeerId(senderPeer.toLatin1());
+	for (const auto& packet : packets) {
+		d->gns->receiveCustomSignal(normalizedSender, packet);
+	}
+	return true;
 }
 
 void CollabNetworkService::disconnectPeer(const PeerId& peer,
@@ -763,7 +1228,9 @@ void CollabNetworkService::onMessage(const PeerId& peer, ChannelId channel,
 		if (!d->groupReplay.accept(peer, channel, seq)) {
 			return;
 		}
-		emit messageReceived(peer, channel, *body);
+		if (!d->handleSignalEnvelope(peer, channel, *body)) {
+			emit messageReceived(peer, channel, *body);
+		}
 		return;
 	}
 	const auto security = d->security.constFind(peer);
@@ -816,10 +1283,14 @@ void CollabNetworkService::onMessage(const PeerId& peer, ChannelId channel,
 				return;
 			}
 		}
-		emit messageReceived(peer, channel, *body);
+		if (!d->handleSignalEnvelope(peer, channel, *body)) {
+			emit messageReceived(peer, channel, *body);
+		}
 		return;
 	}
-	emit messageReceived(peer, channel, payload);
+	if (!d->handleSignalEnvelope(peer, channel, payload)) {
+		emit messageReceived(peer, channel, payload);
+	}
 }
 
 void CollabNetworkService::onTransportError(const QString& context,

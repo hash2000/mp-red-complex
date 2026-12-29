@@ -653,6 +653,7 @@ private slots:
 	void testNetwork_DiscoversAndConnects();
 	void testNetwork_DiscoveryDisabledByDefaultAndIndependent();
 	void testNetwork_DiscoveryWidgetDocumentCommandAndStore();
+	void testNetwork_NatOptionsEnvelopeAndCommand();
 	void testPeerId_NormalizeCanonicalForm();
 	void testDocuments_SharedTitleOwnerLobbyAndRename();
 	void testDocuments_SharedTitleGuestRemoteCatalog();
@@ -931,6 +932,109 @@ void TestCollabNetwork::testNetwork_DiscoveryWidgetDocumentCommandAndStore() {
 
 	commandContext->setVariable(QStringLiteral("value"), QStringLiteral("bad"));
 	QVERIFY(!command.execute(commandContext));
+}
+
+void TestCollabNetwork::testNetwork_NatOptionsEnvelopeAndCommand() {
+	SystemOptionsRegistry registry;
+	registerCollabSystemOptions(registry);
+	const auto natOption = registry.option(QStringLiteral("collab.natMode"));
+	QVERIFY(natOption.has_value());
+	QCOMPARE(natOption->defaultValue.toString(), QStringLiteral("off"));
+	const auto stunOption = registry.option(QStringLiteral("collab.stunServers"));
+	QVERIFY(stunOption.has_value());
+	QVERIFY(stunOption->defaultValue.toString().isEmpty());
+
+	TestController optionController;
+	registry.applyDefaults(*optionController.globalContext());
+	QCOMPARE(optionController.globalContext()
+		->variable(QStringLiteral("collab.natMode")).toString(), QStringLiteral("off"));
+	QVERIFY(optionController.globalContext()
+		->variable(QStringLiteral("collab.stunServers")).toString().isEmpty());
+
+	P2PSignalMessage signal;
+	signal.from = QByteArrayLiteral("00112233445566778899aabbccddeeff");
+	signal.to = QByteArrayLiteral("ffeeddccbbaa99887766554433221100");
+	signal.ttl = 3;
+	signal.data = QByteArrayLiteral("ice-candidate-packet");
+	QString error;
+	const auto decoded = P2PSignalEnvelope::decode(
+		P2PSignalEnvelope::encode(signal), &error);
+	QVERIFY2(decoded.has_value(), qPrintable(error));
+	QCOMPARE(decoded->from, signal.from);
+	QCOMPARE(decoded->to, signal.to);
+	QCOMPARE(decoded->ttl, signal.ttl);
+	QCOMPARE(decoded->data, signal.data);
+	QVERIFY(!P2PSignalEnvelope::decode(
+		QByteArrayLiteral("{\"type\":\"other\",\"v\":1}"), &error).has_value());
+	P2PSignalMessage bad = signal;
+	bad.ttl = 17;
+	QVERIFY(!P2PSignalEnvelope::decode(P2PSignalEnvelope::encode(bad), &error).has_value());
+	bad = signal;
+	bad.to = QByteArrayLiteral("zz");
+	QVERIFY(!P2PSignalEnvelope::decode(P2PSignalEnvelope::encode(bad), &error).has_value());
+
+	LoopbackNetwork network;
+	LoopbackNetwork otherNetwork;
+	NetworkCommandRegistry commandRegistry;
+	NetworkCommandController commandController(&commandRegistry);
+	auto service = makeService(commandController, network, 57, QStringLiteral("NatSvc"),
+		false, false);
+	auto peerService = makeService(commandController, otherNetwork, 58,
+		QStringLiteral("NatPeer"), false, false);
+	QVERIFY(service && peerService);
+	CollabNetworkService* rawService = service.get();
+	commandRegistry.put(std::move(service));
+
+	QCOMPARE(rawService->natMode(), QStringLiteral("off"));
+	QVERIFY(!rawService->natMapping().mapped);
+	QVERIFY(rawService->externalEndpointText().isEmpty());
+	QVERIFY(!rawService->setNatMode(QStringLiteral("bogus"), &error));
+	QVERIFY(!error.isEmpty());
+
+	// Режим auto при выключенной сети меняет параметр без запуска реального маппера.
+	QVERIFY2(rawService->setNatMode(QStringLiteral("auto"), &error), qPrintable(error));
+	QVERIFY(!rawService->natMapping().mapped);
+	QVERIFY2(rawService->setNatMode(QStringLiteral("off"), &error), qPrintable(error));
+
+	CollabNetworkWidget widget(rawService, nullptr);
+	auto* natCombo = widget.findChild<QComboBox*>(
+		QStringLiteral("CollabNetworkNatMode"));
+	QVERIFY(natCombo != nullptr);
+	QCOMPARE(natCombo->currentData().toString(), QStringLiteral("off"));
+	auto* natStatus = widget.findChild<QLabel*>(
+		QStringLiteral("CollabNetworkNatStatus"));
+	QVERIFY(natStatus != nullptr);
+	QVERIFY(widget.findChild<QPushButton*>(QStringLiteral("CollabNetworkManualCode"))
+		!= nullptr);
+
+	CollabNetworkCommand command;
+	auto commandContext = std::make_shared<CommandContext>(&commandController,
+		commandController.globalContext(), QStringLiteral("natcmd"));
+	commandContext->setVariable(QStringLiteral("action"), QStringLiteral("nat"));
+	QVERIFY(command.execute(commandContext));
+
+	commandContext->setVariable(QStringLiteral("mode"), QStringLiteral("invalid"));
+	QVERIFY(!command.execute(commandContext));
+
+	commandContext->setVariable(QStringLiteral("mode"), QStringLiteral("off"));
+	QVERIFY(command.execute(commandContext));
+	QCOMPARE(rawService->natMode(), QStringLiteral("off"));
+
+	QVERIFY(!rawService->connectP2P(QStringLiteral("short"), &error));
+	QVERIFY(!rawService->connectP2P(QStringLiteral("00112233445566778899aabbccddeeff"),
+		&error));
+
+	LoopbackNetwork directNetwork;
+	auto alice = makeService(optionController, directNetwork, 59,
+		QStringLiteral("DirectA"), false, false);
+	TestController peerController;
+	auto bob = makeService(peerController, directNetwork, 60,
+		QStringLiteral("DirectB"), false, false);
+	QVERIFY(alice && bob);
+	QVERIFY2(alice->setEnabled(true, &error), qPrintable(error));
+	QVERIFY2(bob->connectTo(QStringLiteral("127.0.0.1:%1").arg(alice->localPort()),
+		QString(), &error), qPrintable(error));
+	QTRY_COMPARE_WITH_TIMEOUT(bob->peers().size(), 1, 3000);
 }
 
 void TestCollabNetwork::testPeerId_NormalizeCanonicalForm() {

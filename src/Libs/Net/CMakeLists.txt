@@ -28,6 +28,10 @@ target_link_libraries(RedComplexNet
 		RedComplexIdentity
 )
 
+if(WIN32)
+	target_link_libraries(RedComplexNet PRIVATE iphlpapi)
+endif()
+
 find_package(GameNetworkingSockets CONFIG QUIET)
 
 if(TARGET GameNetworkingSockets::GameNetworkingSockets)
