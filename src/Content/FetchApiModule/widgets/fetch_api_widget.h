@@ -20,6 +20,8 @@ struct FetchApiEditorSettings {
 	bool wordWrap = false;
 	/// Размер шрифта в пунктах; 0 — оставить текущий.
 	int fontSize = 0;
+	/// Семейство шрифта; пустая строка — оставить текущее.
+	QString fontFamily;
 	/// Ширина табуляции в символах (из системного параметра, не настройка).
 	int tabWidth = 2;
 	/// Показывать номера строк.
@@ -137,6 +139,8 @@ public:
 	void clearResult();
 
 	bool isBusy() const;
+	/// Идентификатор текущего выполняемого запроса (пусто, если запрос не идёт).
+	QString currentRequestId() const;
 
 	/// Сервис подсветки для text-editor'а ответа и текстового вида параметров.
 	/// nullptr — без подсветки.
@@ -150,12 +154,15 @@ public:
 public slots:
 	/// Отправить запрос из текущих параметров редактора.
 	void sendRequest();
+	/// Отменить выполняющийся запрос этого виджета. Повторный вызов безопасен.
+	void cancelRequest();
 
 signals:
 	/// Пользователь изменил параметры запроса (адрес, метод, тело, параметры,
 	/// заголовки, авторизацию): документ переносит их в переменные контекста.
 	void requestEdited();
 	void requestStarted();
+	void downloadProgress(qint64 received, qint64 total);
 	void requestFinished(const FetchApiResult& result);
 	void requestFailed(const QString& message);
 

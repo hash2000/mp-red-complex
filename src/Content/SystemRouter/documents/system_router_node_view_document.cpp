@@ -11,6 +11,8 @@
 #include "Libs/DocumentsUI/themes/reading_layout_theme.h"
 #include "Libs/Resources/resources.h"
 
+#include <QFontDatabase>
+#include <QPlainTextEdit>
 #include <QTimer>
 #include <QVBoxLayout>
 
@@ -301,6 +303,26 @@ void SystemRouterNodeViewDocument::refresh() {
 bool SystemRouterNodeViewDocument::save() {
 	// Правки параметров сохраняются сразу в сервисе: отдельного сохранения нет.
 	return true;
+}
+
+void SystemRouterNodeViewDocument::onGlobalTextFontChanged(int fontSize,
+	const QString& fontFamily, bool initial) {
+	DocumentWidget::onGlobalTextFontChanged(fontSize, fontFamily, initial);
+	if (!d->view) {
+		return;
+	}
+
+	const QFont fixedFont = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+	const auto editors = d->view->findChildren<QPlainTextEdit*>(
+		QStringLiteral("SystemRouterNodeViewValue"));
+	for (auto* editor : editors) {
+		QFont font = editor->font();
+		font.setFamily(fontFamily.isEmpty()
+			? (initial ? font.family() : fixedFont.family()) : fontFamily);
+		font.setPointSize(fontSize > 0 ? fontSize
+			: (initial ? font.pointSize() : fixedFont.pointSize()));
+		editor->setFont(font);
+	}
 }
 
 void SystemRouterNodeViewDocument::onContextAttached() {

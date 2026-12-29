@@ -4,6 +4,7 @@
 #include "Content/FetchApiModule/services/fetch_service.h"
 #include "Content/FetchApiModule/widgets/fetch_api_widget.h"
 
+#include "Libs/Base/background_task_registry.h"
 #include "Libs/BaseWidgets/editor/languages/language_service.h"
 #include "Libs/BaseWidgets/properties/elided_path_field.h"
 #include "Libs/BaseWidgets/properties/properties_list_widget.h"
@@ -20,6 +21,7 @@
 #include "Libs/Engine/services/services_registry.h"
 
 #include <QDialog>
+#include <QFontDatabase>
 #include <QFormLayout>
 #include <QKeySequence>
 #include <QLabel>
@@ -150,6 +152,10 @@ struct FetchApiDocument::Private {
 	FetchApiWidget* widget = nullptr;
 	DocumentRibbon* ribbon = nullptr;
 	RibbonButton* sendButton = nullptr;
+	RibbonButton* cancelButton = nullptr;
+	QPointer<BackgroundTaskRegistry> tasks;
+	QMetaObject::Connection taskCancelConnection;
+	QString taskId;
 	/// Поле в панели свойств; панель пересоздаёт редактор, поэтому указатель
 	/// должен обнуляться вместе с ним.
 	QPointer<ElidedPathField> requestField;
@@ -178,6 +184,9 @@ struct FetchApiDocument::Private {
 	/// Читает значения `documents.text.*` из контекста и применяет их к
 	/// редакторам запроса и ответа.
 	void loadEditorSettings();
+	void syncTaskSubscription();
+	void startBackgroundTask();
+	void endBackgroundTask();
 	/// Записать параметры встроенных редакторов в переменные контекста:
 	/// порождаемый документ получает их при создании.
 	void writeEditorSettingsToContext();
@@ -232,6 +241,22 @@ FetchApiDocument::FetchApiDocument(FetchApiService* service, QWidget* parent)
 			d->widget->sendRequest();
 		}
 	});
+	d->cancelButton = d->ribbon->addButton(requestGroup, QStringLiteral("✖"),
+		tr("Отменить запрос"));
+	d->cancelButton->setObjectName(QStringLiteral("FetchCancelRequestButton"));
+	d->cancelButton->setEnabled(false);
+	connect(d->cancelButton, &RibbonButton::clicked, this, [this] {
+		if (!d->widget) {
+			return;
+		}
+
+		if (d->tasks && !d->taskId.isEmpty()) {
+			// Помечает задачу отменяемой и шлёт taskCancelRequested (подписка
+			// выше прерывает сетевой запрос); прямой вызов ниже идемпотентен.
+			d->tasks->requestCancel(d->taskId);
+		}
+		d->widget->cancelRequest();
+	});
 	connect(d->ribbon, &DocumentRibbon::propertiesRequested, this,
 		[this](const QString& groupId) {
 			showProperties(groupId);
@@ -276,7 +301,25 @@ FetchApiDocument::FetchApiDocument(FetchApiService* service, QWidget* parent)
 		if (d->sendButton) {
 			d->sendButton->setEnabled(false);
 		}
+		if (d->cancelButton) {
+			d->cancelButton->setEnabled(true);
+		}
+		d->startBackgroundTask();
 	});
+	connect(d->widget, &FetchApiWidget::downloadProgress, this,
+		[this](qint64 received, qint64 total) {
+			if (!d->tasks || d->taskId.isEmpty()) {
+				return;
+			}
+
+			if (total > 0) {
+				d->tasks->setTaskProgress(d->taskId,
+					qBound(0, static_cast<int>(qreal(received) * 100 / qreal(total)), 100));
+			}
+			else {
+				d->tasks->setTaskProgress(d->taskId, -1);
+			}
+		});
 	connect(d->widget, &FetchApiWidget::requestStarted, this, [this] {
 		if (!d->widget->verbose()) {
 			return;
@@ -295,12 +338,20 @@ FetchApiDocument::FetchApiDocument(FetchApiService* service, QWidget* parent)
 		if (d->sendButton) {
 			d->sendButton->setEnabled(true);
 		}
+		if (d->cancelButton) {
+			d->cancelButton->setEnabled(false);
+		}
+		d->endBackgroundTask();
 	});
 	connect(d->widget, &FetchApiWidget::requestFailed, this,
 		[this](const QString& message) {
 			if (d->sendButton) {
 				d->sendButton->setEnabled(true);
 			}
+			if (d->cancelButton) {
+				d->cancelButton->setEnabled(false);
+			}
+			d->endBackgroundTask();
 			printError(message);
 		});
 
@@ -311,7 +362,57 @@ FetchApiDocument::FetchApiDocument(FetchApiService* service, QWidget* parent)
 		[this](bool response) { d->copyBodyToDocument(response); });
 }
 
-FetchApiDocument::~FetchApiDocument() = default;
+FetchApiDocument::~FetchApiDocument() {
+	if (d->widget) {
+		d->widget->cancelRequest();
+	}
+	d->endBackgroundTask();
+}
+
+void FetchApiDocument::Private::syncTaskSubscription() {
+	QObject::disconnect(taskCancelConnection);
+	taskCancelConnection = { };
+
+	auto context = q->context();
+	auto* controller = context ? context->commandController() : nullptr;
+	tasks = controller ? controller->backgroundTasks() : nullptr;
+	if (!tasks) {
+		return;
+	}
+
+	taskCancelConnection = QObject::connect(tasks,
+		&BackgroundTaskRegistry::taskCancelRequested, q,
+		[this](const QString& id) {
+			if (!id.isEmpty() && id == taskId && widget) {
+				widget->cancelRequest();
+			}
+		});
+}
+
+void FetchApiDocument::Private::startBackgroundTask() {
+	endBackgroundTask();
+	syncTaskSubscription();
+
+	if (!tasks || !widget) {
+		return;
+	}
+
+	taskId = QStringLiteral("fetch-api.%1")
+		.arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
+	tasks->beginTask(taskId, q->tr("FetchApi: %1 %2")
+		.arg(Format<FetchApiMethod>::format(widget->method()), widget->location()),
+		false, true);
+	tasks->setTaskProgress(taskId, -1);
+}
+
+void FetchApiDocument::Private::endBackgroundTask() {
+	if (!taskId.isEmpty()) {
+		if (tasks) {
+			tasks->endTask(taskId);
+		}
+		taskId.clear();
+	}
+}
 
 FetchApiWidget* FetchApiDocument::widget() const {
 	return d->widget;
@@ -1275,6 +1376,7 @@ void FetchApiDocument::printError(const QString& message) {
 }
 
 void FetchApiDocument::onContextAttached() {
+	d->syncTaskSubscription();
 	d->applyServices();
 
 	// Параметры встроенных text-editor'ов — значения `documents.text.*` (как
@@ -1295,6 +1397,30 @@ void FetchApiDocument::onContextAttached() {
 	// в контексте уже есть `title`, `body`, `location` и остальные
 	// переменные, а не только те, что передал диалог создания.
 	writeRequestToContext();
+}
+
+void FetchApiDocument::onGlobalTextFontChanged(int fontSize, const QString& fontFamily,
+	bool initial) {
+	DocumentWidget::onGlobalTextFontChanged(fontSize, fontFamily, initial);
+	if (!d->widget) {
+		return;
+	}
+
+	if (fontSize > 0) {
+		d->requestEditorSettings.fontSize = fontSize;
+		d->responseEditorSettings.fontSize = fontSize;
+	}
+	else if (!initial) {
+		const int systemSize = QFontDatabase::systemFont(QFontDatabase::FixedFont).pointSize();
+		d->requestEditorSettings.fontSize = systemSize;
+		d->responseEditorSettings.fontSize = systemSize;
+	}
+	d->requestEditorSettings.fontFamily = fontFamily;
+	d->responseEditorSettings.fontFamily = fontFamily;
+	d->widget->setRequestEditorSettings(d->requestEditorSettings);
+	d->widget->setResponseEditorSettings(d->responseEditorSettings);
+	d->writeEditorSettingsToContext();
+	emit propertiesChanged();
 }
 
 void FetchApiDocument::onContextVariableChanged(const QString& name,

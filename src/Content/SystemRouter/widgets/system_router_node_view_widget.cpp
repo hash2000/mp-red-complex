@@ -17,6 +17,7 @@
 #include <QColor>
 #include <QDialog>
 #include <QFileInfo>
+#include <QFontDatabase>
 #include <QFontMetricsF>
 #include <QGuiApplication>
 #include <QHBoxLayout>
@@ -1036,6 +1037,9 @@ QWidget* SystemRouterNodeViewWidget::Private::createTextBlock(const QString& tex
 
 QWidget* SystemRouterNodeViewWidget::Private::createMultilineEditor(const QString& text) {
 	auto* editor = new QPlainTextEdit(content);
+	QFont font = editor->font();
+	font.setFamily(QFontDatabase::systemFont(QFontDatabase::FixedFont).family());
+	editor->setFont(font);
 	editor->setObjectName(QStringLiteral("SystemRouterNodeViewValue"));
 	editor->setReadOnly(true);
 	editor->setPlainText(text);
@@ -1051,6 +1055,9 @@ QWidget* SystemRouterNodeViewWidget::Private::createHighlightedEditor(const QStr
 	// языка. Редактор с собственной логикой правки здесь не нужен, поэтому
 	// используется тот же вид, что и для текста без подсветки.
 	auto* editor = new QPlainTextEdit(content);
+	QFont font = editor->font();
+	font.setFamily(QFontDatabase::systemFont(QFontDatabase::FixedFont).family());
+	editor->setFont(font);
 	editor->setObjectName(QStringLiteral("SystemRouterNodeViewValue"));
 	editor->setReadOnly(true);
 	editor->setPlainText(text);

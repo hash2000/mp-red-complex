@@ -22,6 +22,8 @@
 #include "Libs/DocumentsUI/scripting/widgets/widget_registry.h"
 #include "Libs/DocumentsUI/ui/main_window.h"
 #include "Libs/DocumentsUI/ui/main_window/new_document_dialog.h"
+#include "Libs/Base/background_task_registry.h"
+#include "Libs/Engine/scripting/system_options/system_option.h"
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_context/context_buffer.h"
 #include "Libs/Engine/scripting/command_controller.h"
@@ -35,6 +37,8 @@
 #include <QComboBox>
 #include <QDir>
 #include <QFile>
+#include <QFontDatabase>
+#include <QToolButton>
 #include <QHostAddress>
 #include <QLabel>
 #include <QLineEdit>
@@ -270,6 +274,9 @@ private slots:
 
 	void serviceValidation();
 	void serviceExecutesRequest();
+	void serviceCancelsRequest();
+	void documentCancelsRequestViaButtonAndBackgroundTasks();
+	void globalFontSizeAppliesToDocumentEditors();
 
 	void widgetParameterRoundTrip();
 	void widgetAuthentication();
@@ -754,6 +761,143 @@ void TestFetchApi::serviceExecutesRequest() {
 	QVERIFY(received.contains("X-Test: 1"));
 	QVERIFY(received.contains("Content-Type: application/json"));
 	QVERIFY(received.endsWith(R"({"a":1})"));
+}
+
+void TestFetchApi::serviceCancelsRequest() {
+	QTcpServer server;
+	QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+
+	// Сервер принимает соединение и молчит: ответ придёт только после abort().
+	QList<QTcpSocket*> sockets;
+	QObject::connect(&server, &QTcpServer::newConnection, &server, [&server, &sockets]() {
+		while (auto* socket = server.nextPendingConnection()) {
+			socket->setParent(&server);
+			sockets.append(socket);
+		}
+	});
+
+	FetchApiService service(nullptr);
+	FetchApiOpt options(QStringLiteral("http://127.0.0.1:%1/slow")
+		.arg(server.serverPort()));
+	options.setTimeoutMs(0);
+	options.setConnectionTimeoutMs(0);
+
+	FetchApiResult result;
+	bool finished = false;
+	QString requestId;
+	const bool started = service.execute(options,
+		[&result, &finished](const FetchApiResult& value) {
+			result = value;
+			finished = true;
+		}, nullptr, &requestId);
+	QVERIFY(started);
+	QVERIFY(!requestId.isEmpty());
+	QCOMPARE(service.pendingRequests(), 1);
+
+	QVERIFY(service.cancelRequest(requestId));
+	QTRY_VERIFY_WITH_TIMEOUT(finished, 5000);
+	QVERIFY(result.failed);
+	QVERIFY(result.cancelled);
+	QCOMPARE(result.errorMessage(), QStringLiteral("Запрос отменён"));
+	QTRY_COMPARE(service.pendingRequests(), 0);
+	QVERIFY(!service.cancelRequest(requestId));
+	QVERIFY(!service.cancelRequest(QStringLiteral("no-such-request")));
+}
+
+void TestFetchApi::documentCancelsRequestViaButtonAndBackgroundTasks() {
+	QTcpServer server;
+	QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+	QObject::connect(&server, &QTcpServer::newConnection, &server, [&server]() {
+		while (auto* socket = server.nextPendingConnection()) {
+			socket->setParent(&server);
+		}
+	});
+
+	Resources resources;
+	TestController controller(&resources);
+	FetchApiService service(nullptr);
+	FetchApiDocument document(&service);
+	auto context = controller.globalContext()->createDocumentContext(
+		QStringLiteral("fetch-cancel"));
+	document.setContext(context);
+	document.widget()->setLocation(QStringLiteral("http://127.0.0.1:%1/slow")
+		.arg(server.serverPort()));
+	document.widget()->setTimeoutMs(0);
+	document.widget()->setConnectionTimeoutMs(0);
+
+	auto* send = findRibbonButton(&document, QStringLiteral("📨"));
+	auto* cancel = document.findChild<RibbonButton*>(
+		QStringLiteral("FetchCancelRequestButton"));
+	auto* inlineCancel = document.widget()->findChild<QToolButton*>(
+		QStringLiteral("FetchCancelButton"));
+	QVERIFY(send && cancel && inlineCancel);
+	QVERIFY(!cancel->isEnabled());
+	QVERIFY(inlineCancel->isHidden());
+
+	QSignalSpy failedSpy(document.widget(), &FetchApiWidget::requestFailed);
+	auto* tasks = controller.backgroundTasks();
+	QVERIFY(tasks);
+
+	// 1) Отмена кнопкой реестра фоновых задач (панель статус-бара).
+	send->mainButton()->click();
+	QVERIFY(document.widget()->isBusy());
+	QVERIFY(!send->isEnabled());
+	QVERIFY(cancel->isEnabled());
+	QVERIFY(!inlineCancel->isHidden());
+	QCOMPARE(tasks->taskCount(), 1);
+	const QString taskId = tasks->taskIds().first();
+	QVERIFY(tasks->task(taskId).cancelable);
+
+	tasks->requestCancel(taskId);
+	QTRY_VERIFY(!document.widget()->isBusy());
+	QCOMPARE(tasks->taskCount(), 0);
+	QVERIFY(send->isEnabled());
+	QVERIFY(!cancel->isEnabled());
+	QVERIFY(inlineCancel->isHidden());
+	QCOMPARE(failedSpy.count(), 0);
+	QCOMPARE(context->variable(QStringLiteral("error")).toString(),
+		QStringLiteral("Запрос отменён"));
+
+	// 2) Отмена кнопкой «✖» на ленте документа.
+	send->mainButton()->click();
+	QTRY_VERIFY(document.widget()->isBusy());
+	QCOMPARE(tasks->taskCount(), 1);
+	cancel->mainButton()->click();
+	QTRY_VERIFY(!document.widget()->isBusy());
+	QCOMPARE(tasks->taskCount(), 0);
+	QVERIFY(send->isEnabled());
+	QVERIFY(!cancel->isEnabled());
+	QCOMPARE(failedSpy.count(), 0);
+
+	// Без контекста (и без реестра задач) кнопка отмены остаётся рабочей и безопасной.
+	FetchApiDocument standalone(&service);
+	standalone.widget()->setLocation(QStringLiteral("http://127.0.0.1:%1/slow")
+		.arg(server.serverPort()));
+	standalone.widget()->sendRequest();
+	QVERIFY(standalone.widget()->isBusy());
+	standalone.widget()->cancelRequest();
+	QTRY_VERIFY(!standalone.widget()->isBusy());
+}
+
+void TestFetchApi::globalFontSizeAppliesToDocumentEditors() {
+	Resources resources;
+	TestController controller(&resources);
+	auto global = controller.globalContext();
+	global->setVariable(QString::fromLatin1(SystemOptions::kDocumentsTextFontSize), 15);
+
+	FetchApiDocument document(nullptr);
+	document.setContext(global->createDocumentContext(QStringLiteral("fetch-font")));
+	QCOMPARE(document.widget()->requestEditorSettings().fontSize, 15);
+	QCOMPARE(document.widget()->responseEditorSettings().fontSize, 15);
+
+	global->setVariable(QString::fromLatin1(SystemOptions::kDocumentsTextFontSize), 19);
+	QCOMPARE(document.widget()->requestEditorSettings().fontSize, 19);
+	QCOMPARE(document.widget()->responseEditorSettings().fontSize, 19);
+
+	global->setVariable(QString::fromLatin1(SystemOptions::kDocumentsTextFontSize), 0);
+	const int systemSize = QFontDatabase::systemFont(QFontDatabase::FixedFont).pointSize();
+	QCOMPARE(document.widget()->requestEditorSettings().fontSize, systemSize);
+	QCOMPARE(document.widget()->responseEditorSettings().fontSize, systemSize);
 }
 
 void TestFetchApi::widgetParameterRoundTrip() {

@@ -4,11 +4,14 @@
 #include "Libs/BaseWidgets/properties/tab_color_editor.h"
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/Engine/scripting/system_options/system_option.h"
+#include "Libs/BaseWidgets/editor/widgets/paged_text_editor.h"
 #include "Libs/DocumentsUI/scripting/widgets/i_document_metadata.h"
 #include "Libs/DocumentsUI/scripting/widgets/widget_registry.h"
 
 #include <QCheckBox>
 #include <QCloseEvent>
+#include <QFontDatabase>
 #include <QFormLayout>
 #include <QLabel>
 #include <QLineEdit>
@@ -44,6 +47,8 @@ struct DocumentWidget::Private {
 
 	std::shared_ptr<CommandContext> context;
 	QMetaObject::Connection variableConnection;
+	QMetaObject::Connection globalFontConnection;
+	QFont baseFont;
 	/// Имена переменных состояния из метаданных типа (кэш на время жизни
 	/// контекста/типа документа).
 	QStringList documentVariableNames;
@@ -56,6 +61,7 @@ struct DocumentWidget::Private {
 DocumentWidget::DocumentWidget(QWidget* parent)
 	: QWidget(parent)
 	, d(std::make_unique<Private>()) {
+	d->baseFont = QWidget::font();
 }
 
 DocumentWidget::~DocumentWidget() = default;
@@ -235,6 +241,7 @@ void DocumentWidget::setContext(const std::shared_ptr<CommandContext>& context) 
 
 	if (d->context) {
 		QObject::disconnect(d->variableConnection);
+		QObject::disconnect(d->globalFontConnection);
 	}
 
 	d->context = context;
@@ -370,6 +377,23 @@ void DocumentWidget::setContext(const std::shared_ptr<CommandContext>& context) 
 
 				onContextVariableChanged(name, newValue);
 			});
+
+		// Общие параметры шрифта хранятся в глобальном контексте, а сигнал
+		// variableChanged документа о них не приходит. У контекста без
+		// CommandController (часть тестов) глобального контекста нет.
+		if (context->commandController()) {
+			if (const auto global = context->globalContext()) {
+				d->globalFontConnection = QObject::connect(global.get(),
+					&CommandContext::variableChanged, this,
+					[this](const QString&, const QString& name, const QVariant&,
+						const QVariant&) {
+						if (name == QLatin1String(SystemOptions::kDocumentsTextFontSize)
+							|| name == QLatin1String(SystemOptions::kDocumentsTextFontFamily)) {
+							updateGlobalTextFont(false);
+						}
+					});
+			}
+		}
 	}
 
 	onContextAttached();
@@ -389,6 +413,68 @@ void DocumentWidget::setContext(const std::shared_ptr<CommandContext>& context) 
 				applyDocumentVariable(name, context->variable(name));
 			}
 		}
+		updateGlobalTextFont(true);
+	}
+	else {
+		QWidget::setFont(d->baseFont);
+	}
+}
+
+void DocumentWidget::updateGlobalTextFont(bool initial) {
+	if (!d->context || !d->context->commandController()) {
+		return;
+	}
+
+	const auto global = d->context->globalContext();
+	if (!global) {
+		return;
+	}
+
+	const int fontSize = qMax(0, global->variable(
+		QString::fromLatin1(SystemOptions::kDocumentsTextFontSize), 0).toInt());
+	const QString fontFamily = global->variable(
+		QString::fromLatin1(SystemOptions::kDocumentsTextFontFamily), QString()).toString();
+	onGlobalTextFontChanged(fontSize, fontFamily, initial);
+}
+
+void DocumentWidget::onGlobalTextFontChanged(int fontSize, const QString& fontFamily,
+	bool initial) {
+	Q_UNUSED(initial);
+	QFont font = d->baseFont;
+	if (fontSize > 0) {
+		font.setPointSize(fontSize);
+	}
+	if (!fontFamily.isEmpty()) {
+		font.setFamily(fontFamily);
+	}
+
+	if (QWidget::font() != font) {
+		QWidget::setFont(font);
+	}
+}
+
+void DocumentWidget::applyTextFontToEditor(PagedTextEditor* editor, int fontSize,
+	const QString& fontFamily, bool initial) {
+	if (!editor) {
+		return;
+	}
+
+	const QFont systemFont = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+	const int targetSize = fontSize > 0 ? fontSize
+		: (initial ? editor->fontSize() : systemFont.pointSize());
+	const QString targetFamily = fontFamily.isEmpty()
+		? (initial ? editor->font().family() : systemFont.family())
+		: fontFamily;
+
+	// Сначала семейство без смены размера: setFontSize пересчитывает масштаб
+	// заголовков подсветки только при изменении pointSize.
+	if (editor->font().family() != targetFamily) {
+		QFont familyFont = editor->font();
+		familyFont.setFamily(targetFamily);
+		editor->setFont(familyFont);
+	}
+	if (editor->fontSize() != targetSize) {
+		editor->setFontSize(targetSize);
 	}
 }
 

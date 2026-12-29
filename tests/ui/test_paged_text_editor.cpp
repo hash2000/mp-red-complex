@@ -28,6 +28,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QFontDatabase>
 #include <QFontMetrics>
 #include <QGuiApplication>
 #include <QImage>
@@ -2575,6 +2576,16 @@ void TestPagedTextEditor::globalTextOptionsApply() {
 	QVERIFY(!paged.editor()->isEmbeddedFoldingEnabled());
 	QVERIFY(!paged.editor()->isBlockHighlightEnabled());
 	QVERIFY(paged.editor()->contentMaxWidth() > 0);
+
+	// Изменение общего размера шрифта сразу применяется к открытому документу.
+	global->setVariable(QString::fromLatin1(SystemOptions::kDocumentsTextFontSize), 21);
+	QCOMPARE(paged.editor()->fontSize(), 21);
+	global->setVariable(QString::fromLatin1(SystemOptions::kDocumentsTextFontSize), 23);
+	QCOMPARE(paged.editor()->fontSize(), 23);
+	// 0 — возврат к системному моноширинному размеру, а не сохранение 23.
+	global->setVariable(QString::fromLatin1(SystemOptions::kDocumentsTextFontSize), 0);
+	QCOMPARE(paged.editor()->fontSize(),
+		QFontDatabase::systemFont(QFontDatabase::FixedFont).pointSize());
 }
 
 void TestPagedTextEditor::tabSettingsAndSaveConversion() {

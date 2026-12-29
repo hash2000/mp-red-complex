@@ -290,7 +290,7 @@ void DatabaseQueryDocument::Private::createRibbon() {
 	databaseCombo->setEnabled(false);
 	queryGroup->addWidget(databaseCombo);
 	executeButton = ribbon->addButton(queryGroup, QStringLiteral("▶"),
-		DatabaseQueryDocument::tr("Выполнить запрос (F5 или Alt+X)"));
+		DatabaseQueryDocument::tr("Выполнить выделенный запрос или весь текст (F5 или Alt+X)"));
 	executeButton->setObjectName(QStringLiteral("DatabaseQueryExecuteButton"));
 	connect(executeButton, &RibbonButton::clicked, q, [this] {
 		q->executeQuery();
@@ -1172,6 +1172,12 @@ void DatabaseQueryDocument::applyDocumentVariable(const QString& name,
 		}
 		d->selectDatabaseByValue(value.toString(), /*openIfKnown*/ true);
 	}
+}
+
+void DatabaseQueryDocument::onGlobalTextFontChanged(int fontSize, const QString& fontFamily,
+	bool initial) {
+	DocumentWidget::onGlobalTextFontChanged(fontSize, fontFamily, initial);
+	applyTextFontToEditor(d->editor, fontSize, fontFamily, initial);
 }
 
 void DatabaseQueryDocument::onContextVariableChanged(const QString& name,

@@ -171,6 +171,20 @@ protected:
 		Q_UNUSED(value);
 	}
 
+	/// Общая настройка шрифта текста (`documents.text.font.size`,
+	/// `documents.text.font.family`): вызывается после привязки контекста
+	/// (`initial == true`) и при каждом её изменении в глобальном контексте
+	/// (`initial == false`). При `initial` нулевой размер и пустое семейство
+	/// не перекрывают локальные настройки документа; при живом изменении `0`
+	/// возвращает системный размер.
+	virtual void onGlobalTextFontChanged(int fontSize, const QString& fontFamily,
+		bool initial);
+
+	/// Применить общие размер и семейство шрифта к PagedTextEditor с учётом
+	/// масштаба заголовков подсветки (`setFontSize`).
+	static void applyTextFontToEditor(class PagedTextEditor* editor, int fontSize,
+		const QString& fontFamily, bool initial);
+
 	/// Применить переменную состояния к интерфейсу документа (контекст → UI).
 	///
 	/// Вызывается для переменных из метаданных типа документа
@@ -185,6 +199,8 @@ protected:
 	void closeEvent(QCloseEvent* e) override;
 
 private:
+	void updateGlobalTextFont(bool initial);
+
 	struct Private;
 	std::unique_ptr<Private> d;
 };

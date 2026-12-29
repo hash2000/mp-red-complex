@@ -19,7 +19,6 @@ QTableWidget#DatabaseQueryResult::item {
 
 QLabel#DatabaseQueryStatus {
   color: #8f8f8f;
-  font-size: 12px;
 }
 
 QLabel#DatabaseQueryStatus[state="error"] {

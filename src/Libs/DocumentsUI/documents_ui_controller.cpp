@@ -20,9 +20,8 @@ void registerApplicationSystemOptions(SystemOptionsRegistry& registry) {
 	// в DocumentTabsOrderRegistry — настройка и UI настроек обновятся сами.
 	registerDocumentTabsOrderOption(registry);
 
-	// Глобальные параметры текстовых документов: из них документы берут
-	// значения по умолчанию при создании (редактор кода и виртуальный
-	// редактор больших файлов).
+	// Глобальные параметры текста документов: размер и семейство шрифта
+	// применяются сразу ко всем открытым документам и при их создании.
 	auto registerTextOption = [&registry](const char* name, const QString& title,
 		const QString& description, SystemOptionType type, const QVariant& value) {
 		SystemOption option;
@@ -31,6 +30,9 @@ void registerApplicationSystemOptions(SystemOptionsRegistry& registry) {
 		option.description = description;
 		option.type = type;
 		option.defaultValue = value;
+		if (type == SystemOptionType::Integer) {
+			option.minimum = 0;
+		}
 		registry.registerOption(option);
 	};
 

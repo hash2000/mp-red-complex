@@ -52,6 +52,7 @@ protected:
 	void onContextAttached() override;
 	void applyDocumentVariable(const QString& name, const QVariant& value) override;
 	void onContextVariableChanged(const QString& name, const QVariant& value) override;
+	void onGlobalTextFontChanged(int fontSize, const QString& fontFamily, bool initial) override;
 
 private:
 	struct Private;

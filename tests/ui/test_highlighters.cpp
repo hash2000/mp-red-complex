@@ -148,6 +148,10 @@ void addHighlightingDatabaseType(TestController& controller,
 		QStringLiteral("Add fold modes"),
 		readMigration(QStringLiteral("20261208120000-up-Add-fold-modes.sql")),
 		readMigration(QStringLiteral("20261208120000-down.sql")));
+	addMigration(migrations, 20261229120000LL,
+		QStringLiteral("Improve Markdown list and table rules"),
+		readMigration(QStringLiteral("20261229120000-up-Improve-markdown-list-table.sql")),
+		readMigration(QStringLiteral("20261229120000-down.sql")));
 	for (const auto& migration : migrations) {
 		QVERIFY(!migration.toMap().value("up").toString().isEmpty());
 	}
@@ -214,6 +218,7 @@ private slots:
 	void jsonRulesComeFromTheme();
 	void blockCommentSpansLines();
 	void markdownFenceDelegatesToLanguage();
+	void markdownListsAndTablesHighlightOnlyMarkers();
 	void htmlScriptAndCommentAreHandled();
 	void htmlMultiLineTagsDoNotCaptureRestOfFile();
 	void userLanguageIsSavedAndRemoved();
@@ -253,6 +258,21 @@ void TestHighlighters::themeLanguageOverridesGroup() {
 	const auto* heading = theme.format(QStringLiteral("markdown"), QStringLiteral("heading"));
 	QVERIFY(heading);
 	QCOMPARE(heading->foreground().color(), QColor(QStringLiteral("#569CD6")));
+
+	// Списки и таблицы не красят текст ярким цветом: только маркер спокойный
+	// бирюзовый, разделители таблиц — приглушённый серый.
+	const auto* list = theme.format(QStringLiteral("markdown"), QStringLiteral("list"));
+	QVERIFY(list);
+	QCOMPARE(list->foreground().color(), QColor(QStringLiteral("#D4D4D4")));
+	QVERIFY(!list->font().bold());
+
+	const auto* marker = theme.format(QStringLiteral("markdown"), QStringLiteral("list_marker"));
+	QVERIFY(marker);
+	QCOMPARE(marker->foreground().color(), QColor(QStringLiteral("#4EC9B0")));
+
+	const auto* table = theme.format(QStringLiteral("markdown"), QStringLiteral("table"));
+	QVERIFY(table);
+	QCOMPARE(table->foreground().color(), QColor(QStringLiteral("#808080")));
 }
 
 void TestHighlighters::providerIsTheOnlyRuleSource() {
@@ -458,6 +478,50 @@ void TestHighlighters::markdownFenceDelegatesToLanguage() {
 	// После закрытия снова действуют правила Markdown.
 	const auto again = lineSpans(*markdown, QStringLiteral("# Again"));
 	QVERIFY(hasColor(again, 0, 7, QStringLiteral("#569CD6")));
+}
+
+void TestHighlighters::markdownListsAndTablesHighlightOnlyMarkers() {
+	TestLanguageDatabase database;
+	QVERIFY2(database.isValid(), qPrintable(database.error()));
+	LanguageService& service = *database.service();
+
+	const auto* markdown = service.language(QStringLiteral("markdown"));
+	QVERIFY(markdown);
+
+	const QString bullet = QStringLiteral("- Обычный текст пункта");
+	const auto bulletSpans = lineSpans(*markdown, bullet);
+	QVERIFY(hasColor(bulletSpans, 0, 2, QStringLiteral("#4EC9B0")));
+	for (const auto& span : bulletSpans) {
+		// Никакого кислотно-жёлтого оформления и сплошного цветного пункта.
+		QVERIFY(spanColor(span) != QColor(QStringLiteral("#FFE66D")));
+		QVERIFY(span.start + span.length < bullet.size());
+	}
+
+	const QString numbered = QStringLiteral("12. Второй пункт");
+	const auto numberedSpans = lineSpans(*markdown, numbered);
+	QVERIFY(hasColor(numberedSpans, 0, 4, QStringLiteral("#4EC9B0")));
+
+	const QString row = QStringLiteral("| Ячейка | **Жирный** |");
+	const auto rowSpans = lineSpans(*markdown, row);
+	QVERIFY(hasColor(rowSpans, 0, 1, QStringLiteral("#808080")));
+	QVERIFY(hasColorAt(rowSpans, row.indexOf(QLatin1Char('|'), 1), QColor(QStringLiteral("#808080"))));
+	for (const auto& span : rowSpans) {
+		// Сам текст ячейки (индекс 2..8) не перекрывается стилем table.
+		QVERIFY(spanColor(span) != QColor(QStringLiteral("#569CD6")));
+		QVERIFY(!(span.start <= 2 && span.start + span.length > 2));
+	}
+	// Внутри ячейки снова работает встроенное форматирование (**...**).
+	bool boldFound = false;
+	for (const auto& span : rowSpans) {
+		if (span.format && span.format->font().bold()) {
+			boldFound = true;
+		}
+	}
+	QVERIFY(boldFound);
+
+	const auto separator = lineSpans(*markdown, QStringLiteral("|---|---|"));
+	QVERIFY(!separator.isEmpty());
+	QVERIFY(hasColorAt(separator, 0, QColor(QStringLiteral("#808080"))));
 }
 
 void TestHighlighters::htmlMultiLineTagsDoNotCaptureRestOfFile() {
@@ -960,8 +1024,8 @@ void TestHighlighters::oldHighlightingDescriptionGetsNewMigration() {
 		}
 	}
 	QVERIFY(textChunks);
-	QCOMPARE(textChunks->migrations.size(), size_t(4));
-	QCOMPARE(textChunks->migrations.back().version, qint64(20261208120000));
+	QCOMPARE(textChunks->migrations.size(), size_t(5));
+	QCOMPARE(textChunks->migrations.back().version, qint64(20261229120000));
 
 	// Старое описание в профиле не мешает применить вторую миграцию:
 	// после открытия базы в ней есть и популярные форматы.

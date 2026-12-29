@@ -1533,8 +1533,10 @@ void PagedTextDocument::Private::applyEditorSettings(const QByteArray& settings)
 		}
 	}
 
-	const int fontSize = values.value(QStringLiteral("fontSize"),
-		editor->fontSize()).toInt();
+	// При заданном общем размере шрифта он важнее сохранённого в сессии.
+	const int globalFontSize = TextDocumentOptions::fromContext(q->context()).fontSize;
+	const int fontSize = globalFontSize > 0 ? globalFontSize
+		: values.value(QStringLiteral("fontSize"), editor->fontSize()).toInt();
 	if (fontSize > 0) {
 		editor->setFontSize(fontSize);
 	}
@@ -2657,6 +2659,12 @@ void PagedTextDocument::onContextAttached() {
 	}
 
 	openFile(path);
+}
+
+void PagedTextDocument::onGlobalTextFontChanged(int fontSize, const QString& fontFamily,
+	bool initial) {
+	DocumentWidget::onGlobalTextFontChanged(fontSize, fontFamily, initial);
+	applyTextFontToEditor(d->editor, fontSize, fontFamily, initial);
 }
 
 void PagedTextDocument::onContextVariableChanged(const QString& name, const QVariant& value) {

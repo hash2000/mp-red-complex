@@ -1,7 +1,8 @@
 # Частные варианты стилей Markdown.
 #
 # Заголовки разного уровня отличаются размером шрифта, поэтому у них свои
-# группы. Остальные стили Markdown общие и описаны в `highlighting.yaml`.
+# группы. Маркеры списков и разделители таблиц вынесены сюда, чтобы цветной
+# был только маркер/разделитель, а текст пунктов и ячеек — обычным.
 languages:
   markdown:
     heading1: { foreground: "#569CD6", bold: true, pointSize: 24 }
@@ -10,3 +11,6 @@ languages:
     heading4: { foreground: "#569CD6", bold: true, pointSize: 14 }
     heading5: { foreground: "#569CD6", bold: true }
     heading6: { foreground: "#569CD6", bold: true }
+    list: { foreground: "#D4D4D4" }
+    list_marker: { foreground: "#4EC9B0" }
+    table: { foreground: "#808080" }

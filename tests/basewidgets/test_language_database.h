@@ -40,7 +40,7 @@ private:
 ///
 /// Все тесты подсветки получают правила только из базы: YAML-файлов с
 /// правилами в конфигурации больше нет. Класс создаёт временный профиль,
-/// применяет обе миграции и подключает `LanguageDbProvider` к
+/// применяет все миграции `text_chunks` и подключает `LanguageDbProvider` к
 /// `LanguageService`.
 class TestLanguageDatabase {
 public:
@@ -111,6 +111,9 @@ public:
 		addMigration(20261208120000LL, QStringLiteral("Add fold modes"),
 			readMigration(QStringLiteral("20261208120000-up-Add-fold-modes.sql")),
 			readMigration(QStringLiteral("20261208120000-down.sql")));
+		addMigration(20261229120000LL, QStringLiteral("Improve Markdown list and table rules"),
+			readMigration(QStringLiteral("20261229120000-up-Improve-markdown-list-table.sql")),
+			readMigration(QStringLiteral("20261229120000-down.sql")));
 
 		textChunksContext->setVariable(QStringLiteral("encrypted"), false);
 		textChunksContext->setVariable(QStringLiteral("migrations"), migrations);

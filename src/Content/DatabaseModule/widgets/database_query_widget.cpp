@@ -967,7 +967,9 @@ bool DatabaseQueryWidget::execute() {
 			: tr("Выбранная база данных больше не открыта"));
 	}
 
-	const QString sql = d->editor->text().trimmed();
+	// Выделенный запрос важнее всего текста; без выделения выполняется весь SQL.
+	const QString selectedSql = d->editor->selectedText().trimmed();
+	const QString sql = selectedSql.isEmpty() ? d->editor->text().trimmed() : selectedSql;
 	if (sql.isEmpty()) {
 		return d->fail(tr("Введите SQL-запрос"));
 	}

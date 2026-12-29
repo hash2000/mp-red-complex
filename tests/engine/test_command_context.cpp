@@ -842,7 +842,7 @@ void TestEngine::testContext_ReferenceBootstrap() {
 	// миграции с seed-данными.
 	const auto* textChunks = findStore(QStringLiteral("text_chunks"));
 	QVERIFY(textChunks);
-	QCOMPARE(textChunks->migrations.size(), size_t(4));
+	QCOMPARE(textChunks->migrations.size(), size_t(5));
 	QVERIFY(textChunks->migrations.front().up.contains(
 		QStringLiteral("CREATE TABLE languages")));
 	QVERIFY(textChunks->migrations.front().up.contains(
@@ -853,8 +853,9 @@ void TestEngine::testContext_ReferenceBootstrap() {
 	auto javascriptMigration = textChunks->migrations.begin();
 	std::advance(javascriptMigration, 2);
 	QVERIFY(javascriptMigration->up.contains(QStringLiteral("javascript")));
-	QVERIFY(textChunks->migrations.back().up.contains(
-		QStringLiteral("fold_mode")));
+	auto foldMigration = textChunks->migrations.begin();
+	std::advance(foldMigration, 3);
+	QVERIFY(foldMigration->up.contains(QStringLiteral("fold_mode")));
 
 	// Настройки вынесены в database_types/<имя>.yaml и читаются по списку database-types.items.
 	// Схему узлового хранилища задаёт отдельная миграция, вторые миграции
