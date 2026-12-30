@@ -1,7 +1,7 @@
 # Стили подсветки темы.
 #
 # Здесь только цвета и начертания: правила разбора (какие участки текста
-# к какому стилю относятся) хранятся в базе данных `highlighting` профиля.
+# к какому стилю относятся) хранятся в базе данных `text_chunks` профиля.
 #
 # Группы общие: `comment`, `keyword`, `string` и т.д. задают оформление сразу
 # во всех языках. Язык переопределяет группу только там, где нужен свой
@@ -34,7 +34,7 @@ styles:
   doctype: { foreground: "#808080", italic: true }
   cdata: { foreground: "#808080", background: "#2D2D2D" }
   server: { foreground: "#FF6B6B", background: "#2D2D2D" }
-  table: { foreground: "#569CD6" }
+  table: { foreground: "#808080" }
 
   # Markdown и текст.
   heading: { foreground: "#569CD6", bold: true }
@@ -45,7 +45,7 @@ styles:
   link: { foreground: "#4EA1FE", underline: true }
   image: { foreground: "#CE9178", italic: true }
   quote: { foreground: "#6A9955", italic: true, background: "#2D2D2D" }
-  list: { foreground: "#FFE66D", bold: true }
+  list: { foreground: "#D4D4D4" }
   list_marker: { foreground: "#808080" }
   rule: { foreground: "#808080" }
   fenced_code: { foreground: "#CE9178", background: "#1E1E1E" }

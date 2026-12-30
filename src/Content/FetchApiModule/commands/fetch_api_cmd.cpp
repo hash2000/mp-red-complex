@@ -2,6 +2,7 @@
 #include "Content/FetchApiModule/models/fetch_opt.h"
 #include "Content/FetchApiModule/services/fetch_service.h"
 
+#include "Libs/Base/background_task_registry.h"
 #include "Libs/Engine/console/console_table.h"
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_controller.h"
@@ -194,13 +195,27 @@ bool FetchApiCommand::Private::sendRequest(const std::shared_ptr<CommandContext>
 	// Контроллер может быть уничтожен раньше, чем придёт ответ; контекст
 	// результата держим shared_ptr — он переживёт документ.
 	QPointer<CommandController> guard(controller);
+	QPointer<BackgroundTaskRegistry> tasks(controller->backgroundTasks());
+	const QString taskId = QStringLiteral("fetch-api.cmd.%1")
+		.arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
+	QString requestId;
 	const bool started = service->execute(options,
-		[guard, target, showEditor, description](const FetchApiResult& result) {
+		[guard, tasks, taskId, target, showEditor, description](const FetchApiResult& result) {
+			if (tasks) {
+				tasks->endTask(taskId);
+			}
+
 			if (target) {
 				result.applyToContext(*target);
 			}
 
 			if (!guard) {
+				return;
+			}
+
+			if (result.cancelled) {
+				guard->printWarning(QStringLiteral("fetch-api: %1 — запрос отменён")
+					.arg(description));
 				return;
 			}
 
@@ -228,11 +243,25 @@ bool FetchApiCommand::Private::sendRequest(const std::shared_ptr<CommandContext>
 				guard->printError(QStringLiteral(
 					"fetch-api: не удалось открыть ответ в редакторе"));
 			}
-		});
+		},
+		nullptr, &requestId);
 
 	if (!started) {
 		controller->printError(QStringLiteral("fetch-api: %1").arg(service->lastError()));
 		return false;
+	}
+
+	if (tasks) {
+		tasks->beginTask(taskId, QStringLiteral("fetch-api: %1").arg(description),
+			false, true);
+		tasks->setTaskProgress(taskId, -1);
+		QPointer<FetchApiService> serviceGuard(service);
+		connect(tasks, &BackgroundTaskRegistry::taskCancelRequested, service,
+			[tasks, serviceGuard, taskId, requestId](const QString& id) {
+				if (id == taskId && serviceGuard) {
+					serviceGuard->cancelRequest(requestId);
+				}
+			});
 	}
 
 	controller->print(QStringLiteral("fetch-api: запрос отправлен — %1").arg(description));

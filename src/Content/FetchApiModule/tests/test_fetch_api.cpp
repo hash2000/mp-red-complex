@@ -22,6 +22,8 @@
 #include "Libs/DocumentsUI/scripting/widgets/widget_registry.h"
 #include "Libs/DocumentsUI/ui/main_window.h"
 #include "Libs/DocumentsUI/ui/main_window/new_document_dialog.h"
+#include "Libs/Base/background_task_registry.h"
+#include "Libs/Engine/scripting/system_options/system_option.h"
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_context/context_buffer.h"
 #include "Libs/Engine/scripting/command_controller.h"
@@ -35,6 +37,8 @@
 #include <QComboBox>
 #include <QDir>
 #include <QFile>
+#include <QFontDatabase>
+#include <QToolButton>
 #include <QHostAddress>
 #include <QLabel>
 #include <QLineEdit>
@@ -270,6 +274,9 @@ private slots:
 
 	void serviceValidation();
 	void serviceExecutesRequest();
+	void serviceCancelsRequest();
+	void documentCancelsRequestViaButtonAndBackgroundTasks();
+	void globalFontSizeAppliesToDocumentEditors();
 
 	void widgetParameterRoundTrip();
 	void widgetAuthentication();
@@ -286,6 +293,7 @@ private slots:
 	void documentHeadersBidirectional();
 	void documentTitleIsAddressAndLocationIsAssembledUrl();
 	void documentRestoresTitleAndBody();
+	void documentRestoresParams();
 	void documentWritesTitleAndBody();
 	void documentEditorPropertyGroups();
 	void documentPropertiesFieldSurvivesEditorRebuild();
@@ -324,6 +332,19 @@ void TestFetchApi::keyValuesParsing() {
 	const auto restored = FetchApiFormat::parseKeyValues(FetchApiFormat::formatKeyValues(lines));
 	QCOMPARE(static_cast<int>(restored.size()), 2);
 	QCOMPARE(valueOf(restored, QStringLiteral("X-Url")), QStringLiteral("https://host/path"));
+
+	// В записи `имя: значение` `&` и `;` внутри значения не разрывают пару:
+	// query-параметры восстанавливаются из `params` без потери части URL.
+	const auto urlValue = QStringLiteral("https://host/cb?a=1&b=2;c");
+	const FetchApiKeyValues single{{ QStringLiteral("redirect"), urlValue }};
+	const auto singleRestored = FetchApiFormat::parseKeyValues(
+		FetchApiFormat::formatKeyValues(single));
+	QCOMPARE(singleRestored, single);
+
+	const auto bareSemicolon = FetchApiFormat::parseKeyValues(
+		QStringLiteral("filter: a=1;b=2"));
+	QCOMPARE(static_cast<int>(bareSemicolon.size()), 1);
+	QCOMPARE(valueOf(bareSemicolon, QStringLiteral("filter")), QStringLiteral("a=1;b=2"));
 }
 
 void TestFetchApi::methodConversions() {
@@ -742,6 +763,143 @@ void TestFetchApi::serviceExecutesRequest() {
 	QVERIFY(received.endsWith(R"({"a":1})"));
 }
 
+void TestFetchApi::serviceCancelsRequest() {
+	QTcpServer server;
+	QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+
+	// Сервер принимает соединение и молчит: ответ придёт только после abort().
+	QList<QTcpSocket*> sockets;
+	QObject::connect(&server, &QTcpServer::newConnection, &server, [&server, &sockets]() {
+		while (auto* socket = server.nextPendingConnection()) {
+			socket->setParent(&server);
+			sockets.append(socket);
+		}
+	});
+
+	FetchApiService service(nullptr);
+	FetchApiOpt options(QStringLiteral("http://127.0.0.1:%1/slow")
+		.arg(server.serverPort()));
+	options.setTimeoutMs(0);
+	options.setConnectionTimeoutMs(0);
+
+	FetchApiResult result;
+	bool finished = false;
+	QString requestId;
+	const bool started = service.execute(options,
+		[&result, &finished](const FetchApiResult& value) {
+			result = value;
+			finished = true;
+		}, nullptr, &requestId);
+	QVERIFY(started);
+	QVERIFY(!requestId.isEmpty());
+	QCOMPARE(service.pendingRequests(), 1);
+
+	QVERIFY(service.cancelRequest(requestId));
+	QTRY_VERIFY_WITH_TIMEOUT(finished, 5000);
+	QVERIFY(result.failed);
+	QVERIFY(result.cancelled);
+	QCOMPARE(result.errorMessage(), QStringLiteral("Запрос отменён"));
+	QTRY_COMPARE(service.pendingRequests(), 0);
+	QVERIFY(!service.cancelRequest(requestId));
+	QVERIFY(!service.cancelRequest(QStringLiteral("no-such-request")));
+}
+
+void TestFetchApi::documentCancelsRequestViaButtonAndBackgroundTasks() {
+	QTcpServer server;
+	QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+	QObject::connect(&server, &QTcpServer::newConnection, &server, [&server]() {
+		while (auto* socket = server.nextPendingConnection()) {
+			socket->setParent(&server);
+		}
+	});
+
+	Resources resources;
+	TestController controller(&resources);
+	FetchApiService service(nullptr);
+	FetchApiDocument document(&service);
+	auto context = controller.globalContext()->createDocumentContext(
+		QStringLiteral("fetch-cancel"));
+	document.setContext(context);
+	document.widget()->setLocation(QStringLiteral("http://127.0.0.1:%1/slow")
+		.arg(server.serverPort()));
+	document.widget()->setTimeoutMs(0);
+	document.widget()->setConnectionTimeoutMs(0);
+
+	auto* send = findRibbonButton(&document, QStringLiteral("📨"));
+	auto* cancel = document.findChild<RibbonButton*>(
+		QStringLiteral("FetchCancelRequestButton"));
+	auto* inlineCancel = document.widget()->findChild<QToolButton*>(
+		QStringLiteral("FetchCancelButton"));
+	QVERIFY(send && cancel && inlineCancel);
+	QVERIFY(!cancel->isEnabled());
+	QVERIFY(inlineCancel->isHidden());
+
+	QSignalSpy failedSpy(document.widget(), &FetchApiWidget::requestFailed);
+	auto* tasks = controller.backgroundTasks();
+	QVERIFY(tasks);
+
+	// 1) Отмена кнопкой реестра фоновых задач (панель статус-бара).
+	send->mainButton()->click();
+	QVERIFY(document.widget()->isBusy());
+	QVERIFY(!send->isEnabled());
+	QVERIFY(cancel->isEnabled());
+	QVERIFY(!inlineCancel->isHidden());
+	QCOMPARE(tasks->taskCount(), 1);
+	const QString taskId = tasks->taskIds().first();
+	QVERIFY(tasks->task(taskId).cancelable);
+
+	tasks->requestCancel(taskId);
+	QTRY_VERIFY(!document.widget()->isBusy());
+	QCOMPARE(tasks->taskCount(), 0);
+	QVERIFY(send->isEnabled());
+	QVERIFY(!cancel->isEnabled());
+	QVERIFY(inlineCancel->isHidden());
+	QCOMPARE(failedSpy.count(), 0);
+	QCOMPARE(context->variable(QStringLiteral("error")).toString(),
+		QStringLiteral("Запрос отменён"));
+
+	// 2) Отмена кнопкой «✖» на ленте документа.
+	send->mainButton()->click();
+	QTRY_VERIFY(document.widget()->isBusy());
+	QCOMPARE(tasks->taskCount(), 1);
+	cancel->mainButton()->click();
+	QTRY_VERIFY(!document.widget()->isBusy());
+	QCOMPARE(tasks->taskCount(), 0);
+	QVERIFY(send->isEnabled());
+	QVERIFY(!cancel->isEnabled());
+	QCOMPARE(failedSpy.count(), 0);
+
+	// Без контекста (и без реестра задач) кнопка отмены остаётся рабочей и безопасной.
+	FetchApiDocument standalone(&service);
+	standalone.widget()->setLocation(QStringLiteral("http://127.0.0.1:%1/slow")
+		.arg(server.serverPort()));
+	standalone.widget()->sendRequest();
+	QVERIFY(standalone.widget()->isBusy());
+	standalone.widget()->cancelRequest();
+	QTRY_VERIFY(!standalone.widget()->isBusy());
+}
+
+void TestFetchApi::globalFontSizeAppliesToDocumentEditors() {
+	Resources resources;
+	TestController controller(&resources);
+	auto global = controller.globalContext();
+	global->setVariable(QString::fromLatin1(SystemOptions::kDocumentsTextFontSize), 15);
+
+	FetchApiDocument document(nullptr);
+	document.setContext(global->createDocumentContext(QStringLiteral("fetch-font")));
+	QCOMPARE(document.widget()->requestEditorSettings().fontSize, 15);
+	QCOMPARE(document.widget()->responseEditorSettings().fontSize, 15);
+
+	global->setVariable(QString::fromLatin1(SystemOptions::kDocumentsTextFontSize), 19);
+	QCOMPARE(document.widget()->requestEditorSettings().fontSize, 19);
+	QCOMPARE(document.widget()->responseEditorSettings().fontSize, 19);
+
+	global->setVariable(QString::fromLatin1(SystemOptions::kDocumentsTextFontSize), 0);
+	const int systemSize = QFontDatabase::systemFont(QFontDatabase::FixedFont).pointSize();
+	QCOMPARE(document.widget()->requestEditorSettings().fontSize, systemSize);
+	QCOMPARE(document.widget()->responseEditorSettings().fontSize, systemSize);
+}
+
 void TestFetchApi::widgetParameterRoundTrip() {
 	FetchApiWidget widget(nullptr);
 
@@ -990,11 +1148,12 @@ void TestFetchApi::metadataRestoreVariables() {
 	const auto names = metadata.restoreVariables();
 
 	// Набор восстановления — параметры запроса, включая введённый адрес
-	// (`title`) и тело (`body`).
+	// (`title`), query-параметры (`params`) и тело (`body`).
 	const QStringList expected = {
 		QStringLiteral("title"),
 		QStringLiteral("method"),
 		QStringLiteral("headers"),
+		QStringLiteral("params"),
 		QStringLiteral("body-mode"),
 		QStringLiteral("body"),
 		QStringLiteral("body-form"),
@@ -1007,10 +1166,9 @@ void TestFetchApi::metadataRestoreVariables() {
 	};
 	QCOMPARE(names, expected);
 
-	// `location` — вычисляемый документом адрес; query-параметры и результат
-	// ответа автоматически не восстанавливаются.
+	// `location` — вычисляемый документом адрес (собирается из `title` и
+	// `params`); результат ответа и путь CA автоматически не восстанавливаются.
 	QVERIFY(!names.contains(QStringLiteral("location")));
-	QVERIFY(!names.contains(QStringLiteral("params")));
 	QVERIFY(!names.contains(QStringLiteral("ssl-ca-file")));
 	QVERIFY(!names.contains(QStringLiteral("data")));
 	QVERIFY(!names.contains(QStringLiteral("response-headers")));
@@ -1279,6 +1437,57 @@ void TestFetchApi::documentRestoresTitleAndBody() {
 		QStringLiteral("https://api.example.com/items"));
 	QCOMPARE(context->variable(QStringLiteral("location")).toString(),
 		QStringLiteral("https://api.example.com/items"));
+}
+
+void TestFetchApi::documentRestoresParams() {
+	auto global = makeGlobalContext();
+	auto context = std::make_shared<CommandContext>(nullptr, global, QStringLiteral("doc"));
+
+	const QString baseUrl = QStringLiteral("https://api.example.com/items");
+	const QString redirectValue = QStringLiteral("https://example.com/cb?a=1&b=2");
+	context->setVariable(QStringLiteral("title"), baseUrl);
+	context->setVariable(QStringLiteral("params"),
+		QStringLiteral("redirect: ") + redirectValue + QStringLiteral("\npage: 2"));
+
+	FetchApiDocument document(nullptr);
+	document.setContext(context);
+
+	QCOMPARE(document.widget()->location(), baseUrl);
+	const auto params = FetchApiFormat::parseKeyValues(document.widget()->parametersFormatted());
+	QCOMPARE(static_cast<int>(params.size()), 2);
+	QCOMPARE(valueOf(params, QStringLiteral("page")), QStringLiteral("2"));
+	QCOMPARE(valueOf(params, QStringLiteral("redirect")), redirectValue);
+
+	// Собранный адрес в контексте совпадает с фактическим URL с query.
+	QCOMPARE(context->variable(QStringLiteral("location")).toString(),
+		document.widget()->requestUrl());
+	QVERIFY(document.widget()->requestUrl().contains(QStringLiteral("page=2")));
+
+	// Внешнее изменение `params` обновляет редактор и пересобирает `location`.
+	context->setVariable(QStringLiteral("params"), QStringLiteral("size=20"));
+	QCOMPARE(document.widget()->parametersFormatted(), QStringLiteral("size: 20"));
+	QCOMPARE(context->variable(QStringLiteral("params")).toString(), QStringLiteral("size: 20"));
+	QCOMPARE(context->variable(QStringLiteral("location")).toString(),
+		document.widget()->requestUrl());
+	QVERIFY(!context->variable(QStringLiteral("location")).toString()
+		.contains(QStringLiteral("page=")));
+
+	// Изменение адреса через `title` пересчитывает собранный адрес с `params`.
+	context->setVariable(QStringLiteral("title"), QStringLiteral("https://api.example.com/v2"));
+	QCOMPARE(context->variable(QStringLiteral("location")).toString(),
+		document.widget()->requestUrl());
+	QVERIFY(context->variable(QStringLiteral("location")).toString()
+		.contains(QStringLiteral("size=20")));
+
+	// Алиас `query` тоже восстанавливает параметры, если `params` не задан.
+	auto aliasContext = std::make_shared<CommandContext>(nullptr, global, QStringLiteral("alias"));
+	aliasContext->setVariable(QStringLiteral("title"), baseUrl);
+	aliasContext->setVariable(QStringLiteral("query"), QStringLiteral("q=test"));
+
+	FetchApiDocument aliasDoc(nullptr);
+	aliasDoc.setContext(aliasContext);
+	QCOMPARE(aliasDoc.widget()->parametersFormatted(), QStringLiteral("q: test"));
+	QCOMPARE(aliasContext->variable(QStringLiteral("params")).toString(), QStringLiteral("q: test"));
 }
 
 void TestFetchApi::documentWritesTitleAndBody() {

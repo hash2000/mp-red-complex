@@ -233,7 +233,9 @@ namespace FetchApiVariables {
 /// - через `;` (`a=1; b=2`), как в командах;
 /// - как query-строку URL (`?a=1&b=2`).
 /// Разделитель пары — первый `:` или `=`. Пустые строки и строки,
-/// начинающиеся с `#`, пропускаются.
+/// начинающиеся с `#`, пропускаются. В записи `имя: значение` символы `&`
+/// и `;` (кроме разделителя `; `) остаются частью значения, поэтому вывод
+/// `formatKeyValues` читается обратно без потерь.
 namespace FetchApiFormat {
 	FetchApiKeyValues parseKeyValues(const QString& text);
 	QString formatKeyValues(const FetchApiKeyValues& values);

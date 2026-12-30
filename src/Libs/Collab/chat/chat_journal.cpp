@@ -1,4 +1,4 @@
-#include "Content/CollabModule/services/chat_journal.h"
+#include "Libs/Collab/chat/chat_journal.h"
 #include "Libs/Replica/in_memory/in_memory_stores.h"
 #include "Libs/Replica/journal/journal_strategy.h"
 

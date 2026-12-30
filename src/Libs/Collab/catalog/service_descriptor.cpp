@@ -1,5 +1,7 @@
 #include "Libs/Collab/catalog/service_descriptor.h"
 
+#include <algorithm>
+
 #include <QJsonArray>
 
 namespace {
@@ -73,11 +75,88 @@ std::optional<ServiceDocument> ServiceDocument::fromJson(const QJsonObject& obje
 	return document;
 }
 
+QJsonObject ServiceSuccessor::toJson() const {
+	QJsonObject object;
+	object.insert(QStringLiteral("subject"), subject);
+	object.insert(QStringLiteral("mode"), mode);
+	object.insert(QStringLiteral("priority"), priority);
+	object.insert(QStringLiteral("accepted"), accepted);
+	return object;
+}
+
+ServiceSuccessor ServiceSuccessor::fromJson(const QJsonObject& object) {
+	ServiceSuccessor successor;
+	successor.subject = object.value(QStringLiteral("subject")).toString();
+	successor.mode = object.value(QStringLiteral("mode")).toString() == QLatin1String("cold")
+		? QStringLiteral("cold") : QStringLiteral("hot");
+	successor.priority = object.value(QStringLiteral("priority")).toInt(0);
+	successor.accepted = object.value(QStringLiteral("accepted")).toBool(false);
+	return successor;
+}
+
+void ServiceAuthority::syncDeputiesFromSuccessors() {
+	QVector<ServiceSuccessor> next;
+	for (int i = 0; i < successors.size(); ++i) {
+		const QString& subject = successors.at(i);
+		if (subject.trimmed().isEmpty()) {
+			continue;
+		}
+		bool found = false;
+		for (const auto& existing : deputies) {
+			if (existing.subject == subject) {
+				ServiceSuccessor copy = existing;
+				copy.priority = i;
+				next.append(copy);
+				found = true;
+				break;
+			}
+		}
+		if (!found) {
+			next.append({ subject, QStringLiteral("hot"), i, false });
+		}
+	}
+	deputies = next;
+}
+
+void ServiceAuthority::syncSuccessorsFromDeputies() {
+	std::stable_sort(deputies.begin(), deputies.end(),
+		[](const ServiceSuccessor& a, const ServiceSuccessor& b) {
+			return a.priority < b.priority;
+		});
+	successors.clear();
+	for (int i = 0; i < deputies.size(); ++i) {
+		deputies[i].priority = i;
+		if (!successors.contains(deputies[i].subject)) {
+			successors.append(deputies[i].subject);
+		}
+	}
+}
+
 QJsonObject ServiceAuthority::toJson() const {
+	ServiceAuthority copy = *this;
+	if (copy.deputies.isEmpty() && !copy.successors.isEmpty()) {
+		copy.syncDeputiesFromSuccessors();
+	}
+	else if (!copy.deputies.isEmpty()) {
+		copy.syncSuccessorsFromDeputies();
+	}
 	QJsonObject object;
 	object.insert(QStringLiteral("epoch"), QJsonValue(static_cast<qint64>(epoch)));
 	object.insert(QStringLiteral("owner"), owner);
-	object.insert(QStringLiteral("successors"), QJsonArray::fromStringList(successors));
+	if (!leader.isEmpty()) {
+		object.insert(QStringLiteral("leader"), leader);
+	}
+	if (!endpoint.isEmpty()) {
+		object.insert(QStringLiteral("endpoint"), endpoint);
+	}
+	QJsonArray detailed;
+	for (const auto& deputy : copy.deputies) {
+		detailed.append(deputy.toJson());
+	}
+	if (!detailed.isEmpty()) {
+		object.insert(QStringLiteral("successorsDetailed"), detailed);
+	}
+	object.insert(QStringLiteral("successors"), QJsonArray::fromStringList(copy.successors));
 	return object;
 }
 
@@ -86,7 +165,24 @@ ServiceAuthority ServiceAuthority::fromJson(const QJsonObject& object) {
 	authority.epoch = static_cast<quint64>(
 		qMax<qint64>(0, object.value(QStringLiteral("epoch")).toInteger(0)));
 	authority.owner = object.value(QStringLiteral("owner")).toString();
-	authority.successors = stringsFromJson(object.value(QStringLiteral("successors")));
+	authority.leader = object.value(QStringLiteral("leader")).toString();
+	authority.endpoint = object.value(QStringLiteral("endpoint")).toString();
+	const QJsonArray detailed = object.value(QStringLiteral("successorsDetailed")).toArray();
+	for (const auto& entry : detailed) {
+		if (entry.isObject()) {
+			const ServiceSuccessor successor = ServiceSuccessor::fromJson(entry.toObject());
+			if (!successor.subject.isEmpty()) {
+				authority.deputies.append(successor);
+			}
+		}
+	}
+	if (!authority.deputies.isEmpty()) {
+		authority.syncSuccessorsFromDeputies();
+	}
+	else {
+		authority.successors = stringsFromJson(object.value(QStringLiteral("successors")));
+		authority.syncDeputiesFromSuccessors();
+	}
 	return authority;
 }
 

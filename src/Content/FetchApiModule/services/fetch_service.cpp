@@ -39,6 +39,8 @@ public:
 		bool verbose = false;
 		/// Тайм-аут подключения сработал: запрос прерван до отправки.
 		bool connectionTimedOut = false;
+		/// Запрос прерван по просьбе вызывающей стороны (`cancelRequest`).
+		bool userCancelled = false;
 	};
 
 	Private(FetchApiService* parent) : q(parent) { }
@@ -217,9 +219,18 @@ FetchApiResult FetchApiService::Private::buildResult(QNetworkReply* reply,
 	result.statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
 	result.statusText = reply->attribute(QNetworkRequest::HttpReasonPhraseAttribute).toString();
 	result.headers = reply->headers();
-	result.data = reply->readAll();
+	// У прерванного запроса (abort) устройство уже закрыто: readAll() ругается.
+	result.data = reply->isOpen() ? reply->readAll() : QByteArray();
 	result.size = result.data.size();
 	result.errorCode = static_cast<int>(reply->error());
+
+	if (state.userCancelled) {
+		result.failed = true;
+		result.cancelled = true;
+		result.errorCode = static_cast<int>(QNetworkReply::OperationCanceledError);
+		result.errorString = QStringLiteral("Запрос отменён");
+		return result;
+	}
 
 	if (state.connectionTimedOut) {
 		result.failed = true;
@@ -256,8 +267,11 @@ FetchApiResult FetchApiService::Private::buildResult(QNetworkReply* reply,
 }
 
 bool FetchApiService::execute(const FetchApiOpt& request, CompletionHandler onFinished,
-	ProgressHandler onProgress) {
+	ProgressHandler onProgress, QString* requestId) {
 	d->lastError.clear();
+	if (requestId) {
+		requestId->clear();
+	}
 
 	if (request.handler() != FetchApiHandlerType::Rest) {
 		return d->fail(tr("Обработчик «%1» не поддерживается")
@@ -337,6 +351,9 @@ bool FetchApiService::execute(const FetchApiOpt& request, CompletionHandler onFi
 
 	Private::Pending state;
 	state.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+	if (requestId) {
+		*requestId = state.id;
+	}
 	state.timer.start();
 	state.method = request.method();
 	state.location = request.location();
@@ -348,10 +365,10 @@ bool FetchApiService::execute(const FetchApiOpt& request, CompletionHandler onFi
 	d->applySslPolicy(reply, state);
 	d->armConnectionTimeout(reply, connectionTimeout);
 
-	const auto requestId = state.id;
+	const QString requestIdValue = state.id;
 	connect(reply, &QNetworkReply::downloadProgress, this,
-		[this, requestId](qint64 received, qint64 total) {
-			emit downloadProgress(requestId, received, total);
+		[this, requestIdValue](qint64 received, qint64 total) {
+			emit downloadProgress(requestIdValue, received, total);
 		});
 
 	if (onProgress) {
@@ -378,7 +395,7 @@ bool FetchApiService::execute(const FetchApiOpt& request, CompletionHandler onFi
 		}
 
 		emit requestFinished(result);
-		if (result.failed) {
+		if (result.failed && !result.cancelled) {
 			emit requestFailed(result.requestId, result.errorMessage());
 		}
 
@@ -387,7 +404,7 @@ bool FetchApiService::execute(const FetchApiOpt& request, CompletionHandler onFi
 		}
 	});
 
-	emit requestStarted(requestId);
+	emit requestStarted(requestIdValue);
 	return true;
 }
 
@@ -399,10 +416,35 @@ int FetchApiService::pendingRequests() const {
 	return static_cast<int>(d->pending.size());
 }
 
+bool FetchApiService::cancelRequest(const QString& requestId) {
+	if (requestId.isEmpty()) {
+		return false;
+	}
+
+	QNetworkReply* target = nullptr;
+	for (auto it = d->pending.begin(); it != d->pending.end(); ++it) {
+		if (it->id == requestId) {
+			it->userCancelled = true;
+			target = it.key();
+			break;
+		}
+	}
+
+	if (!target) {
+		return false;
+	}
+
+	target->abort();
+	return true;
+}
+
 void FetchApiService::cancelAll() {
 	const auto replies = d->pending.keys();
 	for (auto* reply : replies) {
 		if (reply) {
+			if (d->pending.contains(reply)) {
+				d->pending[reply].userCancelled = true;
+			}
 			reply->abort();
 		}
 	}

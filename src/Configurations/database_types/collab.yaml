@@ -22,3 +22,7 @@ migrations:
     description: Invite token and redemption uses
     up: database_types/migrations/collab/20261229120000-up-Invite-token-and-uses.sql
     down: database_types/migrations/collab/20261229120000-down.sql
+  - version: 20261229160000
+    description: Authority leader, vote journal and standby snapshots
+    up: database_types/migrations/collab/20261229160000-up-Authority-step21.sql
+    down: database_types/migrations/collab/20261229160000-down.sql

@@ -9,8 +9,6 @@ QTextEdit#ConsoleOutputArea {
   color: #d4d4d4;
   border: 1px solid #3e3e42;
   border-radius: 3px;
-  font-family: 'Consolas', 'Courier New', monospace;
-  font-size: 10pt;
 }
 
 QTextEdit#ConsoleInputLine {
@@ -18,8 +16,6 @@ QTextEdit#ConsoleInputLine {
   color: #d4d4d4;
   border: 1px solid #3e3e42;
   border-radius: 3px;
-  font-family: 'Consolas', 'Courier New', monospace;
-  font-size: 10pt;
 }
 
 QToolButton#ConsoleButton {

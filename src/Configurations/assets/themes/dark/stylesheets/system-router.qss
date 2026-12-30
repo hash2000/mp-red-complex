@@ -163,8 +163,6 @@ QPlainTextEdit#SystemRouterNodeViewValue {
   background-color: #313131;
   border: 1px solid #3c3c3c;
   border-radius: 3px;
-  font-family: Consolas, "Courier New", monospace;
-  font-size: 12px;
 }
 
 /* Секретный параметр: значение не показывается. */

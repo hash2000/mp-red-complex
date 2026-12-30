@@ -12,6 +12,7 @@
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_controller.h"
 #include "Libs/Engine/scripting/command_processor.h"
+#include "Libs/Engine/scripting/system_options/system_option.h"
 #include "Libs/Resources/db/sqlite/sqlite_connection.h"
 #include "Libs/Resources/db/sqlite/sqlite_reader.h"
 #include "Libs/Resources/db/sqlite/sqlite_schema_reader.h"
@@ -23,6 +24,7 @@
 #include <QComboBox>
 #include <QContextMenuEvent>
 #include <QCoreApplication>
+#include <QFontDatabase>
 #include <QDir>
 #include <QHeaderView>
 #include <QLabel>
@@ -255,6 +257,7 @@ private slots:
 	void splitterHasSqlEditorAndResultTable();
 	void comboListensToOpenConnections();
 	void executesQueryAndFillsTableFromSchema();
+	void executesSelectedSqlAndGlobalFontSizeApplies();
 	void showsExpressionTypesAndErrors();
 	void keepsColumnOrderAndWidthsForSameSchema();
 	void selectsColumnsAndRowsWithHeaderClicks();
@@ -525,6 +528,57 @@ void TestDatabaseQuery::executesQueryAndFillsTableFromSchema() {
 		QCOMPARE(table->horizontalHeader()->sectionResizeMode(column),
 			QHeaderView::Interactive);
 	}
+}
+
+void TestDatabaseQuery::executesSelectedSqlAndGlobalFontSizeApplies() {
+	TestEnvironment environment;
+	environment.addType(QStringLiteral("alpha"));
+	QVERIFY(environment.openWithSampleTable(QStringLiteral("alpha")));
+
+	auto global = environment.controller->globalContext();
+	global->setVariable(QString::fromLatin1(SystemOptions::kDocumentsTextFontSize), 18);
+	auto context = global->createDocumentContext(QStringLiteral("db-query-font"));
+
+	DatabaseQueryDocument document(environment.databases.get(),
+		environment.languages.get(), nullptr);
+	document.setContext(context);
+
+	// Общий размер шрифта применяется к редактору запроса и таблице результата.
+	QCOMPARE(document.editor()->fontSize(), 18);
+	QCOMPARE(document.widget()->resultTable()->font().pointSize(), 18);
+	global->setVariable(QString::fromLatin1(SystemOptions::kDocumentsTextFontSize), 21);
+	QCOMPARE(document.editor()->fontSize(), 21);
+	QCOMPARE(document.widget()->resultTable()->font().pointSize(), 21);
+
+	// Текст специально устроен как валидный запрос целиком (комментарий --):
+	// при выделении подстроки выполняется только она, без выделения — весь текст.
+	const QString tailSql = QStringLiteral("SELECT id FROM sample WHERE id = 1");
+	const QString fullSql = QStringLiteral(
+		"SELECT id FROM sample WHERE id = 2 -- %1").arg(tailSql);
+	document.editor()->setText(fullSql);
+
+	const int start = fullSql.indexOf(tailSql);
+	QVERIFY(start > 0);
+	document.editor()->setSelectionOffsets(start, fullSql.size());
+	QCOMPARE(document.editor()->selectedText(), tailSql);
+	QVERIFY(document.executeQuery());
+	QCOMPARE(document.widget()->resultTable()->rowCount(), 1);
+	QCOMPARE(document.widget()->resultTable()->item(0, 0)->text(), QStringLiteral("1"));
+
+	// Снимаем выделение: выполняется весь текст (комментарий не мешает SQL).
+	document.editor()->setSelectionOffsets(0, 0);
+	QVERIFY(document.editor()->selectedText().isEmpty());
+	QVERIFY(document.executeQuery());
+	QCOMPARE(document.widget()->resultTable()->rowCount(), 1);
+	QCOMPARE(document.widget()->resultTable()->item(0, 0)->text(), QStringLiteral("2"));
+
+	// Выделение через кнопку ленты тоже учитывается.
+	document.editor()->setSelectionOffsets(start, fullSql.size());
+	auto* execute = document.findChild<RibbonButton*>(
+		QStringLiteral("DatabaseQueryExecuteButton"));
+	QVERIFY(execute);
+	execute->mainButton()->click();
+	QCOMPARE(document.widget()->resultTable()->item(0, 0)->text(), QStringLiteral("1"));
 }
 
 void TestDatabaseQuery::showsExpressionTypesAndErrors() {

@@ -25,10 +25,10 @@
 | [Просмотр баз данных](database-query/README.md) | документ `database-query`: SQL-редактор, открытые базы, таблица результата со схемой из `SQLiteSchemaReader` |
 | [Типы баз данных](database-types/README.md) | типы (схема, шифрование, WAL) и реестр баз: путь, создание, копирование, удаление |
 | [Профили](profiles/README.md) | каталог настроек пользователя, профиль `default`, инициализация из `bootstrap.yaml`, доступ к базам |
-| [Метрики](metrics/README.md) | OTLP-экспорт из `Libs/Diag`, коллектор OpenTelemetry и Prometheus |
+| [Метрики](metrics/README.md) | OTLP-экспорт из `Libs/Diag`, коллектор OpenTelemetry и Prometheus, сводка `redcomplex.collab.*` и секция `extra.collab` в архиве диагностики |
 | [Идентичность](identity/README.md) | seed-фраза, ключи, карточка пользователя и шифрование сообщений без серверов |
 | [Сеть и совместная работа](networking/README.md) | ADR: GNS, границы `Libs/Net`, контракт транспорта, рукопожатие, игры и серверы; дополнение 2026-12-16 по сервисам, ролям, инвайтам, TOFU и чату |
-| [Серверы и сервисы](collab-servers/README.md) | план: режим сети, обнаружение и каталог, сервисы, права документов, блокировки, курсоры и локальные имена, заместители |
+| [Серверы и сервисы](collab-servers/README.md) | сетевая совместная работа: режим сети и независимое discovery (`collab.discovery=false`), каталог и сервисы, покарточные права и `relay-tree`, выборы с кворумом и hot/cold/transfer/handback, приглашения `collab-invites`, NAT/ICE, headless `CollabRoom`, метрики/диагностика и фактический статус шагов 1–24 |
 | [Параметры запуска](launch/README.md) | тема и yaml-приложение из командной строки, полный и проверочный сброс конфигурации |
 | [Проводник](directory-explorer/README.md) | две панели, поиск по ФС, подсветка и результаты, активация файлов, операции через `BackgroundTaskRegistry`, корзина |
 | [FetchApi](fetch-api/README.md) | REST-запросы: модель, сервис, контекст, документ, TLS и ошибки |
@@ -77,7 +77,7 @@ system-router-routes
 - `src/Libs/DocumentsUI/ui/` — `Application`, `MainWindow`, `DocumentWidget`, панели; библиотека `RedComplexDocumentsUI` зависит от `RedComplexEngine`, а не наоборот.
 - `src/Libs/BaseWidgets/tree_view/` — общие классы узлов дерева, ленивое дерево (`lazy_load/`) и пошаговое дерево уровня (`drill_down/`).
 - `src/Libs/Board/` — оффлайн-доска: модель карточек/заголовков/линий/связей, вид с панорамой, зумом и редактированием, JSON-сериализация; управление объектами идёт через `Libs/Interaction`.
-- `src/Content/CollabModule/` — сетевой режим узла (`CollabNetworkService`), сервисы и каталог (`CollabHostService`, база `collab`), документы «Сеть», «Сервисы», «Сервис» и `collab-whiteboard`: лента, диалог создания карточек, контент карточки-заголовка, сохранение в отдельную базу типа `board` или буфер контекста, список недавних досок.
+- `src/Content/CollabModule/` — сетевой режим узла (`CollabNetworkService` поверх `GnsPeerTransport` и общего `CollabE2ESession`), сервисы и каталог (`CollabHostService` с авторитетом/резервом/`relay-tree`, база `collab` в SQLCipher), документы «Сеть», «Сервисы», «Сервис», «Лобби», «Приглашения» (`collab-invites`) и сервисные чат/доска; автономный headless-сервер `CollabRoom.exe` живёт в `src/Servers/CollabRoom/`, общие QtCore-ядра (`RoomBoardRules`, `CollabRoomCore`, `FanoutRouter`, `CollabE2ESession`, `BoardCrdtState`, `ChatJournal`) — в `src/Libs/Collab/`.
 - `src/Content/DatabaseModule/` — доступ к SQLite/SQLCipher, резервное копирование и документ просмотра запросов `database-query`.
 - `src/Content/DirectoryExplorerModule/` — двухпанельный проводник: адреса `file`/`lan`/`zip`/`http`, источники, `DrillDownTree`, `BreadCrumbsTree`, документ и команда.
 - `src/Content/FetchApiModule/` — REST-запросы: модель, сервис, документ и команда.

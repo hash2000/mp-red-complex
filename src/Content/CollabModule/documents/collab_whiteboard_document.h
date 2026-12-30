@@ -47,6 +47,7 @@ public:
 	QList<DocumentPropertyGroup> createPropertyGroups(QWidget* parent) override;
 
 protected:
+	bool eventFilter(QObject* watched, QEvent* event) override;
 	void onContextAttached() override;
 	void onContextVariableChanged(const QString& name, const QVariant& value) override;
 	bool maybeClose() override;

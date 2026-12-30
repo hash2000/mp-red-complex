@@ -1,11 +1,15 @@
 #include "Content/CollabModule/documents/collab_whiteboard_document.h"
-#include "Content/CollabModule/services/board_crdt_state.h"
+#include "Libs/Collab/board/board_crdt_state.h"
 #include "Content/CollabModule/services/board_recent_files_service.h"
 #include "Content/CollabModule/services/collab_host_service.h"
+#include "Content/CollabModule/services/collab_network_service.h"
 #include "Content/CollabModule/storage/board_buffer_storage.h"
 #include "Content/CollabModule/storage/board_database_storage.h"
 #include "Content/CollabModule/widgets/board_card_dialog.h"
+#include "Content/CollabModule/widgets/collab_authority_banner.h"
+#include "Content/CollabModule/widgets/collab_presence_overlay.h"
 #include "Content/CollabModule/widgets/collab_whiteboard_widget.h"
+#include "Content/CollabModule/services/collab_names_service.h"
 #include "Content/DatabaseModule/services/databases_service.h"
 #include "Libs/BaseWidgets/ribbon/document_ribbon.h"
 #include "Libs/BaseWidgets/ribbon/ribbon_button.h"
@@ -21,6 +25,7 @@
 #include "Libs/Board/item/board_text_card.h"
 #include "Libs/Board/model/board.h"
 #include "Libs/Board/view/board_view.h"
+#include "Libs/Collab/collab_presence.h"
 #include "Libs/Net/net_types.h"
 #include "Libs/Replica/crdt/crdt_strategy.h"
 #include "Libs/Replica/in_memory/in_memory_stores.h"
@@ -37,6 +42,7 @@
 #include <QDebug>
 #include <QDialog>
 #include <QDir>
+#include <QEvent>
 #include <QDoubleSpinBox>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -52,6 +58,7 @@
 #include <QList>
 #include <QMenu>
 #include <QMessageBox>
+#include <QMouseEvent>
 #include <QPointF>
 #include <QRegularExpression>
 #include <QPushButton>
@@ -114,6 +121,7 @@ struct CollabWhiteboardDocument::Private {
 	PeerId hostPeer;
 
 	CollabWhiteboardWidget* widget = nullptr;
+	QPointer<CollabAuthorityBanner> authorityBanner;
 	BoardView* view = nullptr;
 	DocumentRibbon* ribbon = nullptr;
 	RibbonButton* openButton = nullptr;
@@ -123,6 +131,17 @@ struct CollabWhiteboardDocument::Private {
 	RibbonButton* deleteButton = nullptr;
 	RibbonButton* copyButton = nullptr;
 	RibbonButton* pasteButton = nullptr;
+	RibbonButton* createButton = nullptr;
+	QPointer<CollabPresenceOverlay> presenceOverlay;
+	QTimer presenceSendTimer;
+	QPointF lastCursorBoard;
+	QPointF lastSentCursorBoard;
+	QStringList lastSentSelection;
+	bool cursorInside = false;
+	qint64 lastPresenceSentMs = 0;
+	qint64 lastViewSentMs = 0;
+	QSet<QString> maskedContentItems;
+	QSet<QString> maskedTitleItems;
 	QMenu* openMenu = nullptr;
 	QMenu* saveMenu = nullptr;
 
@@ -139,6 +158,7 @@ struct CollabWhiteboardDocument::Private {
 	QSet<QString> localLockedItems;
 	bool syncingLocks = false;
 	bool localDirty = false;
+	QRectF lastSentPresenceView;
 	bool sharedBoard = false;
 	QString path;
 	QString bufferName;
@@ -186,6 +206,16 @@ struct CollabWhiteboardDocument::Private {
 	void flushBoardOperations();
 	void applyBoardOperation(const PeerId& peer, const ReplicaOp& op);
 	void registerBoardDatabase(const QString& path);
+	bool canItem(const QString& key, const QString& itemId = {}) const;
+	bool canCreateKind(const QString& kind) const;
+	bool hasCreateAnyKind() const;
+	bool hasAnyEditRight() const;
+	void updateMaskedSetsFromState(const QJsonObject& state);
+	void setupPresence();
+	void sendLocalPresenceFrame();
+	void clearBoardDisplay();
+	int cursorIntervalMs() const;
+	std::shared_ptr<CommandContext> globalContext() const;
 };
 
 Board* CollabWhiteboardDocument::Private::board() const {
@@ -196,8 +226,143 @@ void CollabWhiteboardDocument::Private::scheduleBoardSend() {
 	if (!boardReplica || restoring) {
 		return;
 	}
+	if (sharedBoard && collabHost && !collabHost->isServiceWritable(collabServiceId)) {
+		localDirty = false;
+		return;
+	}
 	localDirty = true;
 	boardSendTimer.start();
+}
+
+void CollabWhiteboardDocument::Private::updateMaskedSetsFromState(
+	const QJsonObject& state) {
+	maskedContentItems.clear();
+	maskedTitleItems.clear();
+	for (const auto& value : state.value(QStringLiteral("items")).toArray()) {
+		const QJsonObject item = value.toObject();
+		const QString id = item.value(QStringLiteral("id")).toString();
+		for (const auto& flag : item.value(QStringLiteral("restricted")).toArray()) {
+			const QString field = flag.toString();
+			if (field == QLatin1String("content")) {
+				maskedContentItems.insert(id);
+			}
+			else if (field == QLatin1String("title")) {
+				maskedTitleItems.insert(id);
+			}
+		}
+	}
+}
+
+std::shared_ptr<CommandContext> CollabWhiteboardDocument::Private::globalContext() const {
+	auto* controller = q && q->context() ? q->context()->commandController() : nullptr;
+	if (controller && controller->globalContext()) {
+		return controller->globalContext();
+	}
+	if (collabHost && collabHost->network()) {
+		return collabHost->network()->globalContext();
+	}
+	return nullptr;
+}
+
+int CollabWhiteboardDocument::Private::cursorIntervalMs() const {
+	const auto context = globalContext();
+	const int hz = context ? context->variable(
+		QStringLiteral("collab.presence.cursorHz"), 12).toInt() : 12;
+	return 1000 / qBound(5, hz, 30);
+}
+
+void CollabWhiteboardDocument::Private::setupPresence() {
+	if (!collabHost || collabServiceId.isEmpty() || !view) {
+		return;
+	}
+	presenceOverlay = new CollabPresenceOverlay(collabHost, collabHost->names(),
+		collabServiceId, collabDocumentId, view);
+	presenceOverlay->setObjectName(QStringLiteral("CollabPresenceOverlay"));
+	presenceOverlay->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+	presenceOverlay->setGeometry(0, 0, view->width(), view->height());
+	presenceOverlay->setTransform([this](const QPointF& boardPoint) {
+		return view ? view->toScreen(boardPoint) : boardPoint;
+	});
+	if (auto context = globalContext()) {
+		presenceOverlay->setShowObservers(context->variable(
+			QStringLiteral("collab.presence.showObservers"), true).toBool());
+		QObject::connect(context.get(), &CommandContext::variableChanged, q,
+			[this](const QString&, const QString& name, const QVariant&, const QVariant& value) {
+				if (!presenceOverlay) {
+					return;
+				}
+				if (name == QLatin1String("collab.presence.showObservers")) {
+					presenceOverlay->setShowObservers(value.toBool());
+				}
+				else if (name == QLatin1String("collab.presence.cursorHz")) {
+					presenceSendTimer.setInterval(cursorIntervalMs());
+				}
+			});
+	}
+	presenceOverlay->raise();
+	presenceOverlay->show();
+
+	view->installEventFilter(q);
+	QObject::connect(view, &BoardView::zoomChanged, q, [this](qreal) {
+		if (presenceOverlay) {
+			presenceOverlay->refresh();
+			presenceOverlay->update();
+		}
+	});
+	presenceSendTimer.setInterval(cursorIntervalMs());
+	QObject::connect(&presenceSendTimer, &QTimer::timeout, q,
+		[this] { sendLocalPresenceFrame(); });
+	presenceSendTimer.start();
+}
+
+void CollabWhiteboardDocument::Private::sendLocalPresenceFrame() {
+	if (!presenceOverlay || !view || !collabHost) {
+		return;
+	}
+	presenceOverlay->refresh();
+	if (!q->isVisible() || !view->isVisible() || !cursorInside) {
+		return;
+	}
+	const qint64 now = QDateTime::currentMSecsSinceEpoch();
+	QStringList selection;
+	QRectF selectionFrame;
+	for (const auto& item : view->board()->items()) {
+		if (!item->selected()) {
+			continue;
+		}
+		selection.append(item->id());
+		selectionFrame = selectionFrame.isNull()
+			? item->rect() : selectionFrame.united(item->rect());
+	}
+	const qreal threshold = 2.0 / qMax<qreal>(0.1, view->zoom());
+	const bool moved = std::hypot(lastCursorBoard.x() - lastSentCursorBoard.x(),
+		lastCursorBoard.y() - lastSentCursorBoard.y()) > threshold;
+	const bool selectionChanged = selection != lastSentSelection;
+	const bool heartbeatDue = now - lastPresenceSentMs >= 1000;
+	if (!moved && !selectionChanged && !heartbeatDue) {
+		return;
+	}
+	const bool viewDue = now - lastViewSentMs >= 1000;
+	const QRectF currentView = QRectF(view->toBoard(QPointF(0, 0)),
+		view->toBoard(QPointF(view->width(), view->height()))).normalized();
+
+	CollabPresence presence;
+	presence.boardCursor = lastCursorBoard;
+	presence.selection = selection;
+	presence.selectionFrame = selectionFrame;
+	presence.view = viewDue ? currentView : lastSentPresenceView;
+	presence.tool = QStringLiteral("select");
+	presence.visible = true;
+	QString error;
+	if (collabHost->sendPresence(collabServiceId, collabDocumentId, presence, &error)) {
+		lastSentCursorBoard = lastCursorBoard;
+		lastSentSelection = selection;
+		lastPresenceSentMs = now;
+		if (viewDue) {
+			lastViewSentMs = now;
+			lastSentPresenceView = currentView;
+		}
+	}
 }
 
 void CollabWhiteboardDocument::Private::applyRemoteBoard(
@@ -231,7 +396,8 @@ void CollabWhiteboardDocument::Private::applyRemoteBoard(
 	// состояние: иначе доска замирает на старом содержимом и больше не
 	// публикует свои правки, хотя операции по сети продолжают приходить.
 	if (applied) {
-		lastBoardState = remote;
+		lastBoardState = view->board()->toJson();
+		updateMaskedSetsFromState(remote);
 	}
 	restoring = false;
 	applyRemoteLocks();
@@ -271,6 +437,18 @@ void CollabWhiteboardDocument::Private::syncSelectionLocks() {
 	for (const auto& item : view->board()->items()) {
 		if (!selected.contains(item->id())
 			|| localLockedItems.contains(item->id())) {
+			continue;
+		}
+		if (!readOnly) {
+			const bool canLockItem = canItem(QStringLiteral("board.card.move"), item->id())
+				|| canItem(QStringLiteral("board.card.resize"), item->id())
+				|| canItem(QStringLiteral("board.card.content.edit"), item->id())
+				|| canItem(QStringLiteral("board.card.title.edit"), item->id());
+			if (!canLockItem) {
+				continue;
+			}
+		}
+		else {
 			continue;
 		}
 		if (collabHost->isLockHeldByOther(collabServiceId, collabDocumentId,
@@ -341,6 +519,13 @@ void CollabWhiteboardDocument::Private::releaseLocalLocks() {
 
 void CollabWhiteboardDocument::Private::bindSharedStorage() {
 	if (!collabHost || collabServiceId.isEmpty() || !databases) {
+		return;
+	}
+	if (!collabHost->isServiceHostedLocally(collabServiceId)) {
+		// storageRef сервиса принадлежит владельцу: гость работает по серверным
+		// снимкам и не открывает, не перезаписывает этот файл/буфер.
+		storage.reset();
+		path.clear();
 		return;
 	}
 	const auto descriptor = collabHost->service(collabServiceId);
@@ -557,6 +742,12 @@ void CollabWhiteboardDocument::Private::flushBoardOperations() {
 	}
 	const QJsonArray oldItems = lastBoardState.value(
 		QStringLiteral("items")).toArray();
+	const bool canPublishView = !sharedBoard || !collabHost
+		|| collabHost->can(collabServiceId, QStringLiteral("board.view"));
+	if (!canPublishView) {
+		localDirty = false;
+		return;
+	}
 	const QJsonArray newItems = current.value(QStringLiteral("items")).toArray();
 	QHash<QString, QJsonObject> oldById;
 	for (const auto& value : oldItems) {
@@ -567,8 +758,11 @@ void CollabWhiteboardDocument::Private::flushBoardOperations() {
 	QJsonArray orderIds;
 	for (const auto& value : newItems) {
 		const QJsonObject item = value.toObject();
-		newById.insert(item.value(QStringLiteral("id")).toString(), item);
-		orderIds.append(item.value(QStringLiteral("id")));
+		const QString itemId = item.value(QStringLiteral("id")).toString();
+		newById.insert(itemId, item);
+		if (!maskedContentItems.contains(itemId)) {
+			orderIds.append(itemId);
+		}
 	}
 	QJsonArray oldOrderIds;
 	for (const auto& value : oldItems) {
@@ -611,6 +805,17 @@ void CollabWhiteboardDocument::Private::flushBoardOperations() {
 			continue;
 		}
 		const QJsonObject previous = oldById.value(id);
+		if (maskedContentItems.contains(id) || maskedTitleItems.contains(id)) {
+			// Карточка с маской чтения: никогда не перезаписываем её на сервере
+			// полным add с пустыми полями, передаём только геометрию move.
+			const QJsonObject oldRect = previous.value(QStringLiteral("rect")).toObject();
+			const QJsonObject newRect = it.value().value(QStringLiteral("rect")).toObject();
+			if (oldRect != newRect && !newRect.isEmpty()) {
+				append(QStringLiteral("move"), { { QStringLiteral("id"), id },
+					{ QStringLiteral("rect"), newRect } });
+			}
+			continue;
+		}
 		if (previous == it.value()) {
 			continue;
 		}
@@ -698,12 +903,12 @@ void CollabWhiteboardDocument::Private::applyBoardOperation(const PeerId& peer,
 			<< error;
 		return;
 	}
-	if (collabHost && collabHost->isServiceHostedLocally(collabServiceId)) {
-		collabHost->broadcastReplicaOperation(collabServiceId, op, peer, nullptr);
-	}
+	// Ретрансляцию на других гостей с проекцией прав выполняет CollabHostService
+	// до эмита replicaOperationReceived — здесь повторно не отправляем.
 	restoring = true;
 	if (view->board()->fromJson(boardCrdt->snapshot(), &error)) {
 		lastBoardState = view->board()->toJson();
+		updateMaskedSetsFromState(boardCrdt->snapshot());
 	}
 	else {
 		// Неудачный снимок оставляет доску на прежнем состоянии. Запоминать
@@ -826,6 +1031,9 @@ bool CollabWhiteboardDocument::Private::saveCurrent() {
 	if (!storage) {
 		return false;
 	}
+	if (sharedBoard && (!collabHost || !collabHost->isServiceHostedLocally(collabServiceId))) {
+		return false;
+	}
 	QString error;
 	if (!storage->save(serialize(), &error)) {
 		QMessageBox::warning(q, CollabWhiteboardDocument::tr("Сохранить доску"), error);
@@ -860,50 +1068,174 @@ void CollabWhiteboardDocument::Private::markSaved() {
 	updateEditButtons();
 }
 
+bool CollabWhiteboardDocument::Private::canItem(const QString& key,
+	const QString& itemId) const {
+	if (!collabHost || collabServiceId.isEmpty()) {
+		return false;
+	}
+	return collabHost->canBoardCard(collabServiceId, collabDocumentId, itemId, key);
+}
+
+bool CollabWhiteboardDocument::Private::canCreateKind(const QString& kind) const {
+	if (!collabHost || collabServiceId.isEmpty()) {
+		return false;
+	}
+	const auto rights = collabHost->effectiveRights(collabServiceId);
+	return rights && rights->value(QStringLiteral("board.card.create"))
+		.toStringList().contains(kind);
+}
+
+bool CollabWhiteboardDocument::Private::hasCreateAnyKind() const {
+	if (!collabHost || collabServiceId.isEmpty()) {
+		return true;
+	}
+	const auto rights = collabHost->effectiveRights(collabServiceId);
+	return rights && !rights->value(QStringLiteral("board.card.create"))
+		.toStringList().isEmpty();
+}
+
+bool CollabWhiteboardDocument::Private::hasAnyEditRight() const {
+	if (!collabHost || collabServiceId.isEmpty()) {
+		return true;
+	}
+	const QStringList editKeys = {
+		QStringLiteral("board.card.move"), QStringLiteral("board.card.resize"),
+		QStringLiteral("board.card.content.edit"), QStringLiteral("board.card.title.edit"),
+		QStringLiteral("board.card.delete"), QStringLiteral("board.connection.edit"),
+		QStringLiteral("board.line.edit") };
+	for (const QString& key : editKeys) {
+		if (canItem(key)) {
+			return true;
+		}
+	}
+	if (hasCreateAnyKind()) {
+		return true;
+	}
+	const auto rights = collabHost->effectiveRights(collabServiceId);
+	if (rights) {
+		for (auto item = rights->items.constBegin(); item != rights->items.constEnd(); ++item) {
+			for (auto value = item.value().constBegin(); value != item.value().constEnd(); ++value) {
+				if (value.key().startsWith(QStringLiteral("board."))
+					&& value.key() != QLatin1String("board.view")
+					&& value.key() != QLatin1String("board.card.content.read")
+					&& value.key() != QLatin1String("board.card.title.read")
+					&& value.value().isValid() && value.value().toBool()) {
+					return true;
+				}
+			}
+		}
+	}
+	return false;
+}
+
 void CollabWhiteboardDocument::Private::updateEditButtons() {
 	Board* target = board();
 	const bool selected = target && target->selectedCount() > 0;
 	const bool connectionSelected = target
 		&& !target->selectedConnectionId().isEmpty();
+	bool canDelete = false;
+	if (target && !readOnly) {
+		if (connectionSelected && canItem(QStringLiteral("board.connection.edit"))) {
+			canDelete = true;
+		}
+		for (const auto* item : target->selectedItems()) {
+			if (canItem(QStringLiteral("board.card.delete"), item->id())) {
+				canDelete = true;
+				break;
+			}
+		}
+	}
 	const auto setEnabled = [](RibbonButton* button, bool enabled) {
 		if (button && button->mainButton()) {
 			button->mainButton()->setEnabled(enabled);
 		}
 	};
-	setEnabled(undoButton, !readOnly && target && target->canUndo());
-	setEnabled(redoButton, !readOnly && target && target->canRedo());
-	setEnabled(deleteButton, !readOnly && (selected || connectionSelected));
+	setEnabled(undoButton, !readOnly && !sharedBoard && target && target->canUndo());
+	setEnabled(redoButton, !readOnly && !sharedBoard && target && target->canRedo());
+	setEnabled(deleteButton, canDelete);
 	setEnabled(copyButton, selected);
-	setEnabled(pasteButton, !readOnly && target && target->canPaste());
+	setEnabled(pasteButton, !readOnly && hasCreateAnyKind() && target && target->canPaste());
+	setEnabled(createButton, !readOnly && (!sharedBoard || hasCreateAnyKind()));
 }
 
 void CollabWhiteboardDocument::Private::applyRights() {
+	if (!view) {
+		return;
+	}
 	if (!collabHost || collabServiceId.isEmpty()) {
 		readOnly = false;
+		view->setReadOnly(false);
+		view->setItemEditPredicate({});
+		view->setAttribute(Qt::WA_TransparentForMouseEvents, false);
+		view->setFocusPolicy(Qt::StrongFocus);
 		unlockOfflineBoard();
 		updateEditButtons();
 		return;
 	}
-	const auto rights = collabHost->effectiveRights(collabServiceId);
-	if (!rights) {
-		return;
+	readOnly = !hasAnyEditRight() || (sharedBoard && collabHost
+		&& !collabHost->isServiceWritable(collabServiceId));
+	if (readOnly && !localLockedItems.isEmpty()) {
+		const auto held = localLockedItems;
+		for (const QString& itemId : held) {
+			collabHost->releaseLock(collabServiceId, collabDocumentId, itemId, nullptr);
+		}
+		localLockedItems.clear();
 	}
-	const bool canEdit = rights->allowed(QStringLiteral("board.card.create"))
-		|| rights->allowed(QStringLiteral("board.card.move"))
-		|| rights->allowed(QStringLiteral("board.card.resize"))
-		|| rights->allowed(QStringLiteral("board.card.content.edit"))
-		|| rights->allowed(QStringLiteral("board.connection.edit"))
-		|| rights->allowed(QStringLiteral("board.line.edit"));
-	readOnly = !canEdit;
-	if (view) {
-		view->setAttribute(Qt::WA_TransparentForMouseEvents, readOnly);
-		view->setFocusPolicy(readOnly ? Qt::NoFocus : Qt::StrongFocus);
-		view->setToolTip(readOnly
-			? CollabWhiteboardDocument::tr(
-				"Доска доступна только для просмотра: нет прав на редактирование.")
-			: QString());
+	view->setAttribute(Qt::WA_TransparentForMouseEvents, false);
+	view->setFocusPolicy(Qt::StrongFocus);
+	view->setReadOnly(readOnly);
+	if (sharedBoard) {
+		view->setItemEditPredicate([this](const QString& action, const QString& itemId) {
+			if (action == QLatin1String("move")) {
+				return canItem(QStringLiteral("board.card.move"), itemId);
+			}
+			if (action == QLatin1String("resize")) {
+				return canItem(QStringLiteral("board.card.resize"), itemId);
+			}
+			if (action == QLatin1String("title")) {
+				return canItem(QStringLiteral("board.card.title.edit"), itemId);
+			}
+			if (action == QLatin1String("content")) {
+				return canItem(QStringLiteral("board.card.content.edit"), itemId);
+			}
+			if (action == QLatin1String("delete")) {
+				return canItem(QStringLiteral("board.card.delete"), itemId);
+			}
+			if (action == QLatin1String("order")) {
+				return canItem(QStringLiteral("board.card.move"), itemId);
+			}
+			if (action == QLatin1String("connection")) {
+				return canItem(QStringLiteral("board.connection.edit"), itemId)
+					|| canItem(QStringLiteral("board.line.edit"), itemId);
+			}
+			if (action == QLatin1String("create")) {
+				return hasCreateAnyKind();
+			}
+			return !readOnly;
+		});
+	}
+	view->setToolTip(readOnly
+		? CollabWhiteboardDocument::tr(
+			"Доска доступна только для просмотра: панорама и зум работают, правка запрещена.")
+		: QString());
+	if (!collabHost->can(collabServiceId, QStringLiteral("board.view"))) {
+		clearBoardDisplay();
 	}
 	updateEditButtons();
+}
+
+void CollabWhiteboardDocument::Private::clearBoardDisplay() {
+	if (!board()) {
+		return;
+	}
+	restoring = true;
+	board()->clear();
+	lastBoardState = QJsonObject();
+	maskedContentItems.clear();
+	maskedTitleItems.clear();
+	restoring = false;
+	localDirty = false;
+	boardSendTimer.stop();
 }
 
 void CollabWhiteboardDocument::Private::setPathVariable(const QString& value) {
@@ -1051,7 +1383,7 @@ void CollabWhiteboardDocument::Private::createRibbon() {
 	}
 
 	auto* cardsGroup = ribbon->addGroup(CollabWhiteboardDocument::tr("Карточки"));
-	auto* createButton = ribbon->addButton(cardsGroup, QStringLiteral("➕"),
+	createButton = ribbon->addButton(cardsGroup, QStringLiteral("➕"),
 		CollabWhiteboardDocument::tr("Создать карточку или линию"));
 	createButton->setObjectName(QStringLiteral("BoardCreateCardButton"));
 	QObject::connect(createButton, &RibbonButton::clicked, q, [this] {
@@ -1209,7 +1541,9 @@ void CollabWhiteboardDocument::Private::bindContentEditor(
 	entry.buffer = buffer;
 	entry.document = document;
 	contentEditors.insert(cardId, entry);
-	card->setContentDocumentId(documentId);
+	if (!sharedBoard || canItem(QStringLiteral("board.card.content.edit"), cardId)) {
+		card->setContentDocumentId(documentId);
+	}
 	if (document) {
 		document->setContentType(card->contentType());
 	}
@@ -1236,15 +1570,19 @@ void CollabWhiteboardDocument::Private::bindContentEditor(
 			if (contentType.isEmpty()) {
 				contentType = QStringLiteral("text/plane");
 			}
-			target->setContent(lockedBuffer->text(),
-				lockedBuffer->mimeTypes(), contentType);
+			if (!sharedBoard || canItem(QStringLiteral("board.card.content.edit"), cardId)) {
+				target->setContent(lockedBuffer->text(),
+					lockedBuffer->mimeTypes(), contentType);
+			}
 		});
 }
 
 void CollabWhiteboardDocument::Private::openContentDocument(
 	BoardHeaderCard* card) {
-	if (!card || card->locked() || !board()
-		|| board()->cardById(card->id()) != card) {
+	if (!card || !board() || board()->cardById(card->id()) != card) {
+		return;
+	}
+	if (sharedBoard && !canItem(QStringLiteral("board.card.content.read"), card->id())) {
 		return;
 	}
 	MainWindow* window = findMainWindow(q);
@@ -1308,11 +1646,28 @@ void CollabWhiteboardDocument::Private::openContentDocument(
 }
 
 void CollabWhiteboardDocument::Private::showCreateCardDialog() {
+	if (sharedBoard && (!canCreateKind(QStringLiteral("text"))
+		&& !canCreateKind(QStringLiteral("header"))
+		&& !canCreateKind(QStringLiteral("line")))) {
+		return;
+	}
 	BoardCardDialog dialog(q);
 	if (dialog.exec() != QDialog::Accepted) {
 		return;
 	}
 	const BoardCardDialog::Result spec = dialog.result();
+	if (sharedBoard) {
+		QString kind = QStringLiteral("text");
+		if (spec.type == BoardCardDialog::CardType::HeaderCard) {
+			kind = QStringLiteral("header");
+		}
+		else if (spec.type == BoardCardDialog::CardType::Line) {
+			kind = QStringLiteral("line");
+		}
+		if (!canCreateKind(kind)) {
+			return;
+		}
+	}
 	Board* target = board();
 	if (!target) {
 		return;
@@ -1479,10 +1834,21 @@ CollabWhiteboardDocument::CollabWhiteboardDocument(CollabService* service,
 					d->applyRemoteLocks();
 				}
 			});
+		QObject::connect(d->collabHost, &CollabHostService::authorityChanged,
+			this, [this](const QString& serviceId) {
+				if (serviceId == d->collabServiceId) {
+					d->applyRights();
+				}
+			});
 		QObject::connect(d->collabHost, &CollabHostService::accessChanged,
 			this, [this](const QString& serviceId) {
 				if (serviceId == d->collabServiceId) {
 					d->applyRights();
+					if (d->collabHost && d->board()
+						&& d->collabHost->can(serviceId, QStringLiteral("board.view"))
+						&& d->board()->items().empty()) {
+						d->applyRemoteBoard(serviceId, d->collabDocumentId);
+					}
 				}
 			});
 		QObject::connect(d->collabHost, &CollabHostService::servicesChanged,
@@ -1512,8 +1878,11 @@ CollabWhiteboardDocument::CollabWhiteboardDocument(CollabService* service,
 		d->applyRemoteLocks();
 		d->applyRights();
 		d->lockRenewTimer.start();
-		d->bindSharedStorage();
-		d->autosaveTimer.start();
+		if (d->collabHost->isServiceHostedLocally(d->collabServiceId)) {
+			d->bindSharedStorage();
+			d->autosaveTimer.start();
+		}
+		d->setupPresence();
 	}
 
 	auto* layout = new QVBoxLayout(this);
@@ -1521,6 +1890,10 @@ CollabWhiteboardDocument::CollabWhiteboardDocument(CollabService* service,
 	layout->setSpacing(0);
 	d->createRibbon();
 	layout->addWidget(d->ribbon, 0);
+	if (d->sharedBoard) {
+		d->authorityBanner = new CollabAuthorityBanner(d->collabHost, d->collabServiceId, this);
+		layout->addWidget(d->authorityBanner, 0);
+	}
 	layout->addWidget(d->widget, 1);
 	d->updateEditButtons();
 }
@@ -1534,7 +1907,28 @@ CollabWhiteboardDocument::~CollabWhiteboardDocument() {
 		d->releaseLocalLocks();
 		d->lockRenewTimer.stop();
 		d->boardSendTimer.stop();
+		d->presenceSendTimer.stop();
 	}
+}
+
+bool CollabWhiteboardDocument::eventFilter(QObject* watched, QEvent* event) {
+	if (d->view && watched == d->view) {
+		if (event->type() == QEvent::MouseMove) {
+			auto* mouseEvent = static_cast<QMouseEvent*>(event);
+			d->lastCursorBoard = d->view->toBoard(mouseEvent->position());
+			d->cursorInside = true;
+		}
+		else if (event->type() == QEvent::Leave) {
+			d->cursorInside = false;
+		}
+		else if (event->type() == QEvent::Resize || event->type() == QEvent::Move) {
+			if (d->presenceOverlay) {
+				d->presenceOverlay->setGeometry(0, 0, d->view->width(), d->view->height());
+				d->presenceOverlay->raise();
+			}
+		}
+	}
+	return DocumentWidget::eventFilter(watched, event);
 }
 
 void CollabWhiteboardDocument::closeEvent(QCloseEvent* event) {

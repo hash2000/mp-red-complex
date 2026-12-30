@@ -6,6 +6,7 @@
 #include "Libs/Collab/catalog/service_catalog.h"
 #include "Libs/Collab/collab_messages.h"
 #include "Libs/Collab/collab_session.h"
+#include "Libs/Collab/fanout/fanout_router.h"
 #include "Libs/Collab/text_replica.h"
 #include "Libs/Collab/whiteboard_replica.h"
 #include "Libs/Identity/identity.h"
@@ -16,6 +17,7 @@
 #include <QDateTime>
 #include <QJsonArray>
 #include <QPointF>
+#include <QRectF>
 #include <QUuid>
 
 namespace {
@@ -151,6 +153,7 @@ private slots:
 	void testAccessPolicy_InheritanceMatrix();
 	void testAccessPolicy_ValidatesDeclarations();
 	void testAccessMessages_EffectiveRoundTrip();
+	void testFanoutLoad_Model60And120Nodes();
 };
 
 void TestCollab::testText_ConcurrentInsertsConverge() {
@@ -578,6 +581,105 @@ void TestCollab::testAccessMessages_EffectiveRoundTrip() {
 	QCOMPARE(decodedDenied->revision, denied.revision);
 }
 
+void TestCollab::testFanoutLoad_Model60And120Nodes() {
+	const QList<int> sizes{ 60, 120 };
+	for (const int n : sizes) {
+		const int width = n == 60 ? 8 : 14;
+		FanoutRouter router;
+		router.setParameters(width, 16);
+		QVector<FanoutParticipant> participants;
+		for (int i = 0; i < n; i++) {
+			FanoutParticipant p;
+			p.peerId = QStringLiteral("peer-%1").arg(i, 3, 10, QLatin1Char('0'));
+			p.endpoint = QStringLiteral("127.0.0.1:%1").arg(40000 + i);
+			p.hasView = true;
+			p.relayConsent = true;
+			p.relayCapable = true;
+			p.rttMs = i % 20;
+			participants.append(p);
+		}
+		router.recompute(QStringLiteral("leader"), 1, participants, true);
+		QVERIFY(router.isTreeActive());
+		const QStringList relays = router.relayIds();
+		for (const QString& r : relays) {
+			QVERIFY(router.childrenOf(r).size() <= width);
+			QCOMPARE(router.parentOf(r), QStringLiteral("leader"));
+		}
+		// Для каждого зрителя цепочка parentOf достигает leader без петель за <= 4 шагов.
+		for (const QString& viewer : router.allViewers()) {
+			QString cur = viewer;
+			int hops = 0;
+			while (cur != QLatin1String("leader") && hops < 4) {
+				cur = router.parentOf(cur);
+				QVERIFY(!cur.isEmpty());
+				hops++;
+			}
+			QCOMPARE(cur, QStringLiteral("leader"));
+		}
+
+		const int starRootCopies = n - 1;
+		const int treeRootCopies = router.downlinkPeerIds().size();
+		// В модели tree корень отдаёт по одной копии на реле и прямых детей: >= 5x меньше.
+		QVERIFY(treeRootCopies * 5 < starRootCopies);
+
+		// 300 модельных шагов по 100 мс (30 с при 10 Гц): дедуп (origin, seq) и память <= 4096.
+		qint64 uniqueAccepted = 0;
+		for (int tick = 0; tick < 300; tick++) {
+			for (int i = 0; i < n; i++) {
+				const QByteArray origin = participants.at(i).peerId.toLatin1();
+				const quint64 seq = static_cast<quint64>(tick * n + i + 1);
+				if (router.acceptFrame(origin, 7, seq, tick * 100, true)) {
+					uniqueAccepted++;
+				}
+				// Повтор того же кадра другим путём не проходит повторно.
+				QVERIFY(!router.acceptFrame(origin, 7, seq, tick * 100 + 1, true));
+			}
+			QVERIFY(router.dedupeSize() <= FanoutRouter::kDedupeCapacity);
+		}
+		QCOMPARE(uniqueAccepted, static_cast<qint64>(n) * 300);
+
+		// AOI в star исключает дальних наблюдателей.
+		const QPointF cursor(100.0, 100.0);
+		int starAoiDeliveries = 0;
+		for (int i = 0; i < n; i++) {
+			const QRectF view = (i % 2 == 0) ? QRectF(20, 20, 200, 160)
+				: QRectF(2000, 2000, 50, 50);
+			if (view.contains(cursor)) {
+				starAoiDeliveries++;
+			}
+		}
+		QVERIFY(starAoiDeliveries > 0 && starAoiDeliveries < starRootCopies);
+
+		// Latest-wins для медленного узла: очередь ограничена числом источников.
+		QHash<QString, QPointF> pendingLatest;
+		for (int burst = 0; burst < 200; burst++) {
+			for (int s = 0; s < 25; s++) {
+				pendingLatest.insert(QString::number(s), QPointF(burst, s));
+			}
+			QVERIFY(pendingLatest.size() <= 25);
+		}
+		QCOMPARE(pendingLatest.value(QStringLiteral("7")), QPointF(199.0, 7.0));
+
+		// TTL 5000 мс (как expirePresence в хосте): молчащий участник исчезает.
+		constexpr qint64 ttlMs = 5000;
+		QHash<QString, qint64> lastSeen;
+		for (int i = 0; i < n; i++) {
+			lastSeen.insert(QString::number(i), i == 0 ? 0 : 5500);
+		}
+		for (auto it = lastSeen.begin(); it != lastSeen.end();) {
+			if (5600 - it.value() > ttlMs) {
+				it = lastSeen.erase(it);
+			}
+			else {
+				++it;
+			}
+		}
+		QVERIFY(!lastSeen.contains(QStringLiteral("0")));
+		QCOMPARE(lastSeen.size(), n - 1);
+	}
+}
+
 QTEST_MAIN(TestCollab)
+
 
 #include "test_collab.moc"

@@ -7,6 +7,7 @@
 #include <QNetworkInterface>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QPointer>
 #include <QTimer>
 #include <QtEndian>
 #include <QUdpSocket>
@@ -64,14 +65,18 @@ bool isHttpSuccess(QNetworkReply* reply) {
 
 } // namespace
 
-QByteArray UpnpCodec::buildSsdpSearch(const QHostAddress& group, quint16 port) {
+QByteArray UpnpCodec::buildSsdpSearch(const QHostAddress& group, quint16 port,
+	const QString& searchTarget) {
+	const QString target = searchTarget.isEmpty()
+		? QStringLiteral("urn:schemas-upnp-org:device:InternetGatewayDevice:1")
+		: searchTarget;
 	QString message = QStringLiteral(
 		"M-SEARCH * HTTP/1.1\r\n"
 		"HOST: %1:%2\r\n"
 		"MAN: \"ssdp:discover\"\r\n"
 		"MX: 2\r\n"
-		"ST: urn:schemas-upnp-org:device:InternetGatewayDevice:1\r\n\r\n")
-		.arg(group.toString()).arg(port);
+		"ST: %3\r\n\r\n")
+		.arg(group.toString()).arg(port).arg(target);
 	return message.toLatin1();
 }
 
@@ -294,14 +299,39 @@ QHostAddress defaultGatewayIpv4() {
 	MIB_IPFORWARD_ROW2 row;
 	SOCKADDR_INET dest;
 	SOCKADDR_INET source;
+	std::memset(&row, 0, sizeof(row));
 	std::memset(&dest, 0, sizeof(dest));
 	std::memset(&source, 0, sizeof(source));
 	dest.si_family = AF_INET;
+	dest.Ipv4.sin_addr.s_addr = htonl(0x08080808u);
 	const DWORD result = GetBestRoute2(nullptr, 0, nullptr, &dest, 0, &row, &source);
-	if (result != NO_ERROR || row.NextHop.Ipv4.sin_addr.s_addr == 0) {
-		return {};
+	if (result == NO_ERROR && row.NextHop.Ipv4.sin_addr.s_addr != 0) {
+		return QHostAddress(ntohl(row.NextHop.Ipv4.sin_addr.s_addr));
 	}
-	return QHostAddress(ntohl(row.NextHop.Ipv4.sin_addr.s_addr));
+
+	ULONG size = 0;
+	if (GetIpForwardTable(nullptr, &size, TRUE) == ERROR_INSUFFICIENT_BUFFER
+		&& size >= sizeof(MIB_IPFORWARDTABLE)) {
+		QByteArray buffer(static_cast<int>(size), '\0');
+		auto* table = reinterpret_cast<PMIB_IPFORWARDTABLE>(buffer.data());
+		if (GetIpForwardTable(table, &size, TRUE) == NO_ERROR) {
+			DWORD bestMetric = 0xffffffffu;
+			quint32 nextHop = 0;
+			for (DWORD i = 0; i < table->dwNumEntries; ++i) {
+				const MIB_IPFORWARDROW& entry = table->table[i];
+				if (entry.dwForwardDest == 0 && entry.dwForwardMask == 0
+					&& entry.dwForwardNextHop != 0
+					&& entry.dwForwardMetric1 <= bestMetric) {
+					bestMetric = entry.dwForwardMetric1;
+					nextHop = entry.dwForwardNextHop;
+				}
+			}
+			if (nextHop != 0) {
+				return QHostAddress(ntohl(nextHop));
+			}
+		}
+	}
+	return {};
 #else
 	return {};
 #endif
@@ -339,6 +369,8 @@ public:
 	int portAttempt = 0;
 	bool isRenewal = false;
 	int natPmpStage = 0;
+	bool ssdpWaiting = false;
+	QString upnpFailureNote;
 
 	Private(NatPortMapper* owner, const NatMapperOptions& opts)
 		: q(owner), options(opts) {
@@ -360,6 +392,7 @@ public:
 			? preferredExternalPort : internalPort;
 		portAttempt = 0;
 		isRenewal = renewal;
+		upnpFailureNote.clear();
 		if (!renewal) {
 			current = NatMappingInfo{};
 			current.internalPort = internalPort;
@@ -386,6 +419,7 @@ public:
 	}
 
 	void stopStageWork() {
+		ssdpWaiting = false;
 		if (activeReply) {
 			QNetworkReply* old = activeReply;
 			activeReply = nullptr;
@@ -416,7 +450,9 @@ public:
 
 	void startSsdp() {
 		const int op = generation;
+		ssdpWaiting = true;
 		udpSocket = new QUdpSocket(q);
+		udpSocket->bind(QHostAddress::AnyIPv4, 0);
 		QObject::connect(udpSocket, &QUdpSocket::readyRead, q, [this, op] {
 			if (op != generation || udpSocket == nullptr) {
 				return;
@@ -432,6 +468,7 @@ public:
 					continue;
 				}
 				const QUrl targetUrl = url;
+				ssdpWaiting = false;
 				stopStageWork();
 				fetchUpnpDescription(targetUrl);
 				return;
@@ -451,9 +488,28 @@ public:
 			}
 		});
 		stageTimer->start(options.ssdpTimeoutMs);
-		const QByteArray search = UpnpCodec::buildSsdpSearch(
+		sendSsdpProbes(op, 0);
+	}
+
+	void sendSsdpProbes(int op, int attempt) {
+		if (op != generation || !ssdpWaiting || !udpSocket || !busy) {
+			return;
+		}
+		const QByteArray deviceSearch = UpnpCodec::buildSsdpSearch(
 			options.ssdpGroup, options.ssdpPort);
-		udpSocket->writeDatagram(search, options.ssdpGroup, options.ssdpPort);
+		const QByteArray serviceSearch = UpnpCodec::buildSsdpSearch(
+			options.ssdpGroup, options.ssdpPort,
+			QStringLiteral("urn:schemas-upnp-org:service:WANIPConnection:1"));
+		udpSocket->writeDatagram(deviceSearch, options.ssdpGroup, options.ssdpPort);
+		udpSocket->writeDatagram(serviceSearch, options.ssdpGroup, options.ssdpPort);
+		if (attempt < 2) {
+			QPointer<QUdpSocket> guard(udpSocket);
+			QTimer::singleShot(300 * (attempt + 1), q, [this, op, attempt, guard] {
+				if (guard && udpSocket == guard.data()) {
+					sendSsdpProbes(op, attempt + 1);
+				}
+			});
+		}
 	}
 
 	void fetchUpnpDescription(const QUrl& url) {
@@ -491,6 +547,7 @@ public:
 	}
 
 	void fallbackFromUpnp(const QString& upnpError) {
+		upnpFailureNote = upnpError;
 		stopStageWork();
 		if (options.allowNatPmp) {
 			startNatPmp();
@@ -498,6 +555,14 @@ public:
 		else {
 			finishFailure(upnpError);
 		}
+	}
+
+	QString natPmpFailureMessage(const QString& natPmpError) const {
+		if (upnpFailureNote.isEmpty()) {
+			return natPmpError;
+		}
+		return natPmpError + QStringLiteral(" (UPnP: ") + upnpFailureNote
+			+ QStringLiteral(")");
 	}
 
 	QNetworkReply* postUpnpSoap(const QByteArray& envelope,
@@ -615,7 +680,8 @@ public:
 		QHostAddress gateway = options.gatewayOverride.isNull()
 			? defaultGatewayIpv4() : options.gatewayOverride;
 		if (gateway.isNull()) {
-			finishFailure(QStringLiteral("Шлюз по умолчанию для NAT-PMP не найден."));
+			finishFailure(natPmpFailureMessage(
+				QStringLiteral("Шлюз по умолчанию для NAT-PMP не найден.")));
 			return;
 		}
 		current.gateway = gateway;
@@ -634,7 +700,8 @@ public:
 			if (op != generation || !busy) {
 				return;
 			}
-			finishFailure(QStringLiteral("NAT-PMP шлюз не ответил вовремя."));
+			finishFailure(natPmpFailureMessage(
+				QStringLiteral("NAT-PMP шлюз не ответил вовремя.")));
 		});
 		stageTimer->start(options.responseTimeoutMs);
 		sendNatPmpStage();
@@ -669,8 +736,9 @@ public:
 			if (natPmpStage == 0) {
 				const auto response = NatPmpCodec::decodeAddressResponse(data);
 				if (!response.valid || response.resultCode != 0) {
-					finishFailure(QStringLiteral("NAT-PMP GetExternalAddress отклонён (код %1).")
-						.arg(response.resultCode));
+					finishFailure(natPmpFailureMessage(
+						QStringLiteral("NAT-PMP GetExternalAddress отклонён (код %1).")
+						.arg(response.resultCode)));
 					return;
 				}
 				current.externalAddress = response.externalAddress;
@@ -691,8 +759,9 @@ public:
 					sendNatPmpStage();
 					continue;
 				}
-				finishFailure(QStringLiteral("NAT-PMP маппинг отклонён (код %1).")
-					.arg(response.resultCode));
+				finishFailure(natPmpFailureMessage(
+					QStringLiteral("NAT-PMP маппинг отклонён (код %1).")
+					.arg(response.resultCode)));
 				return;
 			}
 			const quint16 mappedPort = response.externalPort != 0

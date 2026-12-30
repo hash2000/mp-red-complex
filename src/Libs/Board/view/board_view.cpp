@@ -60,6 +60,39 @@ struct BoardView::Private {
 
 	void showContextMenu(const QPoint& position);
 
+	bool allowsAction(const QString& action, const QString& itemId = QString()) const {
+		if (readOnly) {
+			return false;
+		}
+		if (itemEditPredicate) {
+			return itemEditPredicate(action, itemId);
+		}
+		return true;
+	}
+
+	bool allowsSelected(const QString& action) const {
+		const QList<BoardItem*> selected = board.selectedItems();
+		if (selected.isEmpty()) {
+			return !readOnly;
+		}
+		for (const auto* item : selected) {
+			if (!allowsAction(action, item->id())) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	bool allowsSelectedCreate() const {
+		if (readOnly) {
+			return false;
+		}
+		if (itemEditPredicate && !itemEditPredicate(QStringLiteral("create"), QString())) {
+			return false;
+		}
+		return true;
+	}
+
 	void beginEditing(BoardCard* card);
 	void commitEditing();
 	void cancelEditing();
@@ -87,6 +120,8 @@ struct BoardView::Private {
 	QElapsedTimer panClock;
 	QTimer glideTimer;
 	bool panning = false;
+	bool readOnly = false;
+	std::function<bool(const QString&, const QString&)> itemEditPredicate;
 	bool panMoved = false;
 	QPointF panPressScreen;
 
@@ -166,6 +201,18 @@ void BoardView::Private::stepGlide() {
 }
 
 void BoardView::Private::showContextMenu(const QPoint& position) {
+	if (readOnly) {
+		QMenu viewMenu(view);
+		viewMenu.addAction(QStringLiteral("Копировать выделенное"), view, [this] {
+			board.copySelection();
+		})->setEnabled(board.selectedCount() > 0);
+		viewMenu.addSeparator();
+		viewMenu.addAction(QStringLiteral("Приблизить"), view, [this] { view->zoomIn(); });
+		viewMenu.addAction(QStringLiteral("Отдалить"), view, [this] { view->zoomOut(); });
+		viewMenu.addAction(QStringLiteral("Сбросить вид"), view, [this] { view->resetView(); });
+		viewMenu.exec(view->mapToGlobal(position));
+		return;
+	}
 	const QPointF boardPoint = toBoard(QPointF(position));
 	if (const BoardConnection* connection = board.connectionAt(boardPoint,
 		4.0 / scale)) {
@@ -174,8 +221,9 @@ void BoardView::Private::showContextMenu(const QPoint& position) {
 		QMenu connectionMenu(view);
 		QAction* removeAction = connectionMenu.addAction(
 			QStringLiteral("Удалить"));
+		removeAction->setEnabled(allowsAction(QStringLiteral("connection"), connectionId));
 		QObject::connect(removeAction, &QAction::triggered, view,
-			[this, connectionId] { board.removeConnection(connectionId); });
+			[this, connectionId] { if (allowsAction(QStringLiteral("connection"), connectionId)) board.removeConnection(connectionId); });
 		connectionMenu.exec(view->mapToGlobal(position));
 		return;
 	}
@@ -189,6 +237,7 @@ void BoardView::Private::showContextMenu(const QPoint& position) {
 	if (auto* header = dynamic_cast<BoardHeaderCard*>(item)) {
 		QAction* renameAction = menu.addAction(
 			QStringLiteral("Переименовать"));
+		renameAction->setEnabled(allowsAction(QStringLiteral("title"), header->id()));
 		QObject::connect(renameAction, &QAction::triggered, view,
 			[this, header] { beginHeaderEditing(header); });
 		menu.addSeparator();
@@ -196,13 +245,13 @@ void BoardView::Private::showContextMenu(const QPoint& position) {
 
 	QAction* undoAction = menu.addAction(QStringLiteral("Отменить"));
 	undoAction->setShortcut(QKeySequence::Undo);
-	undoAction->setEnabled(board.canUndo());
-	QObject::connect(undoAction, &QAction::triggered, view, [this] { board.undo(); });
+	undoAction->setEnabled(!readOnly && board.canUndo());
+	QObject::connect(undoAction, &QAction::triggered, view, [this] { if (!readOnly) board.undo(); });
 
 	QAction* redoAction = menu.addAction(QStringLiteral("Повторить"));
 	redoAction->setShortcut(QKeySequence::Redo);
-	redoAction->setEnabled(board.canRedo());
-	QObject::connect(redoAction, &QAction::triggered, view, [this] { board.redo(); });
+	redoAction->setEnabled(!readOnly && board.canRedo());
+	QObject::connect(redoAction, &QAction::triggered, view, [this] { if (!readOnly) board.redo(); });
 
 	menu.addSeparator();
 	QAction* copyAction = menu.addAction(QStringLiteral("Копировать"));
@@ -213,21 +262,21 @@ void BoardView::Private::showContextMenu(const QPoint& position) {
 
 	QAction* cutAction = menu.addAction(QStringLiteral("Вырезать"));
 	cutAction->setShortcut(QKeySequence::Cut);
-	cutAction->setEnabled(board.selectedCount() > 0);
+	cutAction->setEnabled(board.selectedCount() > 0 && allowsSelected(QStringLiteral("delete")));
 	QObject::connect(cutAction, &QAction::triggered, view,
-		[this] { commitEditing(); board.cutSelection(); });
+		[this] { if (allowsSelected(QStringLiteral("delete"))) { commitEditing(); board.cutSelection(); } });
 
 	QAction* pasteAction = menu.addAction(QStringLiteral("Вставить"));
 	pasteAction->setShortcut(QKeySequence::Paste);
-	pasteAction->setEnabled(board.canPaste());
+	pasteAction->setEnabled(board.canPaste() && allowsSelectedCreate());
 	QObject::connect(pasteAction, &QAction::triggered, view,
-		[this] { commitEditing(); board.paste(); });
+		[this] { if (allowsSelectedCreate()) { commitEditing(); board.paste(); } });
 
 	QAction* deleteAction = menu.addAction(QStringLiteral("Удалить"));
 	deleteAction->setShortcut(QKeySequence::Delete);
-	deleteAction->setEnabled(board.selectedCount() > 0);
+	deleteAction->setEnabled(board.selectedCount() > 0 && allowsSelected(QStringLiteral("delete")));
 	QObject::connect(deleteAction, &QAction::triggered, view,
-		[this] { commitEditing(); board.removeSelected(); });
+		[this] { if (allowsSelected(QStringLiteral("delete"))) { commitEditing(); board.removeSelected(); } });
 
 	menu.addSeparator();
 	QMenu* orderMenu = menu.addMenu(QStringLiteral("Порядок"));
@@ -235,6 +284,11 @@ void BoardView::Private::showContextMenu(const QPoint& position) {
 	QAction* forward = orderMenu->addAction(QStringLiteral("Выше"));
 	QAction* backward = orderMenu->addAction(QStringLiteral("Ниже"));
 	QAction* toBack = orderMenu->addAction(QStringLiteral("На задний план"));
+	const bool canOrder = board.selectedCount() > 0 && allowsSelected(QStringLiteral("order"));
+	toFront->setEnabled(canOrder);
+	forward->setEnabled(canOrder);
+	backward->setEnabled(canOrder);
+	toBack->setEnabled(canOrder);
 
 	QObject::connect(toFront, &QAction::triggered, view, [this] {
 		const QList<BoardItem*> targets = board.selectedItems();
@@ -376,7 +430,8 @@ void BoardView::Private::disposeEditor() {
 }
 
 void BoardView::Private::beginHeaderEditing(BoardHeaderCard* header) {
-	if (!header || header->locked()
+	if (!header || !allowsAction(QStringLiteral("title"), header->id())
+		|| header->locked()
 		|| board.cardById(header->id()) != header) {
 		return;
 	}
@@ -481,7 +536,8 @@ void BoardView::Private::cancelHeaderEditing() {
 }
 
 void BoardView::Private::beginEditing(BoardCard* card) {
-	if (!card || card->locked() || board.cardById(card->id()) != card) {
+	if (!card || !allowsAction(QStringLiteral("content"), card->id())
+		|| card->locked() || board.cardById(card->id()) != card) {
 		return;
 	}
 	if (editingCard == card) {
@@ -713,6 +769,26 @@ void BoardView::setUndoEnabled(bool enabled) {
 	d->board.setUndoEnabled(enabled);
 }
 
+void BoardView::setReadOnly(bool readOnly) {
+	if (d->readOnly == readOnly) {
+		return;
+	}
+	if (readOnly && isEditing()) {
+		cancelEditing();
+	}
+	d->readOnly = readOnly;
+	update();
+}
+
+bool BoardView::isReadOnly() const {
+	return d->readOnly;
+}
+
+void BoardView::setItemEditPredicate(
+	std::function<bool(const QString& action, const QString& itemId)> predicate) {
+	d->itemEditPredicate = std::move(predicate);
+}
+
 bool BoardView::rubberBandActive() const {
 	return d->interaction && d->interaction->rubberBandActive();
 }
@@ -827,6 +903,21 @@ void BoardView::mousePressEvent(QMouseEvent* event) {
 		return;
 	}
 
+	if (d->readOnly) {
+		const QPointF boardPoint = d->toBoard(event->position());
+		BoardItem* item = d->board.selectableItemAt(boardPoint, 4.0 / d->scale);
+		if (item) {
+			d->board.selectOnly(QList<BoardItem*>{ item });
+		}
+		else {
+			d->board.clearSelection();
+		}
+		d->stopGlide();
+		update();
+		event->accept();
+		return;
+	}
+
 	if (event->button() == Qt::LeftButton) {
 		const QPointF boardPoint = d->toBoard(event->position());
 		BoardItem* top = d->board.itemAt(boardPoint, 4.0 / d->scale);
@@ -838,6 +929,33 @@ void BoardView::mousePressEvent(QMouseEvent* event) {
 			emit contentRequested(header);
 			event->accept();
 			return;
+		}
+	}
+
+	if (d->itemEditPredicate) {
+		const QPointF boardPoint = d->toBoard(event->position());
+		BoardItem* top = d->board.itemAt(boardPoint, 4.0 / d->scale);
+		if (top) {
+			bool blocked = !d->allowsAction(QStringLiteral("move"), top->id());
+			const qreal handleRadius = 8.0 / d->scale;
+			const QRectF r = top->rect();
+			const QPointF corners[] = { r.topLeft(), r.topRight(), r.bottomLeft(), r.bottomRight() };
+			for (const QPointF& corner : corners) {
+				if (std::hypot(boardPoint.x() - corner.x(), boardPoint.y() - corner.y()) <= handleRadius) {
+					if (!d->allowsAction(QStringLiteral("resize"), top->id())) {
+						blocked = true;
+					}
+					break;
+				}
+			}
+			if (blocked) {
+				if (!top->selected()) {
+					d->board.selectOnly(QList<BoardItem*>{ top });
+				}
+				update();
+				event->accept();
+				return;
+			}
 		}
 	}
 
@@ -929,7 +1047,12 @@ void BoardView::mouseDoubleClickEvent(QMouseEvent* event) {
 		d->commitEditing();
 		d->stopGlide();
 		d->board.selectOnly(QList<BoardItem*>{ header });
-		d->beginHeaderEditing(header);
+		if (d->allowsAction(QStringLiteral("title"), header->id())) {
+			d->beginHeaderEditing(header);
+		}
+		else {
+			emit contentRequested(header);
+		}
 		event->accept();
 		return;
 	}
@@ -962,6 +1085,23 @@ void BoardView::wheelEvent(QWheelEvent* event) {
 }
 
 void BoardView::keyPressEvent(QKeyEvent* event) {
+	if (d->readOnly) {
+		if (event->matches(QKeySequence::Copy)) {
+			d->board.copySelection();
+		}
+		else if (event->matches(QKeySequence::SelectAll)) {
+			d->board.selectAll();
+		}
+		else if (event->key() == Qt::Key_Escape) {
+			d->board.clearSelection();
+		}
+		else if (event->key() == Qt::Key_0
+			&& event->modifiers().testFlag(Qt::ControlModifier)) {
+			resetView();
+		}
+		event->accept();
+		return;
+	}
 	if (event->matches(QKeySequence::Undo)) {
 		d->commitEditing();
 		d->board.undo();
@@ -983,12 +1123,20 @@ void BoardView::keyPressEvent(QKeyEvent* event) {
 		return;
 	}
 	if (event->matches(QKeySequence::Cut)) {
+		if (!d->allowsSelected(QStringLiteral("delete"))) {
+			event->accept();
+			return;
+		}
 		d->commitEditing();
 		d->board.cutSelection();
 		event->accept();
 		return;
 	}
 	if (event->matches(QKeySequence::Paste)) {
+		if (!d->allowsSelectedCreate()) {
+			event->accept();
+			return;
+		}
 		d->commitEditing();
 		d->board.paste();
 		event->accept();
@@ -1001,6 +1149,10 @@ void BoardView::keyPressEvent(QKeyEvent* event) {
 	}
 
 	if (event->key() == Qt::Key_Delete || event->key() == Qt::Key_Backspace) {
+		if (!d->allowsSelected(QStringLiteral("delete"))) {
+			event->accept();
+			return;
+		}
 		d->commitEditing();
 		d->board.removeSelected();
 		event->accept();
@@ -1018,7 +1170,7 @@ void BoardView::keyPressEvent(QKeyEvent* event) {
 	if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter
 		|| event->key() == Qt::Key_F2) {
 		const QList<BoardItem*> selected = d->board.selectedItems();
-		if (selected.size() == 1) {
+		if (selected.size() == 1 && d->allowsSelected(QStringLiteral("content"))) {
 			if (auto* card = dynamic_cast<BoardCard*>(selected.first())) {
 				d->beginEditing(card);
 				event->accept();
@@ -1030,6 +1182,12 @@ void BoardView::keyPressEvent(QKeyEvent* event) {
 	if (event->key() == Qt::Key_L
 		&& event->modifiers().testFlag(Qt::ControlModifier)) {
 		const QList<BoardItem*> selected = d->board.selectedItems();
+		for (const auto* item : selected) {
+			if (!d->allowsAction(QStringLiteral("move"), item->id())) {
+				event->accept();
+				return;
+			}
+		}
 		if (!selected.isEmpty()) {
 			d->board.beginBatch();
 			for (auto* item : selected) {

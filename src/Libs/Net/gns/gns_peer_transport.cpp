@@ -448,6 +448,25 @@ TransportStats GnsPeerTransport::stats() const {
 	return result;
 }
 
+int GnsPeerTransport::relayedConnectionCount() const {
+	if (!SteamNetworkingSockets()) {
+		return 0;
+	}
+	int count = 0;
+	for (const auto& conn : connections) {
+		auto* link = conn ? dynamic_cast<GnsPeerLink*>(conn->link()) : nullptr;
+		if (!link || link->handle() == k_HSteamNetConnection_Invalid) {
+			continue;
+		}
+		SteamNetConnectionInfo_t info;
+		if (SteamNetworkingSockets()->GetConnectionInfo(link->handle(), &info)
+			&& (info.m_nFlags & k_nSteamNetworkConnectionInfoFlags_Relayed)) {
+			count++;
+		}
+	}
+	return count;
+}
+
 quint16 GnsPeerTransport::localPort() const {
 	return port;
 }

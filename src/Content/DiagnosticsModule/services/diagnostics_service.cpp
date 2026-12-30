@@ -1,4 +1,11 @@
 #include "Content/DiagnosticsModule/services/diagnostics_service.h"
+#include <QMap>
+#include <QMutex>
+#include <QMutexLocker>
+#include <QPair>
+#include <QVector>
+#include <exception>
+#include <utility>
 #include "Libs/Diag/bundle/diagnostics_bundle.h"
 #include "Libs/Diag/crash/crash_reporter.h"
 #include "Libs/Diag/crash/crash_uploader.h"
@@ -16,6 +23,8 @@
 class DiagnosticsService::Private {
 public:
 	Resources* resources = nullptr;
+	QMap<QString, DiagnosticsService::BundleContributor> contributors;
+	QMutex contributorsMutex;
 
 	QString profilePath() const {
 		if (!resources) {
@@ -138,12 +147,56 @@ bool DiagnosticsService::buildBundle(const QString& archivePath, QString* error)
 		extra.insert(QStringLiteral("previousCrash"),
 			previous ? previous->kind : QString());
 	}
+
+	QVector<QPair<QString, DiagnosticsService::BundleContributor>> contributorsCopy;
+	{
+		QMutexLocker locker(&d->contributorsMutex);
+		for (auto it = d->contributors.constBegin(); it != d->contributors.constEnd(); ++it) {
+			contributorsCopy.append(qMakePair(it.key(), it.value()));
+		}
+	}
+	for (const auto& pair : contributorsCopy) {
+		if (pair.first.isEmpty() || extra.contains(pair.first)) {
+			continue;
+		}
+		try {
+			const QJsonObject section = pair.second ? pair.second() : QJsonObject();
+			extra.insert(pair.first, section);
+		}
+		catch (const std::exception& e) {
+			extra.insert(pair.first, QJsonObject{
+				{ QStringLiteral("error"), QString::fromUtf8(e.what()) } });
+		}
+		catch (...) {
+			extra.insert(pair.first, QJsonObject{
+				{ QStringLiteral("error"), QStringLiteral("contributor failed") } });
+		}
+	}
+
 	request.extraManifest = extra;
+
 
 	return DiagnosticsBundle::write(request, *service, error);
 }
 
+
+void DiagnosticsService::registerBundleContributor(const QString& key,
+	const BundleContributor& contributor) {
+	if (key.trimmed().isEmpty() || key == QLatin1String("profile")
+		|| key == QLatin1String("previousCrash") || !contributor) {
+		return;
+	}
+	QMutexLocker locker(&d->contributorsMutex);
+	d->contributors.insert(key.trimmed(), contributor);
+}
+
+void DiagnosticsService::unregisterBundleContributor(const QString& key) {
+	QMutexLocker locker(&d->contributorsMutex);
+	d->contributors.remove(key);
+}
+
 bool DiagnosticsService::uploadPending() {
+
 	auto* uploader = CrashReportUploader::active();
 	if (!uploader) {
 		return false;

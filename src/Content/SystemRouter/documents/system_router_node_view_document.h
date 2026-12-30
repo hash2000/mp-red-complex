@@ -68,6 +68,7 @@ signals:
 
 protected:
 	void onContextAttached() override;
+	void onGlobalTextFontChanged(int fontSize, const QString& fontFamily, bool initial) override;
 
 private:
 	class Private;

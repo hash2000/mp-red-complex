@@ -3,6 +3,7 @@
 #include "Content/CollabModule/services/collab_host_service.h"
 #include "Content/CollabModule/services/sticker_pack_service.h"
 #include "Content/CollabModule/storage/collab_chat_storage.h"
+#include "Content/CollabModule/widgets/collab_authority_banner.h"
 #include "Content/CollabModule/widgets/collab_chat_widget.h"
 #include "Libs/Collab/chat/chat_message.h"
 #include "Libs/DocumentsUI/documents_ui_controller.h"
@@ -78,6 +79,10 @@ CollabChatDocument::CollabChatDocument(CollabHostService* host,
 	d->widget = new CollabChatWidget(host, serviceId, chatId, languages, this);
 	auto* layout = new QVBoxLayout(this);
 	layout->setContentsMargins(0, 0, 0, 0);
+	if (!serviceId.isEmpty()) {
+		auto* banner = new CollabAuthorityBanner(host, serviceId, this);
+		layout->addWidget(banner, 0);
+	}
 	layout->addWidget(d->widget);
 	connect(d->widget, &CollabChatWidget::statusMessage, this,
 		[this](const QString& message, bool error) {

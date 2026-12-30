@@ -60,6 +60,7 @@ public:
 	QComboBox* natModeCombo = nullptr;
 	QLabel* natStatusValue = nullptr;
 	QPushButton* natCopyButton = nullptr;
+	QLineEdit* manualExternalEdit = nullptr;
 	QLabel* statusValue = nullptr;
 	QLabel* peerIdValue = nullptr;
 	QLabel* portValue = nullptr;
@@ -157,6 +158,18 @@ CollabNetworkWidget::CollabNetworkWidget(CollabNetworkService* service,
 	d->natModeCombo->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
 	natModeRow->addWidget(d->natModeCombo, 1);
 	natLayout->addLayout(natModeRow);
+	auto* manualExternalRow = new QHBoxLayout();
+	manualExternalRow->addWidget(new QLabel(QStringLiteral("Вручную:"), natGroup));
+	d->manualExternalEdit = new QLineEdit(natGroup);
+	d->manualExternalEdit->setObjectName(QStringLiteral("CollabManualExternalAddress"));
+	d->manualExternalEdit->setPlaceholderText(QStringLiteral("Свой внешний host:port (если известен)"));
+	d->manualExternalEdit->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+	auto* manualExternalApply = new QPushButton(QStringLiteral("Задать"), natGroup);
+	manualExternalApply->setObjectName(QStringLiteral("CollabManualExternalApply"));
+	manualExternalApply->setFixedWidth(64);
+	manualExternalRow->addWidget(d->manualExternalEdit, 1);
+	manualExternalRow->addWidget(manualExternalApply);
+	natLayout->addLayout(manualExternalRow);
 	d->natStatusValue = new QLabel(natGroup);
 	d->natStatusValue->setObjectName(QStringLiteral("CollabNetworkNatStatus"));
 	d->natStatusValue->setWordWrap(true);
@@ -165,7 +178,7 @@ CollabNetworkWidget::CollabNetworkWidget(CollabNetworkService* service,
 	auto* natButtons = new QHBoxLayout();
 	auto* natRefresh = new QPushButton(QStringLiteral("↻"), natGroup);
 	natRefresh->setObjectName(QStringLiteral("CollabNetworkNatRefresh"));
-	natRefresh->setToolTip(QStringLiteral("Обновить маппинг NAT (UPnP / NAT-PMP)"));
+	natRefresh->setToolTip(QStringLiteral("Обновить маппинг NAT (UPnP / NAT-PMP) и повторить STUN-запрос"));
 	natRefresh->setFixedWidth(32);
 	d->natCopyButton = new QPushButton(QStringLiteral("⧉"), natGroup);
 	d->natCopyButton->setObjectName(QStringLiteral("CollabNetworkNatCopyEndpoint"));
@@ -278,83 +291,180 @@ CollabNetworkWidget::CollabNetworkWidget(CollabNetworkService* service,
 		QGuiApplication::clipboard()->setText(endpoint);
 		emit statusMessage(QStringLiteral("Внешний адрес скопирован: %1").arg(endpoint), false);
 	});
+	auto applyManualExternal = [this] {
+		if (!d->service) {
+			return;
+		}
+		QString error;
+		const QString value = d->manualExternalEdit->text().trimmed();
+		if (!d->service->setManualExternalAddress(value, &error)) {
+			emit statusMessage(QStringLiteral("Внешний адрес не сохранён: %1").arg(error), true);
+			return;
+		}
+		emit statusMessage(value.isEmpty()
+			? QStringLiteral("Ручной внешний адрес сброшен.")
+			: QStringLiteral("Внешний адрес задан вручную: %1").arg(d->service->manualExternalAddress()), false);
+		refresh();
+	};
+	connect(manualExternalApply, &QPushButton::clicked, this, applyManualExternal);
+	connect(d->manualExternalEdit, &QLineEdit::returnPressed, this, applyManualExternal);
+
 	connect(manualCodeButton, &QPushButton::clicked, this, [this] {
 		if (!d->service) {
 			return;
 		}
+		const bool previousManual = d->service->isManualSignalingEnabled();
 		d->service->setManualSignalingEnabled(true);
 		QDialog dialog(this);
-		dialog.setWindowTitle(QStringLiteral("Ручной код P2P-сигналинга (RCSI1)"));
+		dialog.setObjectName(QStringLiteral("CollabManualSignalDialog"));
+		dialog.setWindowTitle(QStringLiteral("Ручной обмен P2P-кодами (ICE custom signaling)"));
+		dialog.resize(640, 600);
 		auto* layout = new QVBoxLayout(&dialog);
 		auto* hint = new QLabel(QStringLiteral(
-			"1) Скопируйте свой код и передайте собеседнику. "
-			"2) Вставьте его код ниже и нажмите «Принять код». "
-			"После этого можно повторно скопировать ответный код."), &dialog);
+			"<b>Если уже есть общий подключённый пир</b> (общий друг/комната в «Сети»): "
+			"коды вручную не нужны — подключайтесь командой "
+			"<code>collab-network action=connect, address=p2p:PEER_ID</code>, сигналы пойдут через общего пира.<br><br>"
+			"<b>Ручной обмен без общего пира (через мессенджер):</b><br>"
+			"0. На обеих машинах включите «Сетевой режим». Если вы за двумя разными NAT в интернете, "
+			"для ICE нужны публичные кандидаты: укажите <code>collab.stunServers</code> "
+			"(например <code>stun:stun.l.google.com:19302</code>) или внешний маппинг.<br>"
+			"1. Передайте друг другу свои <b>peerId</b> (строка выше).<br>"
+			"2. Инициатор вставляет <b>peerId собеседника</b> в нижнее поле и нажимает «Начать к peerId» — "
+			"через 1–3 с в поле «Мой код» появится код.<br>"
+			"3. Нажмите «Скопировать мой код» и отправьте код собеседнику любым мессенджером.<br>"
+			"4. Собеседник вставляет код в поле «Код собеседника» и нажимает «Принять код». "
+			"Его ответный код появится в его поле «Мой код» автоматически — он должен отправить его обратно вам.<br>"
+			"5. Вставьте ответный код к себе и нажмите «Принять код». После обмена кодами "
+			"ICE-соединение устанавливается автоматически."), &dialog);
 		hint->setWordWrap(true);
+		hint->setTextFormat(Qt::RichText);
 		layout->addWidget(hint);
+
+		auto* myPeerRow = new QHBoxLayout();
+		myPeerRow->addWidget(new QLabel(QStringLiteral("Мой peerId:"), &dialog));
+		auto* myPeerValue = new QLineEdit(QString::fromLatin1(d->service->localPeerId()), &dialog);
+		myPeerValue->setReadOnly(true);
+		myPeerValue->setObjectName(QStringLiteral("CollabManualMyPeerId"));
+		myPeerRow->addWidget(myPeerValue, 1);
+		auto* copyPeerId = new QPushButton(QStringLiteral("Копировать peerId"), &dialog);
+		myPeerRow->addWidget(copyPeerId);
+		layout->addLayout(myPeerRow);
+
+		auto* myCodeLabel = new QLabel(QStringLiteral("Мой код (для отправки собеседнику):"), &dialog);
+		layout->addWidget(myCodeLabel);
 		auto* myCode = new QPlainTextEdit(&dialog);
 		myCode->setObjectName(QStringLiteral("CollabManualMyCode"));
 		myCode->setReadOnly(true);
+		myCode->setPlaceholderText(QStringLiteral(
+			"Пока пусто — код появится после «Начать к peerId» или после «Принять код»."));
 		myCode->setPlainText(d->service->takeManualSignalCode());
 		layout->addWidget(myCode);
 		auto* codeButtons = new QHBoxLayout();
 		auto* refreshCode = new QPushButton(QStringLiteral("Обновить мой код"), &dialog);
-		auto* copyCode = new QPushButton(QStringLiteral("Скопировать"), &dialog);
+		auto* copyCode = new QPushButton(QStringLiteral("Скопировать мой код"), &dialog);
 		codeButtons->addWidget(refreshCode);
 		codeButtons->addWidget(copyCode);
 		codeButtons->addStretch(1);
 		layout->addLayout(codeButtons);
+
+		auto* peerCodeLabel = new QLabel(QStringLiteral("Код собеседника (вставьте сюда):"), &dialog);
+		layout->addWidget(peerCodeLabel);
 		auto* peerCode = new QPlainTextEdit(&dialog);
 		peerCode->setObjectName(QStringLiteral("CollabManualPeerCode"));
-		peerCode->setPlaceholderText(QStringLiteral("Вставьте код RCSI1 собеседника"));
+		peerCode->setPlaceholderText(QStringLiteral("Вставьте сюда JSON-код или строку RCSI1 от собеседника"));
 		layout->addWidget(peerCode);
 		auto* acceptCode = new QPushButton(QStringLiteral("Принять код"), &dialog);
 		acceptCode->setObjectName(QStringLiteral("CollabManualAcceptCode"));
 		layout->addWidget(acceptCode, 0, Qt::AlignLeft);
+
 		auto* peerIdRow = new QHBoxLayout();
 		auto* peerIdEdit = new QLineEdit(&dialog);
 		peerIdEdit->setObjectName(QStringLiteral("CollabManualTargetPeerId"));
-		peerIdEdit->setPlaceholderText(QStringLiteral("peerId собеседника (32 hex) для старта с нуля"));
+		peerIdEdit->setPlaceholderText(QStringLiteral("peerId собеседника (32 hex) — для старта первым шагом"));
 		auto* startPeer = new QPushButton(QStringLiteral("Начать к peerId"), &dialog);
 		startPeer->setObjectName(QStringLiteral("CollabManualStartPeer"));
 		peerIdRow->addWidget(peerIdEdit, 1);
 		peerIdRow->addWidget(startPeer);
 		layout->addLayout(peerIdRow);
+
+		auto* dialogStatus = new QLabel(&dialog);
+		dialogStatus->setObjectName(QStringLiteral("CollabManualDialogStatus"));
+		dialogStatus->setWordWrap(true);
+		dialogStatus->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+		dialogStatus->setText(QStringLiteral("Сетевой режим на этом узле: %1. Выберите действие выше.")
+			.arg(d->service->isRunning() ? QStringLiteral("включён") : QStringLiteral("выключен (поднимется автоматически при старте подключения)")));
+		layout->addWidget(dialogStatus);
+
 		auto* closeBox = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
 		connect(closeBox, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
 		layout->addWidget(closeBox);
+
 		auto refreshMyCode = [this, myCode] {
 			const QString current = d->service->takeManualSignalCode();
-			if (!current.isEmpty()) {
+			if (!current.isEmpty() && myCode->toPlainText() != current) {
 				myCode->setPlainText(current);
 			}
 		};
-		connect(refreshCode, &QPushButton::clicked, &dialog, refreshMyCode);
-		connect(copyCode, &QPushButton::clicked, &dialog, [this, myCode, refreshMyCode] {
+		auto scheduleRefresh = [&dialog, refreshMyCode] {
+			QTimer::singleShot(300, &dialog, refreshMyCode);
+			QTimer::singleShot(1000, &dialog, refreshMyCode);
+			QTimer::singleShot(2000, &dialog, refreshMyCode);
+		};
+
+		connect(copyPeerId, &QPushButton::clicked, &dialog, [this, dialogStatus] {
+			QGuiApplication::clipboard()->setText(QString::fromLatin1(d->service->localPeerId()));
+			dialogStatus->setText(QStringLiteral("Ваш peerId скопирован в буфер обмена."));
+		});
+		connect(refreshCode, &QPushButton::clicked, &dialog, [this, myCode, dialogStatus] {
+			const QString current = d->service->takeManualSignalCode();
+			if (current.isEmpty()) {
+				dialogStatus->setText(QStringLiteral(
+					"Исходящих сигнальных пакетов пока нет. Вставьте peerId собеседника ниже и нажмите "
+					"«Начать к peerId», либо вставьте и примите его код выше."));
+			}
+			else {
+				myCode->setPlainText(current);
+				dialogStatus->setText(QStringLiteral("Мой код обновлён — можно нажимать «Скопировать мой код»."));
+			}
+		});
+		connect(copyCode, &QPushButton::clicked, &dialog, [this, myCode, refreshMyCode, dialogStatus] {
 			refreshMyCode();
-			QGuiApplication::clipboard()->setText(myCode->toPlainText());
+			const QString text = myCode->toPlainText();
+			if (text.isEmpty()) {
+				dialogStatus->setText(QStringLiteral(
+					"Мой код пока пуст — скопировать нечего. Сначала нажмите «Начать к peerId» "
+					"или примите код собеседника."));
+				return;
+			}
+			QGuiApplication::clipboard()->setText(text);
+			dialogStatus->setText(QStringLiteral("Мой код скопирован. Передайте его собеседнику и попросите его код."));
 		});
 		connect(acceptCode, &QPushButton::clicked, &dialog,
-			[this, peerCode, refreshMyCode] {
+			[this, peerCode, dialogStatus, scheduleRefresh] {
 				QString error;
 				if (d->service->acceptManualSignalCode(peerCode->toPlainText(), &error)) {
-					emit statusMessage(QStringLiteral(
-						"Сигнальные пакеты приняты; ответный код обновится автоматически."), false);
+					dialogStatus->setText(QStringLiteral(
+						"Код собеседника принят GNS. Ответные сигнальные пакеты формируются — "
+						"через 1–2 с ваш ответный код появится в поле «Мой код» выше (обновите и отправьте его собеседнику)."));
+					scheduleRefresh();
 				}
 				else {
-					emit statusMessage(error.isEmpty()
-						? QStringLiteral("Код сигналинга не принят.") : error, true);
+					dialogStatus->setText(QStringLiteral("Код не принят: %1").arg(
+						error.isEmpty() ? QStringLiteral("неизвестная ошибка") : error));
 				}
-				QTimer::singleShot(300, this, refreshMyCode);
 			});
 		connect(startPeer, &QPushButton::clicked, &dialog,
-			[this, peerIdEdit, refreshMyCode] {
+			[this, peerIdEdit, dialogStatus, scheduleRefresh] {
 				QString error;
 				if (!d->service->connectP2P(peerIdEdit->text().trimmed(), &error)) {
-					emit statusMessage(error.isEmpty()
-						? QStringLiteral("P2P-подключение не начато.") : error, true);
+					dialogStatus->setText(QStringLiteral("Не удалось начать подключение: %1")
+						.arg(error.isEmpty() ? QStringLiteral("проверьте peerId") : error));
+					return;
 				}
-				QTimer::singleShot(300, this, refreshMyCode);
+				dialogStatus->setText(QStringLiteral(
+					"Подключение к пиру инициировано. GNS собирает ICE-кандидаты — через 1–2 с "
+					"нажмите «Скопировать мой код» (поле выше тоже обновится автоматически)."));
+				scheduleRefresh();
 			});
 		auto* codeTimer = new QTimer(&dialog);
 		codeTimer->setInterval(500);
@@ -365,6 +475,7 @@ CollabNetworkWidget::CollabNetworkWidget(CollabNetworkService* service,
 		});
 		codeTimer->start();
 		dialog.exec();
+		d->service->setManualSignalingEnabled(previousManual);
 	});
 	connect(d->discoveryCheck, &QCheckBox::toggled, this, [this](bool checked) {
 		if (d->updating || !d->service) {
@@ -545,6 +656,9 @@ void CollabNetworkWidget::refresh() {
 		d->natModeCombo->setCurrentIndex(natIndex);
 	}
 	d->natStatusValue->setText(d->service->natStatusText());
+	if (!d->manualExternalEdit->hasFocus()) {
+		d->manualExternalEdit->setText(d->service->manualExternalAddress());
+	}
 	d->natCopyButton->setEnabled(!d->service->externalEndpointText().isEmpty());
 	d->updating = false;
 

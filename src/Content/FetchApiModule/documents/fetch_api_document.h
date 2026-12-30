@@ -9,9 +9,11 @@ class FetchApiWidget;
 
 /// Документ модуля FetchApi: редактор и выполнение REST-запросов.
 ///
-/// Сверху — лента с кнопкой «Отправить»; по умолчанию она развёрнута, а
-/// переключатель в правом углу позволяет свернуть её. Параметры отправки
-/// редактируются в панели «Свойства».
+/// Сверху — лента с кнопками «Отправить» и «Отменить»; по умолчанию она
+/// развёрнута, а переключатель в правом углу позволяет свернуть её. Параметры
+/// отправки редактируются в панели «Свойства». Выполняющийся запрос
+/// регистрируется в `BackgroundTaskRegistry` и отменяется как из документа,
+/// так и из панели фоновых задач статус-бара.
 ///
 /// Документ владеет виджетом-редактором и связывает его с переменными
 /// собственного контекста:
@@ -45,6 +47,7 @@ signals:
 protected:
 	void onContextAttached() override;
 	void onContextVariableChanged(const QString& name, const QVariant& value) override;
+	void onGlobalTextFontChanged(int fontSize, const QString& fontFamily, bool initial) override;
 	void applyDocumentVariable(const QString& name, const QVariant& value) override;
 
 private:

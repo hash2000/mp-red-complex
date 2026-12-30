@@ -42,6 +42,7 @@ public:
 	TransportStats stats() const override;
 
 	quint16 localPort() const override;
+	int relayedConnectionCount() const;
 	quint16 p2pVirtualPort() const;
 	bool isP2PListening() const;
 

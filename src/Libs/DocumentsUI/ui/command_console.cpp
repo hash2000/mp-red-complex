@@ -3,6 +3,7 @@
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_processor.h"
 #include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/Engine/scripting/system_options/system_option.h"
 #include "Libs/BaseWidgets/extensions/text_edit_extensions.h"
 #include "Libs/Resources/resources.h"
 
@@ -105,6 +106,42 @@ CommandConsole::CommandConsole(CommandController* controller, QWidget* parent)
 
 	// Подключение сигналов контекста
 	connect(d->controller, &CommandController::outputRequested, this, &CommandConsole::onOutputRequested);
+
+	// Общий шрифт текста: применяется сразу и при смене настройки.
+	if (controller) {
+		if (const auto global = controller->globalContext()) {
+			const auto applyFont = [this](int fontSize, const QString& fontFamily) {
+				QFont font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+				if (fontSize > 0) {
+					font.setPointSize(fontSize);
+				}
+				if (!fontFamily.isEmpty()) {
+					font.setFamily(fontFamily);
+				}
+				d->outputArea->setFont(font);
+				d->inputLine->setFont(font);
+			};
+			applyFont(qMax(0, global->variable(
+				QString::fromLatin1(SystemOptions::kDocumentsTextFontSize), 0).toInt()),
+				global->variable(
+					QString::fromLatin1(SystemOptions::kDocumentsTextFontFamily),
+					QString()).toString());
+			CommandContext* globalRaw = global.get();
+			connect(globalRaw, &CommandContext::variableChanged, this,
+				[this, globalRaw, applyFont](const QString&, const QString& name,
+					const QVariant&, const QVariant&) {
+					if (name == QLatin1String(SystemOptions::kDocumentsTextFontSize)
+						|| name == QLatin1String(SystemOptions::kDocumentsTextFontFamily)) {
+						applyFont(qMax(0, globalRaw->variable(
+							QString::fromLatin1(SystemOptions::kDocumentsTextFontSize),
+							0).toInt()),
+							globalRaw->variable(
+								QString::fromLatin1(SystemOptions::kDocumentsTextFontFamily),
+								QString()).toString());
+					}
+				});
+		}
+	}
 
 	// Приветственное сообщение
 	appendMessage("Command Console ready. Type 'help' for available commands.", "system");

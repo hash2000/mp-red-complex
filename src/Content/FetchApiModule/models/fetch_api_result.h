@@ -29,6 +29,7 @@ struct FetchApiResult {
 	QHttpHeaders headers;              ///< заголовки ответа
 
 	bool failed = true;                ///< сеть/HTTP/политика TLS: запрос не удался
+	bool cancelled = false;            ///< запрос отменён пользователем (failed == true)
 	int errorCode = 0;                 ///< QNetworkReply::NetworkError либо 0
 	QString errorString;               ///< текст ошибки для пользователя
 	qint64 elapsedMs = 0;              ///< время выполнения, мс

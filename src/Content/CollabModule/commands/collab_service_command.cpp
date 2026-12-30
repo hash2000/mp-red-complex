@@ -1,9 +1,15 @@
 #include "Content/CollabModule/commands/collab_service_command.h"
 #include "Content/CollabModule/services/collab_host_service.h"
+#include "Content/CollabModule/services/collab_network_service.h"
+#include "Libs/Net/net_types.h"
 #include "Libs/Engine/console/console_table.h"
 #include "Libs/Engine/scripting/command_context.h"
 #include "Libs/Engine/scripting/command_controller.h"
 #include "Libs/Engine/services/services_registry.h"
+
+#include <QHostAddress>
+#include <QPointer>
+#include <QTimer>
 
 namespace {
 
@@ -96,6 +102,7 @@ QString CollabServiceCommand::help() const {
 		"collab-service action=remote\n"
 		"collab-service action=joined\n"
 		"collab-service action=join, peer=<hex>, service=<id>, [document=<id>]\n"
+		"collab-service action=join, address=<host:port>, service=<id>, [document=<id>]\n"
 		"collab-service action=leave, service=<id>");
 }
 
@@ -141,17 +148,111 @@ bool CollabServiceCommand::execute(std::shared_ptr<CommandContext> context) {
 	if (action == QLatin1String(kActionJoin)) {
 		const QString peerText = context->variable(QStringLiteral("peer"))
 			.toString().trimmed();
-		const PeerId peer = QByteArray::fromHex(peerText.toLatin1());
+		const QString addressText = context->variable(QStringLiteral("address"))
+			.toString().trimmed();
 		const QString serviceId = context->variable(QStringLiteral("service"))
 			.toString().trimmed();
 		const QString documentId = context->variable(QStringLiteral("document"))
 			.toString().trimmed();
-		if (peer.isEmpty() || serviceId.isEmpty()) {
+		if (serviceId.isEmpty()) {
 			controller->printError(QStringLiteral(
-				"collab-service join: нужны peer=<hex> и service=<id>"));
+				"collab-service join: нужен service=<id>"));
 			return false;
 		}
 		QString error;
+		if (!addressText.isEmpty()) {
+			const int colon = addressText.lastIndexOf(QLatin1Char(':'));
+			if (colon <= 0 || colon == addressText.size() - 1) {
+				controller->printError(QStringLiteral(
+					"collab-service join: address должен быть host:port"));
+				return false;
+			}
+			QString hostPart = addressText.left(colon).trimmed();
+			if (hostPart.startsWith(QLatin1Char('[')) && hostPart.endsWith(QLatin1Char(']'))) {
+				hostPart = hostPart.mid(1, hostPart.size() - 2);
+			}
+			bool portOk = false;
+			const int port = addressText.mid(colon + 1).toInt(&portOk);
+			QHostAddress address;
+			if (hostPart.compare(QLatin1String("localhost"), Qt::CaseInsensitive) == 0) {
+				address = QHostAddress::LocalHost;
+			}
+			else {
+				address.setAddress(hostPart);
+			}
+			CollabNetworkService* network = host->network();
+			if (!network || !portOk || port <= 0 || port > 65535 || address.isNull()) {
+				controller->printError(QStringLiteral(
+					"collab-service join: сеть выключена или неверный address"));
+				return false;
+			}
+			if (!network->isRunning()) {
+				if (!network->setEnabled(true, &error)) {
+					controller->printError(QStringLiteral("collab-service join: %1").arg(error));
+					return false;
+				}
+			}
+			const QString password = context->variable(QStringLiteral("password")).toString();
+			network->connectTo(address, static_cast<quint16>(port), password, &error);
+			const QPointer<CommandController> guard = controller;
+			const QPointer<CollabHostService> hostGuard = host;
+			auto* timer = new QTimer(host);
+			timer->setInterval(50);
+			auto elapsed = std::make_shared<qint64>(0);
+			QObject::connect(timer, &QTimer::timeout, timer,
+				[guard, hostGuard, timer, elapsed, address, port, serviceId, documentId]() {
+					*elapsed += 50;
+					if (!hostGuard || !hostGuard->network()) {
+						timer->stop();
+						timer->deleteLater();
+						return;
+					}
+					const auto peers = hostGuard->network()->peers();
+					for (const auto& session : peers) {
+						if (session.port != 0 && session.port != port) {
+							continue;
+						}
+						const auto catalog = hostGuard->remoteCatalog(session.id);
+						if (!catalog || !catalog->service(serviceId).has_value()) {
+							continue;
+						}
+						QString joinError;
+						const bool ok = hostGuard->joinService(session.id, serviceId, documentId, &joinError);
+						timer->stop();
+						timer->deleteLater();
+						if (guard) {
+							if (ok) {
+								guard->printSuccess(QStringLiteral("Сервис подключён: %1").arg(serviceId));
+							}
+							else {
+								guard->printError(QStringLiteral("collab-service join: %1").arg(joinError));
+							}
+						}
+						return;
+					}
+					if (*elapsed >= 5000) {
+						timer->stop();
+						timer->deleteLater();
+						if (guard) {
+							guard->printError(QStringLiteral(
+								"collab-service join: сервис не найден в каталоге сервера по адресу %1:%2")
+								.arg(address.toString()).arg(port));
+						}
+					}
+				});
+			timer->start();
+			controller->print(QStringLiteral("Подключение к %1 ...").arg(addressText));
+			return true;
+		}
+		PeerId peer = normalizePeerId(peerText.toLatin1());
+		if (peer.isEmpty()) {
+			peer = QByteArray::fromHex(peerText.toLatin1());
+		}
+		if (peer.isEmpty()) {
+			controller->printError(QStringLiteral(
+				"collab-service join: нужны peer=<hex> или address=<host:port>"));
+			return false;
+		}
 		if (!host->joinService(peer, serviceId, documentId, &error)) {
 			controller->printError(QStringLiteral("collab-service join: %1").arg(error));
 			return false;

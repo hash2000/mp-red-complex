@@ -789,7 +789,7 @@ void TestEngine::testContext_ReferenceBootstrap() {
 	const auto* collab = findStore(QStringLiteral("collab"));
 	QVERIFY(collab);
 	QVERIFY(collab->encrypted);
-	QCOMPARE(collab->migrations.size(), size_t(3));
+	QCOMPARE(collab->migrations.size(), size_t(4));
 	QVERIFY(collab->migrations.front().up.contains(
 		QStringLiteral("CREATE TABLE IF NOT EXISTS \"collab_services\"")));
 	QVERIFY(collab->migrations.front().up.contains(
@@ -798,8 +798,10 @@ void TestEngine::testContext_ReferenceBootstrap() {
 	std::advance(colorsMigration, 1);
 	QVERIFY(colorsMigration->up.contains(
 		QStringLiteral("CREATE TABLE IF NOT EXISTS \"collab_participant_colors\"")));
-	QVERIFY(collab->migrations.back().up.contains(
-		QStringLiteral("collab_invite_uses")));
+	auto inviteMigration = collab->migrations.begin();
+	std::advance(inviteMigration, 2);
+	QVERIFY(inviteMigration->up.contains(QStringLiteral("collab_invite_uses")));
+	QVERIFY(collab->migrations.back().up.contains(QStringLiteral("collab_authority_votes")));
 	QVERIFY(collab->migrations.front().up.contains(
 		QStringLiteral("visible_in_lobby")));
 	QVERIFY(collab->migrations.front().up.contains(
@@ -842,7 +844,7 @@ void TestEngine::testContext_ReferenceBootstrap() {
 	// миграции с seed-данными.
 	const auto* textChunks = findStore(QStringLiteral("text_chunks"));
 	QVERIFY(textChunks);
-	QCOMPARE(textChunks->migrations.size(), size_t(4));
+	QCOMPARE(textChunks->migrations.size(), size_t(5));
 	QVERIFY(textChunks->migrations.front().up.contains(
 		QStringLiteral("CREATE TABLE languages")));
 	QVERIFY(textChunks->migrations.front().up.contains(
@@ -853,8 +855,9 @@ void TestEngine::testContext_ReferenceBootstrap() {
 	auto javascriptMigration = textChunks->migrations.begin();
 	std::advance(javascriptMigration, 2);
 	QVERIFY(javascriptMigration->up.contains(QStringLiteral("javascript")));
-	QVERIFY(textChunks->migrations.back().up.contains(
-		QStringLiteral("fold_mode")));
+	auto foldMigration = textChunks->migrations.begin();
+	std::advance(foldMigration, 3);
+	QVERIFY(foldMigration->up.contains(QStringLiteral("fold_mode")));
 
 	// Настройки вынесены в database_types/<имя>.yaml и читаются по списку database-types.items.
 	// Схему узлового хранилища задаёт отдельная миграция, вторые миграции

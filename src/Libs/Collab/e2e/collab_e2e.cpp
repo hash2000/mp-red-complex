@@ -1,5 +1,4 @@
-#include "Content/CollabModule/services/collab_e2e.h"
-#include "Content/UsersModule/services/users_service.h"
+#include "Libs/Collab/e2e/collab_e2e.h"
 
 #include <QtEndian>
 
@@ -30,21 +29,6 @@ QByteArray IdentityCollabCrypto::seal(const QByteArray& recipientBoxPublicKey,
 std::optional<QByteArray> IdentityCollabCrypto::open(
 	const QByteArray& senderBoxPublicKey, const QByteArray& sealed) const {
 	return Identity::open(keys, senderBoxPublicKey, sealed);
-}
-
-UsersCollabCrypto::UsersCollabCrypto(UsersService* users)
-	: users(users) {
-}
-
-QByteArray UsersCollabCrypto::seal(const QByteArray& recipientBoxPublicKey,
-	const QByteArray& plaintext) const {
-	return users ? users->sealMessage(recipientBoxPublicKey, plaintext)
-		: QByteArray();
-}
-
-std::optional<QByteArray> UsersCollabCrypto::open(
-	const QByteArray& senderBoxPublicKey, const QByteArray& sealed) const {
-	return users ? users->openMessage(senderBoxPublicKey, sealed) : std::nullopt;
 }
 
 QByteArray CollabE2E::encode(quint64 seq, const QByteArray& payload) {
@@ -123,17 +107,25 @@ QByteArray CollabE2E::generateRoomKey() {
 }
 
 QByteArray CollabE2E::sealGroup(const QByteArray& roomKey, quint64 epoch,
-	quint16 channel, quint64 seq, const QByteArray& payload) {
-	if (roomKey.size() != crypto_secretbox_KEYBYTES) {
+	quint16 channel, quint64 seq, const QByteArray& payload,
+	const QByteArray& extraAad) {
+	if (roomKey.size() != crypto_secretbox_KEYBYTES || extraAad.size() > 65535) {
 		return {};
 	}
 	QByteArray plaintext;
-	plaintext.reserve(kGroupHeaderBytes + payload.size());
+	plaintext.reserve(kGroupHeaderBytes + (extraAad.isEmpty() ? 0 : 6 + extraAad.size())
+		+ payload.size());
 	plaintext.append(static_cast<char>(kGroupVersion));
 	appendUInt64(plaintext, epoch);
 	plaintext.append(static_cast<char>((channel >> 8) & 0xff));
 	plaintext.append(static_cast<char>(channel & 0xff));
 	appendUInt64(plaintext, seq);
+	if (!extraAad.isEmpty()) {
+		plaintext.append("AAD1", 4);
+		plaintext.append(static_cast<char>((extraAad.size() >> 8) & 0xff));
+		plaintext.append(static_cast<char>(extraAad.size() & 0xff));
+		plaintext.append(extraAad);
+	}
 	plaintext.append(payload);
 
 	QByteArray nonce(crypto_secretbox_NONCEBYTES, Qt::Uninitialized);
@@ -155,7 +147,8 @@ QByteArray CollabE2E::sealGroup(const QByteArray& roomKey, quint64 epoch,
 }
 
 std::optional<QByteArray> CollabE2E::openGroup(const QByteArray& roomKey,
-	const QByteArray& sealed, quint64* epoch, quint16* channel, quint64* seq) {
+	const QByteArray& sealed, quint64* epoch, quint16* channel, quint64* seq,
+	const QByteArray& extraAad) {
 	if (roomKey.size() != crypto_secretbox_KEYBYTES
 		|| sealed.size() < 4 + crypto_secretbox_NONCEBYTES
 			+ crypto_secretbox_MACBYTES
@@ -178,6 +171,29 @@ std::optional<QByteArray> CollabE2E::openGroup(const QByteArray& roomKey,
 		|| static_cast<quint8>(plaintext.at(0)) != kGroupVersion) {
 		return std::nullopt;
 	}
+	int bodyOffset = kGroupHeaderBytes;
+	if (extraAad.isEmpty() && plaintext.size() >= kGroupHeaderBytes + 6
+		&& memcmp(plaintext.constData() + kGroupHeaderBytes, "AAD1", 4) == 0) {
+		const int aadLen = ((static_cast<quint8>(plaintext.at(kGroupHeaderBytes + 4)) << 8)
+			| static_cast<quint8>(plaintext.at(kGroupHeaderBytes + 5)));
+		if (kGroupHeaderBytes + 6 + aadLen <= plaintext.size()) {
+			return std::nullopt;
+		}
+	}
+	if (!extraAad.isEmpty()) {
+		if (plaintext.size() < kGroupHeaderBytes + 6
+			|| memcmp(plaintext.constData() + kGroupHeaderBytes, "AAD1", 4) != 0) {
+			return std::nullopt;
+		}
+		const int aadLen = ((static_cast<quint8>(plaintext.at(kGroupHeaderBytes + 4)) << 8)
+			| static_cast<quint8>(plaintext.at(kGroupHeaderBytes + 5)));
+		if (aadLen != extraAad.size()
+			|| plaintext.size() < kGroupHeaderBytes + 6 + aadLen
+			|| plaintext.mid(kGroupHeaderBytes + 6, aadLen) != extraAad) {
+			return std::nullopt;
+		}
+		bodyOffset += 6 + aadLen;
+	}
 	if (epoch) {
 		*epoch = readUInt64(plaintext, 1);
 	}
@@ -189,5 +205,5 @@ std::optional<QByteArray> CollabE2E::openGroup(const QByteArray& roomKey,
 	if (seq) {
 		*seq = readUInt64(plaintext, 11);
 	}
-	return plaintext.mid(kGroupHeaderBytes);
+	return plaintext.mid(bodyOffset);
 }

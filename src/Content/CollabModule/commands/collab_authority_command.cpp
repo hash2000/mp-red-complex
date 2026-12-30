@@ -8,17 +8,7 @@
 namespace {
 
 QString statusText(AuthorityStatus status) {
-	switch (status) {
-	case AuthorityStatus::Running:
-		return QStringLiteral("running");
-	case AuthorityStatus::Standby:
-		return QStringLiteral("standby");
-	case AuthorityStatus::Degraded:
-		return QStringLiteral("degraded");
-	case AuthorityStatus::NoLeader:
-		return QStringLiteral("no-leader");
-	}
-	return {};
+	return authorityStatusName(status);
 }
 
 } // namespace
@@ -32,15 +22,23 @@ QString CollabAuthorityCommand::name() const {
 }
 
 QString CollabAuthorityCommand::description() const {
-	return QStringLiteral("Авторитет сервиса: ведущий, эпоха и заместители");
+	return QStringLiteral("Авторитет сервиса: ведущий, эпоха, кворумные выборы и заместители");
 }
 
 QString CollabAuthorityCommand::help() const {
 	return QStringLiteral(
 		"collab-authority action=status, service=<id>\n"
-		"collab-authority action=standby, service=<id>, subject=user:<hash>,"
-		" priority=0 (режим hot)\n"
-		"collab-authority action=promote, service=<id>");
+		"collab-authority action=standby, service=<id>, subject=user:<hash>, mode=hot|cold[, priority=0]\n"
+		"collab-authority action=unstandby, service=<id>, subject=user:<hash>\n"
+		"collab-authority action=promote, service=<id>[, force=true]\n"
+		"collab-authority action=transfer, service=<id>, to=user:<hash>|peer:<hex>\n"
+		"collab-authority action=handback, service=<id>[, accept=true|false]\n"
+		"  standby — назначить заместителя (hot — активная копия, cold — снимок на диске; "
+		"требуется согласие collab.autoStandby/кнопки в «Сервисе»)\n"
+		"  promote — ручной подъём резерва только при недоступном ведущем/NoLeader "
+		"(пара «ведущий+заместитель» без кворума требует явного ручного решения; force=true — обход)\n"
+		"  transfer — двухфазная передача ведущего hot-заместителю\n"
+		"  handback — запрос владельца на возврат; на текущем ведущем accept=true|false отвечает на запрос");
 }
 
 bool CollabAuthorityCommand::execute(std::shared_ptr<CommandContext> context) {
@@ -73,14 +71,17 @@ bool CollabAuthorityCommand::execute(std::shared_ptr<CommandContext> context) {
 		ConsoleTable table({ QStringLiteral("Поле"), QStringLiteral("Значение") });
 		table.addRow({ QStringLiteral("Сервис"), serviceId });
 		table.addRow({ QStringLiteral("Владелец"), state->owner() });
-		table.addRow({ QStringLiteral("Ведущий"), state->leader() });
+		table.addRow({ QStringLiteral("Ведущий (peerId)"), state->leader() });
 		table.addRow({ QStringLiteral("Эпоха"), QString::number(state->epoch()) });
 		table.addRow({ QStringLiteral("Ревизия"), QString::number(state->revision()) });
 		table.addRow({ QStringLiteral("Состояние"), statusText(state->status()) });
+		table.addRow({ QStringLiteral("Endpoint"), state->endpoint() });
 		table.addRow({ QStringLiteral("Заместители"),
 			state->successors().join(QStringLiteral(", ")) });
 		table.addRow({ QStringLiteral("Участники"),
 			state->members().join(QStringLiteral(", ")) });
+		table.addRow({ QStringLiteral("Кворум"),
+			QString::number(state->quorumSize()) });
 		controller->print(table);
 		return true;
 	}
@@ -88,26 +89,35 @@ bool CollabAuthorityCommand::execute(std::shared_ptr<CommandContext> context) {
 	if (action == QStringLiteral("standby")) {
 		const QString mode = context->variable(QStringLiteral("mode"),
 			QStringLiteral("hot")).toString().trimmed().toLower();
-		if (mode != QStringLiteral("hot")) {
-			controller->printError(QStringLiteral(
-				"collab-authority standby: режим cold пока не поддерживается."));
-			return false;
-		}
 		const QString subject = context->variable(QStringLiteral("subject"))
 			.toString().trimmed();
 		const int priority = context->variable(QStringLiteral("priority"), 0).toInt();
 		QString error;
-		if (!host->addSuccessor(serviceId, subject, priority, &error)) {
+		if (!host->addSuccessor(serviceId, subject, priority, mode, &error)) {
 			controller->printError(QStringLiteral("collab-authority standby: %1").arg(error));
 			return false;
 		}
-		controller->printSuccess(QStringLiteral("Заместитель добавлен."));
+		controller->printSuccess(QStringLiteral("Заместитель добавлен (%1). "
+			"Копия применится после согласия узла-заместителя.").arg(mode));
+		return true;
+	}
+
+	if (action == QStringLiteral("unstandby") || action == QStringLiteral("remove")) {
+		const QString subject = context->variable(QStringLiteral("subject"))
+			.toString().trimmed();
+		QString error;
+		if (!host->removeSuccessor(serviceId, subject, &error)) {
+			controller->printError(QStringLiteral("collab-authority unstandby: %1").arg(error));
+			return false;
+		}
+		controller->printSuccess(QStringLiteral("Заместитель снят."));
 		return true;
 	}
 
 	if (action == QStringLiteral("promote")) {
+		const bool force = context->variable(QStringLiteral("force"), false).toBool();
 		QString error;
-		if (!host->promoteStandby(serviceId, &error)) {
+		if (!host->promoteStandby(serviceId, &error, force)) {
 			controller->printError(QStringLiteral("collab-authority promote: %1").arg(error));
 			return false;
 		}
@@ -115,7 +125,43 @@ bool CollabAuthorityCommand::execute(std::shared_ptr<CommandContext> context) {
 		return true;
 	}
 
+	if (action == QStringLiteral("transfer")) {
+		QString target = context->variable(QStringLiteral("to")).toString().trimmed();
+		if (target.isEmpty()) {
+			target = context->variable(QStringLiteral("target")).toString().trimmed();
+		}
+		QString error;
+		if (!host->transferAuthority(serviceId, target, &error)) {
+			controller->printError(QStringLiteral("collab-authority transfer: %1").arg(error));
+			return false;
+		}
+		controller->printSuccess(QStringLiteral("Передача полномочий запущена (prepare → ready → commit)."));
+		return true;
+	}
+
+	if (action == QStringLiteral("handback")) {
+		QString error;
+		if (context->hasVariable(QStringLiteral("accept"))
+			|| !host->pendingHandbackInfo(serviceId).isEmpty()) {
+			const bool accept = context->variable(QStringLiteral("accept"), true).toBool();
+			if (!host->respondToHandback(serviceId, accept, &error)) {
+				controller->printError(QStringLiteral("collab-authority handback: %1").arg(error));
+				return false;
+			}
+			controller->printSuccess(accept
+				? QStringLiteral("Возврат владельцу подтверждён.")
+				: QStringLiteral("Возврат владельцу отклонён — полномочия остаются прежними."));
+			return true;
+		}
+		if (!host->requestHandback(serviceId, &error)) {
+			controller->printError(QStringLiteral("collab-authority handback: %1").arg(error));
+			return false;
+		}
+		controller->printSuccess(QStringLiteral("Запрос на возврат полномочий отправлен ведущему."));
+		return true;
+	}
+
 	controller->printError(QStringLiteral(
-		"collab-authority: действие '%1' пока не реализовано.").arg(action));
+		"collab-authority: неизвестное действие '%1' (см. help)").arg(action));
 	return false;
 }

@@ -36,11 +36,14 @@ target_include_directories(TestCollabNetwork PRIVATE
 	${CMAKE_SOURCE_DIR}/tests
 )
 
+add_dependencies(TestCollabNetwork CollabRoom)
+
 target_link_libraries(TestCollabNetwork PRIVATE
 	Qt6::Core
 	Qt6::Gui
 	Qt6::Widgets
 	Qt6::Test
+	CollabRoomServerCore
 	RedComplexCollabModule
 	RedComplexDocumentsUI
 	RedComplexCollab
@@ -48,10 +51,12 @@ target_link_libraries(TestCollabNetwork PRIVATE
 	RedComplexIdentity
 	RedComplexEngine
 	RedComplexResources
+	RedComplexDiag
 )
 
 target_compile_definitions(TestCollabNetwork PRIVATE
 	REDCOMPLEX_CONFIGURATIONS_DIR="${CMAKE_SOURCE_DIR}/src/Configurations"
+	COLLAB_ROOM_EXE="$<TARGET_FILE:CollabRoom>"
 )
 
 add_test(NAME TestCollabNetwork COMMAND TestCollabNetwork)

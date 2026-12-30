@@ -81,10 +81,18 @@ constexpr const char* kCollabPresenceAoi = "collab.presence.aoi";
 constexpr const char* kCollabFanout = "collab.fanout";
 constexpr const char* kCollabFanoutStar = "star";
 constexpr const char* kCollabFanoutRelayTree = "relay-tree";
+constexpr const char* kCollabFanoutRelayAllowed = "collab.fanoutRelayAllowed";
+constexpr bool kCollabFanoutRelayAllowedDefault = false;
+constexpr const char* kCollabFanoutWidth = "collab.fanoutWidth";
+constexpr int kCollabFanoutWidthDefault = 8;
+constexpr const char* kCollabFanoutThreshold = "collab.fanoutThreshold";
+constexpr int kCollabFanoutThresholdDefault = 16;
 constexpr const char* kCollabNatMode = "collab.natMode";
 constexpr const char* kCollabNatModeOff = "off";
 constexpr const char* kCollabNatModeAuto = "auto";
 constexpr const char* kCollabStunServers = "collab.stunServers";
+constexpr const char* kCollabExternalAddress = "collab.externalAddress";
+constexpr const char* kCollabHandbackPolicy = "collab.handbackPolicy";
 
 /// Квоты и настройки медиа-хранилища чата (тип базы collab_media).
 constexpr const char* kChatHistoryMaxBytes = "chat.history.maxBytes";

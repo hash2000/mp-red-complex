@@ -2,6 +2,7 @@
 #include "Libs/Net/i_peer_transport.h"
 #include "Libs/Net/i_peer_transport_listener.h"
 #include "Libs/Net/nat/nat_port_mapper.h"
+#include "Libs/Net/nat/stun_client.h"
 
 #include <QObject>
 #include <QString>
@@ -57,11 +58,19 @@ public:
 	void setGroupKeyAuthority(bool enabled);
 	bool isGroupKeyAuthority() const;
 	quint64 groupEpoch() const;
+	bool hasGroupRoomKey() const;
+	/// Внутренний групповой кадр с привязкой origin в AEAD AAD (для relay-tree).
+	QByteArray sealGroupForOrigin(ChannelId channel, const QByteArray& originPeerId,
+		const QByteArray& payload);
+	std::optional<QByteArray> openRelayedGroup(ChannelId channel,
+		const QByteArray& originPeerId, const QByteArray& sealed);
 	std::shared_ptr<CommandContext> globalContext() const;
 	quint16 localPort() const;
 	PeerId localPeerId() const;
 	QVector<PeerInfo> discoveredPeers() const;
 	QVector<PeerSessionInfo> peers() const;
+	TransportStats transportStats() const;
+	int relayedSessionCount() const;
 	/// Сырой канал без app-level E2E. Для сообщений Collab использовать `send`.
 	IPeerChannel* channel(const PeerId& peer, ChannelId id);
 	/// Отправка с app-level E2E: запечатывает payload для конкретного пира.
@@ -81,6 +90,10 @@ public:
 	NatMappingInfo natMapping() const;
 	QString natStatusText() const;
 	QString externalEndpointText() const;
+	StunObservation stunObservation() const;
+	/// Внешний host:port вручную (collab.externalAddress); пустая строка сбрасывает.
+	QString manualExternalAddress() const;
+	bool setManualExternalAddress(const QString& hostPort, QString* error = nullptr);
 
 	/// P2P по peerId через ICE custom signaling (сообщения идут через
 	/// установленные сессии/общий пир или ручной код RCSI1).
@@ -91,6 +104,13 @@ public:
 	bool isManualSignalingEnabled() const;
 	QString takeManualSignalCode();
 	bool acceptManualSignalCode(const QString& code, QString* error = nullptr);
+	/// Подключение к конкретному пиру по PeerInfo (использует пароль узла,
+	/// если password пуст); нужен при переподключении к новому ведущему.
+	bool connectToPeer(const PeerInfo& peer, const QString& password = {},
+		QString* error = nullptr);
+	/// Подпись транскрипта ключом текущего транспорта (пусто, если сеть выключена).
+	QByteArray signTranscriptData(const QByteArray& data) const;
+	IdentityCard localIdentityCard() const;
 	bool connectTo(const QHostAddress& address, quint16 port,
 		const QString& password = {}, QString* error = nullptr);
 	bool connectTo(const QString& address, const QString& password = {},

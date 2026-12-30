@@ -27,10 +27,12 @@ public:
 	~FetchApiService() override;
 
 	/// Отправить запрос. Завершение приходит асинхронно — в `onFinished`.
-	/// false — запрос не отправлен, причина в lastError().
+	/// false — запрос не отправлен, причина в lastError(). При успешной
+	/// отправке в `requestId` (если передан) пишется идентификатор запроса.
 	bool execute(const FetchApiOpt& request,
 		CompletionHandler onFinished,
-		ProgressHandler onProgress = nullptr);
+		ProgressHandler onProgress = nullptr,
+		QString* requestId = nullptr);
 
 	/// Причина последней синхронной ошибки (незаполненный адрес, политика TLS,
 	/// неизвестный обработчик).
@@ -38,6 +40,10 @@ public:
 
 	/// Сколько запросов сейчас выполняется.
 	int pendingRequests() const;
+
+	/// Прервать запрос по идентификатору (`requestId`). Завершение придёт
+	/// с `result.cancelled == true`; false — активный запрос не найден.
+	bool cancelRequest(const QString& requestId);
 
 	/// Прервать все запросы; завершение придёт с ошибкой отмены.
 	void cancelAll();

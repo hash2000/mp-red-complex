@@ -45,6 +45,16 @@ void refreshStyle(QWidget* widget) {
 	widget->update();
 }
 
+void applyFontFamily(PagedTextEditor* editor, const QString& family) {
+	if (!editor || family.isEmpty()) {
+		return;
+	}
+
+	QFont font = editor->font();
+	font.setFamily(family);
+	editor->setFont(font);
+}
+
 /// Ответ в формате JSON показывается с отступами, остальное — как есть.
 QString prettyResponseText(const FetchApiResult& result) {
 	const auto text = result.text();
@@ -128,6 +138,8 @@ public:
 	QLabel* timeLabel = nullptr;
 	QLabel* sizeLabel = nullptr;
 	QProgressBar* progressBar = nullptr;
+	QToolButton* cancelButton = nullptr;
+	QString currentRequestId;
 	/// Mime-тип последнего ответа: по нему «Авто»-язык восстанавливается,
 	/// если пользователь снял ручной выбор языка.
 	QString lastResponseMime;
@@ -389,10 +401,23 @@ void FetchApiWidget::Private::setupUi() {
 	progressBar->setMaximumHeight(16);
 	progressBar->setTextVisible(false);
 
+	cancelButton = new QToolButton();
+	cancelButton->setObjectName(QStringLiteral("FetchCancelButton"));
+	cancelButton->setText(QStringLiteral("✕"));
+	cancelButton->setToolTip(tr("Отменить запрос"));
+	cancelButton->setAutoRaise(true);
+	cancelButton->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+	cancelButton->setFixedSize(24, 20);
+	cancelButton->setVisible(false);
+	QObject::connect(cancelButton, &QToolButton::clicked, q, [this] {
+		q->cancelRequest();
+	});
+
 	statusBar->addWidget(statusLabel, 1);
 	statusBar->addWidget(timeLabel);
 	statusBar->addWidget(sizeLabel);
 	statusBar->addWidget(progressBar);
+	statusBar->addWidget(cancelButton);
 
 	responseTabs = new QTabWidget();
 	responseTabs->setObjectName(QStringLiteral("FetchResponseTabs"));
@@ -586,6 +611,7 @@ void FetchApiWidget::Private::applyKeyValueEditorSettings(KeyValueEditorWidget* 
 	}
 
 	textEditor->setWordWrap(settings.wordWrap);
+	applyFontFamily(textEditor, settings.fontFamily);
 	if (settings.fontSize > 0) {
 		textEditor->setFontSize(settings.fontSize);
 	}
@@ -598,6 +624,7 @@ void FetchApiWidget::Private::applyRequestEditorSettings() {
 	// параметры (перенос, шрифт, номера строк, Ctrl+Scroll).
 	if (bodyEdit) {
 		bodyEdit->setWordWrap(requestEditorSettings.wordWrap);
+		applyFontFamily(bodyEdit, requestEditorSettings.fontFamily);
 		if (requestEditorSettings.fontSize > 0) {
 			bodyEdit->setFontSize(requestEditorSettings.fontSize);
 		}
@@ -632,6 +659,7 @@ void FetchApiWidget::Private::applyResponseEditorSettings() {
 	}
 
 	responseBody->setWordWrap(responseEditorSettings.wordWrap);
+	applyFontFamily(responseBody, responseEditorSettings.fontFamily);
 	if (responseEditorSettings.fontSize > 0) {
 		responseBody->setFontSize(responseEditorSettings.fontSize);
 	}
@@ -718,6 +746,9 @@ void FetchApiWidget::Private::setBusy(bool value) {
 	busy = value;
 	methodCombo->setEnabled(!value);
 	urlEdit->setReadOnly(value);
+	if (cancelButton) {
+		cancelButton->setVisible(value);
+	}
 
 	if (value) {
 		progressBar->setRange(0, 0);
@@ -1190,6 +1221,18 @@ bool FetchApiWidget::isBusy() const {
 	return d->busy;
 }
 
+QString FetchApiWidget::currentRequestId() const {
+	return d->currentRequestId;
+}
+
+void FetchApiWidget::cancelRequest() {
+	if (!d->busy || d->currentRequestId.isEmpty() || !d->service) {
+		return;
+	}
+
+	d->service->cancelRequest(d->currentRequestId);
+}
+
 void FetchApiWidget::sendRequest() {
 	if (d->busy) {
 		return;
@@ -1212,6 +1255,7 @@ void FetchApiWidget::sendRequest() {
 	}
 
 	clearResult();
+	d->currentRequestId.clear();
 	d->setBusy(true);
 	d->statusLabel->setProperty("state", QString());
 	refreshStyle(d->statusLabel);
@@ -1219,16 +1263,18 @@ void FetchApiWidget::sendRequest() {
 	emit requestStarted();
 
 	QPointer<FetchApiWidget> self(this);
+	QString requestId;
 	const bool started = d->service->execute(options,
 		[self](const FetchApiResult& result) {
 			if (!self) {
 				return;
 			}
 
+			self->d->currentRequestId.clear();
 			self->d->setBusy(false);
 			self->showResult(result);
 			emit self->requestFinished(result);
-			if (result.failed) {
+			if (result.failed && !result.cancelled) {
 				emit self->requestFailed(result.errorMessage());
 			}
 		},
@@ -1238,9 +1284,15 @@ void FetchApiWidget::sendRequest() {
 			}
 
 			self->showProgress(received, total);
-		});
+			emit self->downloadProgress(received, total);
+		},
+		&requestId);
 
-	if (!started) {
+	if (started) {
+		d->currentRequestId = requestId;
+	}
+	else {
+		d->currentRequestId.clear();
 		const auto message = d->service->lastError();
 		showError(message);
 		emit requestFailed(message);
@@ -1250,13 +1302,14 @@ void FetchApiWidget::sendRequest() {
 void FetchApiWidget::showResult(const FetchApiResult& result) {
 	d->setBusy(false);
 
-	d->statusLabel->setProperty("state",
-		result.failed ? QStringLiteral("error") : QStringLiteral("success"));
+	d->statusLabel->setProperty("state", result.cancelled ? QString()
+		: (result.failed ? QStringLiteral("error") : QStringLiteral("success")));
 	refreshStyle(d->statusLabel);
 
-	const auto status = result.statusCode > 0
-		? QStringLiteral("%1 %2").arg(result.statusCode).arg(result.statusText).trimmed()
-		: tr("Ошибка");
+	const auto status = result.cancelled ? tr("Отменено")
+		: (result.statusCode > 0
+			? QStringLiteral("%1 %2").arg(result.statusCode).arg(result.statusText).trimmed()
+			: tr("Ошибка"));
 	d->statusLabel->setText(status);
 	d->statusLabel->setToolTip(result.failed
 		? result.errorMessage()
@@ -1264,6 +1317,15 @@ void FetchApiWidget::showResult(const FetchApiResult& result) {
 
 	d->timeLabel->setText(tr("Time: %1 ms").arg(result.elapsedMs));
 	d->sizeLabel->setText(tr("Size: %1").arg(Private::formatBytes(result.size)));
+
+	if (result.cancelled) {
+		// Отмена не даёт нового тела: прежний ответ в редакторе сохраняется.
+		d->progressBar->setRange(0, 100);
+		d->progressBar->setValue(0);
+		d->progressBar->setProperty("state", QString());
+		refreshStyle(d->progressBar);
+		return;
+	}
 
 	auto text = prettyResponseText(result);
 	if (result.failed && text.isEmpty()) {

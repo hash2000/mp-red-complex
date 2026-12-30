@@ -11,7 +11,8 @@ wal:
 
 # Первая миграция описывает схему и сразу заполняет её базовыми языками,
 # вторая добавляет популярные форматы, третья — JavaScript/TypeScript,
-# четвёртая — режимы сворачивания блоков.
+# четвёртая — режимы сворачивания блоков, пятая уточняет правила списков
+# и таблиц Markdown (только маркеры и разделители).
 migrations:
   - version: 20261201120000
     description: Initialize text chunks database
@@ -29,3 +30,7 @@ migrations:
     description: Add fold modes
     up: database_types/migrations/text_chunks/20261208120000-up-Add-fold-modes.sql
     down: database_types/migrations/text_chunks/20261208120000-down.sql
+  - version: 20261229120000
+    description: Improve Markdown list and table rules
+    up: database_types/migrations/text_chunks/20261229120000-up-Improve-markdown-list-table.sql
+    down: database_types/migrations/text_chunks/20261229120000-down.sql
