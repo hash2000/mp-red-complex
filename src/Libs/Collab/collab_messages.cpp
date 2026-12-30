@@ -23,8 +23,12 @@ QByteArray encodeObject(const QString& type, const QJsonObject& body,
 } // namespace
 
 QByteArray CollabMessages::encodeSyncRequest(const QString& serviceId,
-	const QString& documentId) {
-	return encodeObject(QStringLiteral("sync-request"), {}, serviceId, documentId);
+	const QString& documentId, quint16 listenPort) {
+	QJsonObject body;
+	if (listenPort != 0) {
+		body.insert(QStringLiteral("listenPort"), static_cast<int>(listenPort));
+	}
+	return encodeObject(QStringLiteral("sync-request"), body, serviceId, documentId);
 }
 
 QByteArray CollabMessages::encodeSnapshot(const TextReplica& text,

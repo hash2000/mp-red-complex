@@ -1,4 +1,5 @@
 message(STATUS "> Build DiagnosticsModule")
+find_package(ZLIB REQUIRED)
 
 set(DiagnosticsModule-Sources
 	${RedComplex_SOURCE_DIR}/src/Content/DiagnosticsModule
@@ -45,6 +46,7 @@ target_link_libraries(TestDiagnostics PRIVATE
 	RedComplexDiag
 	RedComplexResources
 	RedComplexBase
+	ZLIB::ZLIB
 )
 
 set_target_properties(TestDiagnostics PROPERTIES CMAKE_AUTOMOC ON)

@@ -22,7 +22,7 @@ CMake-цель библиотеки — `RedComplexBoard`, исходники �
 | `BoardLine` | независимая линия из двух точек |
 | `BoardConnection` | связь «карточка → точка соединения — точка соединения → карточка» |
 | `BoardTheme` | цвета холста, сетки, выделения и карточек; загрузка из темы |
-| `BoardView` | холст: панорама, зум, отрисовка, редактор текста, контекстное меню |
+| `BoardView` | холст: панорама, зум, отрисовка, редактор текста, контекстное меню; режимы `setReadOnly` и `setItemEditPredicate` |
 | `BoardInteractionController` | `ToolController`: выделение, перемещение, масштабирование, связи, рамка |
 | `CollabWhiteboardDocument` | документ `collab-whiteboard`: лента, путь, modified, save/load |
 | `CollabWhiteboardWidget` | виджет документа: `BoardView` и сетевой сервис |
@@ -136,6 +136,31 @@ board.removeConnection(id);
 карточка может запретить их отдельно; по умолчанию связи разрешены.
 
 Панорама, зум, контекстное меню и `QTextEdit` остаются в `BoardView`.
+
+### Права на редактирование в `BoardView`
+
+Публичный контракт `BoardView` содержит два переключателя прав (добавлены в шаге 20
+плана Collab):
+
+- `setReadOnly(bool)` / `isReadOnly()` — режим наблюдателя: правая кнопка мыши
+  (панорама), колесо и `zoomIn`/`zoomOut`/`setViewState`/`setZoom` работают, выбор
+  элемента левой кнопкой и контекстное меню ограничены локальным просмотром и
+  копированием. Модель не мутируется: инструменты `Interaction` не получают
+  левые клики, редакторы `beginEditing`/`beginHeaderEditing` и горячие клавиши
+  undo/redo/вставки/удаления/переименования заблокированы, контекстное меню
+  показывает только «Копировать», «Приблизить», «Отдалить», «Сбросить вид».
+  `setReadOnly` сам не ставит `WA_TransparentForMouseEvents` — окно и холст
+  остаются интерактивными.
+- `setItemEditPredicate(std::function<bool(const QString& action, const QString& itemId)>)` —
+  предикат для сервисной доски, где право выдаётся на конкретное действие и
+  карточку. Строки `action`: `"move"`, `"resize"`, `"title"`, `"content"`,
+  `"delete"`, `"order"`, `"connection"`, `"create"` (для `"create"` `itemId`
+  пуст). Действие сначала проходит через общий `!readOnly`, затем через предикат.
+  Предикат применяется к контекстному меню, редакторам заголовка/текста,
+  горячим клавишам и старту drag/resize (клик по элементу без права становится
+  только локальным выделением без передачи события в `ToolBox`).
+
+Вне предиката и `readOnly` поведение `BoardView` не меняется.
 `Esc` вызывает `ViewConnector::cancel()` и отменяет незавершённое
 перетаскивание/рамку.
 
@@ -178,7 +203,10 @@ board.removeConnection(id);
 * **Поэлементные операции.** `Board::changed` в документе превращается в дифф
   `lastBoardState` → `Board::toJson()` и уходит операциями CRDT
   (`add`, `move`, `remove`, `order`, `connection-add`, `connection-remove`)
-  через `ReplicaEngine` и `broadcastReplicaOperation`. Входящая операция
+  через `ReplicaEngine`. На сервере `CollabHostService` проверяет каждую операцию
+  по конкретному ключу прав (`board.card.*`) и сам ретранслирует её пирам с
+  персональной маской полей через `relayBoardReplicaOperation` (шаг 20), поэтому
+  `CollabWhiteboardDocument` повторно операцию не рассылает. Входящая операция
   применяется к `BoardCrdtState`, чей снимок пересобирает `Board`.
   Z-порядок — это порядок массива `items` (у элемента нет поля `z`), и
   сравнение элементов по `id` его не видит: после перестановки `add` не
@@ -260,4 +288,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\run-tests.ps1 -Sui
 `TestCollabNetwork::testBoardCrdt_ConnectionAddIsIdempotent` держит требование
 идемпотентности операций CRDT, `testBoardCrdt_OrderChangesZOrder` —
 синхронизацию z-порядка, `TestBoard::localLockGlyphAppearsOnItem` — значок
-локальной блокировки (пиксельная проверка кадра доски).
+локальной блокировки (пиксельная проверка кадра доски). Серверная проверка
+покарточных прав (`board.card.*` + `item:<id>` и `board.card.delete`), проекция
+скрытого контента/заголовка с `restricted` и персональными ревизиями, приём
+`board-state` только от `hostPeer`, read-only `BoardView` с панорамой/зумом и
+живой presence с `CollabPresenceOverlay` проверяются тестами
+`TestCollabNetwork::testBoardRights_ItemPathsProjectionAndRevocation` и
+`testBoardRights_ReadOnlyBoardViewAndLivePresence`. Для общего протокола сервера
+и headless `CollabRoom` те же правила вынесены в `RoomBoardRules`
+(`Libs/Collab/access/room_board_rules.*`).

@@ -19,20 +19,33 @@ enum class AuthorityStatus {
 	NoLeader,
 };
 
+QString authorityStatusName(AuthorityStatus status);
+
 /// Заместитель: hot получает операции сразу, cold стартует только при отказе.
 struct AuthoritySuccessor {
 	QString id;
+	QString subject;
 	bool hot = true;
 	bool connected = true;
+	int priority = 0;
 };
 
 /// Таймауты вынесены в конфигурацию, чтобы тесты не ждали секундами.
+/// Дефолты подобраны так, чтобы бюджет отказа до нового ведущего укладывался
+/// в ≤ 10 с: failureMs (5 с) + electionTimeoutMs (2,5 с) + переподключение (~1 с).
 struct AuthorityTimings {
-	qint64 heartbeatIntervalMs = 2000;
-	qint64 suspicionMs = 6000;
-	qint64 failureMs = 10000;
-	qint64 electionTimeoutMs = 3000;
+	qint64 heartbeatIntervalMs = 1000;
+	qint64 suspicionMs = 4000;
+	qint64 failureMs = 5000;
+	qint64 electionTimeoutMs = 2500;
 	int maxAttempts = 3;
+	qint64 coldDelayMs = 2000;
+	qint64 campaignStaggerMs = 250;
+	qint64 retryCooldownMs = 20000;
+	qint64 transferPrepareTimeoutMs = 2000;
+	qint64 handbackOfferTimeoutMs = 30000;
+	qint64 reconnectTimeoutMs = 15000;
+	qint64 disconnectGraceMs = 300;
 };
 
 /// Авторитет сервиса: владелец, ведущий, эпоха, состав и аренды.
@@ -48,6 +61,8 @@ public:
 	QString owner() const;
 	void setOwner(const QString& owner);
 	QString leader() const;
+	QString endpoint() const;
+	void setEndpoint(const QString& endpoint);
 	quint64 epoch() const;
 	quint64 revision() const;
 	QStringList members() const;
@@ -55,6 +70,8 @@ public:
 	void setSuccessors(const QStringList& successors);
 	AuthorityStatus status() const;
 	void setStatus(AuthorityStatus status);
+	QString reason() const;
+	void setReason(const QString& reason);
 	qint64 lastHeartbeatMs() const;
 
 	void setLeader(const QString& leader, quint64 epoch);
@@ -85,6 +102,7 @@ private:
 	QString serviceName;
 	QString ownerName;
 	QString leaderName;
+	QString endpointName;
 	QString pending;
 	QString lastReason;
 	quint64 epochValue = 0;

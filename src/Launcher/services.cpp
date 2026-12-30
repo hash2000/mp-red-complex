@@ -29,6 +29,7 @@
 
 // DiagnosticsModule
 #include "Content/DiagnosticsModule/services/diagnostics_service.h"
+#include <QPointer>
 
 // DirectoryExplorerModule
 #include "Content/DirectoryExplorerModule/services/directory_explorer_service.h"
@@ -139,8 +140,19 @@ public:
 				std::make_unique<CollabStorage>(databases()),
 				get<CollabNamesService>(), databases());
 			host->setMediaStore(get<CollabMediaStore>());
-			host->setStickerPackService(get<StickerPackService>());
-			return host;
+		host->setStickerPackService(get<StickerPackService>());
+		if (auto* diag = get<DiagnosticsService>()) {
+			const QPointer<CollabHostService> guard = host.get();
+			QObject::connect(host.get(), &QObject::destroyed, diag, [diag]() {
+				diag->unregisterBundleContributor(QStringLiteral("collab"));
+			});
+			diag->registerBundleContributor(QStringLiteral("collab"),
+				[guard]() -> QJsonObject {
+					return guard ? guard->diagnosticSummary() : QJsonObject();
+				});
+		}
+		return host;
+
 		});
 
 		registerFactory<CollabNamesService>([this] {

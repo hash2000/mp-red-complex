@@ -45,6 +45,8 @@ QVector<RightDeclaration> whiteboardDeclarations() {
 			QStringLiteral("Редактирование заголовков карточек"), true),
 		boolRight(QStringLiteral("board.card.content.edit"), false,
 			QStringLiteral("Редактирование содержимого карточек"), true),
+		boolRight(QStringLiteral("board.card.delete"), false,
+			QStringLiteral("Удаление карточек"), true),
 		setRight(QStringLiteral("board.card.create"),
 			QStringLiteral("Создание карточек (text, header, line)")),
 		boolRight(QStringLiteral("board.connection.edit"), false,

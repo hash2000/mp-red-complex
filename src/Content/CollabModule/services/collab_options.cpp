@@ -113,12 +113,31 @@ void registerCollabSystemOptions(SystemOptionsRegistry& registry) {
 
 	registerCollabEnumOption(registry, SystemOptions::kCollabFanout,
 		QStringLiteral("Топология рассылки"),
-		QStringLiteral("Звезда — клиенты подключены к ведущему; "
-			"дерево ретрансляторов — суперпиры (этап 5)."),
+		QStringLiteral("Звезда — клиенты подключены к ведущему и позиционный AOI считается "
+			"на ведущем. Дерево ретрансляторов (канал presence при числе участников не ниже "
+			"collab.fanoutThreshold) снижает число копий с корня, но в v1 пересылает курсоры "
+			"всем детям ветви с правом board.view без позиционного AOI на ретрансляторах."),
 		{ QString::fromLatin1(SystemOptions::kCollabFanoutStar),
 			QString::fromLatin1(SystemOptions::kCollabFanoutRelayTree) },
 		{ QStringLiteral("Звезда"), QStringLiteral("Дерево ретрансляторов") },
 		QString::fromLatin1(SystemOptions::kCollabFanoutStar));
+
+	registerCollabOption(registry, SystemOptions::kCollabFanoutRelayAllowed,
+		QStringLiteral("Разрешить мой узел как ретранслятор"),
+		QStringLiteral("Согласие раздавать чужие курсоры через мой канал как суперпиру в режиме "
+			"relay-tree. По умолчанию выключено — узел работает только листом дерева."),
+		SystemOptionType::Boolean, SystemOptions::kCollabFanoutRelayAllowedDefault);
+
+	registerCollabIntOption(registry, SystemOptions::kCollabFanoutWidth,
+		QStringLiteral("Ширина ветви ретрансляции"),
+		QStringLiteral("Целевое число детей на ретранслятор и верхняя граница числа ретрансляторов у корня."),
+		SystemOptions::kCollabFanoutWidthDefault, 2, 32);
+
+	registerCollabIntOption(registry, SystemOptions::kCollabFanoutThreshold,
+		QStringLiteral("Порог включения дерева ретрансляции"),
+		QStringLiteral("Минимальное число участников сервиса с правом просмотра, при котором "
+			"режим relay-tree строит дерево (ниже порога используется звезда)."),
+		SystemOptions::kCollabFanoutThresholdDefault, 3, 64);
 
 	registerCollabEnumOption(registry, SystemOptions::kCollabNatMode,
 		QStringLiteral("Доступ к серверу из-за NAT"),
@@ -136,6 +155,14 @@ void registerCollabSystemOptions(SystemOptionsRegistry& registry) {
 			"внешнего ip:port (например stun:stun.l.google.com:19302). По умолчанию пусто — "
 			"внешние STUN-запросы не выполняются."),
 		SystemOptionType::Text, QString());
+
+	registerCollabEnumOption(registry, SystemOptions::kCollabHandbackPolicy,
+		QStringLiteral("Возврат владельца сервиса"),
+		QStringLiteral("confirm — текущий ведущий подтверждает возврат через уведомление/команду "
+			"(таймаут 30 с, отказ не меняет власть); always — подтверждать автоматически."),
+		{ QStringLiteral("confirm"), QStringLiteral("always") },
+		{ QStringLiteral("Подтверждать вручную"), QStringLiteral("Принимать всегда") },
+		QStringLiteral("confirm"));
 
 	registerCollabOption(registry, SystemOptions::kCollabExternalAddress,
 		QStringLiteral("Внешний адрес вручную"),

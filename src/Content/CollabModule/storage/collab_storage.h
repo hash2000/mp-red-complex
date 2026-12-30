@@ -57,6 +57,16 @@ public:
 		QString* error = nullptr) override;
 	bool loadInviteUses(const QString& serviceId,
 		QVector<InviteUse>* uses, QString* error = nullptr) const override;
+	bool saveAuthorityVote(const AuthorityVoteRecord& vote,
+		QString* error = nullptr) override;
+	bool loadAuthorityVote(const QString& serviceId,
+		AuthorityVoteRecord* vote, QString* error = nullptr) const override;
+	bool saveStandbySnapshot(const StandbySnapshotRecord& snapshot,
+		QString* error = nullptr) override;
+	bool loadStandbySnapshot(const QString& serviceId,
+		StandbySnapshotRecord* snapshot, QString* error = nullptr) const override;
+	bool removeStandbySnapshot(const QString& serviceId,
+		QString* error = nullptr) override;
 
 private:
 	SQLiteConnection* connection(QString* error) const;

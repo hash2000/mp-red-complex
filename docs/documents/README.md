@@ -759,3 +759,17 @@ controller->systemOptions()->registerOption(option);
 - [SystemRouter](../system-router/README.md)
 - [Резервное копирование БД](../database-backup/README.md)
 - [Просмотр баз данных](../database-query/README.md)
+
+## Документы Collab
+
+Типы совместной работы (`Content/CollabModule`): `collab-network` (одиночный
+настройки сети, `collab.discovery` и NAT), `collab-services` и `collab-service`
+(параметры сервиса, права, участники, секция «Резерв и ведущий»), `collab-lobby`
+(комнаты пиров, синглтон/некоторые правила задаются в `WidgetTypeHandler`),
+`collab-audit`, `collab-invites` (**синглтон** — таблица выданных приглашений со
+статусами без вывода токена в колонках; принимает переменную `collab.service`;
+в теме зарегистрирован цвет и глиф класса и `xtype` в `tabs.colors` и `tabs.glyphs`,
+теги базы `documents` — `collab` и `collab-settings`) и сервисные экземпляры
+`collab-text`, `collab-whiteboard`, `collab-chat` (один сервис = один документ;
+`id` = `serviceId`, `title` синхронизируется с именем сервиса). Полный состав и
+роли указаны в разделе 11.1 `docs/collab-servers/README.md`.

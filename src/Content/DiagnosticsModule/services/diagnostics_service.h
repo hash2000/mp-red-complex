@@ -4,6 +4,9 @@
 #include <QStringList>
 
 #include <memory>
+#include <functional>
+
+class QJsonObject;
 
 class Resources;
 class LogService;
@@ -64,6 +67,11 @@ public:
 	/// Собрать диагностический архив. false — журнал не запущен или запись
 	/// не удалась (причина в error).
 	bool buildBundle(const QString& archivePath, QString* error = nullptr);
+
+	/// Дополнительная секция extraManifest внешнего сервиса (связка в Launcher).
+	using BundleContributor = std::function<QJsonObject()>;
+	void registerBundleContributor(const QString& key, const BundleContributor& contributor);
+	void unregisterBundleContributor(const QString& key);
 
 	/// Запустить отправку накопленных отчётов. false — приёмник не настроен.
 	bool uploadPending();

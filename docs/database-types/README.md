@@ -53,9 +53,17 @@ gif и короткие видео лежат прямо в BLOB-колонке 
 (`collab_services`, `collab_service_documents`), заместители, политика
 доступа, известные пиры, локальные псевдонимы, роли и аудит, выданные
 приглашения (`collab_invites` — включая сохранённый `token` из миграции
-`20261229120000` — и таблица погашений `collab_invite_uses`). Одна база `collab`
+`20261229120000` — и таблица погашений `collab_invite_uses`), заместители и
+выборы (миграция `20261229160000`: колонки `authority_leader`/`authority_endpoint`
+в `collab_services`, журнал голосов `collab_authority_votes` и чекпоинты
+`collab_standby_snapshots`, а `collab_deputies` хранит реальные `mode`/`priority`/`accepted`).
+Колонки `collab_network` созданы первой миграцией, но в коде не читаются и не
+пишутся — настройки сети живут в `options.yaml` (`collab.*`). Одна база `collab`
 обслуживает весь узел; сетевые подключения и включение режима хранятся в
-системных параметрах `collab.*`.
+системных параметрах `collab.*`. Отдельный headless-сервер `CollabRoom.exe`
+хранит свои комнаты в собственной SQLCipher базе `<data-dir>/room.db` со схемой
+`room_schema_version` (не описывается в `bootstrap.yaml` и не смешивается с
+пользовательской `collab.db` — см. `docs/collab-servers/README.md` раздел 13).
 
 Описание типа — `Configurations/database_types/<тип>.yaml`:
 

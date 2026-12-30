@@ -1,34 +1,18 @@
 # План: сетевые сервисы и управление подключениями в CollabModule
 
-- **Статус:** в работе; фактическое состояние сверено с кодом 2026-12-28.
-  Реализовано: шаги 1–5 (границы и регистрация системных параметров `collab.*`;
-  модели каталога в `Libs/Collab`; политика доступа; сетевой режим, общий
-  транспорт и документ «Сеть»; база `collab` в SQLCipher, служба сервисов,
-  подключение к чужому сервису и обмен каталогом, «Сервисы»/«Сервис»), security
-  baseline (шаг 11: app-level E2E v1, групповой `roomKey` с ротацией, роли и
-  аудит, подписанные приглашения с сетевым redeem, TOFU-гостевая комната,
-  `service.maxParticipants`), UI-документы Collab (шаг 12), «Лобби» и
-  `visibleInLobby` (шаг 13), журнал подключений и разрешение glare (шаг 14).
-  Кроме того реализованы файловые/медиа-вложения чата и стикеры: тип БД
-  `collab_media`, квоты и очистка кеша, передача чанками со сверкой хэша,
-  вставка/перетаскивание файлов; редактирование/удаление сообщений и
-  `ChatJournal` с синхронизацией истории.
-  Частично: шаги 6–8 (блокировки, операции доски CRDT и снимок `board-state`,
-  серверные проверки и права администраторов работают; нет покарточного
-  применения прав в операциях доски и UI, скрытия контента по праву чтения,
-  отправки курсоров из сервисной доски и монтирования `CollabPresenceOverlay`),
-  шаг 9 (heartbeat в сети и модели `AuthorityState`/`AuthorityElection` есть,
-  но сетевые выборы с кворумом, cold-резерв, transfer/handback, переподключение
-  клиентов и уведомления не подключены) и шаг 10 (есть `collab-diagnostics`
-  в консоль и базовые метрики; нет суперпиров/`relay-tree`, `CollabRoom`,
-  нагрузочного теста, ряда метрик и выгрузки состояния Collab в архив).
-  Не реализованы и поставлены отдельно: независимый переключатель
-  автообнаружения с умолчанием `false` (шаг 16), имя вкладки и заголовка чата/
-  доски по имени расшаренного ресурса (шаг 17), документ `collab-invites`
-  (шаг 18), доступ сервера из-за NAT без обязательного сервиса (шаг 19).
-  Мастер-план остатков — таблица в разделе 20 и детальные разделы 21–29.
+- **Статус:** реализация мастер-плана завершена по коду и автотестам (шаги 1–14,
+  16–18, 20–24 и код шага 19); фактическое состояние сверено с кодом 2026-12-30.
+  Шаг 19 остаётся 🟡 только по ручным полевым проверкам за реальным NAT провайдера
+  (в коде есть UPnP IGD/NAT-PMP, STUN из `collab.stunServers`, ручной внешний
+  адрес `collab.externalAddress` и ICE custom signaling). Ручные проверки на
+  двух физических сетях и двух ноутбуках здесь не выполнялись. Осознанно
+  оставленный за пределами MVP объём (подэтап 23.3, голосовые звонки `Libs/Media`,
+  страницы старой истории чата по запросу, PCP, позиционный AOI на ретрансляторах
+  веток `relay-tree` v1, бинарный компактный формат курсора) перечислен в разделах
+  18.2 и 28–29. Мастер-таблица шагов — раздел 20, детальные статусные блоки и
+  выбранные решения — разделы 21–29.
 - **Дата:** 2026-12-15, дополнение — 2026-12-16, ревизия UI/тегов — 2026-12-17,
-  ревизия фактического состояния и плана — 2026-12-28.
+  ревизия фактического состояния — 2026-12-30 (шаг 24).
 - **Область:** `Content/CollabModule`, `Libs/Collab`, `Libs/Net`,
   точечные правки `Libs/Diag`, `Content/DiagnosticsModule`, `src/Launcher`
   и `src/Servers` (по плану шагов 16–24).
@@ -36,13 +20,58 @@
   [Board](../board/README.md), [Документы](../documents/README.md),
   [Контексты](../contexts/README.md), [Идентичность](../identity/README.md).
 
-> **Как читать этот документ.** Раздел «Фактическое состояние на 2026-12-28»,
+> **Как читать этот документ.** Раздел «Фактическое состояние на 2026-12-30», таблица шагов в разделе 20 и разделы 21–29 описывают реальный код и согласованный план (для уже выполненных шагов статусный блок в начале каждого раздела фиксирует итог). Разделы 1–13, 16–18 и критерии этапов в разделе 14 частично сохраняют исходную проектную спецификацию 2026-12-15/17: формулировки «сейчас», «уже», «нужно» внутри них описывают проект, если статус не исправлен явно в статусном блоке/таблице. Разделы 21–29 завершены; подэтап 23.3 описан отдельно в разделе 28.
 > таблица шагов в разделе 20 и разделы 21–29 описывают реальный код и согласованный
 > план. Разделы 1–13, 16–18 и критерии этапов в разделе 14 сохраняют исходную
 > проектную спецификацию 2026-12-15/17: формулировки «сейчас», «уже», «нужно»
 > внутри них описывают проект, если статус не исправлен явно в этой ревизии.
 
-## Фактическое состояние на 2026-12-28
+## Фактическое состояние на 2026-12-30
+
+> **Итоговая ревизия шага 24 (2026-12-30).** Реализованы шаги 20, 21, 22, 23 и 24
+> мастер-плана (и ранее шаги 16–19 на уровне кода/тестов):
+> - Шаг 20 — покарточные ключи в CRDT и снимках, проекция контента/заголовка по
+>   правам чтения (`restricted`), `board.card.delete`, read-only `BoardView` с
+>   панорамой/зумом, `CollabPresenceOverlay` на сервисной доске и отправка своего
+>   курсора, защита `origin`/`peer` (раздел 25).
+> - Шаг 21 — подписанные сессионным ключом `authority-*` и `standby-*`, журнал
+>   голосов `AuthorityVoter` в SQLCipher, выборы `AuthorityElection` с кворумом,
+>   fencing по эпохе, hot/cold standby с согласием `collab.autoStandby`, transfer/
+>   handback и `collab.handbackPolicy`, переподключение клиентов `RebindState`,
+>   `collab.authority.<id>` (не в `options.yaml`), `CollabAuthorityBanner` и
+>   секция «Резерв и ведущий» (раздел 26).
+> - Шаг 22 — `FanoutRouter` и `relay-tree` для presence (канал 7): согласие
+>   `collab.fanoutRelayAllowed` (дефолт `false`), прямые сессии ребёнок↔релей,
+>   вложенный `CGRP` с привязкой `origin` через `AAD1` и `innerGroupReplay`,
+>   безсбоевый перенос ветвей, живые метрики `fanout.relays`/`fanout.copies`
+>   (раздел 27). На ветках `relay-tree` v1 курсоры идут детям ветви без
+>   позиционного AOI на промежуточных релеях.
+> - Шаг 23 — headless `CollabRoom.exe` на `QCoreApplication` без Qt Widgets/Gui:
+>   `BoardCrdtState`, `ChatJournal`, E2E и `CollabE2ESession` перенесены в
+>   `Libs/Collab`; серверные правила прав/проекции вынесены в общий `RoomBoardRules`
+>   и делегируются и `CollabHostService`, и `CollabRoomCore`; SQLCipher `room.db`
+>   через `SqlCipherRoomStore`, обязательный E2E и пароль комнаты, stdin
+>   `status`/`reload`/`quit`, `--upnp`, `collab-service join` с `address` (раздел 28).
+>   Оставшийся объём подэтапа 23.3 перечислен в разделе 28.
+> - Шаг 24 — метрики `failover.duration_ms` (и `failover.duration_sum` counter),
+>   реальные NAT-метрики (`nat.mapped`/`nat.mappings`/`nat.failures`/`nat.cgnat`)
+>   и gauge `net.relayed` (число GNS-сессий с флагом `Relayed`); `fanout.relays`
+>   и `fanout.copies` больше не жёстко нулевые. Команда `collab-diagnostics`
+>   получила `format=table|json` и расширенные поля. В `DiagnosticsService`
+>   добавлены безопасные `BundleContributor` с изоляцией ошибок и защитой
+>   штатных ключей манифеста; `CollabHostService` регистрирует секцию `collab`
+>   через фабрику в `ServicesFactory` (`ServicesFactory` не будит сеть, пока
+>   `CollabHostService` не создан), секция записывается в `manifest.json` под
+>   ключом `extra.collab` без токенов, содержимого документов и полного ACL.
+>   Нагрузочные проверки presence: детерминированная модель на 60 и 120 узлах
+>   (30 с модельного времени при 10 Гц, отдача корня `relay-tree` в >= 5 раз ниже
+>   звезды, AOI в `star`, latest-wins на медленном узле и TTL 5000 мс) и живой
+>   поток 16 клиентов на 16 реальных `LoopbackTransport` с `QTimer` 10 Гц и
+>   очисткой курсоров отключённых пиров (`testFanoutLoad_Model60And120Nodes` и
+>   `testPresence_Load16NodesLiveLoopback`). Поле-стенд из 50 реальных процессов
+>   на нескольких машинах здесь не поднимался — процедура и ожидаемые числа
+>   описаны ниже в разделе 29.
+
 
 > **Обновление 2026-12-29:** выполнены **шаг 16** (независимое автообнаружение:
 > `collab.discovery` по умолчанию `false`, чекбокс «Автообнаружение (LAN)» в
@@ -110,14 +139,17 @@ CMake/manifest-файлам и тестовым слотам.
      одного подписчика**; глобальная переменная `collab.authority.<serviceId>`
      не записывается; баннеров «Ведущий…/Нет ведущего» в документах нет.
 2. **Внутри шага 10:**
-   - `CollabHostService::Private::fanout` — простая рассылка звездой по
-     `runtime->peers`; `collab.fanout` зарегистрирован в опциях, но нигде не
-     читается. Сообщений `fanout-offer`/`fanout-assign`/`fanout-attach` и класса
-     `fanout_router` нет.
+   - Маршрутизация `presence` (канал 7) поддерживает `star` и `relay-tree`
+     (`FanoutRouter` в `Libs/Collab/fanout`, `fanout-offer/accept/decline/assign/
+     attach/attached/detach/capability`, суперпиры только с согласия
+     `collab.fanoutRelayAllowed`, прямые сессии ребёнок↔релей, гибридная звезда
+     для недостижимых детей; раздел 27). Документные мутации и управление
+     остаются звездой через ведущего.
    - Метрики `redcomplex.collab.services`, `.peers`, `.denied`, `.failover.count`,
      `.locks.held`, `.policy.revision`, `.presence.messages`, `.presence.dropped`
-     реально обновляются. `.fanout.relays` и `.fanout.copies` всегда публикуют
-     `0`, `redcomplex.collab.failover.duration_ms` отсутствует.
+     реально обновляются; `.fanout.relays` — реальный gauge активных релеев,
+     `.fanout.copies` — counter пересланных копий. Остаётся
+     `redcomplex.collab.failover.duration_ms` (шаг 24).
    - `collab-diagnostics` печатает таблицы в консоль и снимок метрик
      `redcomplex.collab.*`. В `DiagnosticsService::buildBundle` состояние
      Collab не попадает (`DiagnosticsBundleRequest` заполняется только
@@ -169,19 +201,19 @@ CMake/manifest-файлам и тестовым слотам.
 
 | Компонент | Статус | Что есть в коде | Чего не хватает |
 |---|---|---|---|
-| Сетевой режим и транспорт | ✅ | `CollabNetworkService` (`collab.enabled`, порт, `maxPeers`, общий `GnsPeerTransport`, старт всегда выключенным), `ConnectByIPAddress` IPv4/IPv6, E2E и `roomKey` | Включение `enableP2P` в `CollabNetworkService` (сейчас всегда `false`), наблюдаемый адрес узла |
-| Автообнаружение LAN | 🟡 | `LanDiscovery` (маяк `RCD1`, 2 с / таймаут 6 с), `collab.discovery` зарегистрирован (сейчас дефолт `true`) | Независимый чекбокс и дефолт `false`; отвязка от `collab.server`/`forceDiscovery`; живое off→on переключение; шаг 16 |
+| Сетевой режим и транспорт | ✅ | `CollabNetworkService` (`collab.enabled`, порт, `maxPeers`, общий `GnsPeerTransport`, старт всегда выключенным), `ConnectByIPAddress` IPv4/IPv6, E2E и `roomKey` через общий `CollabE2ESession`, `transportStats()` и `relayedSessionCount()` | `dedicated`-сокет на сервис не открывается (один слушающий сокет узла) |
+| Автообнаружение LAN | ✅ | Независимый `collab.discovery` (дефолт `false`, глобальная переменная и `options.yaml`), живое off→on/off без рестарта транспорта, чекбокс `CollabNetworkDiscoveryCheck` в `collab-network` и `network.discovery`, команда `collab-network action=discovery` (шаг 16, раздел 21) | — |
 | Каталог, сервисы, права сервиса | ✅ | `ServiceCatalog`, `catalog-request/response/changed`, `collab.db` (SQLCipher), CRUD/жизненный цикл в `CollabHostService`, `AccessPolicy`, `CollabAccessService`/редактор матрицы | `Draining`/`goingAway`, `dedicated`-сокет, `IServiceKind` |
-| Права карточек и presence в доске | 🟡 | `board-state` + CRDT-операции, `LockRegistry` и `remoteLocked`, `canBoardCard`, `CollabPresenceOverlay` (класс), модель AOI/TTL и псевдонимы | Применение прав карточки в операциях/UI, скрытие контента, панорама/зум в read-only, отправка курсоров и монтирование оверлея; шаг 20 |
-| Приглашения и `collab-invites` | 🟡 | Токен с подписью/TTL/uses, таблица `collab_invites`, `create/verify/revoke/redeem`, сетевой `invite-redeem/accepted/denied`, команда `collab-invite` | Документ `collab-invites`, хранение токена и истории принявших, `invitesChanged`, UI выпуска/отзыва, исправление `acceptInvite`; шаг 18 |
-| Названия вкладок и заголовков | ❌ | `CollabServiceDocument` уже синхронизирует `title`; чат/доска показывают типовой заголовок или имя файла/буфера | Общий резолвер локального и удалённого дескриптора, синхронизация `setTitle`/`location` с именем сервиса; шаг 17 |
-| NAT / выход в интернет | ❌ | IPv4/IPv6 `ConnectByIPAddress`; в GNS собрана фича `ice`; `GnsPeerTransport` имеет неиспользуемый каркас `CreateListenSocketP2P`/`ConnectP2P`; TCP `RelayServer`/`RelayTransport` | UPnP/NAT-PMP, список STUN (в GNS он пуст по умолчанию), custom signaling для ICE, доступный fallback-релей; шаг 19 |
-| Отказоустойчивость | 🟡 | Heartbeat, `AuthorityState` (эпохи, таймауты), модель `AuthorityElection`, `standby-apply` (дескриптор+политика), примитивный `promoteStandby`, сброс аренд при смене эпохи | Выборы по кворуму с подписью и журналом голосов, hot/cold с согласием и снапшотом, fencing ведущего, transfer/handback, переподключение клиентов, уведомления/UI; шаг 21 |
-| Суперпиры / `relay-tree` | ❌ | Только зарегистрированный enum-параметр `collab.fanout` и нулевые gauge-метрики | `FanoutRouter`, протокол привязки/перепривязки, ретрансляция с дедупликацией, метрики и тесты; шаг 22 |
-| `CollabRoom` | ❌ | `Libs/Collab` зависит только от Qt Core, `Net`, `Identity` — подходит как база headless-ядра | Вынос комнатного рантайма/E2E из `Content/CollabModule`, цель `Servers/CollabRoom` и интеграция клиентов; шаг 23 |
-| Метрики, диагностика, нагрузка, доки | 🟡 | `collab-diagnostics`, 8 живых метрик, `collab-devtools` и журнал соединений в «Сети» | `failover.duration_ms`, реальные fanout/NAT-метрики, вкладка Collab в `DiagnosticsService` bundle, нагрузочный тест 50+, синхронизация README; шаг 24 |
+| Права карточек и presence в доске | ✅ | Общие `RoomBoardRules` (`RoomBoardRules::rightsForSubject`/дифф/проекция) на сервере, `board.card.*` + `item:<id>`, `board.card.delete`, скрытие `text`/`content`/`title` с `restricted` и персональные ревизии, `BoardView::setReadOnly` (панорама и зум работают) и `setItemEditPredicate`, смонтированный click-through `CollabPresenceOverlay` и отправка курсора по `collab.presence.cursorHz`, канонический `peerId` и доверие `peer` только от хоста (шаг 20, раздел 25) | — |
+| Приглашения и `collab-invites` | ✅ | Токен с подписью/TTL/uses, миграция `20261229120000` (`token` + `collab_invite_uses`), `collab-invites` документ-таблица статусов и виджет без вывода токена в колонках, `invitesChanged`, атомарный `consumeInvite`, неблокирующий `acceptInviteAsync` по точному `address` (шаг 18, раздел 23) | — |
+| Названия вкладок и заголовков | ✅ | `sharedServiceDescriptor`, синхронизация `title`/`location` и шапки чата с `ServiceDescriptor::name` у владельца (в т.ч. из лобби) и гостя, обновление при переименовании/`catalog-changed`, канонический `collab.host` (шаг 17, раздел 22) | — |
+| NAT / выход в интернет | 🟡 код и тесты готовы, ручной стенд за NAT провайдера не выполнен | UPnP IGD + NAT-PMP (`NatPortMapper`), детект двойного NAT/CGNAT, `collab.natMode` (`off` по умолчанию), `collab.stunServers` + собственный `StunClient` (RFC 5389), ручной внешний адрес `collab.externalAddress`, GNS ICE `ConnectP2PCustomSignaling` и ручной код `RCSI1`/JSON, кнопка копирования внешнего `host:port` и объяснённый диалог ICE-кода (шаг 19, раздел 24) | Полевой стенд «Wi-Fi провайдера + мобильный интернет»; PCP не реализован; TURN параметры профиля не выведены (есть резервный TCP `RelayTransport`) |
+| Отказоустойчивость | ✅ (в пределах кворума) | Подписанные сессионным ключом `authority-*`, `AuthorityVoter` с персистентным журналом, `AuthorityElection` в сети с кворумом `floor(n/2)+1`, fencing мутаций по эпохе и активному лидеру, hot/cold standby с согласием и снапшотами, двухфазный transfer/handback, переподключение клиентов, `collab.authority.<id>` и баннеры/UI (шаг 21, раздел 26) | Изолированная пара из 2 узлов не набирает кворум (`noQuorum` — честное ограничение большинства); полевой 2-процессный стенд здесь не выполнялся |
+| Суперпиры / `relay-tree` | ✅ | `FanoutRouter`/`fanout_messages`/`RCF1` в `Libs/Collab/fanout`, `collab.fanout` + `fanoutRelayAllowed`/`Width`/`Threshold`, согласие и гибридная звезда, прямые сессии, слепая пересылка `CGRP` с защищённым `origin`, дедуп и перепривязка без смены лидера/эпохи, живые метрики и сетевой тест (шаг 22, раздел 27) | Без позиционного AOI на промежуточных релеях v1 (см. раздел 27) |
+| `CollabRoom` | ✅ MVP | `CollabRoom.exe` (`QCoreApplication` без Widgets/Gui в линковке), `CollabE2ESession`, `CollabRoomCore` + общие `RoomBoardRules`, `SqlCipherRoomStore` (`room.db`), CLI и stdin `status`/`reload`/`quit`, `--upnp`, проверенные рестарт/ACL/чат/пароль (шаг 23, раздел 28) | Подэтап 23.3: GUI-инвайты по токену на сервере, `room-admin` на лету, медиа-чанки на сервере и полный фасад `CollabHostService` над `CollabRoomCore` с выборами между несколькими `CollabRoom` |
+| Метрики, диагностика, нагрузка, доки | ✅ (автотесты; ручной стенд 50 процессов — инструкция) | `collab-diagnostics format=table\|json`, живые метрики включая `failover.duration_ms`, реальные `fanout.relays`/`fanout.copies` и NAT/`net.relayed`; `BundleContributor` в `DiagnosticsService` и секция `extra.collab` через `ServicesFactory`; модель нагрузки 60/120 и живой поток 16 клиентов на LoopbackTransport (шаг 24, раздел 29) | Многомашинный ручной стенд 50 процессов не запускался здесь (процедура в разделе 29) |
 
-### Подтверждённые причины четырёх новых проблем
+### Подтверждённые причины четырёх ранее заявленных проблем (архив диагностики 2026-12-28 — все четыре устранены в шагах 16–18 и 20)
 
 1. **Включение сервера включает автообнаружение.** В `collab-network` сейчас два
    чекбокса: «Сетевой режим» (`collab.enabled`) и тестовое «Принудительное
@@ -314,7 +346,7 @@ UI-модель, фактически присутствующая в дерев
   уменьшают подписки, AOI и коалесинг;
 - заместители — упорядоченный список, эпоха и кворум; автовозврата власти нет;
 - управление — «Сеть», «Сервисы», «Сервис», дополненные «Лобби», «Гостевая
-  комната», «Аудит» и планируемыми «Приглашениями» (`collab-invites`, шаг 18).
+  комната», «Аудит» и «Приглашениями» (`collab-invites`, шаг 18 реализован).
 
 ## 1. Что уже есть
 
@@ -322,13 +354,13 @@ UI-модель, фактически присутствующая в дерев
 
 | Компонент | Что уже даёт | Чего не хватает |
 |---|---|---|
-| `Libs/Net` | `GnsPeerTransport` (GNS, рукопожатие с карточкой и подписью, каналы с разной надёжностью), `LanDiscovery` (`RCD1`), loopback для тестов, TCP `RelayServer`/`RelayTransport` | `instanceId` в маяке и рукопожатии, UPnP/NAT-PMP, настроенный STUN и custom signaling для интернет-ICE, работающий fallback-релей |
-| `Libs/Collab` | `TextReplica` (RGA), `WhiteboardReplica` (LWW штрихов), `BoardReplica` и сообщения `board-*`, `catalog/*`, `access/*`, `authority/*` (модели и кодеки), `locks/*`, `invite/*`, `chat/*` | Сетевая интеграция выборов/transfer/handback (в `CollabHostService`), `fanout/*` (`FanoutRouter` и сообщения), `standby-offer` |
-| `CollabService` / `CollabNetworkService` / `CollabHostService` | Общий транспорт из `CollabNetworkService`, `CollabService` — фасад для старых text/whiteboard-документов и команды `collab`, `CollabHostService` держит сервисные реплики без открытого окна | Перенос/вынос E2E и комнатного рантайма для headless `CollabRoom`, отвязка discovery от `collab.server` |
-| `collab-text`, `collab-whiteboard`, `collab-chat` | Редакторы сервисов и документы; доска синхронизируется операциями CRDT и снимками `board-state`, чат — историей, журналом и медиа | Общие имена вкладки/шапки с сервисом, отправка курсоров и `CollabPresenceOverlay` в сервисной доске, покарточные права в операциях/UI |
-| `Libs/Board` + `BoardCrdtState` | Модель карточек, связей, линий, undo/redo; `BoardCrdtState` применяет сетевые CRDT-операции в `CollabHostService` | Проверка прав по ключу операции и `itemId`, фильтрация/маскирование контента по `content.read` |
-| `UsersModule`/`Libs/Identity` | `userHash`, `peerId`, подписанная карточка, `signMessage`/`verify`, SQLCipher-ключ профиля | Подпись и проверка `authority-claim`/`changed`/`standby-apply` в сети; привязка `peerId` ↔ `user:<hash>` в резерве |
-| `DatabasesService` и миграции | Типы `collab` (SQLCipher), `collab_chat`, `collab_media`, `documents` (теги/сессии); все миграции перечислены в yaml типов | Миграция токена/принявших для `collab_invites` (и, при необходимости, хранения cold-резерва), миграция тегов для `collab-invites` |
+| `Libs/Net` | `GnsPeerTransport` (GNS, рукопожатие с карточкой и подписью, каналы с разной надёжностью, ICE custom signaling `ConnectP2PCustomSignaling`, `relayedConnectionCount`), `Libs/Net/nat` (UPnP IGD + NAT-PMP `NatPortMapper`, `StunClient`), `LanDiscovery` (`RCD1`), loopback для тестов, TCP `RelayServer`/`RelayTransport` | `instanceId` в маяке; PCP и TURN-профиль как отдельные настройки; проверка маппинга на физическом роутере провайдера |
+| `Libs/Collab` | `TextReplica`, `WhiteboardReplica`, `BoardReplica`, `BoardCrdtState`, `ChatJournal`, `catalog/*`, `access/*` (включая общие серверные `RoomBoardRules`), `authority/*` (`AuthorityVoter`, `AuthorityElection`, `AuthorityState`, подписанные сообщения), `fanout/*` (`FanoutRouter`, `fanout_messages`, `RCF1`), `room/*` (`CollabRoomCore`, `ICollabRoomStore`), `e2e/*` (`CollabE2E`, `CollabE2ESession`, `ICollabCrypto`) | Дальнейшие этапы 23.3 (полный фасад `CollabHostService` над `CollabRoomCore`) |
+| `CollabService` / `CollabNetworkService` / `CollabHostService` | Общий транспорт и `CollabE2ESession` из `CollabNetworkService`; `CollabHostService` держит реплики без окна, делегирует серверные проверки доски `RoomBoardRules`, содержит сетевые выборы/резерв/transfer/handback и `relay-tree` presence, отдаёт `diagnosticSummary()` | Один независимый сокет узла (dedicated не реализован) |
+| `collab-text`, `collab-whiteboard`, `collab-chat`, `collab-invites` | Редакторы сервисов и документы; доска синхронизируется CRDT и `board-state` с покарточными правами и read-only режимом, оверлей курсоров смонтирован, чат — историей/журналом/медиа, имена вкладок/шапки по имени сервиса; `collab-invites` — таблица приглашений | — |
+| `Libs/Board` + `BoardCrdtState` (`Libs/Collab/board/`) | Модель карточек, связей, линий, undo/redo; `BoardView` поддерживает `setReadOnly` и `setItemEditPredicate` (панорама правой кнопкой и зум сохраняются); `BoardCrdtState` применяет CRDT-операции с проверкой прав на сервере и скрытием контента по правам чтения | — |
+| `UsersModule`/`Libs/Identity` | `userHash`, `peerId`, подписанная карточка, `Identity::sign`/`verify` и `signMessage` — подпись всех `authority-*` и `standby-*` сообщений с проверкой по карточке сессии, SQLCipher-ключ профиля | — |
+| `DatabasesService` и миграции | Типы `collab` (SQLCipher, миграции до `20261229160000` с `authority_leader`/`authority_endpoint`, `collab_authority_votes`, `collab_standby_snapshots`), `collab_chat`, `collab_media`, `documents` (теги/сессии включая `collab-invites`); отдельно SQLCipher `room.db` у автономного `CollabRoom` | — |
 
 ## 2. Термины
 
@@ -451,10 +483,13 @@ Libs/Collab
 Таблица «Новые файлы» выше — первоначальный проект путей. Фактические отличия:
 тесты собраны в `tests/collab/test_collab.cpp`, `test_collab_network.cpp` и
 `tests/collab_whiteboard/test_collab_whiteboard.cpp` (отдельных
-`test_access_policy.cpp`/`test_fanout.cpp` нет); `BoardCrdtState`, `ChatJournal`,
-`CollabMediaStore` и E2E (`collab_e2e.*`) находятся в
-`Content/CollabModule/services/`; `IServiceKind` и `fanout_router.*` пока не
-созданы. Новые пути шагов 16–24 перечислены в разделах 21–29.
+`test_access_policy.cpp`/`test_fanout.cpp` нет); начиная с шагов 22–23
+`BoardCrdtState` (`Libs/Collab/board/`), `ChatJournal` (`Libs/Collab/chat/`),
+кодеки и классы E2E (`Libs/Collab/e2e/`) и `fanout_router.*`
+(`Libs/Collab/fanout/`) живут в `Libs/Collab`; в модуле остались
+`CollabMediaStore`, адаптер `UsersCollabCrypto` (`users_collab_crypto.*`) и
+обёртки `CollabNetworkService`/`CollabHostService`. Новые пути шагов 16–24
+перечислены в разделах 21–29.
 
 ## 5. Сетевой режим
 
@@ -471,12 +506,16 @@ Libs/Collab
 | `collab.externalAddress` | `""` (пусто, шаг 19) | внешний адрес вручную `host:port` или `[IPv6]:port` (при ручном пробросе порта, публичном IP или адресе, узнанном через не-STUN сервис); приоритет над UPnP/NAT-PMP и STUN в `nat.endpoint` и кнопке копирования |
 | `collab.maxPeers` | `16` | предел одновременных пиров узла; диапазон 2–64; глобальная переменная |
 | `collab.defaultNamePattern` | `{user} · {document}` | шаблон имени нового сервиса |
-| `collab.autoStandby` | `ask` | согласие на роль заместителя: `ask`/`always`/`never` |
+| `collab.autoStandby` | `ask` | согласие на роль заместителя: `ask` (ненавязчивая плашка в «Сервисе» «Сейчас»/«Всегда»/«Нет») / `always` / `never`; не включается автоматически ни у одного гостя |
+| `collab.handbackPolicy` | `confirm` (шаг 21) | `confirm`/`always`: подтверждение текущим ведущим возврата полномочий владельцу (при `confirm` — плашка с кнопками в «Сервисе», команда `collab-authority action=handback, accept=true|false` или таймаут 30 с) |
 | `collab.presence.show` | `true` | показывать мой курсор другим |
 | `collab.presence.showObservers` | `true` | показывать курсоры наблюдателей (глобально) |
 | `collab.presence.cursorHz` | `12` | частота курсора, Гц (10–15) |
 | `collab.presence.aoi` | `true` | фильтровать курсоры по области видимости |
-| `collab.fanout` | `star` | `star` или `relay-tree` — суперпиры (этап 5) |
+| `collab.fanout` | `star` | `star` (с AOI на ведущем) или `relay-tree` (presence канала 7 деревом при `>= fanoutThreshold` зрителей; на ветках v1 без позиционного AOI на релеях, кадры доставляются детям с `board.view`; на клиентах режим назначает `fanout-assign` ведущего) |
+| `collab.fanoutRelayAllowed` | `false` | согласие моего узла быть ретранслятором/суперпиром (раздавать чужие кадры через свой канал); без согласия узел получает только `fanout-assign` листом |
+| `collab.fanoutWidth` | `8` | целевое число детей на ретранслятор и верхнее число прямых релеев корня (2–32) |
+| `collab.fanoutThreshold` | `16` | минимальное число зрителей сервиса с `board.view` для перехода в дерево (3–64); ниже порога — `star` |
 | `collab.policyRevision` | — | служебная, не редактируется |
 
 Все параметры — переменные глобального контекста (`SystemOptionsRegistry`),
@@ -871,6 +910,7 @@ public:
 | `board.card.resize` | bool | `deny` | да |
 | `board.card.title.edit` | bool | `deny` | да |
 | `board.card.content.edit` | bool | `deny` | да |
+| `board.card.delete` | bool (добавлен в шаге 20) | `deny` | да |
 | `board.card.create` | set | `[]` | нет |
 | `board.connection.edit` | bool | `deny` | нет |
 | `board.line.edit` | bool | `deny` | нет |
@@ -886,10 +926,13 @@ public:
   только заголовки (`board.card.title.read`);
 - «редактирование карточек» — `board.card.move`/`resize`/`title.edit`/
   `content.edit`, каждое можно выдать отдельно и переопределить на карточку;
-- «редактирование заголовков» — `board.card.title.edit`; для
-  карточки-заголовка это же правило покрывает и её контент (по формулировке
-  «заголовок и контент не разделяю»), отдельно читается
-  `board.card.content.read`;
+- «редактирование заголовков» — `board.card.title.edit` (поля `title` и `caption`);
+  «редактирование контента» — `board.card.content.edit` (поля `text`, `content`,
+  `contentType`, `contentMimeTypes`, `contentDocumentId`). Шаг 20 закрепил
+  **независимость** этих двух прав (по проверке «разрешён заголовок — запрещён
+  контент и наоборот»); чтение заголовка — `board.card.title.read`, чтение
+  контента — `board.card.content.read`. При чтении карточки-заголовка поле
+  `title` покрывается `title.read`, а тело `content` — `content.read`;
 - «редактирование стрелок, изменение позиции» — `board.connection.edit`;
   независимые линии — `board.line.edit`;
 - «добавление разного вида карточек» — `board.card.create` как набор
@@ -1084,13 +1127,26 @@ Presence — отдельный эфирный поток, а не операц�
 
 ### 10.2 Обнаружение отказа
 
-- ведущий шлёт `authority-heartbeat {service, epoch, revision, members}` каждые
-  2 с по каналу `control`;
-- пропущено 3 удара (6 с) или транспорт сообщил `Timeout`/`TransportError` —
-  подозрение; 10 с — отказ, запускаются выборы;
-- таймауты вынесены в конфигурацию, чтобы тесты не ждали секундами;
-- участник, у которого нет heartbeat, но есть соединение с ведущим, считает
-  сервис «на паузе» и не принимает правки.
+Актуализировано шагом 21 (`AuthorityTimings`, дефолты подобраны под бюджет ≤ 10 с):
+- активный ведущий (`isLeader`, только при штатном ведении сервиса) шлёт подписанный
+  `authority-heartbeat {service, epoch, revision, members, endpoints, signature}`
+  каждые **1 с** по каналу `control` (`heartbeatIntervalMs = 1000`); `leader` и
+  `members` — канонические 32-hex `peerId`;
+- `suspicionMs = 4000` (подозрение после 4 с без heartbeat), `failureMs = 5000`
+  (отказ и запуск выборов по таймауту; старые 6 с / 10 с заменены);
+- разрыв транспортной сессии ведущего (`peerDisconnected` от текущего `hostPeer`)
+  ставит досрочный запуск выборов после `disconnectGraceMs = 300` мс (защита от
+  мгновенного reconnect-glare, вместо ожидания 5 с);
+- `electionTimeoutMs = 2500`, `maxAttempts = 3` у одной кампании кандидата;
+  повторный цикл при полном отсутствии кворума — не чаще `retryCooldownMs = 20000` мс;
+  `cold` кандидаты стартуют с дополнительной задержкой `coldDelayMs = 2000` мс и
+  ранжированием через `campaignStaggerMs = 250` мс (hot раньше cold);
+- внутри `CollabHostService` таймауты авторитета считаются по **монотонному**
+  `QElapsedTimer` (не от `QDateTime` настенных часов); модели получают `nowMs`
+  параметром. Таймауты переопределяются `setAuthorityTimings` (используется тестами).
+- Пока сервис в `NoLeader`/`Degraded` или переподключается к новому лидеру,
+  `CollabHostService::isServiceWritable` возвращает `false`: локальные правки
+  текста, фигур, `board-state`, `replica-op` и чата блокируются (клиент в read-only).
 
 ### 10.3 Выборы
 
@@ -1098,15 +1154,33 @@ Presence — отдельный эфирный поток, а не операц�
    времени подключения.
 2. Кандидат — первый подключённый `hot`-заместитель; `cold` — только если
    других нет, с задержкой.
-3. Кандидат рассылает `authority-claim {service, epoch = max+1, candidate,
-   members, signature}`; подпись — ключом пользователя.
-4. Подтверждают участники, не видевшие большей эпохи; кворум — большинство
-   состава из последнего heartbeat.
-5. Нет кворума за 3 с — повтор с большей эпохой и задержкой (3 попытки), затем
-   следующий заместитель. Нет большинства вообще — сервис остаётся в режиме
-   только чтения с баннером «Нет ведущего».
-6. Разрешение гонки: при равной эпохе побеждает меньший `peerId`; при разных —
-   большая эпоха. Проигравший становится репликой.
+3. Кандидат (`AuthorityElection::startCampaign` — кампания только за самого
+   себя) рассылает подписанный `authority-claim {service, epoch, candidatePeerId,
+   termNonce, members, signature}`; подпись — сессионным ключом транспорта
+   (`Identity::sign`, проверяется `Identity::verify` по карточке сессии
+   `PeerSessionInfo::identity` отправителя, а `candidate` обязан равняться
+   транспортному отправителю сокета — чужой `candidate` с одного сокета не пройдёт).
+4. Подтверждают голосующие из снимка `members` последнего валидного heartbeat
+   (`AuthorityVoter`): один голос на эпоху на узел (тот же claim получает
+   идемпотентный повтор `ack`, другой кандидат/`termNonce` — `already-voted`),
+   кандидат обязан входить в `successors`, узел-голосующий обязан входить в
+   `members`; голос и `maxSeenEpoch` сохраняются синхронно в `collab_authority_votes`
+   ДО отправки подписанного `ack` и восстанавливаются после перезапуска.
+   `voter` в `ack` сверяется с отправителем сокета. Кворум — `N/2 + 1` от состава
+   последнего heartbeat (при пустом `members` кворум 0 — кампания не стартует).
+5. Нет кворума за `electionTimeoutMs` — повтор с большей эпохой и новым `termNonce`
+   до `maxAttempts` (3). При отсутствии кворума статус `no-leader`/`no-quorum`,
+   режим только чтения и повтор цикла не чаще `retryCooldownMs` (20 с). Гонка
+   разрешается детерминированным backoff по приоритету заместителей (hot раньше cold,
+   затем `priority`/`peerId`) и правилом «не менять уже отданный голос в эпохе»;
+   `claimBeats` используется только как вспомогательное сравнение, а не повод для
+   переголосования.
+6. Решение о новом лидере — подписанный новым лидером `authority-changed {owner,
+   leader, epoch, endpoint, reason, termNonce, signature}` (owner не меняется!).
+   Старый ведущий при получении `authority-changed` или валидного heartbeat с
+   бОльшей эпохой переводит `isLeader = false` (прекращает heartbeat и приём правок
+   старой эпохи). Мутации несут `epoch` и отвергаются при несовпадении эпохи
+   ведущего.
 7. Fencing: каждая операция несёт эпоху; ведущий отвергает меньшую. После
    слияния разделённых сетей побеждает большая эпоха, CRDT сливает состояние,
    конфликт пишется в журнал.
@@ -1333,12 +1407,17 @@ P2P не уменьшает суммарный broadcast: всё равно ка
 | `collab-services` | `services.count`, `services.running`, `services.joined` (`service.selection` не публикуется) |
 | `collab-service` | `service.id`, `service.name`, `service.enabled`, `service.portMode`, `service.port`, `service.accessRevision`, `service.state`, `location`, `title` |
 
-Глобальные переменные: реально публикуется `collab.server` (признак «на узле
-есть сервисы», используется также как capability при glare). Переменные
-`collab.network.enabled`, `collab.authority.<serviceId>` и
-`collab.access.revision.<serviceId>` сейчас **не** публикуются: для сети
-используйте зарегистрированную `collab.enabled`, а `collab.authority.<serviceId>`
-появится в шаге 21.
+Глобальные переменные: реально публикуются `collab.server` (признак «на узле
+есть сервисы», используется также как capability при glare) и, начиная с шага 21,
+`collab.authority.<serviceId>` — `QVariantMap` полей `service`, `owner` (неизменный
+владелец), `leader` (канонический 32-hex `peerId` ведущего), `epoch`, `status`
+(`running`/`standby`/`degraded`/`no-leader`), `reason`, `endpoint`. Запись в
+`globalContext` выполняется **только при изменении мапы** (дедупликация
+`publishedAuthorityMaps` — heartbeat раз в секунду не порождает лишних сигналов).
+Переменная `collab.authority.*` **не зарегистрирована** в `SystemOptionsRegistry`,
+поэтому `SystemOptionsStore` не сохраняет её в `options.yaml`. Переменные
+`collab.network.enabled` и `collab.access.revision.<serviceId>` по-прежнему
+не публикуются (для сети используйте зарегистрированную `collab.enabled`).
 
 Правило регистрации нового документа: фабрика в `WidgetsBuilder` через
 `WidgetRegistry::registerFactory` с `className`, `xtype`, `singletone` и
@@ -1369,6 +1448,7 @@ collab-service action=enable|disable|remove, id=<serviceId>
 collab-service action=rename, id=..., name=...
 collab-service action=port, id=..., mode=inherit|fixed|auto, [port=...]  # меняет поля дескриптора, не открывает отдельный сокет
 collab-service action=join, peer=<hex>, service=<id>, [document=<id>]
+collab-service action=join, address=<host:port>, service=<id>, [document=<id>]  # сам подключается, ждёт каталог без QEventLoop и входит (шаг 23)
 collab-service action=leave, service=<id>
 
 # Права, роли, TOFU, аудит
@@ -1385,8 +1465,11 @@ collab-access action=approve, service=<id>, guest=<peerHex>[, role=...]   # ли
 
 # Авторитет — фактический поднабор
 collab-authority action=status, service=<id>
-collab-authority action=standby, service=<id>, subject=user:<hash>, [priority=0], [mode=hot]  # mode=cold отвергается
-collab-authority action=promote, service=<id>
+collab-authority action=standby, service=<id>, subject=user:<hash>, [priority=0], [mode=hot|cold]  # hot|cold
+collab-authority action=unstandby, service=<id>, subject=user:<hash>  # также action=remove
+collab-authority action=promote, service=<id>, [force=false]   # без force — только при недоступном ведущем/NoLeader
+collab-authority action=transfer, service=<id>, to=<user:<hash>|peer:<hex>>   # prepare → ready → commit
+collab-authority action=handback, service=<id>, [accept=true|false]  # владелец шлёт запрос; ведущий с accept отвечает
 
 # Приглашения
 collab-invite action=create, service=<id>, role=guest|member|moderator, [ttl=3600], [uses=1]
@@ -1397,16 +1480,17 @@ collab-invite action=verify, token=<base64url>
 collab-invite action=accept, address=<host:port>, token=<base64url>
 
 # Диагностика и старый фасад
-collab-diagnostics
+collab-diagnostics [format=table|json]   # table — таблицы в консоль; json — одна строка компактного JSON без секретов (шаг 24)
 collab action=host|join|leave|status   # фасад CollabService (port по умолчанию 48630), не публикует сервисы каталога
 ```
 
 Действия из старого плана, которые **не** реализованы (не вызывать как
 существующие): `collab-network action=hidden|alias|alias-reset` (`action=discovery`
 уже реализован в шаге 16); `collab-service action=share`; `collab-access
-action=grant|revoke` (вместо них `set|remove`); `collab-authority
-action=transfer|handback` и `mode=cold` (шаг 21). У `collab-invite` действие
-`open` уже реализовано.
+action=grant|revoke` (вместо них `set|remove`). В `collab-authority` уже работают
+`action=transfer` (`to`/`target`), `action=handback` (`accept`), `mode=cold` и
+`promote force=true` (шаг 21, раздел 26). У `collab-invite` действие `open`
+уже реализовано.
 
 Все значения проверяются теми же сервисами, что и UI: команда не даёт обойти
 права.
@@ -1430,39 +1514,42 @@ action=transfer|handback` и `mode=cold` (шаг 21). У `collab-invite` дей�
 |---|---|---|---|
 | `catalog-request` / `catalog-response` | 0 | любой | каталог по ревизии |
 | `catalog-changed` | 0 | узел | сервис добавлен/изменён/убран |
-| `service-status` | 0 | узел | состояние, число пиров, `goingAway` |
+| `service-status` | 0 | узел | **не реализовано** (планируемое состояние/`goingAway`; в коде не передаётся) |
 | `access-effective` / `access-updated` | 0 | ведущий | права адресата, ревизия |
 | `access-denied` | 0 | ведущий | отказ, ключ, ревизия |
 | `authority-heartbeat` | 0 | ведущий | эпоха, ревизия, состав |
 | `authority-claim` / `authority-ack` | 0 | заместитель | выборы |
 | `authority-changed` | 0 | новый ведущий | эпоха, владелец, адрес, причина |
-| `standby-offer` / `standby-apply` | 0 | ведущий | предложение и передача копии |
-| `authority-transfer` / `handback` | 0 | владелец | передача и возврат |
+| `standby-offer` / `standby-response` / `standby-apply` | 0 | ведущий ↔ заместитель | предложение роли и согласие/отказ, передача копии и `memberSubjects` (подписаны) |
+| `authority-transfer` / `authority-handback` | 0 | ведущий / владелец | двухфазные transfer и handback (подписаны) |
 | `lock-request`/`granted`/`denied`/`released`/`heartbeat` | 1 | клиенты | аренды |
 | операции документов (`text-*`, `board-*`) | 1 | клиенты | операции документов |
-| `presence` / `presence-view` | 7 | клиенты | курсор, выделение, область видимости; 10–15 Гц, latest-wins |
-| `fanout-offer` / `fanout-assign` / `fanout-attach` | 0 | ведущий | ретранслятор и привязка детей (план, шаг 22) |
+| `presence` (`presence-view` не используется — `view` внутри `presence`) | 7 | клиенты/ретрансляторы | JSON курсор, выделение, область видимости; `cursorHz` Гц, latest-wins |
+| `replica-op` | 0 | клиенты ↔ ведущий | CRDT `ReplicaOp` в поле `op` и `epoch` сервиса |
+| `chat-message` / `chat-update` | 0 | клиенты ↔ ведущий | сообщения и их версии (`ChatMessages`, `ChatJournal`) |
+| `p2p-signal` | 0 | пиры (с TTL и маршрутизацией через общих пиров) | сигнал ICE custom signaling (`data` base64url, `from`/`to`, `ttl`), E2E на транспортном слое |
+| `fanout-capability` / `fanout-offer` / `fanout-accept` / `fanout-decline` / `fanout-assign` / `fanout-attach` / `fanout-attached` / `fanout-detach` | 0 | ведущий ↔ участники | топология `relay-tree` (`v:1`, `epoch`, `topologyRevision`); принимаются только от текущего ведущего (шаг 22) |
+| Бинарный `RCF1` (`FanoutFrameCodec`) | 7 | лист ↔ релей ↔ ведущий | слепой перенос неизменного `CGRP` с внешним `origin` (32 hex, защищён внутри `AAD1` CGRP), `seq` presence, `hops <= 2` (шаг 22) |
 
-Статус протокола в `CollabHostService` на 2026-12-28:
-
-- обрабатываются `catalog-*` (кроме `catalog-subscribe`), `sync-request`/
-  `snapshot`, операции текста/доски и CRDT-операции, `access-*`, `lock-*`,
-  `presence` (сервисная доставка и AOI), чат и `invite-redeem`/`invite-accepted`/
-  `invite-denied`;
-- `authority-heartbeat` и `authority-changed` обрабатываются только на
-  не-хостящем клиенте; `standby-apply` принимается; `authority-claim` получает
-  одиночный `authority-ack` без подписи и кворума; **`authority-ack`,
-  `authority-transfer` и `authority-handback` принимаются общим маршрутом по
-  префиксу `authority-`/`standby-`, но внутри `handleAuthorityMessage` ветки
-  для них нет** (сообщение игнорируется); `standby-offer` не кодируется;
-- кодеки `AuthorityMessages` и `CollabMessages` используют плоский JSON с
-  `"v": 1` и полем `type` внутри того же объекта; `Message::body` в C++ — это
-  указатель на эту же карту полей, а не отдельный вложенный объект.
-
-Подпись: `authority-claim`, `authority-changed`, `standby-apply`,
-`authority-transfer` подписываются `UsersService::signMessage`; транскрипт
-включает `service`, `epoch`, `candidate`, отсортированный состав. Проверка —
-по карточке, уже подтверждённой в рукопожатии.
+Фактический статус протокола на 2026-12-30:
+- обрабатываются `catalog-request`/`catalog-response`/`catalog-changed`, `sync-request`/
+  `snapshot`, операции текста/доски, CRDT `replica-op` и `board-state` с общими
+  серверными правилами `RoomBoardRules` (используются и `CollabHostService`, и
+  `CollabRoomCore`), `access-*`, `lock-*`, `presence` и слепые fanout-кадры `RCF1`
+  на канале 7, чат (`chat-message`/`chat-update` через общий `ChatJournal`) и
+  `invite-redeem`/`invite-accepted`/`invite-denied` (в т.ч. сетевой redeem);
+- `fanout-*` JSON управления принимаются только от текущего ведущего сервиса и при
+  совпадении `epoch` и не меньшем `topologyRevision`; `fanout-assign` с `isRelay=true`
+  требует локального согласия `collab.fanoutRelayAllowed`;
+- все `authority-*` и `standby-offer`/`standby-response`/`standby-apply` сообщения
+  подписываются ключом подписи узла сессии (`CollabNetworkService::signTranscriptData`
+  → `Identity::sign`), транскрипт домена `redcomplex-collab-authority-v1` с
+  длина-префиксами полей и отсортированными членами (`AuthorityMessages::signatureTranscript`).
+  Проверка — `Identity::verify` по карточке сессии (`sessionCardFor`) со сверкой
+  `candidate`/`voter`/`leader` с транспортным отправителем. Обрабатываются все
+  типы: `authority-heartbeat`, `authority-claim`/`authority-ack` (с кворумом и
+  журналом `AuthorityVoter`), `authority-changed`, `authority-transfer` (фазы
+  prepare/ready/commit/abort) и `authority-handback` (запрос/ответ).
 
 Ограничения в коде: управление и операции документов — JSON (лимит канала 0 —
 `maxPayloadBytes = 64 КиБ`, канала 1 — `256 КиБ` в `buildUserConfig`); presence
@@ -1470,6 +1557,13 @@ action=transfer|handback` и `mode=cold` (шаг 21). У `collab-invite` дей�
 нарезки снапшотов документа с SHA-256 и докачкой нет (чанкинг и сверка хэша
 реализованы для медиа-объектов канала `assets`, а не для JSON-снимков доски);
 лимит правил политики проверяется `AccessPolicy`.
+
+Подпись и шифрование: парные/групповые кадры транспорта закрываются общим
+`CollabE2ESession` (`Libs/Collab/e2e/`), используемым и GUI `CollabNetworkService`,
+и сервером `CollabRoomServer`. Внутри `relay-tree` используется вложенный `CGRP`
+с `extraAad = originPeerId` (в реализации libsodium этого окружения блок `AAD1`
+помещается внутрь шифруемого plaintext под тот же Poly1305 MAC; при пустом
+`extraAad` байтовый формат прежний) и отдельный `innerGroupReplay`.
 
 Фактическое presence на проводе (`CollabMessages` → `CollabPresence::toJson`,
 после очистки `name`/`color` отправителем):
@@ -1481,27 +1575,22 @@ action=transfer|handback` и `mode=cold` (шаг 21). У `collab-invite` дей�
   "tool": "select", "visible": true }
 ```
 
-Курьёз с идентификатором, который нужно учитывать при доработке: `PeerId` в
-`Libs/Net` — это **32 ASCII-символа hex** (`Identity::peerId(...).toLatin1()`),
-а в `sendPresence` и `handlePresenceMessage` поле `"peer"` заполняется через
-повторный `.toHex()` (получается 64 символа) и на приёмнике разворачивается
-через `QByteArray::fromHex(...)`. Аналогичный повторный `.toHex()` стоит в
-`localHolder()` авторитета и в `CollabLobbyDocument::openRoom` (`collab.host`).
-Для presence round-trip сходится, но в смешанных строках авторитета
-(`leader`/`members`) и переменной `collab.host` (которая сейчас вообще никем не
-читается) легко получить несовпадение строк — перед интеграцией выборов
-(шаг 21) и резолвера дескриптора (шаг 17) нужно ввести один канонический
-формат `peerId` (32 hex-символа в `QString`/`PeerId` Latin1) и убрать
-повторный `.toHex()` из внутренних сравнений.
+Идентификаторы `peerId` унифицированы (шаги 17, 20, 21): канонический `PeerId` —
+**32 строчных ASCII hex-символа** (`normalizePeerId` приводит и 64-hex строку
+повторного hex). В авторитете (`leader`, `candidate`, `voter`, `members`), поле
+`collab.host` и presence (`peerId`/`peer`) используется канонический 32-hex
+формат. Для аренд блокировок `localHolder()` — внутренний строковый токен держателя
+(`localPeerId().toHex()`), сравниваемый единообразно по держателю; сетевые ключи
+прав привязаны к `subject` (`user:<userHash>` или `all`), а не к формату строки холдера.
 
-Права и личность presence: `name` и `color` в сети очищаются, псевдонима и
-прав в пакете нет; но поле `peer` передаётся (сервер на клиенте проверяет/не
-перепроверяет источник `peer` на гостевой стороне — на клиенте `origin`
-берётся из `incoming.peerId`, если он непуст, а не строго из сессии `peer`,
-что позволяет пиру подменить `peer` в чужом кадре, если прямой обмен). При
-доводке (шаг 20) клиентская сторона должна доверять только `peer` из сессии
-(канальный отправитель), а не полю `"peer"` в JSON, кроме сообщений,
-подписанно пересланных доверенным ведущим с явным `origin`.
+Права и личность presence (шаги 20 и 22): `name` и `color` в сети очищаются;
+на клиенте кадр в звезде принимается по транспортному `sender` сессии, поле
+`peer` из JSON доверяется только в кадрах от `hostPeer` (ведущего). В дереве
+`relay-tree` идентичность автора берётся из внешнего `origin` только после
+проверки внутреннего `CGRP` с AAD `origin` и совпадения внутреннего
+`peerId`/`seq` с внешними (и `canPeerView`/`isViewer` на ведущем); на слепом
+релее ветки вверх дополнительно проверяется совпадение транспортного отправителя
+с `origin` и членство в назначенных детях.
 
 ## 13. Данные
 
@@ -1515,7 +1604,7 @@ action=transfer|handback` и `mode=cold` (шаг 21). У `collab-invite` дей�
 
 ### Тип `collab` (`data/collab.db`, `encrypted: true`, SQLCipher)
 
-Файл `src/Configurations/database_types/collab.yaml` содержит две миграции:
+Файл `src/Configurations/database_types/collab.yaml` содержит миграции (актуальная — 20261229160000):
 
 1. `20261218200000` — создаёт 11 таблиц:
    - `collab_network` (`id=1`, `enabled`, `listen_port`, `discovery`,
@@ -1524,20 +1613,40 @@ action=transfer|handback` и `mode=cold` (шаг 21). У `collab-invite` дей�
      сети живут в `options.yaml` через системные параметры);
    - `collab_services` (с полями `visible_in_lobby`, `trust_mode`,
      `max_participants`, `policy_revision`, `authority_epoch`, `authority_owner`,
-     `revision` и др. — по фактическому SQL, а не по раннему черновику);
+     `authority_leader`, `authority_endpoint`, `revision` и др. — по фактическому SQL);
    - `collab_service_documents` — таблица документов есть, но модель дескриптора
      использует одно поле `ServiceDescriptor::document`;
-   - `collab_deputies` — колонки `mode` и `accepted` существуют, но
-     `CollabStorage::saveService` пишет туда константы `'hot'` и `0`, а
-     `loadService` читает только `user_hash` в `QStringList successors`;
+   - `collab_deputies` — начиная с шага 21 `saveService` пишет реальные
+     `priority`, `mode` (`hot`/`cold`) и `accepted` (0/1), а `loadServices` читает
+     их в `authority.deputies` и упорядоченный `successors`;
    - `collab_access`, `collab_peers`, `collab_aliases`, `collab_roles`,
      `collab_audit` (`action`, `actor`, `target`, `details`, `created_at`);
    - `collab_invites` — `jti` PK, `service_id`, `role`, `issuer`, `issued_at`,
-     `expires_at`, `max_uses`, `uses`, `revoked` (**без колонки токена**);
+     `expires_at`, `max_uses`, `uses`, `revoked` (+ колонка `token` из миграции
+     `20261229120000`);
    - `collab_peer_access` — решения доступа узла для пиров.
 2. `20261223120000` — `collab_participant_colors` (`subject` PK, `color`,
    `updated_at`): цвет участника чата закрепляется ведущим и переживает
-   переподключение.
+   переподключение;
+3. `20261229120000` (шаг 18) — токен инвайта в `collab_invites` и таблица
+   `collab_invite_uses` (см. раздел 23);
+4. `20261229160000` (шаг 21) — колонки `authority_leader`/`authority_endpoint`
+   в `collab_services`, журнал голосов `collab_authority_votes`
+   (`service_id` PK, `max_seen_epoch`, `last_voted_epoch`, `voted_candidate`,
+   `voted_term_nonce`) и чекпоинты резерва `collab_standby_snapshots`
+   (`service_id` PK, `mode`, `epoch`, `revision`, `state_json`).
+
+### Серверная база `CollabRoom` (`room.db`, SQLCipher, отдельный автономный exe)
+
+`src/Servers/CollabRoom/sqlcipher_room_store.*` не использует профильный реестр
+`DatabasesService` и не описывается в `bootstrap.yaml` (автономный сервер без
+рабочего стола). Файл `<data-dir>/room.db` открывается напрямую `sqlite3_open_v2`
+через библиотеку `sqlcipher` с ключом из `--db-key-file`/`COLLAB_ROOM_DB_KEY`
+(`PRAGMA key`), WAL и `room_schema_version` версии 1. Таблицы: `room_services`
+(`descriptor_json` + `enabled`), `room_access` (`AccessPolicy` JSON), `room_states`
+(эпоха, лидер, JSON снимков документов `boardState`/`text`/`board`), `room_chat`
+(последние сообщения с уникальным `message_id` на комнату), `room_roles`
+(`subject` → `role`).
 
 ### Соседние типы баз Collab
 
@@ -1678,7 +1787,7 @@ action=transfer|handback` и `mode=cold` (шаг 21). У `collab-invite` дей�
   `BoardReplica_*`, `Board_ServiceSync`), `AccessRules` и права админов/карточек
   на уровне API (`BoardRights_AdministratorsAndCards`), presence-модель и
   имена, блокировки (`Locks_*`), авторитет (`Authority_HeartbeatFailureFencing`,
-  `Authority_ElectionQuorumAndRetries` — модель с фейковым временем,
+  `Authority_ElectionQuorumAndRetries`,
   `Authority_HostStatusAndSuccessors`, `Authority_MessagesRoundTrip`,
   `AuthorityHost_HeartbeatAndChanged`, `AuthorityHost_StandbyPromotion`),
   `MaxParticipants`, приглашения (`Invite_TokenSignAndVerify`,
@@ -1687,8 +1796,13 @@ action=transfer|handback` и `mode=cold` (шаг 21). У `collab-invite` дей�
   plaintext-миграция, тема чата, медиа и стикеры (квоты, ZIP, миграция медиа,
   DnD/paste, групповая отправка, скачивание по сети с хэшем и чанками),
   `testPresence_GnsUnreliableChannelDelivery`. Обрати внимание:
-  `testAuthority_ElectionQuorumAndRetries` тестирует класс `AuthorityElection`,
-  а не сетевые выборы в `CollabHostService`.
+  С шагов 16–24 сюда добавлены `testNetwork_Discovery*`, `testDocuments_SharedTitle*`,
+  `testInvite_*`, `testNat_*`, `testGns_P2PCustomSignalingOverStreamRelay`,
+  `testBoardRights_*`, `testAuthority_ThreeNodeAutoFailoverAndRejoin` и другие сетевые
+  тесты авторитета, `testFanout_*` (модель, AAD1/RCF1 и сетевое дерево на Loopback),
+  `testRoomCore_*`, `testRoomStore_*`, `testRoomServer_*` (в т.ч. дочерний процесс
+  `CollabRoom.exe` на GNS с перезапуском из SQLCipher), `testServiceJoinCommandByAddressAndPeerHex`,
+  `testDiagnostics_CollabSummaryJsonAndMetrics` и `testPresence_Load16NodesLiveLoopback`.
 - `tests/collab_whiteboard/test_collab_whiteboard.cpp` (`TestCollabWhiteboard`)
   — файловое/буферное хранилище доски, lifecycle и `modified`, заголовок и
   view в состоянии, редактор свойств, внешний редактор сообщения чата через
@@ -1698,16 +1812,26 @@ action=transfer|handback` и `mode=cold` (шаг 21). У `collab-invite` дей�
   хранилище системных параметров), `ui` (`TestUiZones` — инвариант
   `documentContentDoesNotStretchWindow`).
 
-Исторический прогон от 2026-12-17 («`collab` — 36 тестов, `net` — 2, `TestEngine`
-— 132») относится к старому составу тестов и для текущего кода не приводится как
-актуальный; при этой документальной ревизии тесты не перезапускались.
+Актуальный прогон приёмки шагов 16–24 (2026-12-30) выполнен штатными скриптами
+(`powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/run-tests.ps1 -Suite <имя>`,
+которые сами задают `QT_PLUGIN_PATH`). Целевые наборы на 2026-12-30 — **100% passed**
+(`0 failed`): `collab` (3/3 exe: `TestCollab` — 13 уникальных тестовых функций,
+`TestCollabNetwork` — 86, `TestCollabWhiteboard` — 8), `net` (1/1: `TestNet` — 27),
+`ui` (7/7 exe, включая `TestUiZones` — 37 функций с `documentContentDoesNotStretchWindow`),
+`engine` (1/1: `TestEngine` — 112 функций, 132 кейса с учётом data-строк),
+`board` (1/1: `TestBoard` — 59), `diag` (2/2: `TestDiag` — 34 и `TestDiagnostics` —
+11 функций с новым тестом bundle-contributors), `replica` (1/1: `TestReplica` — 7) и
+`identity` (1/1). Числа функций получены из `-functions` без `initTestCase`/
+`cleanupTestCase` (уникальные имена слотов; QtTest `Totals` учитывает data-строки
+отдельными кейсами). Смежный полный прогон всех наборов репозитория (37
+исполняемых файлов) выполнялся при закрытии шага 24 — результат записан в
+мастер-таблице (строка 24) и статусном блоке раздела 29.
 
-### Чего не хватает в тестах плана
+### Покрытие тестами по шагам (выполнено)
 
-Новые тесты добавляются в существующие классы (`test_collab.cpp` /
-`test_collab_network.cpp` / `test_collab_whiteboard.cpp` — либо новый `.cpp`
-с явным добавлением в `tests/collab/CMakeLists.txt` и нужную цель). Минимальный
-набор по шагам:
+Все пункты списка ниже реализованы в существующих исполняемых файлах тестов
+(`test_collab.cpp`, `test_collab_network.cpp`, `test_collab_whiteboard.cpp`,
+`src/Content/DiagnosticsModule/tests/test_diagnostics.cpp`):
 
 - шаг 16: дефолт `collab.discovery=false` в глобальном контексте; включение
   `collab.enabled` и `collab.server` не поднимает `LanDiscovery` и не шлёт
@@ -1747,15 +1871,28 @@ action=transfer|handback` и `mode=cold` (шаг 21). У `collab-invite` дей�
 UI-проверки: документы и их контексты, редактор прав, баннеры авторитета,
 `collab-invites` и обновление вкладок должны работать без растягивания окна.
 
-### Метрики (`Libs/Diag`) — фактический статус
+### Метрики (`Libs/Diag`) — фактический статус на 2026-12-30
 
-| Метрика `redcomplex.collab.*` | Статус на 2026-12-28 |
-|---|---|
-| `services`, `peers`, `locks.held`, `policy.revision` | ✅ публикуются (gauge) |
-| `denied`, `failover.count`, `presence.messages`, `presence.dropped` | ✅ публикуются (counter) |
-| `fanout.relays`, `fanout.copies` | 🟡 вызовы есть, но жёстко записывают `0` (до шага 22 — заглушка) |
-| `failover.duration_ms` | ❌ не публикуется (добавить в шаге 24, замер от потери heartbeat до подтверждения ведущего) |
-| Метрики NAT / ICE / релея (например, `net.nat.mapped`, `net.p2p.relayed`) | ❌ план шага 19/24 |
+Все метрики ниже пишутся через `MetricsService::active()` (если активный реестр
+не создан, вызов безопасно ничего не делает; в профиле GUI метрики запускаются
+приложением и доступны для OTLP-экспорта — см. [метрики](../metrics/README.md)).
+Секция `metrics` в `diagnosticSummary()` и `collab-diagnostics format=json`
+возвращает точки с префиксом `redcomplex.collab.*` из `MetricsService::snapshot()`.
+
+| Метрика `redcomplex.collab.*` | Тип | Статус и смысл |
+|---|---|---|
+| `services`, `peers`, `locks.held`, `policy.revision` | gauge | ✅ число локальных сервисов, сетевых сессий пиров узла, активных аренд, максимум ревизии политики |
+| `denied`, `presence.messages`, `presence.dropped` | counter | ✅ отказы прав/эпохи/подписи/топологии и принятые/отброшенные кадры presence |
+| `failover.count` | counter | ✅ число локальных подъёмов нового ведущего (`promoteLocalToLeader`) |
+| `failover.duration_ms` | gauge | ✅ длительность последнего failover (мс, по монотонному `QElapsedTimer` `authorityNowMs`): старт — первая фиксация отказа ведущего (`fastElection`/`suspicion`/`failure`), конец — коммит нового лидера или завершение перепривязки клиента (`maybeFinishRebind`); фоновым `refreshMetricGauges` не сбрасывается |
+| `failover.duration_sum` | counter | ✅ накопленная сумма длительностей failover в мс (средняя = `duration_sum` / `failover.count` либо сумма завершённых измерений — `duration_ms` хранит последнюю) |
+| `fanout.relays` | gauge | ✅ реальное число активных ретрансляторов в дереве на ведущем (0 в `star`; не константа) |
+| `fanout.copies` | counter | ✅ суммарно отправленных/пересланных узлом копий fanout-кадров (up/down через ветви) |
+| `nat.mapped` | gauge | ✅ активен ли маппинг порта шлюза UPnP/NAT-PMP (1/0) |
+| `nat.mappings` | counter | ✅ успешные переходы маппинга в `mapped` (`mappingChanged`) |
+| `nat.failures` | counter | ✅ ошибки маппинга (уникальное сообщение ошибки `NatMappingInfo::error`, дедуп повторных сигналов той же ошибки) |
+| `nat.cgnat` | gauge | ✅ признак двойного NAT/CGNAT (`cgnatOrDoubleNat`, 1/0) |
+| `net.relayed` | gauge | ✅ число подключённых GNS-сессий с флагом `k_nSteamNetworkConnectionInfoFlags_Relayed` (`GnsPeerTransport::relayedConnectionCount()`; на Loopback — 0) |
 
 ## 16. Где предлагаю иначе
 
@@ -1854,6 +1991,8 @@ UI-проверки: документы и их контексты, редакт
 
 ## 18. Открытые вопросы
 
+> **Актуализация 2026-12-30.** Многие вопросы ниже закрыты шагами 16–24: автообнаружение независимо (`collab.discovery=false`), имена вкладок/шапки по сервису, документ `collab-invites`, код доступа из-за NAT (`collab.natMode`, STUN из `collab.stunServers`, ручной `collab.externalAddress`, ICE custom signaling), покарточные права/проекция контента, read-only камера и оверлей presence, выборы с кворумом и hot/cold/transfer/handback, `relay-tree` (порог `fanoutThreshold` = 16 по умолчанию, ширина `fanoutWidth` = 8, суперпиры только из узлов с `collab.fanoutRelayAllowed=true` и достижимым endpoint — автоматический выбор среди согласившихся по RTT), сервер `CollabRoom` как постоянный авторитет. Ниже они оставлены как исторический список проектных вопросов; реально открытыми остаются только пункты 18.1/23.3 ниже и явные ограничения в разделах 28–29 (включая AOI на релеях `relay-tree` v1, страницы истории чата, PCP/TURN профиль и полевые стенды).
+
 ### 18.1 Закрытые вопросы и принятые решения
 
 Реализованные решения:
@@ -1920,19 +2059,28 @@ UI-проверки: документы и их контексты, редакт
   приглашении/строке подключения. Рекомендация — только явно по действию
   пользователя («Скопировать внешний адрес / приглашение»), чтобы включение
   локального маппинга само по себе не светило публичный IP всем пирам.
-- **Кворум в комнате из двух узлов (шаг 21).** При строгом большинстве
-  (`N/2 + 1`) пара «ведущий + один hot-заместитель» после смерти ведущего не
-  наберёт кворум (остался 1 голос из 2). Оставляем ли это как защиту от
-  split-brain (тогда автоматический failover требует ≥ 3 голосующих узлов, а
-  для 2 узлов — только ручной `promote`) или вводим конфигурационного
-  «свидетеля»/witness. Рекомендация — строгий кворум без witness по умолчанию,
-  и явно описать ограничение в UI.
+- **Кворум в комнате из двух узлов (шаг 21 — решение принято и реализовано).**
+  Используется строгий кворум `N/2 + 1` **без witness**: пара «ведущий + один
+  заместитель» после потери ведущего автоматически не перезапускает власть
+  (одному оставшемуся голосу не набрать 2 голоса из 2 — защита от split-brain).
+  Для 2-узлового случая предусмотрен явный ручной `promote` (команда
+  `collab-authority action=promote`, `promoteStandby` разрешён когда сессия
+  ведущего недоступна/статус `NoLeader`/`Degraded` или `force=true`). Для полного
+  автоматического failover требуется ≥ 3 голосующих узла в `members` (клиенты
+  комнаты тоже входят в `members` и голосуют, хотя кандидатами могут быть только
+  назначенные заместители с принятой репликой). Ограничение 2-узловой конфигурации
+  явно упомянуто в баннере `no-quorum` и в справке `collab-authority`.
 - Передача владения сервисом (не полномочий): нужна ли и по какому правилу.
 - Точный порог автоперехода `star → relay-tree` и критерии выбора суперпиров
   (RTT, отдача канала, ручное закрепление; авто-выбор только среди участников,
   достижимых для клиентов с учётом шага 19).
-- Политика `CollabRoom` по умолчанию: сервер — авторитет ведущего или чистый
-  транспортный хаб; где живут `roomKey`/E2E-ключи и как выдаются они серверу.
+- Политика `CollabRoom` (решено и реализовано в шаге 23, раздел 28): сервер —
+  постоянный авторитет-ведущий комнат (не слепой TCP-хаб). `roomKey` сервера
+  генерируется `CollabE2ESession` (сервер — `groupAuthority`) и раздаётся пирам
+  парным E2E после проверки `collab.e2e.v1` с ротацией при смене состава.
+  Политика MVP: комнаты задаются `--config`/`--import-room` и хранятся в SQLCipher
+  `room.db`, вход — по `policy` и `roles` (или `trustMode=open` с `board.view`);
+  проверка GUI-инвайтов по токенам на headless-сервере оставлена в 23.3.
 - Нужен ли `dedicated`-порт на практике, `instanceId` в маяке/Hello для двух
   экземпляров одного пользователя и IPv6-маяк (сейчас `LanDiscovery` только IPv4).
 - UX скрытия контента карточки при `board.card.content.read=deny` (что видит
@@ -1954,6 +2102,8 @@ UI-проверки: документы и их контексты, редакт
   и ротация/отзыв ключей устройства.
 
 ## 19. Что обновить в документации
+
+> **Статус на 2026-12-30: все пункты этого списка выполнены в шаге 24** (ниже сохранён исходный чек-лист). См. статусный блок раздела 29 и актуальные файлы: `docs/networking/README.md` (якорь «Дополнение к ADR от 2026-12-16» сохранён), `src/Content/CollabModule/README.md`, `docs/board/README.md`, `docs/database-types/README.md`, `docs/README.md`, `docs/documents/README.md` и `docs/metrics/README.md`. Корневой `AGENTS.md` не менялся (проверка размера `check-agents-size.ps1` прошла).
 
 В этой ревизии (2026-12-28) обновлён **этот файл**. Остальные документы нужно
 синхронизировать по ходу выполнения шагов 16–24, а часть из них уже содержит
@@ -2011,13 +2161,13 @@ UI-проверки: документы и их контексты, редакт
 | 1 | Границы системных параметров | `SystemOption::minimum/maximum`, зажим, `collab.*` | ✅ `SystemOption` границы есть, `CommandController` зажимает Integer и автосохраняет в `options.yaml` |
 | 2 | Модели каталога | `ServiceDescriptor`, `ServiceCatalog`, `catalog-*` | ✅ `ServiceDescriptor`/`ServiceCatalog` и JSON/ревизии в `TestCollab`; поле `document` одно на сервис |
 | 3 | Политика доступа | `IAccessRules`, `AccessPolicy`, `EffectiveRights`, права доски | ✅ инфраструктура и матрица наследования (`TestCollab`) |
-| 4 | Сетевой режим и транспорт | `CollabNetworkService`, общий транспорт, `collab-network` | 🟡 сеть выключена при старте, порты закрываются, `TestCollabNetwork` есть; но `collab.discovery` сейчас `true` и маяк включается от сервера (исправляет шаг 16) |
+| 4 | Сетевой режим и транспорт | `CollabNetworkService`, общий транспорт, `collab-network` | ✅ сеть выключена при старте, порты закрываются при выключении, `TestCollabNetwork` есть; `collab.discovery` по умолчанию `false` и не включается сервером/маяком `collab.server` (исправлено шагом 16, раздел 21); `CollabE2ESession` в `Libs/Collab` |
 | 5 | Сервисы и база | тип `collab` (SQLCipher), `CollabStorage`, `CollabHostService`, `join`/`leave`, «Сервисы»/«Сервис» | ✅ реплики живут в службе без окна, каталог и вход в сервис работают (`TestCollabNetwork`) |
-| 6 | Права в документах | проверка на узле, `access-*`, матрица прав, права карточек | 🟡 политика, `access-effective`/`updated`/`denied`, редактор матрицы, грубый read-only есть; операции карточек проверяют общий `canPeerEdit`, контент не скрывается, read-only блокирует мышь целиком (шаг 20) |
-| 7 | Presence и имена | курсоры/выделение/`view`, AOI, оверлей, псевдонимы | 🟡 модель, TTL, AOI, серверная пересылка, метрики, `CollabNamesService` и `collab_aliases` работают; `CollabPresenceOverlay` нигде не создаётся, доска не вызывает `sendPresence` (шаг 20); кадр JSON, не бинарный |
-| 8 | Блокировки и доска | `LockRegistry`, синхронизация доски, администраторы | 🟡 аренды/TTL/steal, `remoteLocked`, `BoardCrdtState` операции + `board-state`, `board.admin` есть; покарточные ключи в операциях и UI не применяются (шаг 20) |
-| 9 | Авторитет и резерв | heartbeat, выборы с эпохой и кворумом, hot/cold standby, передача/возврат, уведомления | 🟡 сетевой heartbeat 2 с, модели `AuthorityState`/`AuthorityElection` и unit-тесты модели есть; выборы в сети не интегрированы, ack не считаются, cold/transfer/handback/reconnect/уведомления отсутствуют (шаг 21, раздел 26) |
-| 10 | Доводка | суперпиры/`relay-tree`, `CollabRoom`, метрики, диагностика, доки | 🟡 `collab-diagnostics` в консоль, 8 живых метрик, журнал соединений и `collab-devtools` есть; `relay-tree`, `CollabRoom`, нагрузочный тест 50+, `failover.duration_ms`, реальные fanout-метрики, секция Collab в bundle и финальная синхронизация доков открыты (шаги 22–24) |
+| 6 | Права в документах | проверка на узле, `access-*`, матрица прав, права карточек | ✅ 2026-12-29 (шаг 20): конкретные ключи и `item:` на всех серверных путях (CRDT `replica-op`, legacy `board-upsert`/`board-remove`, дифф `board-state`), `board.card.delete`, серверная проекция контента/заголовка и персональных операций по правам чтения, обновление снимков при `access-updated`, `readOnly` `BoardView` с панорамой/зумом и запретом мутаций/локов |
+| 7 | Presence и имена | курсоры/выделение/`view`, AOI, оверлей, псевдонимы | ✅ 2026-12-29 (шаг 20): `CollabPresenceOverlay` создаётся на сервисной доске поверх `BoardView` с `toScreen` transform и `showObservers`, доска шлёт курсор/выделение/`view` по `collab.presence.cursorHz` с heartbeat и порогом движения, `peerId` канонический 32 hex, подделка `peer` от прямого не-хоста игнорируется; кадр остаётся JSON (бинарный формат не делался) |
+| 8 | Блокировки и доска | `LockRegistry`, синхронизация доски, администраторы | ✅ 2026-12-29 (шаги 8/20): аренды/TTL/steal, `remoteLocked`, `BoardCrdtState` операции + `board-state`, `board.admin`, блокировки выделения по конкретным ключам намерения `board.card.*` и только при наличии прав, покарточные ключи в CRDT/UI |
+| 9 | Авторитет и резерв | heartbeat, выборы с эпохой и кворумом, hot/cold standby, передача/возврат, уведомления | ✅ 2026-12-29 (шаг 21, раздел 26): подписанные сессионным ключом `authority-*` сообщения, `AuthorityVoter` с журналом в `collab_authority_votes` (1 эпоха — 1 голос, кворум `floor(n/2)+1`), `AuthorityElection` в `CollabHostService` с ретраями и приоритетом hot перед cold, fencing мутаций по эпохе и `isLocalActiveLeader`/`draining`, hot/cold standby с `standby-offer` и `collab.autoStandby` + снапшоты в `collab_standby_snapshots`, двухфазный transfer и handback (`collab.handbackPolicy`), автоматический rebind клиентов к новому ведущему, `collab.authority.<id>` в глобальном контексте, `CollabAuthorityBanner` и секция «Резерв и ведущий» в «Сервисе» |
+| 10 | Доводка | суперпиры/`relay-tree`, `CollabRoom`, метрики, диагностика, доки | ✅ 2026-12-30 (MVP по спецификации): `relay-tree` presence (`FanoutRouter`, согласие `collab.fanoutRelayAllowed`), `CollabRoom.exe` headless-сервер с SQLCipher, общим `CollabE2ESession` и `RoomBoardRules`, `collab-diagnostics format=table\|json`, полный набор живых метрик `redcomplex.collab.*` (включая `failover.duration_ms` и реальные fanout/NAT/relayed), секция `extra.collab` в bundle `DiagnosticsService` через contributors и `ServicesFactory`, модельная нагрузка 60/120 и живой поток 16 клиентов (шаги 22–24, разделы 27–29). Ограничения MVP и невыполненные ручные стенды честно перечислены в 18.2, 28 и 29 |
 | 11 | Security baseline | E2E 1а/1б, `roomKey`, SQLCipher, роли/аудит, инвайты, TOFU, лимит комнаты | ✅ реализовано (`TestCollabNetwork`), профиль `default` изолирован; доработки инвайт-UI/хранения токена — шаг 18 |
 | 12 | UI-документы Collab | сервисы, сервис, гостевая, аудит, чат, лобби, теги/тема | ✅ реализовано (плюс стикер-паки и DevTools); имена вкладок чата/доски — отдельный шаг 17 |
 | 13 | Лобби и видимость | комнаты, вход, `visibleInLobby`, «выгнать всех» | ✅ `CollabLobbyDocument`, миграция `visible_in_lobby`, серверный eject (при approve гостя уточнить политику «лобби ≠ все комнаты» — 18.2) |
@@ -2027,11 +2177,11 @@ UI-проверки: документы и их контексты, редакт
 | 17 | **Имя вкладки и заголовка по ресурсу** | резолвер локального+удалённого дескриптора, `title`/`location` и шапка чата = `ServiceDescriptor::name` | ✅ 2026-12-29 (раздел 22): `CollabHostService::sharedServiceDescriptor`, `normalizePeerId`, `CollabChatDocument`/`CollabChatWidget`/`CollabWhiteboardDocument` синхронизируют имя с сервисом (в т.ч. после `MainWindow::setTitle` и переименования по `catalog-changed`); `collab.host` передаётся каноническим hex; тесты `testDocuments_SharedTitleOwnerLobbyAndRename` и `testDocuments_SharedTitleGuestRemoteCatalog` |
 | 18 | **Документ `collab-invites`** | таблица выданных приглашений со статусами, хранение токена/принявших, сигнал изменений, выпуск/копия/отзыв и безопасный accept | ✅ 2026-12-29 (раздел 23): `CollabInvitesDocument`/`CollabInvitesWidget` (синглтон с `collab.service`, колонки без вывода самого токена), `InviteStatus` и `inviteStatus*` в `Libs/Collab/invite`, миграции `collab/20261229120000` (`token` + `collab_invite_uses`) и `documents/20261229120000` (теги `collab`/`collab-settings`), атомарный `consumeInvite`, `invitesChanged`, `acceptInviteAsync` без `QEventLoop` и по точному `address` (сессии несут `address`/`port`), кнопки в «Сети» и «Сервисе», тема и `collab-invite open/list`; тесты `testInvite_StatusPriorityAndStorageMigration`, `testInvite_HostSignalsAndWidgetTable`, `testInvite_SingletonDocumentAndThemeAndTags`, `testInvite_AsyncAcceptTargetsAddressWithoutBlocking` |
 | 19 | **Сервер из-за NAT без обязательного сервиса** | UPnP IGD + NAT-PMP маппинг порта, детект двойного NAT/CGNAT, GNS ICE через `ConnectP2PCustomSignaling` (сигнал через существующие сессии/общего пира, ручной код `RCSI1` или STUN из `collab.stunServers`), IPv6/DNS адреса | 🟡 код и автотесты реализованы 2026-12-29 (раздел 24): `Libs/Net/nat` (`NatPortMapper`, `UpnpCodec`, `NatPmpCodec`, `P2pSignalCodec`), `GnsPeerTransport::connectP2PByIdentity`/`receiveCustomSignal`, `collab.natMode` (`off` по умолчанию) и `collab.stunServers` (`""`), группа NAT в UI, команда `action=nat`, конверт `p2p-signal` с TTL и маршрутизацией через общих пиров, ручной JSON-код с `peerId`; тесты `testNat_*` и `testGns_P2PCustomSignalingOverStreamRelay` (2 дочерних процесса через TCP-релей сигналов) зелёные. **Осталось ручное закрытие:** PCP не реализован (UPnP + NAT-PMP), физический стенд «Wi-Fi провайдера + мобильный интернет» в двух реальных сетях не выполнялся (чек-лист 1–3 раздела 24), тип пути `direct`/`p2p-ice` в `PeerSessionInfo` не выведен, кнопка «Скопировать приглашение» с токеном не добавлена (есть копия внешнего `host:port`) |
-| 20 | **Права, presence и доска (доводка 6–8)** | покарточные ключи в серверных операциях и UI, скрытие контента на сервере, панорама/зум в read-only, отправка курсоров и монтирование `CollabPresenceOverlay`, защита `peer` в presence | ❌ открыто — раздел 25. Когда: гость без права не меняет карточку ни действием UI, ни пакетом; контент не приходит в снимке; наблюдатель двигает камеру; курсоры с локальными именами видны на доске |
-| 21 | **Отказоустойчивость (доводка 9)** | подписанные claim/ack и `AuthorityElection` в `CollabHostService`, журнал голосов, fencing ведущего, hot/cold + согласие + снапшот, transfer/handback, reconnect клиентов, уведомления и баннеры | ❌ открыто — раздел 26. Когда: на ≥ 3 голосующих узлах убитый ведущий заменяется выбранным с кворумом ведущим за ≤ 10 с, клиенты переподключаются и продолжают править; transfer/handback и cold работают; переменная и баннер обновляются |
-| 22 | **Суперпиры / `relay-tree` (часть 10)** | `FanoutRouter` в `Libs/Collab`, `fanout-*` сообщения, выбор/перепривязка ретрансляторов, дедупликация, `collab.fanout` | ❌ открыто — раздел 27. Когда: при `collab.fanout=relay-tree` presence идёт деревом (первый этап — канал 7), корень отдаёт меньше копий, потеря суперпира не рвёт комнату; `fanout.relays`/`copies` реальные |
-| 23 | **`CollabRoom` (часть 10)** | вынос комнатного/E2E-ядра из Qt Widgets-модуля в `Libs/Collab`, цель `Servers/CollabRoom` (`QCoreApplication`), подключение GUI-клиентов | ❌ открыто — раздел 28. Когда: `CollabRoom` стартует без GUI, клиенты входят в комнату по `host:port`, синхронизация доски/чата, права и восстановление после перезапуска сервера работают |
-| 24 | **Метрики, диагностика, нагрузка, доки (часть 10)** | `failover.duration_ms`, реальные fanout/NAT-метрики, вкладка `collab` в `DiagnosticsService` bundle, нагрузочный тест 50+, синхронизация README | ❌ открыто — раздел 29. Когда: все тесты наборов `collab`, `net`, `ui` (включая `documentContentDoesNotStretchWindow`) проходят, архив содержит сводку без секретов, перечисленные README синхронизированы с кодом |
+| 20 | **Права, presence и доска (доводка 6–8)** | покарточные ключи в серверных операциях и UI, скрытие контента на сервере, панорама/зум в read-only, отправка курсоров и монтирование `CollabPresenceOverlay`, защита `peer` в presence | ✅ 2026-12-29 — раздел 25 (статусный блок со всеми деталями и выбранными решениями): `board.card.delete` в `whiteboardDeclarations`, `canPeerPerformBoardOp`/`canPeerItemKey`/`canPeerCreateKind` во всех путях (`replica-op`, `board-upsert`/`remove`, дифф `board-state` + приём снимка только от `hostPeer`), метрика `redcomplex.collab.denied` и аудит без контента, проекция состояния и CRDT `add` по правам чтения с `restricted` и персональными ревизиями, обновление снимков при `broadcastAccess`, запрет записи гостем `storageRef` сервиса, `BoardView::setReadOnly`/`setItemEditPredicate` с работающими камерой/зумом, подключённый `CollabPresenceOverlay` (click-through) и отправка курсора по `cursorHz`, канонический 32-hex `peerId` и защита `origin`. Тесты `testBoardRights_ItemPathsProjectionAndRevocation` и `testBoardRights_ReadOnlyBoardViewAndLivePresence` добавлены |
+| 21 | **Отказоустойчивость (доводка 9)** | подписанные claim/ack и `AuthorityElection` в `CollabHostService`, журнал голосов, fencing ведущего, hot/cold + согласие + снапшот, transfer/handback, reconnect клиентов, уведомления и баннеры | ✅ 2026-12-29 — раздел 26 (статусный блок с решениями): `AuthorityVoter`/`AuthorityElection` интегрированы в `CollabHostService`, голоса персистятся до `ack`, подписи сессионным ключом (`signTranscriptData`/`sessionCardFor`), монотонный `QElapsedTimer`, настраиваемые `AuthorityTimings`, `standby-offer`/`standby-response`/`standby-apply` с режимами hot/cold и `collab.autoStandby`, полный резервный снимок идёт принятому заместителю без проекции чтения, transfer/handback двухфазные с `collab.handbackPolicy`, клиенты переподключаются к новому лидеру по `authority-changed`/heartbeat и синхронизируют права и состояние, переменная `collab.authority.<id>` (не пишется в `options.yaml`), `CollabAuthorityBanner` в чате и доске, UI в `CollabServiceWidget` и команды `collab-authority`. Автотесты `testAuthority_*` зелёные |
+| 22 | **Суперпиры / `relay-tree` (часть 10)** | `FanoutRouter` в `Libs/Collab`, `fanout-*` сообщения, выбор/перепривязка ретрансляторов, дедупликация, `collab.fanout` | ✅ 2026-12-29 — раздел 27: `FanoutRouter` + `fanout_messages` + бинарный `RCF1` в `Libs/Collab/fanout/`, вложенный `CGRP` с `extraAad=origin` (привязка `origin` внутри Poly1305 plaintext + отдельный `innerGroupReplay`), прямые сессии ребёнок↔релей, согласие `collab.fanoutRelayAllowed` (`fanout-capability` + `fanout-offer/accept/decline`), `fanout-assign` только от ведущего и текущей `epoch` с монотонным `topologyRevision`, гибридная звезда и `fanout-detach` при потере прав/пороге/возврате в `star`, дедуп по `(origin, channel, seq, direction)` (4096 LRU / 30 с) и `maxHops=2`, безсбоевой переход ребёнка к релею через `fanout-attach`/`fanout-attached` (`movedChildren`), потеря релея перестраивает дерево без смены `leader`/`authority.epoch`, метрики `fanout.relays` gauge и `fanout.copies` counter. Тесты `testFanout_*` зелёные |
+| 23 | **`CollabRoom` (часть 10)** | вынос комнатного/E2E-ядра из Qt Widgets-модуля в `Libs/Collab`, цель `Servers/CollabRoom` (`QCoreApplication`), подключение GUI-клиентов | ✅ 2026-12-30 — раздел 28: `BoardCrdtState`, `ChatJournal`, E2E и `CollabE2ESession` в `Libs/Collab` (`RedComplexCollab` без Qt Widgets/Engine/DocumentsUI/Board), общие серверные правила ACL/диффа/проекции `RoomBoardRules` используются и `CollabHostService`, и `CollabRoomCore`; цель `Servers/CollabRoom` (`QCoreApplication`, без `Qt6Widgets`/`Qt6Gui` в линковке) с `GnsPeerTransport`, обязательным E2E и паролем комнаты, SQLCipher `room.db` через C API и `sqlcipher::sqlcipher`, CLI ключей без пароля в argv, stdin `status`/`reload`/`quit`, `--upnp` через `NatPortMapper`; `collab-service join` получил `address=<host:port>` и исправленный разбор `peer=<hex>`. Автотесты `testRoom*` и `testServiceJoinCommandByAddressAndPeerHex` зелёные. Честный объём MVP и подэтап 23.3 (полный перевод `CollabHostService` на фасад над `CollabRoomCore` и GUI-инвайты на сервере) описаны в статусном блоке раздела 28 |
+| 24 | **Метрики, диагностика, нагрузка, доки (часть 10)** | `failover.duration_ms`, реальные fanout/NAT-метрики, секция `collab` в `DiagnosticsService` bundle, нагрузочный тест 50+, синхронизация README | ✅ 2026-12-30 — раздел 29: `failover.duration_ms` gauge + `failover.duration_sum` counter (не сбрасываются фоновым refresh), реальные `fanout.relays`/`fanout.copies` (с шага 22) и `nat.mapped`/`nat.mappings`/`nat.failures`/`nat.cgnat`/`net.relayed`; `collab-diagnostics format=table\|json` и безопасный `diagnosticSummary()` без токенов/матрицы ACL/содержимого; `DiagnosticsService::BundleContributor` (защита `profile`/`previousCrash`, изоляция исключений) и регистрация `collab` в `ServicesFactory` через `QPointer` → `manifest.json` ключ `extra.collab`; модельная нагрузка 60 и 120 узлов (отдача корня в дереве в ≥ 5 раз ниже звезды, дедуп/очереди/TTL/AOI модели) и живой поток 16 клиентов на реальных `LoopbackTransport` с `QTimer` 10 Гц (`testFanoutLoad_Model60And120Nodes`, `testPresence_Load16NodesLiveLoopback`). Все целевые наборы (`collab`, `net`, `ui` включая `documentContentDoesNotStretchWindow`, `engine`, `board`, `diag`, `replica`, `identity`) 100% зелёные; перечисленные README синхронизированы, ссылки и якорь проверены. Многомашинный ручной стенд 50 процессов здесь не поднимался (процедура и ожидаемые числа в разделе 29). Полный прогон репозитория (37 exe) дал 36/37 зелёных из-за одиночного флака `TestDiag::testCrash_HelperProcessCrashProducesDump` (`hasDump()`), который прошёл 2× отдельно и при повторном прогоне всего набора `diag` |
 
 Детальные планы шагов 16–24 находятся в разделах 21–29 по правилу простого
 соответствия: шаг `N` описан в разделе `N + 5` (шаг 16 → раздел 21, шаг 20 →
@@ -3059,6 +3209,73 @@ STUN `host:port` через запятую; дефолт определяетс�
 
 ## 25. Шаг 20. Права карточек, presence и оверлей на доске (доводка шагов 6–8)
 
+> **Статус на 2026-12-29: реализовано в коде, покрыто автотестами.** Сделанные решения
+> и уточнения к спецификации ниже:
+> - Добавлен отдельный ключ `board.card.delete` (bool, дефолт `deny`, `itemScoped`)
+>   в `DocumentRights::whiteboardDeclarations()` — удаление не использует общий
+>   edit-ключ. Правило для карточек-заголовков зафиксировано явно: `title`/`caption`
+>   покрываются `title.read`/`title.edit`, `content`/`text` — `content.read`/`content.edit`
+>   (право на заголовок и на контент проверяются независимо).
+> - Единый серверный предикат `canPeerPerformBoardOp` + `canPeerItemKey` и
+>   `canPeerCreateKind` применены во всех путях: CRDT `replica-op` в `onMessage`
+>   (атомарно одна операция до эмита сигнала; серверный `boardState` снимок
+>   обновляется сразу, даже без открытого окна документа на headless-хосте),
+>   legacy `board-upsert`/`board-remove` над старыми фигурами `WhiteboardReplica`
+>   (`CollabShape` штрихи/фигуры, которые не содержат текста карточек `boardState`):
+>   разрешаются также при наличии `board.card.content.edit` или `board.line.edit`
+>   (обратная совместимость редакторов штрихов), иначе проверяют `board.card.create`
+>   по виду / `board.card.delete` (remove) и входящий `board-state` (дифф-валидация по
+>   добавлениям/удалениям/изменениям с атомарным отказом; у гостя `board-state`
+>   принимается только от `hostPeer`). Каждый отказ инкрементирует
+>   `redcomplex.collab.denied`, отправляет `access-denied` и пишет `recordAudit`
+>   без содержимого карточки.
+> - Проекция по правам чтения (`projectBoardStateForPeer`/`projectBoardItemForPeer`)
+>   удаляет запрещённые поля из JSON и добавляет `restricted: ["content", "title"]`
+>   до отправки. Применяется в персональном `sendBoardState` (с монотонным
+>   персональным счётчиком ревизии `personalBoardRevisions`, чтобы
+>   `BoardReplica::applyRemote` не отбрасывал новую проекцию при равной ревизии),
+>   в пересылке `board-state` между пирами и в ретрансляции CRDT-операций
+>   (`relayBoardReplicaOperation` проецирует `item` в операции `add` по
+>   получателю; `move`/`remove`/`connection-*` не несут текста карточки).
+>   `CollabWhiteboardDocument` больше не ретранслирует CRDT-операции сам.
+> - На гостевой доске `storage` к `storageRef` сервиса не привязывается,
+>   автосохранение не запускается, `saveCurrent()`/`save()`/`closeEvent` на
+>   не-хосте не пишут сервисный `storageRef`. Карточки из `maskedContentItems`
+>   исключаются из `add`-диффов и `order` — локальная маска никогда не уходит
+>   обратно как «пользователь очистил текст». По `accessChanged` (`access-updated`)
+>   клиент сразу переприменяет права, при потере `board.view` очищает локальную
+>   модель доски, сервер шлёт свежие персональные проекции `board-state`.
+> - `BoardView`: добавлены `setReadOnly` (панорама правой кнопкой, колесо, зум и
+>   локальное выделение работают; `WA_TransparentForMouseEvents` снят, фокус
+>   `StrongFocus`, инструменты `ToolBox` не получают левые клики и редакторы/меню/
+>   горячие клавиши заблокированы) и `setItemEditPredicate` (перевод в `applyRights`
+>   конкретных `board.card.*` ключей с item-переопределениями через исправленный
+>   `CollabHostService::canBoardCard`, который на госте читает `guestRights`).
+>   `syncSelectionLocks` не шлёт `lock-request` без конкретного права редактирования
+>   на элемент; сервер `lock-request` проверяет переданный `key` намерения либо
+>   набор конкретных ключей `board.card.*` (не общий `editKey`).
+> - Оверлей `CollabPresenceOverlay` создаётся для сервисной доски поверх `BoardView`,
+>   геометрия синхронизируется по `Resize`/`Move`, `setTransform` вызывает
+>   `view->toScreen`. Выбрана **полная мышиная прозрачность** оверлея
+>   (`WA_TransparentForMouseEvents = true`), чтобы курсоры не перехватывали жесты
+>   холста; оверлей не рисует собственный курсор и берёт `subject` через
+>   `subjectForPeer(normalizePeerId(peerId))`. Переименование по подписи в таком
+>   режиме не вызывается (псевдонимы задаются через `CollabNamesService`).
+>   Отправка курсора — таймер `collab.presence.cursorHz` (зажат 5–30 Гц),
+>   порог движения 2 экранных px, heartbeat ~1 с, `view` ≤ 1 Гц, только при
+>   видимом документе и курсоре над холстом; ошибки `sendPresence` не логируются
+>   в спаме. `collab.presence.showObservers` и `cursorHz` применяются живьём по
+>   `variableChanged`. В JSON `peerId` — 32 hex (`normalizePeerId`), имя/цвет
+>   по-прежнему очищаются; поле `peer` из JSON доверяется только в кадрах от
+>   `hostPeer`, при прямом кадре от участника берётся транспортный `peer` сессии.
+> - Автотесты: `testBoardRights_ItemPathsProjectionAndRevocation` (серверные
+>   проверки всех путей, сырые байты `messageReceived` без `SECRET_ALPHA` и с
+>   разрешённым контентом, `title.edit` vs `content.edit`, ключ блокировки,
+>   отзыв/возврат `content.read`) и `testBoardRights_ReadOnlyBoardViewAndLivePresence`
+>   (readOnly камера/отсутствие lock-request, оверлей, курсор Алисы у Боба,
+>   канонический 32-hex `peerId`, псевдоним локально, защита от подмены `peer`
+>   через прямой кадр от третьего пира, отзыв `board.view`).
+
 Этот шаг закрывает дыры, найденные при ревизии: сервер проверяет общий ключ
 редактирования вместо конкретного ключа действия над карточкой, снимок
 отправляется без маскирования контента, `readOnly` отключает мышь целиком
@@ -3306,9 +3523,80 @@ STUN `host:port` через запятую; дефолт определяетс�
 
 ## 26. Шаг 21. Сетевые выборы, hot/cold резерв, transfer/handback и уведомления
 
-Детальный план доводки шага 9 (и связанных пунктов раздела 10). Сейчас в коде
-есть модели и heartbeat, но нет ни кворума, ни защищённого голосования, ни
-переподключения клиентов, ни согласия на резерв.
+> **Статус на 2026-12-29: реализовано в коде и покрыто автотестами.**
+> Ключевые решения реализации:
+> - Модели живут в `Libs/Collab/authority/`: `authority_voter.*`
+>   (`AuthorityVoter` — одна эпоха = один голос, повтор той же кандидатуры
+>   идемпотентен, пустой `termNonce` отклоняется; кворум `floor(n/2)+1`),
+>   `authority_election.*` (`AuthorityElection` — кампания за себя с приоритетом
+>   hot перед cold и backoff по `priority`/peerId, ретраи `maxAttempts`,
+>   остановка при чужом claim с большей эпохой), `authority_util.h`
+>   (канонический hex `peerKey` и `successorSubject`), расширенный
+>   `authority_messages.*` (поля `signature`, `termNonce`, `endpoint`, `mode`,
+>   `endpoints`, `memberSubjects` + `standby-offer`/`standby-response`).
+> - Подпись всех `authority-*` и `standby-*` сообщений — `Identity::sign`
+>   ключом сессии (`CollabNetworkService::signTranscriptData` по транскрипту
+>   `redcomplex-collab-authority-v1` с сортировкой членов и длина-префиксами),
+>   проверка `Identity::verify` по карточке сессии и сверка
+>   `candidate`/`voter`/`leader` с транспортным `peer`. Без валидной подписи
+>   сообщение отбрасывается со счётчиком `redcomplex.collab.denied`.
+> - Голос сохраняется в `collab_authority_votes` через `CollabStorage`
+>   **до** отправки `authority-ack` (восстановление `AuthorityVoter` при старте).
+>   Часы — монотонный `QElapsedTimer` (`authorityTimings` настраиваются
+>   `setAuthorityTimings` для тестов и профилей).
+> - В `ServiceRuntime` поле `isLeader` отделено от `hosting`; запись и ретрансляция
+>   принимаются только активным лидером (`isLocalActiveLeader`) вне `draining`
+>   и с совпадающим `epoch` (иначе fencing + `access-denied` с ключом
+>   `authority.epoch` и свежим heartbeat). `isServiceWritable` отражает это в UI
+>   (`setBoardState`, `sendChat`, редактирование/удаление чата, `BoardView::setReadOnly`).
+> - Назначение и согласие: `addSuccessor` (с `mode` hot/cold) шлёт `standby-offer`;
+>   решение по `collab.autoStandby` (`ask` — плашка в «Сервисе» с «Сейчас»/«Всегда»/«Нет»,
+>   `always` — авто-принятие, `never` — отказ). Методы `respondToStandbyOffer`
+>   (с флагом `always` → пишет `collab.autoStandby=always` в globalContext) и
+>   сигнал `standbyOffered`. Принявшему заместителю шлётся `standby-apply` с
+>   дескриптором, политикой и `memberSubjects` (предодобренные участники при
+>   переподключении к новому лидеру). Чекпоинт `collab_standby_snapshots`
+>   обновляется и при входящих `board-state` на заместителе; принявшему
+>   заместителю `sendBoardState` отдаёт полный снимок без проекции чтения
+>   (резерв должен уметь стать полноценным лидером).
+> - `promoteStandby(id, error, force)`: без `force` допускается только при
+>   недоступном ведущем / `no-leader` / `degraded`; cold поднимается из снапшота
+>   (`collab_standby_snapshots`), а при его отсутствии — в режим `degraded`
+>   «только чтение до возвращения владельца». 2-узловая конфигурация без
+>   третьего голосующего кворума не набирает (`noQuorum`).
+> - Transfer (`startTwoPhaseTransfer`) и handback двухфазные: согласованная
+>   передача с эпохой+1 (старый ведущий становится репликой, без авто-handback),
+>   handback владельцу по `collab.handbackPolicy` (`confirm` — плашка/команда
+>   `collab-authority action=handback, accept=true|false`, таймаут
+>   `handbackOfferTimeoutMs`; `always` — авто-принятие), сигнал
+>   `handbackRequested` и методы `requestHandback`/`respondToHandback`/
+>   `pendingHandbackInfo`.
+> - Переподключение клиентов (`RebindState`): по `authority-changed` или
+>   heartbeat новой эпохи клиент находит endpoint нового лидера в
+>   `endpoints`/`leader` heartbeat, переподключается (`connectToPeer`),
+>   заново запрашивает права (`sync-request` с `listenPort` и
+>   `preApprovedMemberSubjects`) и дожидается снимка `board-state`/`snapshot`.
+> - Наблюдаемость: переменная глобального контекста `collab.authority.<serviceId>`
+>   (`QVariantMap`, не регистрируется в `SystemOptionsRegistry` и не пишется в
+>   `options.yaml`, дедуплицируется по карте), `CollabAuthorityBanner` в
+>   `CollabChatDocument` и `CollabWhiteboardDocument`, секция «Резерв и ведущий»
+>   (`CollabAuthorityBox`) в `CollabServiceWidget` (список заместителей с
+>   mode/priority, добавление/удаление/порядок, transfer и handback, плашки
+>   standby и handback). Команда `collab-authority` поддерживает
+>   `status|standby|unstandby|promote|transfer|handback` и `force`.
+> - Тесты: `testAuthority_ThreeNodeAutoFailoverAndRejoin`,
+>   `testAuthority_NoQuorumAndForgedMessages`,
+>   `testAuthority_TransferAndHandbackTwoPhase`,
+>   `testAuthority_ElectionQuorumAndRetries`,
+>   `testAuthority_HostStatusAndSuccessors`,
+>   `testAuthority_HotColdStandbyConsentModes` в `TestCollabNetwork`.
+>   Ограничение: ручной стенд «два физических узла + убитый третий» здесь не
+>   проводился; автотесты проверяют 3 узла на LoopbackNetwork. Временные параметры
+>   `heartbeatIntervalMs=1000`, `suspicionMs=4000`, `failureMs=5000`,
+>   `electionTimeoutMs=2500`, `maxAttempts=3` — подробнее в таблицах ниже.
+
+Первоначальный план доводки шага 9 (сохранён как спецификация; всё перечисленное
+в плане реализовано, отличия зафиксированы в статусном блоке выше).
 
 ### 1. Единые идентификаторы участников, владельцев и узлов
 
@@ -3860,6 +4148,80 @@ STUN `host:port` через запятую; дефолт определяетс�
 
 ## 27. Шаг 22. Суперпиры и `relay-tree` (доводка шага 10)
 
+> **Статус на 2026-12-29: реализовано в коде и покрыто автотестами.**
+> Решения и отличия от черновика спецификации ниже:
+> - `Libs/Collab/fanout/`: `fanout_router.*` (`FanoutRouter` — чистая модель без
+>   `QObject`: пересчёт топологии с `topologyRevision`, шириной `fanoutWidth` и
+>   порогом `fanoutThreshold`, кандидаты по `(rttMs, peerId)` только из
+>   `relayConsent && relayCapable`, локальное назначение с отбросом старых
+>   `topologyRevision`, проверка `fanout-attach` по назначенным детям и эпохе,
+>   дедуп `(origin, channel, seq, direction)` кольцом 4096 и TTL 30 с) и
+>   `fanout_messages.*` (JSON `v=1` типы `fanout-offer`, `fanout-accept`,
+>   `fanout-decline`, `fanout-assign`, `fanout-attach`, `fanout-attached`,
+>   `fanout-detach`, `fanout-capability` с полем `epoch` и бинарный конверт
+>   `RCF1`: `magic`, `flags(down)`, `hops`, `serviceLen+service`, `origin` 32 hex,
+>   `seq` 8 BE, сырые байты `CGRP`; лимит 16 КиБ, `maxHops=2`).
+> - Связь `extraAad` в `CollabE2E::sealGroup`/`openGroup`: в этой сборке libsodium
+>   минимальный (без `crypto_aead_*`), поэтому непустой `extraAad` кодируется
+>   блоком `AAD1` + длина 2 BE + байты внутри plaintext после 19-байтного
+>   заголовка `CGRP` — под защитой того же MAC XSalsa20-Poly1305. При пустом
+>   `extraAad` байтовый формат прежний; смешанное открытие (с/без AAD)
+>   отклоняется. Подмена `origin` во внешнем `RCF1` релеем ломает проверку
+>   `openRelayedGroup` на получателе/лидере (тестом проверено).
+> - В `CollabNetworkService` добавлены `hasGroupRoomKey()`,
+>   `sealGroupForOrigin(channel, origin, payload)` и `openRelayedGroup(...)`.
+>   Для внутренних кадров выделен отдельный `innerGroupReplay` (очищается при
+>   ротации/смене `roomKey` и выключении сети), не смешивающийся с внешним
+>   `groupReplay` по транспортному `peer`. Перед дедупликацией на лидере и
+>   конечном узле проверяется AEAD-тег и совпадение `origin`/`seq` с plaintext
+>   (отравление дедуп-кэша чужими ключами невозможно). На слепом релее `up`
+>   проверяются только транспортный отправитель == `origin`, членство в
+>   назначенных детях и дедуп направления `up` — `CGRP` не расшифровывается.
+> - Локальные сессии комнаты к ведущему и `roomKey` не рвутся при переходе в
+>   дерево; для веток создаются дополнительные прямые сессии ребёнок↔релей
+>   через `connectPeerEndpoint`/`connectToPeer` (`listenPort` из
+>   `fanout-capability`). Клиенты принимают `fanout-offer`/`fanout-assign`
+>   только от текущего транспортного лидера (`runtime->hostPeer`) и при
+>   `epoch == currentServiceEpoch`; роль `isRelay=true` требует локального
+>   `collab.fanoutRelayAllowed=true` (иначе `fanout-decline`).
+> - Отсутствие «чёрной дыры» при построении/перестроении веток: пока лидер не
+>   получил подтверждение `fanout-attached` от релея R (R включает ребёнка в
+>   `attachedChildren` только после валидного `fanout-attach` и сообщает об
+>   этом лидеру), лидер продолжает слать ребёнку прямые down-копии
+>   (`movedChildren` учитывается в `relayPresenceTree`). До установки прямой
+>   сессии с релеем ребёнок шлёт `up` напрямую ведущему. При смене эпохи,
+>   падении ниже `fanoutThreshold`, переводе `collab.fanout` в `star` или
+>   отзыве `board.view` локальные деревные роли сбрасываются, ролям снимаются
+>   `fanout-detach`/`fanout-assign`. Потеря релея перестраивает дерево сразу в
+>   `onPeerDisconnected` без выборов и без смены `authority.epoch`.
+> - Права и безопасность: в дерево входят только зрители с `board.view`
+>   (`canPeerView` при перестроении; заодно исправлена нормализация голого
+>   `userHash` в `user:<hash>` внутри `rightsForSubject`, из-за которой
+>   `canPeerView`/`canPeerEdit` раньше не применяли правила конкретного
+>   `user:<hash>` и видели только `all`). На лидере `up` дополнительно
+>   проверяется `isViewer`/`canPeerView` по `origin` из проверенного AAD.
+> - Направление `fanout` на клиентах задаёт ведущий через `fanout-assign`
+>   (необязательно ставить `collab.fanout=relay-tree` каждому гостю — параметр
+>   управляет построением дерева на ведущем). AOI: ветки `relay-tree`
+>   доставляют курсоры детям ветви без позиционного AOI на релеях (описание
+>   параметра `collab.fanout` обновлено); звезда сохраняет прежний AOI.
+> - Метрики: `redcomplex.collab.fanout.relays` — gauge активных релеев
+>   (0 в `star`, без захардкоженного нуля в `refreshMetricGauges`);
+>   `redcomplex.collab.fanout.copies` — counter отправленных/пересланных
+>   копий кадров fanout. Для проверки нагрузки корня добавлен публичный счётчик
+>   `rootPresenceCopiesSent(serviceId)` (считает исходящие presence-копии
+>   лидера в обоих режимах) и геттеры `isFanoutTreeActive`,
+>   `fanoutActiveRelayCount`, `fanoutLocalParent`.
+> - Автотесты `TestCollabNetwork`: `testFanout_RouterTopologyConsentAndDedupe`,
+>   `testFanout_ExtraAadAndFrameCodec`,
+>   `testFanout_RelayTreeNetworkDeliveryRebindAndSecurity` (E2E-узлы на
+>   `LoopbackNetwork`: лидер + 13 клиентов, 4 согласия из 13, реальный порог
+>   `fanoutThreshold` и ширина, отзыв `board.view`, доставка между ветками без
+>   лишних копий, `treeCopies < starCopies` на корне, отброс подмены `origin` и
+>   ложного `fanout-assign`, потеря релея без смены ведущего/эпохи и продолжение
+>   доставки, возврат в `star` с нулём релеев). Поле-стенд двух физических NAT
+>   для `relay-tree` не проводился (использован общий сетевой стенд Loopback).
+
 ### Цель и границы первого этапа
 
 - `relay-tree` меняет только **маршрут рассылки**, а не полномочия
@@ -4205,6 +4567,129 @@ STUN `host:port` через запятую; дефолт определяетс�
     на ведущем, после отключения всех релеев и возврата в `star` — снова `0`.
 
 ## 28. Шаг 23. `CollabRoom` — headless-сервер комнат
+
+> **Статус на 2026-12-30: реализовано в коде и покрыто автотестами (режим
+> сервера-ведущего `authority` с общим кодом E2E, кодеков и серверных правил ACL).**
+> Что сделано:
+> - Перенесено без изменения логики и проверено существующими тестами: `BoardCrdtState`
+>   → `src/Libs/Collab/board/`, `ChatJournal` → `src/Libs/Collab/chat/`, `ICollabCrypto`,
+>   `IdentityCollabCrypto` и `CollabE2E` → `src/Libs/Collab/e2e/collab_e2e.*`
+>   (включая `extraAad` шага 22). В модуле остался только адаптер `UsersCollabCrypto`
+>   (`services/users_collab_crypto.h/.cpp`). В `RedComplexCollab` добавлены публичная
+>   ссылка `RedComplexReplica` и приватная `unofficial-sodium::sodium` — цель по-прежнему
+>   без `Qt6::Widgets`, `RedComplexEngine`, `DocumentsUI` и `Libs/Board`.
+> - E2E-сессия вынесена в `CollabE2ESession` (`Libs/Collab/e2e/collab_e2e_session.*`,
+>   QtCore-класс с pimpl `Private` и колбэком `sendRaw`): парные ключи/потоковые seq,
+>   групповой `roomKey`/`roomEpoch`/`groupSeq`, `groupReplay` и отдельный
+>   `innerGroupReplay`, ротация ключа при смене состава, `sealGroupForOrigin`/
+>   `openRelayedGroup`, `send`/`sendPairwise`/`decryptIncoming`. `CollabNetworkService`
+>   делегирует этому классу групповые/парные ключи, replay-guard, шифрование/отправку
+>   и расшифровку — тесты `testE2E_*`, `testGroup_*`, `testInvite_NetworkRedeem`
+>   прошли без изменения ожиданий, wire-формат не менялся.
+> - Общие серверные правила прав доски и проекции вынесены в
+>   `RoomBoardRules` (`Libs/Collab/access/room_board_rules.h/.cpp`):
+>   `canonicalSubject` (голый `userHash` → `user:<hash>`), `ownerRights`,
+>   `rightsForSubject`, `canView`/`canEdit`/`canItemKey`/`canCreateKind`,
+>   `canModifyBoardItem`, `canPerformBoardOp`, `validateBoardStateDiff`,
+>   `projectBoardItem`/`projectBoardState`. И `CollabHostService` (обёртки
+>   делегируют им), и `CollabRoomCore` вызывают одни и те же функции — ACL доски
+>   не дублируется и дыры ACL чинятся в одном месте.
+> - `CollabRoomCore` (`Libs/Collab/room/collab_room_core.*`, QtCore-only) и узкий
+>   контракт `ICollabRoomStore` (`i_collab_room_store.h`): каталог `ServiceCatalog`,
+>   `sync-request`/`service-leave`, выдача `access-effective` и `access-denied`,
+>   снапшоты `snapshot` и персональные `board-state` с проекцией, валидация
+>   `board-state` диффом и CRDT `replica-op` с ретрансляцией проекций `add`, текстовые
+>   `text-insert`/`text-delete` и legacy `board-upsert`/`board-remove`, проверка `epoch`
+>   ведущего, чат через общий `ChatJournal` (синхронная запись в `store` до рассылки
+>   `chat-message` участникам, история `sync=true` при входе), базовые аренды
+>   `LockRegistry` (`lock-*`) и presence на канале 7. Снапшоты документов сбрасываются
+>   в хранилище с дебаунсом 2 с в `tick()` и принудительно в `flushAll()` при
+>   остановке/`quit`; сообщения чата и роли пишутся синхронно.
+> - Цель `src/Servers/CollabRoom/` (`CollabRoomServerCore` статическая библиотека и
+>   `CollabRoom.exe` на `QCoreApplication`, тонкий `main.cpp`): собирает
+>   `GnsPeerTransport` напрямую, `CollabE2ESession` с `IdentityCollabCrypto`
+>   (сервер — `groupAuthority`, пиры без `collab.e2e.v1` отключаются) и `CollabRoomCore`.
+>   `LINK_LIBRARIES` цели проверен по `build.ninja`: нет ни `Qt6Widgets`, ни `Qt6Gui`,
+>   ни `DocumentsUI`, ни `Engine`, ни `Board`.
+> - Хранилище `SqlCipherRoomStore` (`sqlcipher_room_store.*`) — прямой C API `sqlite3`
+>   через `sqlcipher::sqlcipher` (`PRAGMA key = "x'<hex>'"`, WAL, `synchronous=NORMAL`,
+>   проверка чтения `sqlite_master` сразу при `open`, неверный ключ отвергается по
+>   HMAC страницы — проверено тестом с реальной ошибкой `hmac check failed`).
+>   Своя таблица `room_schema_version` (версия 1) и таблицы `room_services`
+>   (полный `descriptor.toJson()` + `enabled`), `room_access`, `room_states`,
+>   `room_chat` (уникальный `message_id` на сервис, выборка последних N с переворотом
+>   в хронологический порядок), `room_roles`. База отдельная от пользовательской
+>   `collab.db` профиля, миграции профильных БД не смешиваются с ней.
+> - Ключи и CLI: `IdentityKeys` сервера выводятся из 32-байтного `Identity` master-seed
+>   (`Identity::fromMasterSeed`), хранятся в `--key-file` (или `<data-dir>/server.seed`,
+>   бинарные 32 байта либо 64 hex) с правами `ReadOwner|WriteOwner`, при отсутствии
+>   генерируются CSPRNG. Ключ SQLCipher передаётся только `--db-key-file` или
+>   `COLLAB_ROOM_DB_KEY` (hex), при первом старте генерируется 32 байта CSPRNG и
+>   сохраняется hex с правами только владельца. Параметра `--password` в argv нет.
+>   Пароль комнаты транспорта задаётся `--room-password-file` и проверяется самим
+>   `PeerConnection`. Флаги: `--port` (`0` — эфемерный; фактический пишется строкой
+>   `COLLAB_ROOM_READY port=<p> peerId=<hex> pid=<pid>` в stdout, в `<data-dir>/port` и
+>   `status.json`), `--name`, `--bind`, `--data-dir`, `--config`, `--import-room`,
+>   `--discovery` (`false` по умолчанию), `--upnp` (`NatPortMapper` маппинг с
+>   повтором каждые 20 минут), `--max-participants`, `--max-peers` (2–256, без
+>   профильного зажима 64, с предупреждением в help про модель отдачи). Сервисы
+>   создаются из `--config`/`--import-room` или перечитываются командой `reload`;
+>   `boardState` из конфига служит начальным сидом и не затирает сохранённое в БД
+>   состояние при повторном старте. Stdin-команды `status` (печатает `STATUS {json}`
+>   без ключей/паролей), `reload` (атомарно перечитывает config, сохраняет и шлёт
+>   `broadcastCatalog` клиентам), `quit` (`flushAll` → остановка транспорта/БД →
+>   `QCoreApplication::quit`) читаются потоком `std::thread` и исполняются в
+>   главном потоке через `QMetaObject::invokeMethod(..., Qt::QueuedConnection)`
+>   (блокирующего чтения в event loop нет, `QSocketNotifier` на Windows pipe не
+>   используется; EOF stdin игнорируется, сервер продолжает работу). `main.cpp` и
+>   сервер используют только `QCoreApplication` (проверено прогоном `QProcess` с
+>   `QT_QPA_PLATFORM=offscreen`).
+> - Клиентский UX: `collab-service action=join` теперь принимает `address=<host:port>`
+>   (неблокирующий `QTimer` 50 мс до 5 с ищет сессию и `remoteCatalog`, затем вызывает
+>   `joinService`, без вложенного `QEventLoop`), а `peer=<hex>` приводится через
+>   `normalizePeerId` (исправлена ошибка `QByteArray::fromHex`, дававшего 16 сырых
+>   байт вместо ASCII `PeerId` 32 hex). Комнаты `CollabRoom` видны в «Лобби» пира
+>   сервера после подключения по `host:port`.
+> - Автотесты (в `TestCollabNetwork`, цель теста линкует `CollabRoomServerCore`,
+>   зависит от `CollabRoom` и получает путь `COLLAB_ROOM_EXE`):
+>   `testRoomCore_SharedAclChatAndInMemoryStore` (общий `RoomBoardRules` ACL,
+>   `access-effective`/`access-denied`, ретрансляция `board-state` и чата, fencing
+>   `authority.epoch`, пересоздание ядра на хранилище), `testRoomStore_SqlCipherPersistenceAndWrongKey`
+>   (SQLCipher round-trip и отказ по неверному ключу), `testRoomServer_ProcessEndToEndAndRestart`
+>   (реальный `CollabRoom.exe` дочерним `QProcess` на GNS: два клиента входят по
+>   `host:port`, видят комнаты в каталоге, доска синхронизируется в обе стороны,
+>   чат доставляется, read-only комната возвращает `access-denied` на сырую
+>   сетевую `board-state`, `status`/`quit` через stdin, повторный запуск **без**
+>   `--config` на том же порту с тем же `--data-dir` восстанавливает доску с правкой
+>   и историю чата из SQLCipher), `testRoomServer_PasswordStatusAndHeadless`
+>   (неверный пароль комнаты отклоняется handshake, верный принимается, JSON
+>   `status` без секретов, чистый код выхода 0) и
+>   `testServiceJoinCommandByAddressAndPeerHex` (команда `join` по `peer` и `address`).
+> - **Что осознанно оставлено в подэтап 23.3 (не входит в критерии MVP):**
+>   - Полная переписывка `CollabHostService` в тонкий фасад над `CollabRoomCore` со
+>     всеми механизмами шага 21 (перенос `AuthorityVoter`/`AuthorityElection`,
+>     transfer/handback и `fanout` внутрь `CollabRoomCore`): сейчас комнатный
+>     серверный протокол вынесен в `CollabRoomCore` и разделяет с `CollabHostService`
+>     `RoomBoardRules` (ACL/проекции/дифф), `CollabE2ESession`, `ChatJournal`,
+>     `BoardCrdtState`, `LockRegistry` и wire-кодеки. `CollabRoom` сам является
+>     постоянным ведущим комнат (`authority.leader` = `peerId` сервера из ключа
+>     `--key-file`), переживает перезапуск с той же личностью сервера. Полевая
+>     выборы между несколькими `CollabRoom` за одну комнату в MVP не проводятся.
+>   - Проверка GUI-инвайтов по токенам и удалённое админ-управление `room-admin` на
+>     лету (`set-access`/`set-role` с проверкой `owner`) — в MVP роли/политики
+>     правятся `--config`/`--import-room` и `reload` (или `open` комнаты). Гостевая
+>     комната/approve на сервере в MVP заменена правилом `trustMode != open`
+>     допускать только `roles`/`owner` из конфига (нет очереди approve в UI сервера).
+>   - Редактирование/удаление чужих сообщений `chat-update` администратором на
+>     сервере (MVP — сообщения `chat-message` с версиями журнала), страницы старой
+>     истории по запросу, медиа-чанки файлов/стикеров на выделенном сервере
+>     (сервисные `media.assets` каналы объявлены для совместимости handshake, но
+>     чат с текстом работает; передача бинарных вложений через сервер требует
+>     медиа-хранилища в `CollabRoomCore` — подэтап 23.3).
+>   - Ручная полевая приёмка «`CollabRoom.exe` на отдельной машине с хорошим каналом
+>     после закрытия ноутбука владельца» и стенд `--upnp` за реальным роутером не
+>     выполнялись в этой среде (код `--upnp` использует проверенный `NatPortMapper`,
+>     интеграционные тесты шли через loopback GNS на `127.0.0.1`).
 
 ### Что выбираем: сервер-ведущий (`authority`), а не пустой TCP-релей
 
@@ -4577,6 +5062,100 @@ STUN `host:port` через запятую; дефолт определяетс�
   продолжает работу без переноса состояния вручную.
 
 ## 29. Шаг 24. Метрики, диагностика, нагрузочный тест и финальная синхронизация документации
+
+> **Статус на 2026-12-30: реализовано в коде и проверено автотестами (с уточнениями
+> о границах ручных проверок ниже).**
+> - Метрики: добавлены `failover.duration_ms` (gauge последнего значения,
+>   не обнуляется периодическим `refreshMetricGauges`) и `failover.duration_sum`
+>   (counter суммы мс), реальные `nat.mapped` (gauge), `nat.mappings` и
+>   `nat.failures` (counters, считаются по переходам `mappingChanged`), `nat.cgnat`
+>   (gauge) и `net.relayed` (gauge активных GNS-сессий с флагом
+>   `k_nSteamNetworkConnectionInfoFlags_Relayed` через новый
+>   `GnsPeerTransport::relayedConnectionCount()` и `CollabNetworkService::relayedSessionCount()`).
+>   Имена плоские (в `MetricsService` нет label-map) — параметр `nat.cgnat` вынесен
+>   в отдельную плоскую метрику gauge, как и предписывал план. Таблица всех метрик —
+>   в разделе 15 и краткая сводка `redcomplex.collab.*` добавлена в
+>   `docs/metrics/README.md`.
+> - Команда `collab-diagnostics`: по умолчанию прежние таблицы `ConsoleTable`
+>   (плюс строки `collab.discovery`, NAT, relayed и сервисные строки статуса
+>   авторитета, копии резерва и fanout). Новый параметр `format=json` печатает
+>   ровно один компактный JSON-объект (`CollabHostService::diagnosticSummary()`)
+>   через `controller->print(QString)` — без токенов, ключей подписи, матрицы
+>   ACL (`policy`/`rules`), содержимого карточек/чата (`text`/`content`/`payload`)
+>   (проверено рекурсивным тестом по ключам JSON).
+> - `DiagnosticsService` и связка без нарушения слоёв:
+>   `DiagnosticsService` (модуль `DiagnosticsModule`, без знания о Collab) получил
+>   `BundleContributor` (`std::function<QJsonObject()>`), `registerBundleContributor`
+>   и `unregisterBundleContributor` с хранением в `QMap` под `QMutex`. Пустые
+>   ключи и зарезервированные `profile`/`previousCrash` отклоняются. `buildBundle`
+>   копирует список contributors под замком, вызывает каждого вне замка в
+>   `try/catch (std::exception) / catch (...)` и складывает результат в `extra`
+>   (ошибка одного contributor пишется как `{ "error": ... }` в его ключ и не
+>   ломает архив; формат ZIP и `DiagnosticsBundle` не менялся). В манифесте секция
+>   лежит по пути `extra.collab` (`manifest["extra"]["collab"]`).
+>   Регистрация — в `ServicesFactory` (`src/Launcher/services.cpp`) в фабрике
+>   `CollabHostService`: до первого создания `CollabHostService` contributor не
+>   регистрируется и сеть ради диагностики не создаётся; после создания
+>   регистрируется лямбда с `QPointer<CollabHostService>` (при разрушении хоста
+>   `unregisterBundleContributor("collab")` и `QPointer` становится `nullptr`).
+> - Тесты шага 24: `testBuildBundle_ContributorsAreSafeAndNamespaced` в
+>   `TestDiagnostics` (независимое чтение ZIP через zlib — секции `extra.collab`,
+>   изоляция `std` и не-`std` исключений, защита `profile`/`previousCrash` и
+>   unregister), `testDiagnostics_CollabSummaryJsonAndMetrics` (снимок без
+>   запрещённых ключей и `format=json` через сигнал `outputRequested`, табличный
+>   режим не сломан), `failover.duration_ms > 0` и сохранение значения после
+>   `qWait(1300)` добавлены в `testAuthority_ThreeNodeAutoFailoverAndRejoin`.
+> - Нагрузочные тесты (три уровня плана):
+>   1. Модельный `TestCollab::testFanoutLoad_Model60And120Nodes`: 60 и 120 зрителей
+>      на чистом `FanoutRouter` (ширина 8 и 14, все с согласием на роль в модели):
+>      проверены отсутствие петель (`parentOf` доходит до leader за ≤ 4 шагов),
+>      ширина ветви ≤ `fanoutWidth`, отдача корня в `relay-tree` в ≥ 5 раз ниже
+>      звезды (фактически около 8× на 60 и ~15× на 120); 300 модельных шагов по
+>      100 мс (30 с модельного времени при 10 Гц) с дедупликацией повторной
+>      доставки и памятью дедупа ≤ 4096 ключей; AOI в `star` отсекает дальние
+>      области; latest-wins на медленном узле ограничивает очередь числом
+>      источников; TTL 5000 мс удаляет молчащий узел.
+>   2. Живой `TestCollabNetwork::testPresence_Load16NodesLiveLoopback`: лидер и
+>      16 клиентов на реальных `LoopbackTransport` (`maxPeers=64`,
+>      `maxParticipants=64`, `aoi=false`) шлют курсоры настоящими `QTimer` с
+>      интервалом 100 мс (10 Гц) в общем Qt event loop до дедлайна 12 с.
+>      Проверяются доставка ≥ 12 получателям по ≥ 10 курсоров и полный набор
+>      курсоров у ведущего, рост counter `presence.messages` и монотонность
+>      `presence.dropped`, удаление курсоров отключённых пиров у ведущего по
+>      `peerDisconnected`. Тест выполняется быстро (~1,5–2 с реального времени).
+>   3. Ручной многопроцессный стенд 50+ клиентов на нескольких машинах здесь **не
+>      выполнялся**. Процедура ручной приёмки: поднять `CollabRoom.exe`
+>      (`--port=<порт> --data-dir=<каталог> --config=rooms.json` с комнатой
+>      `trustMode=open` и широким лимитом `maxParticipants`) на машине с хорошим
+>      каналом; с нескольких машин (или тестовым генератором на `LoopbackTransport`
+>      в отдельном процессе, где каждый клиент имеет свои ключи и `maxPeers` достаточен)
+>      подключить ≥ 50 клиентов, открыть сервис и отправлять presence 10–12 Гц
+>      30–60 с; сравнить `TransportStats` сервера (`bytesSent`/`bytesReceived`/
+>      `messagesDropped`) и снимок `redcomplex.collab.*` (`collab-diagnostics
+>      format=json` у клиентов/оператора) в режимах `star` и `relay-tree` с
+>      включённым `collab.fanoutRelayAllowed` на части клиентов. Для `star`
+>      ожидается отдача корня ~N копий на курсор и уменьшение при AOI; для
+>      `relay-tree` отдача корня падает до числа релеев + прямых детей без роста
+>      `messagesDropped` и памяти очередей.
+> - Документация синхронизирована: этот файл (шапка, фактическое состояние,
+>   сводная таблица, разделы 1, 5, 11.1–11.2, 12, 13, 15, 19, 20, 18.2 и статусные
+>   блоки 21–29), [ADR сети](../networking/README.md) (якорь «Дополнение к ADR от
+>   2026-12-16» сохранён без изменения текста заголовка), README CollabModule,
+>   `docs/board/README.md`, `docs/database-types/README.md`, `docs/README.md`,
+>   `docs/documents/README.md` и `docs/metrics/README.md`.
+> - Результат приёмочного прогона на 2026-12-30: наборы `collab` (3/3 exe),
+>   `net` (1/1), `ui` (7/7, включая отдельный запуск
+>   `TestUiZones::documentContentDoesNotStretchWindow` — 3 passed, 0 failed),
+>   `engine` (1/1), `board` (1/1), `diag` (2/2: `TestDiag` и `TestDiagnostics`),
+>   `replica` (1/1), `identity` (1/1) — все **100% tests passed**. Сборка
+>   `Launcher.exe` и `CollabRoom.exe` проходит. Полный прогон всех 37 тестовых
+>   исполняемых файлов репозитория в одной команде дал 36/37 passed
+>   (`TestCollabNetwork` — 45 с, passed): единственное падение — внешний тест
+>   записи минидампа `TestDiag::testCrash_HelperProcessCrashProducesDump`
+>   (`report.hasDump()` false, `Libs/Diag` crash-код этим планом не менялся);
+>   слот сразу прошёл дважды подряд при одиночных повторах (~0,2 с) и прошёл при
+>   повторном полном прогоне набора `diag` (2/2). Других падений нет.
+
 
 ### 1. Метрики `redcomplex.collab.*`
 

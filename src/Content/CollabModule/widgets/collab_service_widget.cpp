@@ -33,6 +33,15 @@ public:
 	QComboBox* visibilityCombo = nullptr;
 	QComboBox* trustCombo = nullptr;
 	QCheckBox* lobbyVisible = nullptr;
+	QGroupBox* authorityBox = nullptr;
+	QLabel* authoritySummary = nullptr;
+	QListWidget* successorsList = nullptr;
+	QComboBox* successorModeCombo = nullptr;
+	QLineEdit* successorSubjectEdit = nullptr;
+	QWidget* standbyOfferRow = nullptr;
+	QLabel* standbyOfferLabel = nullptr;
+	QWidget* handbackOfferRow = nullptr;
+	QLabel* handbackOfferLabel = nullptr;
 	QListWidget* members = nullptr;
 	PropertiesListWidget* rights = nullptr;
 	QLabel* rightsDescription = nullptr;
@@ -153,9 +162,219 @@ CollabServiceWidget::CollabServiceWidget(CollabHostService* host,
 	auto* layout = new QVBoxLayout(this);
 	layout->setContentsMargins(0, 0, 0, 0);
 	layout->addWidget(settingsBox);
+	auto* authorityBox = new QGroupBox(QStringLiteral("Резерв и ведущий"), this);
+	authorityBox->setObjectName(QStringLiteral("CollabAuthorityBox"));
+	authorityBox->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Maximum);
+	d->authorityBox = authorityBox;
+	auto* authLayout = new QVBoxLayout(authorityBox);
+	d->authoritySummary = new QLabel(authorityBox);
+	d->authoritySummary->setObjectName(QStringLiteral("CollabAuthoritySummary"));
+	d->authoritySummary->setWordWrap(true);
+	d->authoritySummary->setMinimumWidth(0);
+	d->authoritySummary->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+	authLayout->addWidget(d->authoritySummary);
+
+	d->successorsList = new QListWidget(authorityBox);
+	d->successorsList->setObjectName(QStringLiteral("CollabSuccessorsList"));
+	d->successorsList->setMaximumHeight(96);
+	d->successorsList->setMinimumWidth(0);
+	d->successorsList->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+	authLayout->addWidget(d->successorsList);
+
+	auto* standbyOfferRow = new QWidget(authorityBox);
+	standbyOfferRow->setObjectName(QStringLiteral("CollabStandbyOfferRow"));
+	auto* standbyOfferLayout = new QVBoxLayout(standbyOfferRow);
+	standbyOfferLayout->setContentsMargins(0, 0, 0, 0);
+	d->standbyOfferLabel = new QLabel(standbyOfferRow);
+	d->standbyOfferLabel->setWordWrap(true);
+	d->standbyOfferLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+	standbyOfferLayout->addWidget(d->standbyOfferLabel);
+	auto* offerButtons = new QHBoxLayout();
+	auto* offerNow = new QPushButton(QStringLiteral("Сейчас"), standbyOfferRow);
+	offerNow->setObjectName(QStringLiteral("CollabStandbyNowButton"));
+	auto* offerAlways = new QPushButton(QStringLiteral("Всегда"), standbyOfferRow);
+	offerAlways->setObjectName(QStringLiteral("CollabStandbyAlwaysButton"));
+	auto* offerNo = new QPushButton(QStringLiteral("Нет"), standbyOfferRow);
+	offerNo->setObjectName(QStringLiteral("CollabStandbyNoButton"));
+	offerButtons->addWidget(offerNow);
+	offerButtons->addWidget(offerAlways);
+	offerButtons->addWidget(offerNo);
+	offerButtons->addStretch(1);
+	standbyOfferLayout->addLayout(offerButtons);
+	authLayout->addWidget(standbyOfferRow);
+	d->standbyOfferRow = standbyOfferRow;
+
+	auto* handbackOfferRow = new QWidget(authorityBox);
+	handbackOfferRow->setObjectName(QStringLiteral("CollabHandbackOfferRow"));
+	auto* handbackOfferLayout = new QVBoxLayout(handbackOfferRow);
+	handbackOfferLayout->setContentsMargins(0, 0, 0, 0);
+	d->handbackOfferLabel = new QLabel(QStringLiteral(
+		"Владелец просит вернуть полномочия."), handbackOfferRow);
+	d->handbackOfferLabel->setWordWrap(true);
+	d->handbackOfferLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+	handbackOfferLayout->addWidget(d->handbackOfferLabel);
+	auto* hbButtons = new QHBoxLayout();
+	auto* hbAccept = new QPushButton(QStringLiteral("Вернуть владельцу"), handbackOfferRow);
+	hbAccept->setObjectName(QStringLiteral("CollabHandbackAcceptButton"));
+	auto* hbDecline = new QPushButton(QStringLiteral("Оставить как есть"), handbackOfferRow);
+	hbDecline->setObjectName(QStringLiteral("CollabHandbackDeclineButton"));
+	hbButtons->addWidget(hbAccept);
+	hbButtons->addWidget(hbDecline);
+	hbButtons->addStretch(1);
+	handbackOfferLayout->addLayout(hbButtons);
+	authLayout->addWidget(handbackOfferRow);
+	d->handbackOfferRow = handbackOfferRow;
+
+	auto* addRow = new QHBoxLayout();
+	d->successorSubjectEdit = new QLineEdit(authorityBox);
+	d->successorSubjectEdit->setObjectName(QStringLiteral("CollabSuccessorSubjectEdit"));
+	d->successorSubjectEdit->setPlaceholderText(QStringLiteral("user:<hash> заместителя (пусто — из участников)"));
+	d->successorSubjectEdit->setMinimumWidth(0);
+	d->successorSubjectEdit->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+	d->successorModeCombo = new QComboBox(authorityBox);
+	d->successorModeCombo->setObjectName(QStringLiteral("CollabSuccessorModeCombo"));
+	d->successorModeCombo->addItem(QStringLiteral("hot"), QStringLiteral("hot"));
+	d->successorModeCombo->addItem(QStringLiteral("cold"), QStringLiteral("cold"));
+	auto* addSuccButton = new QPushButton(QStringLiteral("Добавить"), authorityBox);
+	addSuccButton->setObjectName(QStringLiteral("CollabAddSuccessorButton"));
+	addRow->addWidget(d->successorSubjectEdit, 1);
+	addRow->addWidget(d->successorModeCombo);
+	addRow->addWidget(addSuccButton);
+	authLayout->addLayout(addRow);
+
+	auto* controlRow = new QHBoxLayout();
+	auto* upButton = new QPushButton(QStringLiteral("↑"), authorityBox);
+	upButton->setObjectName(QStringLiteral("CollabSuccessorUpButton"));
+	upButton->setFixedWidth(32);
+	auto* downButton = new QPushButton(QStringLiteral("↓"), authorityBox);
+	downButton->setObjectName(QStringLiteral("CollabSuccessorDownButton"));
+	downButton->setFixedWidth(32);
+	auto* removeButton = new QPushButton(QStringLiteral("Удалить"), authorityBox);
+	removeButton->setObjectName(QStringLiteral("CollabRemoveSuccessorButton"));
+	auto* transferButton = new QPushButton(QStringLiteral("Передать полномочия…"), authorityBox);
+	transferButton->setObjectName(QStringLiteral("CollabTransferAuthorityButton"));
+	auto* handbackButton = new QPushButton(QStringLiteral("Запросить возврат"), authorityBox);
+	handbackButton->setObjectName(QStringLiteral("CollabRequestHandbackButton"));
+	controlRow->addWidget(upButton);
+	controlRow->addWidget(downButton);
+	controlRow->addWidget(removeButton);
+	controlRow->addWidget(transferButton);
+	controlRow->addWidget(handbackButton);
+	controlRow->addStretch(1);
+	authLayout->addLayout(controlRow);
+	layout->addWidget(authorityBox);
 	layout->addLayout(buttons);
 
 	connect(settingsSave, &QPushButton::clicked, this, [this] { save(); });
+	connect(offerNow, &QPushButton::clicked, this, [this] {
+		if (!d->host) { return; }
+		QString error;
+		if (!d->host->respondToStandbyOffer(d->serviceId, true, false, &error)) {
+			emit statusMessage(error, true);
+		}
+	});
+	connect(offerAlways, &QPushButton::clicked, this, [this] {
+		if (!d->host) { return; }
+		QString error;
+		if (!d->host->respondToStandbyOffer(d->serviceId, true, true, &error)) {
+			emit statusMessage(error, true);
+		}
+	});
+	connect(offerNo, &QPushButton::clicked, this, [this] {
+		if (!d->host) { return; }
+		QString error;
+		if (!d->host->respondToStandbyOffer(d->serviceId, false, false, &error)) {
+			emit statusMessage(error, true);
+		}
+	});
+	connect(hbAccept, &QPushButton::clicked, this, [this] {
+		if (!d->host) { return; }
+		QString error;
+		if (!d->host->respondToHandback(d->serviceId, true, &error)) {
+			emit statusMessage(error, true);
+		}
+	});
+	connect(hbDecline, &QPushButton::clicked, this, [this] {
+		if (!d->host) { return; }
+		QString error;
+		if (!d->host->respondToHandback(d->serviceId, false, &error)) {
+			emit statusMessage(error, true);
+		}
+	});
+	connect(addSuccButton, &QPushButton::clicked, this, [this] {
+		if (!d->host) { return; }
+		QString subject = d->successorSubjectEdit->text().trimmed();
+		if (subject.isEmpty() && d->members->currentItem()) {
+			subject = d->members->currentItem()->data(Qt::UserRole).toString();
+		}
+		if (subject == QLatin1String("all")) {
+			subject.clear();
+		}
+		QString error;
+		const int priority = d->successorsList->count();
+		if (!d->host->addSuccessor(d->serviceId, subject, priority,
+			d->successorModeCombo->currentData().toString(), &error)) {
+			emit statusMessage(error, true);
+			return;
+		}
+		d->successorSubjectEdit->clear();
+	});
+	connect(removeButton, &QPushButton::clicked, this, [this] {
+		if (!d->host || !d->successorsList->currentItem()) { return; }
+		QString error;
+		if (!d->host->removeSuccessor(d->serviceId,
+			d->successorsList->currentItem()->data(Qt::UserRole).toString(), &error)) {
+			emit statusMessage(error, true);
+		}
+	});
+	const auto moveSuccessor = [this](int delta) {
+		if (!d->host) { return; }
+		const auto item = d->successorsList->currentItem();
+		const auto descriptor = d->host->service(d->serviceId);
+		if (!item || !descriptor) { return; }
+		const QString subject = item->data(Qt::UserRole).toString();
+		ServiceDescriptor updated = *descriptor;
+		if (updated.authority.deputies.isEmpty()) {
+			updated.authority.syncDeputiesFromSuccessors();
+		}
+		int index = -1;
+		for (int i = 0; i < updated.authority.deputies.size(); ++i) {
+			if (updated.authority.deputies.at(i).subject == subject) { index = i; break; }
+		}
+		const int target = index + delta;
+		if (index < 0 || target < 0 || target >= updated.authority.deputies.size()) { return; }
+		updated.authority.deputies.swapItemsAt(index, target);
+		updated.authority.syncSuccessorsFromDeputies();
+		QString error;
+		if (!d->host->updateService(updated, &error)) {
+			emit statusMessage(error, true);
+			return;
+		}
+		d->successorsList->setCurrentRow(target);
+	};
+	connect(upButton, &QPushButton::clicked, this, [moveSuccessor] { moveSuccessor(-1); });
+	connect(downButton, &QPushButton::clicked, this, [moveSuccessor] { moveSuccessor(1); });
+	connect(transferButton, &QPushButton::clicked, this, [this] {
+		if (!d->host) { return; }
+		QString target;
+		if (d->successorsList->currentItem()) {
+			target = d->successorsList->currentItem()->data(Qt::UserRole).toString();
+		}
+		QString error;
+		if (!d->host->transferAuthority(d->serviceId, target, &error)) {
+			emit statusMessage(error, true);
+		}
+		else {
+			emit statusMessage(QStringLiteral("Передача полномочий начата."), false);
+		}
+	});
+	connect(handbackButton, &QPushButton::clicked, this, [this] {
+		if (!d->host) { return; }
+		QString error;
+		if (!d->host->requestHandback(d->serviceId, &error)) {
+			emit statusMessage(error, true);
+		}
+	});
 	connect(saveIcon, &QPushButton::clicked, this, [this] {
 		d->pendingDeclarations = d->declarations;
 		d->pendingValues = d->values;
@@ -221,6 +440,18 @@ CollabServiceWidget::CollabServiceWidget(CollabHostService* host,
 	if (host) {
 		connect(host, &CollabHostService::servicesChanged, this,
 			&CollabServiceWidget::refresh);
+		connect(host, &CollabHostService::authorityChanged, this,
+			[this](const QString& service) {
+				if (service == d->serviceId) { refreshAuthoritySection(); }
+			});
+		connect(host, &CollabHostService::standbyOffered, this,
+			[this](const QString& service, const QString&) {
+				if (service == d->serviceId) { refreshAuthoritySection(); }
+			});
+		connect(host, &CollabHostService::handbackRequested, this,
+			[this](const QString& service, const QString&) {
+				if (service == d->serviceId) { refreshAuthoritySection(); }
+			});
 		connect(host, &CollabHostService::rolesChanged, this,
 			[this](const QString& service) {
 				if (service == d->serviceId) {
@@ -241,6 +472,48 @@ QString CollabServiceWidget::serviceId() const {
 	return d->serviceId;
 }
 
+void CollabServiceWidget::refreshAuthoritySection() {
+	if (!d->host || !d->authorityBox) {
+		return;
+	}
+	d->standbyOfferRow->setVisible(!d->host->pendingStandbyOffer(d->serviceId).isEmpty());
+	if (d->standbyOfferRow->isVisible()) {
+		const QVariantMap offer = d->host->pendingStandbyOffer(d->serviceId);
+		d->standbyOfferLabel->setText(QStringLiteral(
+			"Вы назначены заместителем (%1). Держать резервную копию этого сервера?")
+			.arg(offer.value(QStringLiteral("mode")).toString()));
+	}
+	d->handbackOfferRow->setVisible(!d->host->pendingHandbackInfo(d->serviceId).isEmpty());
+
+	const auto state = d->host->authority(d->serviceId);
+	const auto descriptor = d->host->service(d->serviceId);
+	if (!state.has_value()) {
+		d->authoritySummary->setText(QStringLiteral("Состояние авторитета недоступно."));
+		return;
+	}
+	const QString status = authorityStatusName(state->status());
+	QString summary = QStringLiteral("Режим: %1 · ведущий %2 · эпоха %3 · кворум %4/%5")
+		.arg(status, state->leader().left(8).isEmpty() ? QStringLiteral("—") : state->leader().left(8))
+		.arg(state->epoch()).arg(state->quorumSize()).arg(state->members().size());
+	if (descriptor && !d->host->isServiceHostedLocally(d->serviceId) && status == QLatin1String("running")) {
+		summary = QStringLiteral("Сейчас сервис ведёт другой узел (%1, эпоха %2). ")
+			.arg(state->leader().left(8)).arg(state->epoch());
+	}
+	d->authoritySummary->setText(summary);
+
+	d->successorsList->clear();
+	for (const auto& deputy : descriptor ? descriptor->authority.deputies : QVector<ServiceSuccessor>()) {
+		const QString text = QStringLiteral("%1. %2 · %3 · %4")
+			.arg(deputy.priority + 1).arg(deputy.subject, deputy.mode,
+				deputy.accepted ? QStringLiteral("согласен") : QStringLiteral("без согласия"));
+		auto* item = new QListWidgetItem(text, d->successorsList);
+		item->setData(Qt::UserRole, deputy.subject);
+	}
+	if (d->successorsList->currentRow() < 0 && d->successorsList->count() > 0) {
+		d->successorsList->setCurrentRow(0);
+	}
+}
+
 void CollabServiceWidget::onPortModeChanged() {
 	const QString mode = d->portModeCombo->currentData().toString();
 	d->portSpin->setEnabled(mode == QStringLiteral("fixed"));
@@ -250,6 +523,7 @@ void CollabServiceWidget::refresh() {
 	if (!d->host) {
 		return;
 	}
+	refreshAuthoritySection();
 	const auto descriptor = d->host->service(d->serviceId);
 	d->updating = true;
 	if (!descriptor) {

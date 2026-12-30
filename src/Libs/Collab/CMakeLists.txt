@@ -17,4 +17,9 @@ target_link_libraries(RedComplexCollab
 		Qt6::Core
 		RedComplexNet
 		RedComplexIdentity
+		RedComplexReplica
+	PRIVATE
+		unofficial-sodium::sodium
 )
+
+target_include_directories(RedComplexCollab PRIVATE ${SODIUM_INCLUDE_DIRS})

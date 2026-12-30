@@ -20,6 +20,9 @@
 #include <QtTest/QtTest>
 
 #include <memory>
+#include <stdexcept>
+
+#include <zlib.h>
 
 namespace {
 
@@ -75,6 +78,7 @@ public:
 
 private:
 	void initContext() override {
+
 	}
 
 	std::unique_ptr<CommandProcessor> processor;
@@ -83,6 +87,95 @@ private:
 
 } // namespace
 
+namespace {
+
+quint16 zipU16(const QByteArray& data, int offset) {
+	return static_cast<quint16>(static_cast<uchar>(data.at(offset)))
+		| static_cast<quint16>(static_cast<uchar>(data.at(offset + 1)) << 8);
+}
+
+quint32 zipU32(const QByteArray& data, int offset) {
+	return static_cast<quint32>(zipU16(data, offset))
+		| (static_cast<quint32>(zipU16(data, offset + 2)) << 16);
+}
+
+QByteArray zipInflate(const QByteArray& data) {
+	z_stream stream{};
+	if (inflateInit2(&stream, -MAX_WBITS) != Z_OK) {
+		return {};
+	}
+	stream.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(data.constData()));
+	stream.avail_in = static_cast<uInt>(data.size());
+	QByteArray output;
+	QByteArray chunk(16384, Qt::Uninitialized);
+	int result = Z_OK;
+	while (result != Z_STREAM_END) {
+		stream.next_out = reinterpret_cast<Bytef*>(chunk.data());
+		stream.avail_out = static_cast<uInt>(chunk.size());
+		result = inflate(&stream, Z_NO_FLUSH);
+		if (result != Z_OK && result != Z_STREAM_END) {
+			inflateEnd(&stream);
+			return {};
+		}
+		const int produced = chunk.size() - static_cast<int>(stream.avail_out);
+		output.append(chunk.constData(), produced);
+		if (result == Z_OK && produced == 0 && stream.avail_in == 0) {
+			break;
+		}
+	}
+	inflateEnd(&stream);
+	return output;
+}
+
+
+QMap<QString, QByteArray> readZipEntries(const QString& path) {
+	QMap<QString, QByteArray> result;
+	QFile file(path);
+	if (!file.open(QIODevice::ReadOnly)) {
+		return result;
+	}
+	const QByteArray data = file.readAll();
+	if (data.size() < 22) {
+		return result;
+	}
+	int eocd = -1;
+	for (int i = data.size() - 22; i >= 0; i--) {
+		if (zipU32(data, i) == 0x06054b50u) {
+			eocd = i;
+			break;
+		}
+	}
+	if (eocd < 0) {
+		return result;
+	}
+	const int count = zipU16(data, eocd + 10);
+	int offset = static_cast<int>(zipU32(data, eocd + 16));
+	for (int i = 0; i < count; i++) {
+		if (offset + 46 > data.size() || zipU32(data, offset) != 0x02014b50u) {
+			return {};
+		}
+		const int method = zipU16(data, offset + 10);
+		const int compSize = static_cast<int>(zipU32(data, offset + 20));
+		const int nameLen = zipU16(data, offset + 28);
+		const int extraLen = zipU16(data, offset + 30);
+		const int commentLen = zipU16(data, offset + 32);
+		const int localOffset = static_cast<int>(zipU32(data, offset + 42));
+		const QString name = QString::fromUtf8(data.mid(offset + 46, nameLen));
+		const int localNameLen = zipU16(data, localOffset + 26);
+		const int localExtraLen = zipU16(data, localOffset + 28);
+		const int dataOffset = localOffset + 30 + localNameLen + localExtraLen;
+		if (dataOffset + compSize > data.size()) {
+			return {};
+		}
+		const QByteArray raw = data.mid(dataOffset, compSize);
+		result.insert(name, method == 8 ? zipInflate(raw) : raw);
+		offset += 46 + nameLen + extraLen + commentLen;
+	}
+	return result;
+}
+
+	} // namespace
+
 class TestDiagnostics : public QObject {
 	Q_OBJECT
 
@@ -90,6 +183,7 @@ private slots:
 	void testStatus_ReportsLogAndCrashState();
 	void testStatus_WithoutServicesIsEmpty();
 	void testBuildBundle_WritesArchiveWithManifest();
+	void testBuildBundle_ContributorsAreSafeAndNamespaced();
 	void testCommand_StatusPrintsState();
 	void testCommand_BundleWritesArchive();
 	void testCommand_SendWithoutUploaderWarns();
@@ -194,7 +288,61 @@ void TestDiagnostics::testBuildBundle_WritesArchiveWithManifest() {
 	logService.stop();
 }
 
+void TestDiagnostics::testBuildBundle_ContributorsAreSafeAndNamespaced() {
+	QTemporaryDir directory;
+	QVERIFY(directory.isValid());
+	LogService logService;
+	LogServiceOptions logOptions;
+	QVERIFY2(logService.start(logOptions), qPrintable(logService.lastError()));
+
+	DiagnosticsService service(nullptr);
+	service.registerBundleContributor(QStringLiteral("collab"),
+		[] { return QJsonObject{ { QStringLiteral("answer"), 42 } }; });
+	service.registerBundleContributor(QStringLiteral("profile"),
+		[] { return QJsonObject{ { QStringLiteral("hijack"), true } }; });
+	service.registerBundleContributor(QStringLiteral("previousCrash"),
+		[] { return QJsonObject{ { QStringLiteral("hijack"), true } }; });
+	service.registerBundleContributor(QStringLiteral("boom"),
+		[]() -> QJsonObject { throw std::runtime_error("boom-std"); });
+	service.registerBundleContributor(QStringLiteral("boom2"),
+		[]() -> QJsonObject { throw 7; });
+
+	QString error;
+	const QString archive1 = directory.filePath(QStringLiteral("one.zip"));
+	QVERIFY2(service.buildBundle(archive1, &error), qPrintable(error));
+	const auto entries1 = readZipEntries(archive1);
+	QVERIFY(entries1.contains(QStringLiteral("manifest.json")));
+	const QJsonObject manifest1 = QJsonDocument::fromJson(
+		entries1.value(QStringLiteral("manifest.json"))).object();
+	const QJsonObject extra1 = manifest1.value(QStringLiteral("extra")).toObject();
+	QCOMPARE(extra1.value(QStringLiteral("collab")).toObject()
+		.value(QStringLiteral("answer")).toInt(), 42);
+	QVERIFY(extra1.value(QStringLiteral("boom")).toObject()
+		.value(QStringLiteral("error")).toString().contains(QStringLiteral("boom-std")));
+	QVERIFY(!extra1.value(QStringLiteral("boom2")).toObject()
+		.value(QStringLiteral("error")).toString().isEmpty());
+	QVERIFY(!extra1.value(QStringLiteral("profile")).toObject()
+		.value(QStringLiteral("hijack")).toBool());
+	QVERIFY(!extra1.value(QStringLiteral("previousCrash")).toObject()
+		.value(QStringLiteral("hijack")).toBool());
+
+	service.unregisterBundleContributor(QStringLiteral("collab"));
+	service.unregisterBundleContributor(QStringLiteral("boom"));
+	service.unregisterBundleContributor(QStringLiteral("boom2"));
+	const QString archive2 = directory.filePath(QStringLiteral("two.zip"));
+	QVERIFY2(service.buildBundle(archive2, &error), qPrintable(error));
+	const auto entries2 = readZipEntries(archive2);
+	const QJsonObject extra2 = QJsonDocument::fromJson(
+		entries2.value(QStringLiteral("manifest.json"))).object()
+		.value(QStringLiteral("extra")).toObject();
+	QVERIFY(!extra2.contains(QStringLiteral("collab")));
+	QVERIFY(!extra2.contains(QStringLiteral("boom")));
+
+	logService.stop();
+}
+
 void TestDiagnostics::testCommand_StatusPrintsState() {
+
 	QTemporaryDir directory;
 	QVERIFY(directory.isValid());
 

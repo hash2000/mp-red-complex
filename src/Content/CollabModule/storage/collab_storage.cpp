@@ -12,6 +12,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonValue>
+#include <algorithm>
 
 #include <utility>
 
@@ -25,12 +26,14 @@ QString serviceInsertSql() {
 		"id, name, kind, enabled, port_mode, port, visibility, visible_in_lobby,"
 		" trust_mode,"
 		" max_participants, owner,"
-		"policy_revision, authority_epoch, authority_owner, revision, updated_at"
+		"policy_revision, authority_epoch, authority_owner, authority_leader,"
+		"authority_endpoint, revision, updated_at"
 		") VALUES ("
 		":id, :name, :kind, :enabled, :port_mode, :port, :visibility,"
 		":visible_in_lobby, :trust_mode,"
 		":max_participants, :owner,"
-		":policy_revision, :authority_epoch, :authority_owner, :revision, :updated_at"
+		":policy_revision, :authority_epoch, :authority_owner, :authority_leader,"
+		":authority_endpoint, :revision, :updated_at"
 		") ON CONFLICT(id) DO UPDATE SET "
 		"name = excluded.name, kind = excluded.kind, enabled = excluded.enabled,"
 		"port_mode = excluded.port_mode, port = excluded.port,"
@@ -41,6 +44,8 @@ QString serviceInsertSql() {
 		"policy_revision = excluded.policy_revision,"
 		"authority_epoch = excluded.authority_epoch,"
 		"authority_owner = excluded.authority_owner,"
+		"authority_leader = excluded.authority_leader,"
+		"authority_endpoint = excluded.authority_endpoint,"
 		"revision = excluded.revision, updated_at = excluded.updated_at");
 }
 
@@ -153,7 +158,8 @@ bool CollabStorage::loadServices(QVector<ServiceDescriptor>* services,
 		"SELECT id, name, kind, enabled, port_mode, port, visibility,"
 		" visible_in_lobby, trust_mode,"
 		" max_participants, owner,"
-		" policy_revision, authority_epoch, authority_owner, revision"
+		" policy_revision, authority_epoch, authority_owner, authority_leader,"
+		" authority_endpoint, revision"
 		" FROM collab_services ORDER BY id"));
 	if (!reader) {
 		assignError(error, db->lastError());
@@ -190,6 +196,10 @@ bool CollabStorage::loadServices(QVector<ServiceDescriptor>* services,
 			qMax<qint64>(0, reader->value(QStringLiteral("authority_epoch")).toLongLong()));
 		descriptor.authority.owner =
 			reader->value(QStringLiteral("authority_owner")).toString();
+		descriptor.authority.leader =
+			reader->value(QStringLiteral("authority_leader")).toString();
+		descriptor.authority.endpoint =
+			reader->value(QStringLiteral("authority_endpoint")).toString();
 		descriptor.revision = static_cast<quint64>(
 			qMax<qint64>(1, reader->value(QStringLiteral("revision")).toLongLong()));
 
@@ -220,7 +230,7 @@ bool CollabStorage::loadServices(QVector<ServiceDescriptor>* services,
 		}
 
 		auto deputyReader = db->prepare(QStringLiteral(
-			"SELECT user_hash FROM collab_deputies"
+			"SELECT user_hash, priority, mode, accepted FROM collab_deputies"
 			" WHERE service_id = :service_id ORDER BY priority"));
 		if (!deputyReader) {
 			assignError(error, db->lastError());
@@ -234,6 +244,13 @@ bool CollabStorage::loadServices(QVector<ServiceDescriptor>* services,
 		while (deputyReader->next()) {
 			const QString user = deputyReader->value(QStringLiteral("user_hash")).toString();
 			if (!user.isEmpty()) {
+				ServiceSuccessor successor;
+				successor.subject = user;
+				successor.priority = deputyReader->value(QStringLiteral("priority")).toInt();
+				successor.mode = deputyReader->value(QStringLiteral("mode")).toString() == QLatin1String("cold")
+					? QStringLiteral("cold") : QStringLiteral("hot");
+				successor.accepted = deputyReader->value(QStringLiteral("accepted")).toInt() != 0;
+				descriptor.authority.deputies.append(successor);
 				descriptor.authority.successors.append(user);
 			}
 		}
@@ -300,6 +317,8 @@ bool CollabStorage::saveService(const ServiceDescriptor& descriptor, QString* er
 		{ QStringLiteral(":authority_epoch"),
 			QVariant::fromValue<qint64>(static_cast<qint64>(descriptor.authority.epoch)) },
 		{ QStringLiteral(":authority_owner"), descriptor.authority.owner },
+		{ QStringLiteral(":authority_leader"), descriptor.authority.leader },
+		{ QStringLiteral(":authority_endpoint"), descriptor.authority.endpoint },
 		{ QStringLiteral(":revision"),
 			QVariant::fromValue<qint64>(static_cast<qint64>(descriptor.revision)) },
 		{ QStringLiteral(":updated_at"), QVariant::fromValue<qint64>(now) },
@@ -349,16 +368,29 @@ bool CollabStorage::saveService(const ServiceDescriptor& descriptor, QString* er
 	auto insertDeputy = db->prepare(QStringLiteral(
 		"INSERT INTO collab_deputies"
 		" (service_id, user_hash, priority, mode, accepted, updated_at)"
-		" VALUES (:service_id, :user_hash, :priority, 'hot', 0, :updated_at)"));
+		" VALUES (:service_id, :user_hash, :priority, :mode, :accepted, :updated_at)"));
 	if (!insertDeputy) {
 		return fail(db->lastError());
 	}
-	for (int index = 0; index < descriptor.authority.successors.size(); index++) {
+	QVector<ServiceSuccessor> orderedDeputies = descriptor.authority.deputies;
+	if (orderedDeputies.isEmpty()) {
+		ServiceAuthority tempAuthority = descriptor.authority;
+		tempAuthority.syncDeputiesFromSuccessors();
+		orderedDeputies = tempAuthority.deputies;
+	}
+	std::stable_sort(orderedDeputies.begin(), orderedDeputies.end(),
+		[](const ServiceSuccessor& a, const ServiceSuccessor& b) {
+			return a.priority < b.priority;
+		});
+	for (int index = 0; index < orderedDeputies.size(); index++) {
+		const auto& deputy = orderedDeputies.at(index);
 		insertDeputy->reset();
 		insertDeputy->bindValues({
 			{ QStringLiteral(":service_id"), descriptor.id },
-			{ QStringLiteral(":user_hash"), descriptor.authority.successors.at(index) },
+			{ QStringLiteral(":user_hash"), deputy.subject },
 			{ QStringLiteral(":priority"), index },
+			{ QStringLiteral(":mode"), deputy.mode == QLatin1String("cold") ? QStringLiteral("cold") : QStringLiteral("hot") },
+			{ QStringLiteral(":accepted"), deputy.accepted ? 1 : 0 },
 			{ QStringLiteral(":updated_at"), QVariant::fromValue<qint64>(now) },
 		});
 		if (!insertDeputy->exec()) {
@@ -1271,3 +1303,154 @@ bool CollabStorage::loadInviteUses(const QString& serviceId,
 	return true;
 }
 
+
+bool CollabStorage::saveAuthorityVote(const AuthorityVoteRecord& vote,
+	QString* error) {
+	auto* db = connection(error);
+	if (!db) {
+		return false;
+	}
+	auto statement = db->prepare(QStringLiteral(
+		"INSERT INTO collab_authority_votes"
+		" (service_id, max_seen_epoch, last_voted_epoch, voted_candidate,"
+		" voted_term_nonce, updated_at)"
+		" VALUES (:service_id, :max_seen, :last_voted, :candidate, :nonce, :updated_at)"
+		" ON CONFLICT(service_id) DO UPDATE SET"
+		" max_seen_epoch = excluded.max_seen_epoch,"
+		" last_voted_epoch = excluded.last_voted_epoch,"
+		" voted_candidate = excluded.voted_candidate,"
+		" voted_term_nonce = excluded.voted_term_nonce,"
+		" updated_at = excluded.updated_at"));
+	if (!statement) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	statement->bindValues({
+		{ QStringLiteral(":service_id"), vote.serviceId },
+		{ QStringLiteral(":max_seen"), QVariant::fromValue<qint64>(static_cast<qint64>(vote.maxSeenEpoch)) },
+		{ QStringLiteral(":last_voted"), QVariant::fromValue<qint64>(static_cast<qint64>(vote.lastVotedEpoch)) },
+		{ QStringLiteral(":candidate"), vote.votedCandidatePeerId },
+		{ QStringLiteral(":nonce"), vote.votedTermNonce },
+		{ QStringLiteral(":updated_at"), QVariant::fromValue<qint64>(
+			QDateTime::currentMSecsSinceEpoch()) },
+	});
+	if (!statement->exec()) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	return true;
+}
+
+bool CollabStorage::loadAuthorityVote(const QString& serviceId,
+	AuthorityVoteRecord* vote, QString* error) const {
+	auto* db = connection(error);
+	if (!db || !vote) {
+		return false;
+	}
+	auto statement = db->prepare(QStringLiteral(
+		"SELECT max_seen_epoch, last_voted_epoch, voted_candidate, voted_term_nonce"
+		" FROM collab_authority_votes WHERE service_id = :service_id"));
+	if (!statement) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	statement->bindValue(QStringLiteral(":service_id"), serviceId);
+	if (!statement->execQuesry() || !statement->next()) {
+		return false;
+	}
+	AuthorityVoteRecord loaded;
+	loaded.serviceId = serviceId;
+	loaded.maxSeenEpoch = static_cast<quint64>(
+		qMax<qint64>(0, statement->value(QStringLiteral("max_seen_epoch")).toLongLong()));
+	loaded.lastVotedEpoch = static_cast<quint64>(
+		qMax<qint64>(0, statement->value(QStringLiteral("last_voted_epoch")).toLongLong()));
+	loaded.votedCandidatePeerId = statement->value(QStringLiteral("voted_candidate")).toString();
+	loaded.votedTermNonce = statement->value(QStringLiteral("voted_term_nonce")).toString();
+	*vote = loaded;
+	return true;
+}
+
+bool CollabStorage::saveStandbySnapshot(const StandbySnapshotRecord& snapshot,
+	QString* error) {
+	auto* db = connection(error);
+	if (!db) {
+		return false;
+	}
+	auto statement = db->prepare(QStringLiteral(
+		"INSERT INTO collab_standby_snapshots"
+		" (service_id, mode, epoch, revision, state_json, updated_at)"
+		" VALUES (:service_id, :mode, :epoch, :revision, :state_json, :updated_at)"
+		" ON CONFLICT(service_id) DO UPDATE SET"
+		" mode = excluded.mode, epoch = excluded.epoch,"
+		" revision = excluded.revision, state_json = excluded.state_json,"
+		" updated_at = excluded.updated_at"));
+	if (!statement) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	const QByteArray json = QJsonDocument(snapshot.state).toJson(QJsonDocument::Compact);
+	statement->bindValues({
+		{ QStringLiteral(":service_id"), snapshot.serviceId },
+		{ QStringLiteral(":mode"), snapshot.mode },
+		{ QStringLiteral(":epoch"), QVariant::fromValue<qint64>(static_cast<qint64>(snapshot.epoch)) },
+		{ QStringLiteral(":revision"), QVariant::fromValue<qint64>(static_cast<qint64>(snapshot.revision)) },
+		{ QStringLiteral(":state_json"), QString::fromUtf8(json) },
+		{ QStringLiteral(":updated_at"), QVariant::fromValue<qint64>(
+			QDateTime::currentMSecsSinceEpoch()) },
+	});
+	if (!statement->exec()) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	return true;
+}
+
+bool CollabStorage::loadStandbySnapshot(const QString& serviceId,
+	StandbySnapshotRecord* snapshot, QString* error) const {
+	auto* db = connection(error);
+	if (!db || !snapshot) {
+		return false;
+	}
+	auto statement = db->prepare(QStringLiteral(
+		"SELECT mode, epoch, revision, state_json FROM collab_standby_snapshots"
+		" WHERE service_id = :service_id"));
+	if (!statement) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	statement->bindValue(QStringLiteral(":service_id"), serviceId);
+	if (!statement->execQuesry() || !statement->next()) {
+		return false;
+	}
+	StandbySnapshotRecord loaded;
+	loaded.serviceId = serviceId;
+	loaded.mode = statement->value(QStringLiteral("mode")).toString();
+	loaded.epoch = static_cast<quint64>(
+		qMax<qint64>(0, statement->value(QStringLiteral("epoch")).toLongLong()));
+	loaded.revision = static_cast<quint64>(
+		qMax<qint64>(0, statement->value(QStringLiteral("revision")).toLongLong()));
+	loaded.state = QJsonDocument::fromJson(
+		statement->value(QStringLiteral("state_json")).toString().toUtf8()).object();
+	*snapshot = loaded;
+	return true;
+}
+
+bool CollabStorage::removeStandbySnapshot(const QString& serviceId,
+	QString* error) {
+	auto* db = connection(error);
+	if (!db) {
+		return false;
+	}
+	auto statement = db->prepare(QStringLiteral(
+		"DELETE FROM collab_standby_snapshots WHERE service_id = :service_id"));
+	if (!statement) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	statement->bindValue(QStringLiteral(":service_id"), serviceId);
+	if (!statement->exec()) {
+		assignError(error, db->lastError());
+		return false;
+	}
+	return true;
+}

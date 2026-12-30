@@ -31,6 +31,7 @@ signals:
 private:
 	bool save();
 	void onPortModeChanged();
+	void refreshAuthoritySection();
 	void refreshMembers();
 	void loadRights();
 	void applyRights();

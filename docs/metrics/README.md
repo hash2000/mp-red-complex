@@ -42,6 +42,22 @@
 | `redcomplex.process.uptime` | измерение | `s` | — | время работы процесса |
 | `redcomplex.process.memory.rss` | измерение | `By` | — | резидентная память |
 
+### Метрики Collab (`redcomplex.collab.*`)
+
+Модуль Collab пишет метрики через `MetricsService::active()` (теми же счётчиками
+и измерениями, поэтому они попадают и в OTLP-экспорт при активном `MetricsService`,
+и в снимок `collab-diagnostics format=json`): gauges `services`, `peers`,
+`locks.held`, `policy.revision`, `fanout.relays`, `failover.duration_ms`,
+`nat.mapped`, `nat.cgnat`, `net.relayed`; counters `denied`, `failover.count`,
+`failover.duration_sum` (мс), `presence.messages`, `presence.dropped`,
+`fanout.copies`, `nat.mappings`, `nat.failures`. Полный состав, тип каждой метрики
+и смысл длительности failover описаны в разделе 15 плана
+[серверов и сервисов](../collab-servers/README.md) (без дублирования таблицы здесь).
+В архив диагностики сводка без секретов добавляется сторонними сервисами через
+`DiagnosticsService::registerBundleContributor` — Collab пишет секцию `extra.collab`
+в `manifest.json` (регистрация в `ServicesFactory` через `QPointer` на созданный
+`CollabHostService`).
+
 ## Коллектор
 
 Минимальный конфигурационный файл локального коллектора (`otelcol`):

@@ -1,4 +1,4 @@
-#include "Content/CollabModule/services/board_crdt_state.h"
+#include "Libs/Collab/board/board_crdt_state.h"
 
 #include <QJsonArray>
 

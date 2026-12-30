@@ -95,6 +95,10 @@ public:
 		QString* error = nullptr);
 	bool sendReplicaOperation(const PeerId& peer, const ReplicaOp& op,
 		QString* error = nullptr);
+	void relayBoardReplicaOperation(const QString& serviceId,
+		const QString& documentId, const ReplicaOp& op, const PeerId& exclude = {});
+	bool refreshPeerBoardView(const PeerId& peer, const QString& serviceId,
+		const QString& documentId);
 	bool broadcastReplicaOperation(const QString& serviceId,
 		const ReplicaOp& op, const PeerId& exclude = {},
 		QString* error = nullptr);
@@ -236,12 +240,19 @@ public:
 		const QString& subject = {}) const;
 
 	/// Presence документа: отправка своего кадра и список известных кадров.
+	QJsonObject diagnosticSummary() const;
+	bool isFanoutTreeActive(const QString& serviceId) const;
+	int fanoutActiveRelayCount(const QString& serviceId) const;
+	QString fanoutLocalParent(const QString& serviceId) const;
+	quint64 rootPresenceCopiesSent(const QString& serviceId) const;
+
 	bool sendPresence(const QString& serviceId, const QString& documentId,
 		const CollabPresence& presence, QString* error = nullptr);
 	QVector<CollabPresence> presence(const QString& serviceId,
 		const QString& documentId) const;
 	/// Участник только с правом просмотра (для настройки showObservers).
 	bool isPeerObserver(const QString& serviceId, const PeerId& peer) const;
+	QString localPresencePeerId() const;
 
 	/// Аренды блокировок: намерение редактировать карточку/объект.
 	bool acquireLock(const QString& serviceId, const QString& documentId,
@@ -264,11 +275,29 @@ public:
 
 	/// Состояние авторитета локального или подключённого сервиса.
 	std::optional<AuthorityState> authority(const QString& serviceId) const;
+	void setAuthorityTimings(const AuthorityTimings& timings);
+	AuthorityTimings authorityTimings() const;
+	/// Можно ли сейчас отправлять правки: false при NoLeader/Degraded/выборах/переезде.
+	bool isServiceWritable(const QString& serviceId) const;
 	/// Добавить заместителя с приоритетом (чем меньше priority, тем выше).
 	bool addSuccessor(const QString& serviceId, const QString& subject,
 		int priority, QString* error = nullptr);
-	/// Поднять сервис из резервной копии после отказа ведущего.
-	bool promoteStandby(const QString& serviceId, QString* error = nullptr);
+	bool addSuccessor(const QString& serviceId, const QString& subject,
+		int priority, const QString& mode, QString* error = nullptr);
+	bool removeSuccessor(const QString& serviceId, const QString& subject,
+		QString* error = nullptr);
+	/// Ручной подъём резерва: только при недоступном ведущем/NoLeader или force=true.
+	bool promoteStandby(const QString& serviceId, QString* error = nullptr,
+		bool force = false);
+	bool transferAuthority(const QString& serviceId, const QString& target,
+		QString* error = nullptr);
+	bool requestHandback(const QString& serviceId, QString* error = nullptr);
+	bool respondToHandback(const QString& serviceId, bool accept,
+		QString* error = nullptr);
+	bool respondToStandbyOffer(const QString& serviceId, bool accept,
+		bool always = false, QString* error = nullptr);
+	QVariantMap pendingStandbyOffer(const QString& serviceId) const;
+	QVariantMap pendingHandbackInfo(const QString& serviceId) const;
 	bool hasStandbyCopy(const QString& serviceId) const;
 	AccessPolicy standbyPolicy(const QString& serviceId) const;
 
@@ -304,6 +333,8 @@ signals:
 		const QString& itemId, const QString& holder, qint64 remainingMs,
 		const QString& reason);
 	void authorityChanged(const QString& serviceId);
+	void standbyOffered(const QString& serviceId, const QString& mode);
+	void handbackRequested(const QString& serviceId, const QString& requesterLabel);
 	void boardStateChanged(const QString& serviceId, const QString& documentId);
 	void rolesChanged(const QString& serviceId);
 	void inviteRedeemed(const QString& serviceId, const QString& role);

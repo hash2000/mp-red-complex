@@ -2,6 +2,7 @@
 #include "Content/CollabModule/services/collab_host_service.h"
 #include "Content/CollabModule/services/collab_names_service.h"
 #include "Libs/Collab/collab_presence.h"
+#include "Libs/Net/net_types.h"
 
 #include <QDateTime>
 #include <QHash>
@@ -45,6 +46,7 @@ public:
 	QHash<QString, QRectF> labelRects;
 	QHash<QString, QString> labelSubjects;
 	bool showObservers = true;
+	QByteArray localSelfPeer;
 
 	QPointF mapPoint(const QPointF& point) const {
 		return transform ? transform(point) : point;
@@ -54,7 +56,7 @@ public:
 		if (!host) {
 			return QStringLiteral("peer:%1").arg(presence.peerId);
 		}
-		return host->subjectForPeer(QByteArray::fromHex(presence.peerId.toLatin1()));
+		return host->subjectForPeer(normalizePeerId(presence.peerId.toLatin1()));
 	}
 
 	QString displayName(const CollabPresence& presence) const {
@@ -116,8 +118,10 @@ CollabPresenceOverlay::CollabPresenceOverlay(CollabHostService* host,
 	d->names = names;
 	d->serviceId = serviceId;
 	d->documentId = documentId;
-	setAttribute(Qt::WA_TransparentForMouseEvents, false);
-	setMouseTracking(true);
+	// Полностью прозрачный для мыши слой: панорама, выделение и drag на холсте
+	// не блокируются курсорами, переименование подписи выполняется через сервис имён.
+	setAttribute(Qt::WA_TransparentForMouseEvents, true);
+	setMouseTracking(false);
 
 	d->timer.setInterval(kAnimationIntervalMs);
 	connect(&d->timer, &QTimer::timeout, this, [this] { d->animate(); });
@@ -168,13 +172,18 @@ void CollabPresenceOverlay::refresh() {
 		update();
 		return;
 	}
+	d->localSelfPeer = normalizePeerId(d->host->localPresencePeerId().toLatin1());
 	const qint64 now = QDateTime::currentMSecsSinceEpoch();
 	QSet<QString> alive;
 	for (const auto& presence : d->host->presence(d->serviceId, d->documentId)) {
 		if (!presence.visible || presence.peerId.isEmpty()) {
 			continue;
 		}
-		const QByteArray peerId = QByteArray::fromHex(presence.peerId.toLatin1());
+		if (!d->localSelfPeer.isEmpty()
+			&& normalizePeerId(presence.peerId.toLatin1()) == d->localSelfPeer) {
+			continue;
+		}
+		const QByteArray peerId = normalizePeerId(presence.peerId.toLatin1());
 		if (!d->showObservers && d->host->isPeerObserver(d->serviceId, peerId)) {
 			continue;
 		}
@@ -216,7 +225,11 @@ void CollabPresenceOverlay::paintEvent(QPaintEvent*) {
 		if (!presence.visible || presence.peerId.isEmpty()) {
 			continue;
 		}
-		const QByteArray peerId = QByteArray::fromHex(presence.peerId.toLatin1());
+		if (!d->localSelfPeer.isEmpty()
+			&& normalizePeerId(presence.peerId.toLatin1()) == d->localSelfPeer) {
+			continue;
+		}
+		const QByteArray peerId = normalizePeerId(presence.peerId.toLatin1());
 		if (!d->showObservers && d->host->isPeerObserver(d->serviceId, peerId)) {
 			continue;
 		}

@@ -1,12 +1,11 @@
 #include "Libs/Collab/authority/authority_state.h"
+#include "Libs/Collab/authority/authority_util.h"
 
 #include <QJsonArray>
 #include <QJsonValue>
 #include <QtGlobal>
 
-namespace {
-
-QString statusName(AuthorityStatus status) {
+QString authorityStatusName(AuthorityStatus status) {
 	switch (status) {
 	case AuthorityStatus::Running:
 		return QStringLiteral("running");
@@ -17,10 +16,8 @@ QString statusName(AuthorityStatus status) {
 	case AuthorityStatus::NoLeader:
 		return QStringLiteral("no-leader");
 	}
-	return {};
+	return QStringLiteral("no-leader");
 }
-
-} // namespace
 
 AuthorityState::AuthorityState(const AuthorityTimings& timings)
 	: cfg(timings) {
@@ -54,6 +51,14 @@ QString AuthorityState::leader() const {
 	return leaderName;
 }
 
+QString AuthorityState::endpoint() const {
+	return endpointName;
+}
+
+void AuthorityState::setEndpoint(const QString& endpoint) {
+	endpointName = endpoint;
+}
+
 quint64 AuthorityState::epoch() const {
 	return epochValue;
 }
@@ -82,6 +87,14 @@ void AuthorityState::setStatus(AuthorityStatus status) {
 	state = status;
 }
 
+QString AuthorityState::reason() const {
+	return lastReason;
+}
+
+void AuthorityState::setReason(const QString& reason) {
+	lastReason = reason;
+}
+
 qint64 AuthorityState::lastHeartbeatMs() const {
 	return lastHeartbeat;
 }
@@ -91,7 +104,7 @@ void AuthorityState::setLeader(const QString& leader, quint64 epoch) {
 		return;
 	}
 	epochValue = epoch;
-	leaderName = leader;
+	leaderName = AuthorityIds::peerKey(leader);
 	state = leader.isEmpty() ? AuthorityStatus::NoLeader : AuthorityStatus::Running;
 }
 
@@ -101,19 +114,27 @@ bool AuthorityState::acceptEpoch(quint64 epoch) const {
 
 bool AuthorityState::applyHeartbeat(const QString& leader, quint64 epoch,
 	quint64 revision, const QStringList& members, qint64 nowMs) {
+	const QString leaderKey = AuthorityIds::peerKey(leader);
 	if (epoch < epochValue) {
 		return false;
 	}
-	if (epoch == epochValue && !leaderName.isEmpty() && leader != leaderName
-		&& leader > leaderName) {
+	if (epoch == epochValue && !leaderName.isEmpty() && leaderKey != leaderName
+		&& leaderKey > leaderName) {
 		return false;
 	}
 	epochValue = epoch;
-	leaderName = leader;
+	leaderName = leaderKey;
 	revisionValue = qMax(revisionValue, revision);
-	memberList = members;
+	memberList.clear();
+	for (const QString& member : members) {
+		const QString key = AuthorityIds::peerKey(member);
+		if (!key.isEmpty() && !memberList.contains(key)) {
+			memberList.append(key);
+		}
+	}
+	memberList.sort();
 	lastHeartbeat = nowMs;
-	state = leader.isEmpty() ? AuthorityStatus::NoLeader : AuthorityStatus::Running;
+	state = leaderKey.isEmpty() ? AuthorityStatus::NoLeader : AuthorityStatus::Running;
 	return true;
 }
 
@@ -135,7 +156,7 @@ qint64 AuthorityState::millisecondsWithoutHeartbeat(qint64 nowMs) const {
 }
 
 int AuthorityState::quorumSize() const {
-	return memberList.isEmpty() ? 1 : memberList.size() / 2 + 1;
+	return memberList.isEmpty() ? 0 : memberList.size() / 2 + 1;
 }
 
 bool AuthorityState::prepareTransfer(const QString& to, QString* error) {
@@ -161,7 +182,7 @@ bool AuthorityState::commitTransfer(qint64 nowMs) {
 	if (pending.isEmpty()) {
 		return false;
 	}
-	leaderName = pending;
+	leaderName = AuthorityIds::peerKey(pending);
 	pending.clear();
 	epochValue++;
 	lastHeartbeat = nowMs;
@@ -195,11 +216,12 @@ bool AuthorityState::applyChanged(const QString& owner, const QString& leader,
 	if (!owner.isEmpty()) {
 		ownerName = owner;
 	}
-	leaderName = leader;
+	leaderName = AuthorityIds::peerKey(leader);
+	endpointName.clear();
 	epochValue = epoch;
 	lastHeartbeat = nowMs;
 	lastReason = reason;
-	state = leader.isEmpty() ? AuthorityStatus::NoLeader : AuthorityStatus::Running;
+	state = leaderName.isEmpty() ? AuthorityStatus::NoLeader : AuthorityStatus::Running;
 	return true;
 }
 
@@ -208,11 +230,12 @@ QJsonObject AuthorityState::toJson() const {
 	object.insert(QStringLiteral("service"), serviceName);
 	object.insert(QStringLiteral("owner"), ownerName);
 	object.insert(QStringLiteral("leader"), leaderName);
+	object.insert(QStringLiteral("endpoint"), endpointName);
 	object.insert(QStringLiteral("epoch"),
 		QJsonValue(static_cast<qint64>(epochValue)));
 	object.insert(QStringLiteral("revision"),
 		QJsonValue(static_cast<qint64>(revisionValue)));
-	object.insert(QStringLiteral("status"), statusName(state));
+	object.insert(QStringLiteral("status"), authorityStatusName(state));
 	object.insert(QStringLiteral("members"),
 		QJsonArray::fromStringList(memberList));
 	object.insert(QStringLiteral("successors"),

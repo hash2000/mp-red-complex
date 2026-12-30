@@ -3,12 +3,9 @@
 
 #include <QByteArray>
 #include <QHash>
-#include <QPointer>
 
 #include <memory>
 #include <optional>
-
-class UsersService;
 
 /// Криптопримитивы прикладного E2E-слоя Collab.
 ///
@@ -39,20 +36,6 @@ private:
 	IdentityKeys keys;
 };
 
-/// Production-кодек поверх UsersService: ключи не покидают его pimpl.
-class UsersCollabCrypto final : public ICollabCrypto {
-public:
-	explicit UsersCollabCrypto(UsersService* users);
-
-	QByteArray seal(const QByteArray& recipientBoxPublicKey,
-		const QByteArray& plaintext) const override;
-	std::optional<QByteArray> open(const QByteArray& senderBoxPublicKey,
-		const QByteArray& sealed) const override;
-
-private:
-	QPointer<UsersService> users;
-};
-
 namespace CollabE2E {
 
 /// Конверт: [version 1][seq 8 big-endian][payload].
@@ -63,10 +46,11 @@ std::optional<QByteArray> decode(const QByteArray& plaintext,
 /// Групповой ключ комнаты и AEAD-конверт.
 QByteArray generateRoomKey();
 QByteArray sealGroup(const QByteArray& roomKey, quint64 epoch, quint16 channel,
-	quint64 seq, const QByteArray& payload);
+	quint64 seq, const QByteArray& payload, const QByteArray& extraAad = {});
 std::optional<QByteArray> openGroup(const QByteArray& roomKey,
 	const QByteArray& sealed, quint64* epoch = nullptr,
-	quint16* channel = nullptr, quint64* seq = nullptr);
+	quint16* channel = nullptr, quint64* seq = nullptr,
+	const QByteArray& extraAad = {});
 
 /// Защита от повторов входящих сообщений по (peer, channel, seq).
 class ReplayGuard {

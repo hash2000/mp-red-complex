@@ -41,11 +41,28 @@ enum class ServiceTrustMode {
 	Approval,   ///< строгое подтверждение
 };
 
-/// Полномочия сервиса: эпоха, ведущий и упорядоченные заместители.
+struct ServiceSuccessor {
+	QString subject;
+	QString mode = QStringLiteral("hot");
+	int priority = 0;
+	bool accepted = false;
+
+	QJsonObject toJson() const;
+	static ServiceSuccessor fromJson(const QJsonObject& object);
+};
+
+/// Полномочия сервиса: эпоха, текущий ведущий (peerId), его endpoint, владелец
+/// и упорядоченные по приоритету заместители.
 struct ServiceAuthority {
 	quint64 epoch = 0;
 	QString owner;
+	QString leader;
+	QString endpoint;
 	QStringList successors;
+	QVector<ServiceSuccessor> deputies;
+
+	void syncDeputiesFromSuccessors();
+	void syncSuccessorsFromDeputies();
 
 	QJsonObject toJson() const;
 	static ServiceAuthority fromJson(const QJsonObject& object);

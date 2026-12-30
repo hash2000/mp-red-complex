@@ -26,6 +26,24 @@ struct LocalAliasRecord {
 	QString target;
 };
 
+struct AuthorityVoteRecord {
+	QString serviceId;
+	quint64 maxSeenEpoch = 0;
+	quint64 lastVotedEpoch = 0;
+	QString votedCandidatePeerId;
+	QString votedTermNonce;
+	qint64 updatedAtMs = 0;
+};
+
+struct StandbySnapshotRecord {
+	QString serviceId;
+	QString mode = QStringLiteral("hot");
+	quint64 epoch = 0;
+	quint64 revision = 0;
+	QJsonObject state;
+	qint64 updatedAtMs = 0;
+};
+
 /// Хранилище сервисов узла. Реализация по умолчанию — CollabStorage (база
 /// типа `collab`); тесты и будущие серверы могут подставить своё.
 class ICollabStorage {
@@ -81,4 +99,39 @@ public:
 		qint64 nowMs, QString* error = nullptr) = 0;
 	virtual bool loadInviteUses(const QString& serviceId,
 		QVector<InviteUse>* uses, QString* error = nullptr) const = 0;
+
+	/// Журнал голосования и резервные снимки шага 21: реализации по умолчанию
+	/// безопасны для тестовых хранилищ без диска (переопределяются в CollabStorage).
+	virtual bool saveAuthorityVote(const AuthorityVoteRecord& vote,
+		QString* error = nullptr) {
+		Q_UNUSED(vote);
+		Q_UNUSED(error);
+		return true;
+	}
+	virtual bool loadAuthorityVote(const QString& serviceId,
+		AuthorityVoteRecord* vote, QString* error = nullptr) const {
+		Q_UNUSED(serviceId);
+		Q_UNUSED(vote);
+		Q_UNUSED(error);
+		return false;
+	}
+	virtual bool saveStandbySnapshot(const StandbySnapshotRecord& snapshot,
+		QString* error = nullptr) {
+		Q_UNUSED(snapshot);
+		Q_UNUSED(error);
+		return true;
+	}
+	virtual bool loadStandbySnapshot(const QString& serviceId,
+		StandbySnapshotRecord* snapshot, QString* error = nullptr) const {
+		Q_UNUSED(serviceId);
+		Q_UNUSED(snapshot);
+		Q_UNUSED(error);
+		return false;
+	}
+	virtual bool removeStandbySnapshot(const QString& serviceId,
+		QString* error = nullptr) {
+		Q_UNUSED(serviceId);
+		Q_UNUSED(error);
+		return true;
+	}
 };

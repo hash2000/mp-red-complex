@@ -4,6 +4,7 @@
 
 #include <QWidget>
 
+#include <functional>
 #include <memory>
 
 class Board;
@@ -53,6 +54,15 @@ public:
 	bool rubberBandActive() const;
 	/// Идёт перетаскивание/масштабирование/создание связи.
 	bool isInteracting() const;
+
+	/// Режим только для чтения: панорама, зум и простое выделение разрешены,
+	/// изменение модели через инструменты, меню и горячие клавиши запрещено.
+	void setReadOnly(bool readOnly);
+	bool isReadOnly() const;
+	/// Предикат права на действие ("move", "resize", "title", "content",
+	/// "delete", "order", "connection", "create") для itemId (пусто для общих).
+	void setItemEditPredicate(
+		std::function<bool(const QString& action, const QString& itemId)> predicate);
 
 	/// Начать редактирование текста простой карточки.
 	void beginEditing(BoardCard* card);

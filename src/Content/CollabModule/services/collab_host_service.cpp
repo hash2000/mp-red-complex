@@ -1,5 +1,6 @@
 #include "Content/CollabModule/services/collab_host_service.h"
-#include "Content/CollabModule/services/chat_journal.h"
+#include "Libs/Collab/board/board_crdt_state.h"
+#include "Libs/Collab/chat/chat_journal.h"
 #include "Content/CollabModule/services/sticker_pack_service.h"
 #include "Content/CollabModule/storage/board_database_storage.h"
 #include "Content/CollabModule/storage/collab_replica_storage.h"
@@ -9,9 +10,16 @@
 #include "Content/UsersModule/services/users_service.h"
 #include "Libs/Collab/access/access_messages.h"
 #include "Libs/Collab/access/document_rights.h"
+#include "Libs/Collab/access/room_board_rules.h"
+#include <QRegularExpression>
 #include "Libs/Collab/catalog/catalog_messages.h"
 #include "Libs/Collab/collab_messages.h"
+#include "Libs/Collab/authority/authority_election.h"
 #include "Libs/Collab/authority/authority_messages.h"
+#include "Libs/Collab/authority/authority_util.h"
+#include "Libs/Collab/authority/authority_voter.h"
+#include "Libs/Collab/fanout/fanout_messages.h"
+#include "Libs/Collab/fanout/fanout_router.h"
 #include "Libs/Collab/board/board_messages.h"
 #include "Libs/Collab/board/board_replica.h"
 #include "Libs/Collab/invite/invite_messages.h"
@@ -24,6 +32,7 @@
 #include "Libs/Engine/scripting/system_options/system_option.h"
 #include "Libs/Resources/resources.h"
 #include "Libs/Net/i_peer_channel.h"
+#include "Libs/Net/net_types.h"
 #include "Libs/Diag/metrics/metrics_service.h"
 
 #include <QJsonArray>
@@ -34,12 +43,14 @@
 #include <algorithm>
 
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <QDebug>
 #include <QDir>
 #include <QFileInfo>
 #include <QEventLoop>
 #include <QSet>
 #include <QStandardPaths>
+#include <QNetworkInterface>
 #include <QTimer>
 #include <QUuid>
 #include <QRegularExpression>
@@ -153,9 +164,60 @@ public:
 	struct ServiceRuntime {
 		QString serviceId;
 		bool hosting = false;
+		bool isLeader = false;
 		PeerId hostPeer;
 		QHash<QString, std::shared_ptr<DocumentRuntime>> documents;
 		QSet<PeerId> peers;
+	};
+
+	struct AuthorityTermState {
+		AuthorityVoter voter;
+		bool voterLoaded = false;
+		QStringList knownMembers;
+		QJsonObject memberEndpoints;
+		AuthorityElection campaign;
+		bool campaignActive = false;
+		QString lastSelfVotedNonce;
+		qint64 lastClaimSendMs = 0;
+		qint64 lastConnectAttemptMs = 0;
+		qint64 fastElectionAtMs = 0;
+		qint64 nextCycleAllowedMs = 0;
+		qint64 failoverStartedMs = 0;
+		qint64 lastCheckpointMs = 0;
+		QHash<PeerId, QString> standbyPeerModes;
+		bool draining = false;
+		bool transferActive = false;
+		QString transferKind;
+		QString transferTargetPeer;
+		quint64 transferBaseEpoch = 0;
+		qint64 transferStartedMs = 0;
+		quint64 pendingPrepareEpoch = 0;
+		QString pendingPrepareKind;
+		qint64 pendingPrepareReceivedMs = 0;
+	};
+
+	struct StandbyOfferState {
+		PeerId hostPeer;
+		QString mode = QStringLiteral("hot");
+		quint64 epoch = 0;
+	};
+
+	struct HandbackOfferState {
+		PeerId requesterPeer;
+		QString ownerUserHash;
+		quint64 epoch = 0;
+		qint64 receivedMs = 0;
+	};
+
+	struct RebindState {
+		PeerId targetLeader;
+		QString endpoint;
+		QString reason;
+		QStringList documentIds;
+		bool rightsReceived = false;
+		bool stateReceived = false;
+		qint64 startedMs = 0;
+		qint64 lastJoinSentMs = 0;
 	};
 
 	struct PresenceEntry {
@@ -188,6 +250,7 @@ public:
 		QObject::connect(mediaRetryTimer.get(), &QTimer::timeout, q,
 			[this] { retryMissingMedia(); });
 		mediaRetryTimer->start();
+		monotonicClock.start();
 	}
 
 	CollabHostService* q = nullptr;
@@ -212,6 +275,7 @@ public:
 	QHash<QString, int> participantColors;
 	QHash<QString, EffectiveRights> guestRights;
 	QHash<QString, QHash<PeerId, PresenceEntry>> presences;
+	QHash<QString, quint64> personalBoardRevisions;
 	QHash<QString, quint64> localPresenceSeq;
 	LockRegistry lockRegistry;
 	CollabMediaStore* mediaStore = nullptr;
@@ -254,6 +318,39 @@ public:
 	QHash<QString, AuthorityState> authorityStates;
 	QHash<QString, ServiceDescriptor> standbyDescriptors;
 	QHash<QString, AccessPolicy> standbyPolicies;
+	AuthorityTimings authorityTimings;
+	QElapsedTimer monotonicClock;
+	QTimer* heartbeatTimerPtr = nullptr;
+	QTimer* failureTimerPtr = nullptr;
+	QHash<QString, AuthorityTermState> authorityTerms;
+	QHash<QString, StandbyOfferState> pendingStandbyOffers;
+	QHash<QString, HandbackOfferState> pendingHandbacks;
+	QHash<QString, RebindState> rebinds;
+	QHash<QString, QSet<QString>> preApprovedMemberSubjects;
+	QHash<QString, QStringList> standbyMemberSubjects;
+	QHash<QString, QString> acceptedStandbyModes;
+	QHash<QString, ServiceDescriptor> lastKnownDescriptors;
+	QHash<QString, QVariantMap> publishedAuthorityMaps;
+	QHash<PeerId, IdentityCard> sessionCards;
+	QHash<PeerId, quint16> peerListenPorts;
+	struct ServiceFanoutState {
+		FanoutRouter router;
+		quint64 epoch = 0;
+		quint64 builtEpoch = 0;
+		bool builtOnce = false;
+		bool localActive = false;
+		bool wasTreeActive = false;
+		bool dirty = false;
+		qint64 lastBuildMs = 0;
+		QSet<QString> movedChildren;
+		QHash<QString, QString> endpoints;
+		QHash<QString, bool> relayConsent;
+		QHash<QString, qint64> lastAttachSentMs;
+		quint64 rootPresenceCopies = 0;
+	};
+	QHash<QString, ServiceFanoutState> fanoutStates;
+	qint64 lastFanoutTickMs = 0;
+	QHash<PeerId, QString> peerUserHashByPeer;
 	int lockTick = 0;
 	QString lastError;
 	bool shuttingDown = false;
@@ -326,9 +423,18 @@ public:
 				static_cast<double>(policies.value(descriptor.id).revision()));
 		}
 		metricGauge("redcomplex.collab.policy.revision", policyRevision);
-		// Ветки ретрансляции появятся вместе с суперпирами/relay-tree.
-		metricGauge("redcomplex.collab.fanout.relays", 0);
-		metricGauge("redcomplex.collab.fanout.copies", 0);
+		qint64 activeRelays = 0;
+		for (auto it = fanoutStates.constBegin(); it != fanoutStates.constEnd(); ++it) {
+			if (isLocalActiveLeader(it.key()) && it.value().router.isTreeActive()) {
+				activeRelays += it.value().router.relayIds().size();
+			}
+		}
+		metricGauge("redcomplex.collab.fanout.relays", activeRelays);
+		metricGauge("redcomplex.collab.net.relayed",
+			network ? network->relayedSessionCount() : 0);
+		const auto natInfo = network ? network->natMapping() : NatMappingInfo{};
+		metricGauge("redcomplex.collab.nat.mapped", natInfo.mapped ? 1.0 : 0.0);
+		metricGauge("redcomplex.collab.nat.cgnat", natInfo.cgnatOrDoubleNat ? 1.0 : 0.0);
 	}
 
 	quint64 policyRevisionFor(const QString& serviceId) const {
@@ -381,15 +487,8 @@ public:
 	EffectiveRights ownerRights(const ServiceDescriptor& descriptor,
 		const AccessPolicy& policy,
 		const QVector<RightDeclaration>& declarations) const {
-		EffectiveRights rights;
-		rights.revision = policy.revision();
-		rights.epoch = descriptor.authority.epoch;
-		for (const auto& declaration : declarations) {
-			rights.values.insert(declaration.key,
-				declaration.type == RightType::Bool
-					? QVariant(true) : declaration.defaultValue);
-		}
-		return rights;
+		return RoomBoardRules::ownerRights(descriptor, policy, declarations);
+
 	}
 
 	void loadPolicies() {
@@ -420,23 +519,9 @@ public:
 		if (!descriptor) {
 			return std::nullopt;
 		}
-		const QString effectiveSubject = subject.trimmed().isEmpty()
-			? QStringLiteral("all") : subject;
-		const AccessPolicy policy = policies.value(serviceId);
-		const ServiceDocument* document = findDocument(*descriptor, documentId);
-		const QString documentClass = document ? document->documentClass : QString();
-		const QString documentKey = document ? document->id : documentId;
-		const QVector<RightDeclaration> declarations =
-			DocumentRights::declarationsFor(documentClass);
-		if (isOwnerSubject(*descriptor, effectiveSubject)) {
-			return ownerRights(*descriptor, policy, declarations);
-		}
-		if (!itemId.isEmpty()) {
-			return policy.effective(effectiveSubject, declarations, documentClass,
-				documentKey, itemId);
-		}
-		return policy.effectiveForDocument(effectiveSubject, declarations,
-			documentClass, documentKey);
+		return RoomBoardRules::rightsForSubject(*descriptor, policies.value(serviceId),
+			subject, documentId, itemId);
+
 	}
 
 	QString bareSubject(const QString& subject) const {
@@ -446,11 +531,8 @@ public:
 
 	bool isOwnerSubject(const ServiceDescriptor& descriptor,
 		const QString& subject) const {
-		if (descriptor.owner.isEmpty()) {
-			return false;
-		}
-		return descriptor.owner == subject
-			|| descriptor.owner == bareSubject(subject);
+		return RoomBoardRules::isOwnerSubject(descriptor, subject);
+
 	}
 
 	bool isTrustedSubject(const QString& serviceId, const QString& subject) const {
@@ -470,13 +552,8 @@ public:
 
 	bool allowedByRights(const EffectiveRights& rights, const QString& key,
 		const QString& itemId) const {
-		if (!itemId.isEmpty()) {
-			const QVariant item = rights.itemValue(itemId, key, QVariant());
-			if (item.isValid()) {
-				return item.toBool();
-			}
-		}
-		return rights.allowed(key, false);
+		return RoomBoardRules::allowedByRights(rights, key, itemId);
+
 	}
 
 	QString remoteDocumentClass(const QString& serviceId, const QString& documentId) const {
@@ -522,13 +599,9 @@ public:
 		if (!descriptor) {
 			return false;
 		}
-		const ServiceDocument* document = findDocument(*descriptor, documentId);
-		const QString key = DocumentRights::editKey(
-			document ? document->documentClass : QString());
-		const QString subject = peerUsers.value(peer);
-		const auto rights = rightsForSubject(serviceId,
-			subject.isEmpty() ? QStringLiteral("all") : subject, documentId);
-		return rights && allowedByRights(*rights, key, QString());
+		return RoomBoardRules::canEdit(*descriptor, policies.value(serviceId),
+			peerUsers.value(peer), documentId);
+
 	}
 
 	bool canPeerView(const PeerId& peer, const QString& serviceId,
@@ -537,13 +610,9 @@ public:
 		if (!descriptor) {
 			return false;
 		}
-		const ServiceDocument* document = findDocument(*descriptor, documentId);
-		const QString key = DocumentRights::viewKey(
-			document ? document->documentClass : QString());
-		const QString subject = peerUsers.value(peer);
-		const auto rights = rightsForSubject(serviceId,
-			subject.isEmpty() ? QStringLiteral("all") : subject, documentId);
-		return rights && allowedByRights(*rights, key, QString());
+		return RoomBoardRules::canView(*descriptor, policies.value(serviceId),
+			peerUsers.value(peer), documentId);
+
 	}
 
 	QString editKeyFor(const QString& serviceId, const QString& documentId) const {
@@ -614,6 +683,10 @@ public:
 		if (!runtime || !runtime->hosting) {
 			return;
 		}
+		if (isLeaderFanoutTreeActive(serviceId)
+			&& relayPresenceTree(serviceId, documentId, presence)) {
+			return;
+		}
 		const bool aoi = optionBool(SystemOptions::kCollabPresenceAoi, true);
 		const QByteArray payload = CollabMessages::encodePresence(
 			presence, serviceId, documentId);
@@ -636,6 +709,9 @@ public:
 				}
 			}
 			sendToChannel(peer, kCollabPresenceChannel, payload);
+			if (isLocalActiveLeader(serviceId)) {
+				fanoutStates[serviceId].rootPresenceCopies++;
+			}
 		}
 	}
 
@@ -669,19 +745,27 @@ public:
 				metricCounter("redcomplex.collab.presence.dropped");
 				return;
 			}
-			incoming.peerId = QString::fromLatin1(peer.toHex());
+			const PeerId canonicalSender = normalizePeerId(peer);
+			incoming.peerId = QString::fromLatin1(canonicalSender);
 			incoming.name.clear();
 			incoming.color.clear();
 			incoming.doc = documentId;
-			entries.insert(peer, PresenceEntry{ incoming, now });
+			entries.insert(canonicalSender, PresenceEntry{ incoming, now });
 			metricCounter("redcomplex.collab.presence.messages");
 			q->notifyPresenceChanged(serviceId, documentId);
-			relayPresence(serviceId, documentId, incoming, peer);
+			relayPresence(serviceId, documentId, incoming, canonicalSender);
 		}
 		else {
-			PeerId origin = QByteArray::fromHex(incoming.peerId.toLatin1());
-			if (origin.isEmpty()) {
-				origin = peer;
+			// Напрямую от участника принимаем только транспортный peer сессии;
+			// поле peer в JSON доверяем только в кадрах, ретранслированных ведущим.
+			const PeerId senderPeer = normalizePeerId(peer);
+			const PeerId hostPeer = normalizePeerId(runtime->hostPeer);
+			PeerId origin = senderPeer;
+			if (!hostPeer.isEmpty() && senderPeer == hostPeer) {
+				const PeerId confirmed = normalizePeerId(incoming.peerId.toLatin1());
+				if (!confirmed.isEmpty()) {
+					origin = confirmed;
+				}
 			}
 			const auto existing = entries.constFind(origin);
 			if (existing != entries.constEnd() && incoming.seq != 0
@@ -689,7 +773,7 @@ public:
 				metricCounter("redcomplex.collab.presence.dropped");
 				return;
 			}
-			incoming.peerId = QString::fromLatin1(origin.toHex());
+			incoming.peerId = QString::fromLatin1(origin);
 			incoming.name.clear();
 			incoming.color.clear();
 			incoming.doc = documentId;
@@ -800,19 +884,139 @@ public:
 			? QString::fromLatin1(network->localPeerId().toHex()) : QString();
 	}
 
-	bool canPeerEditItem(const PeerId& peer, const QString& serviceId,
-		const QString& documentId, const QString& itemId) const {
+	bool canPeerItemKey(const PeerId& peer, const QString& serviceId,
+		const QString& documentId, const QString& key,
+		const QString& itemId = {}) const {
 		const auto descriptor = localCatalog.service(serviceId);
 		if (!descriptor) {
 			return false;
 		}
-		const ServiceDocument* document = findDocument(*descriptor, documentId);
-		const QString key = DocumentRights::editKey(
-			document ? document->documentClass : QString());
-		const QString subject = peerUsers.value(peer);
-		const auto rights = rightsForSubject(serviceId,
-			subject.isEmpty() ? QStringLiteral("all") : subject, documentId, itemId);
-		return rights && allowedByRights(*rights, key, itemId);
+		return RoomBoardRules::canItemKey(*descriptor, policies.value(serviceId),
+			peerUsers.value(peer), documentId, key, itemId);
+
+	}
+
+	bool canPeerCreateKind(const PeerId& peer, const QString& serviceId,
+		const QString& documentId, const QString& kind) const {
+		const auto descriptor = localCatalog.service(serviceId);
+		if (!descriptor) {
+			return false;
+		}
+		return RoomBoardRules::canCreateKind(*descriptor, policies.value(serviceId),
+			peerUsers.value(peer), documentId, kind);
+
+	}
+
+	static QHash<QString, QJsonObject> boardItemsById(const QJsonObject& state) {
+		QHash<QString, QJsonObject> result;
+		const QJsonArray items = state.value(QStringLiteral("items")).toArray();
+		for (const auto& value : items) {
+			const QJsonObject item = value.toObject();
+			const QString id = item.value(QStringLiteral("id")).toString();
+			if (!id.isEmpty()) {
+				result.insert(id, item);
+			}
+		}
+		return result;
+	}
+
+	QString primaryDocumentId(const QString& serviceId) const {
+		const auto descriptor = localCatalog.service(serviceId);
+		if (descriptor && !descriptor->document.id.isEmpty()) {
+			return descriptor->document.id;
+		}
+		const ServiceRuntime* runtime = runtimeFor(serviceId);
+		if (runtime && !runtime->documents.isEmpty()) {
+			return runtime->documents.constBegin().key();
+		}
+		return {};
+	}
+
+	bool canPeerPerformBoardOp(const PeerId& peer, const QString& serviceId,
+		const QString& documentId, const QString& type,
+		const QJsonObject& payload, QString* deniedKey) const {
+		const auto descriptor = localCatalog.service(serviceId);
+		const ServiceRuntime* runtime = runtimeFor(serviceId);
+		if (!descriptor || !runtime) {
+			if (deniedKey) {
+				*deniedKey = QStringLiteral("board.card.content.edit");
+			}
+			return false;
+		}
+		QJsonObject currentBoardState;
+		bool legacyShapeExists = false;
+		const auto docIt = runtime->documents.constFind(documentId);
+		if (docIt != runtime->documents.constEnd() && docIt.value()) {
+			if (docIt.value()->boardState) {
+				currentBoardState = docIt.value()->boardState->state();
+			}
+			if (docIt.value()->board) {
+				const QString shapeId = payload.value(QStringLiteral("shape"))
+					.toObject().value(QStringLiteral("id")).toString();
+				for (const auto& shape : docIt.value()->board->shapes()) {
+					if (shape.id == shapeId) {
+						legacyShapeExists = true;
+						break;
+					}
+				}
+			}
+		}
+		return RoomBoardRules::canPerformBoardOp(*descriptor, policies.value(serviceId),
+			peerUsers.value(peer), documentId, currentBoardState, legacyShapeExists,
+			type, payload, deniedKey);
+
+	}
+
+	bool canPeerModifyBoardItem(const PeerId& peer, const QString& serviceId,
+		const QString& documentId, const QJsonObject& oldItem,
+		const QJsonObject& newItem, QString* deniedKey) const {
+		const auto descriptor = localCatalog.service(serviceId);
+		if (!descriptor) {
+			return false;
+		}
+		return RoomBoardRules::canModifyBoardItem(*descriptor, policies.value(serviceId),
+			peerUsers.value(peer), documentId, oldItem, newItem, deniedKey);
+
+	}
+
+	QJsonObject projectBoardItemForPeer(const PeerId& peer, const QString& serviceId,
+		const QString& documentId, QJsonObject item) const {
+		const auto descriptor = localCatalog.service(serviceId);
+		if (!descriptor) {
+			return item;
+		}
+		return RoomBoardRules::projectBoardItem(*descriptor, policies.value(serviceId),
+			peerUsers.value(peer), documentId, item);
+
+	}
+
+	QJsonObject projectBoardStateForPeer(const PeerId& peer,
+		const QString& serviceId, const QString& documentId,
+		const QJsonObject& state) const {
+		const auto descriptor = localCatalog.service(serviceId);
+		if (!descriptor) {
+			return state;
+		}
+		return RoomBoardRules::projectBoardState(*descriptor, policies.value(serviceId),
+			peerUsers.value(peer), documentId, state);
+
+	}
+
+	ReplicaOp projectReplicaOpForPeer(const PeerId& peer,
+		const QString& serviceId, const QString& documentId,
+		const ReplicaOp& op) const {
+		if (op.type != QLatin1String("add")) {
+			return op;
+		}
+		ReplicaOp projected = op;
+		QJsonObject payload = projected.payload;
+		QJsonObject item = payload.value(QStringLiteral("item")).toObject();
+		if (!item.isEmpty()) {
+			item = projectBoardItemForPeer(peer, serviceId, documentId, item);
+			payload.insert(QStringLiteral("item"), item);
+			projected.payload = payload;
+		}
+		return projected;
 	}
 
 	bool canPeerSteal(const PeerId& peer, const QString& serviceId,
@@ -862,8 +1066,35 @@ public:
 
 		if (runtime->hosting) {
 			if (type == QStringLiteral("lock-request")) {
-				if (!canPeerEditItem(peer, message->service, message->document,
-					message->item)) {
+				const QString intentKey = body.value(QStringLiteral("key")).toString();
+				const QStringList allowedIntentKeys = {
+					QStringLiteral("board.card.move"),
+					QStringLiteral("board.card.resize"),
+					QStringLiteral("board.card.title.edit"),
+					QStringLiteral("board.card.content.edit") };
+				bool lockAllowed = false;
+				if (allowedIntentKeys.contains(intentKey)) {
+					lockAllowed = canPeerItemKey(peer, message->service,
+						message->document, intentKey, message->item);
+				}
+				else {
+					const QString editKey = editKeyFor(message->service,
+						message->document);
+					if (editKey.startsWith(QStringLiteral("board."))) {
+						for (const QString& candidate : allowedIntentKeys) {
+							if (canPeerItemKey(peer, message->service,
+								message->document, candidate, message->item)) {
+								lockAllowed = true;
+								break;
+							}
+						}
+					}
+					else {
+						lockAllowed = canPeerItemKey(peer, message->service,
+							message->document, editKey, message->item);
+					}
+				}
+				if (!lockAllowed) {
 					sendLockDenied(peer, message->service, message->document,
 						message->item, QString(), 0,
 						QStringLiteral("Нет права на редактирование."));
@@ -1052,57 +1283,6 @@ public:
 			? descriptor.owner : descriptor.authority.owner;
 	}
 
-	void sendAuthorityHeartbeat(const QString& serviceId,
-		const PeerId& onlyPeer = {}) {
-		const auto descriptor = localCatalog.service(serviceId);
-		if (!descriptor || !network || !network->isRunning()) {
-			return;
-		}
-		const auto* runtime = runtimeFor(serviceId);
-		if (!runtime || !runtime->hosting) {
-			return;
-		}
-		const QString leader = localHolder();
-		QStringList members;
-		members.append(leader);
-		for (const auto& peer : runtime->peers) {
-			members.append(QString::fromLatin1(peer.toHex()));
-		}
-		const quint64 epoch = descriptor->authority.epoch;
-		const quint64 revision = descriptor->revision;
-		const QByteArray payload = AuthorityMessages::encodeHeartbeat(serviceId,
-			leader, epoch, revision, members);
-		if (onlyPeer.isEmpty()) {
-			for (const auto& peer : runtime->peers) {
-				sendToChannel(peer, kControlChannel, payload);
-			}
-		}
-		else {
-			sendToChannel(onlyPeer, kControlChannel, payload);
-		}
-		AuthorityState& state = authorityStates[serviceId];
-		state.setService(serviceId);
-		state.setOwner(authorityOwner(*descriptor));
-		state.setSuccessors(descriptor->authority.successors);
-		state.applyHeartbeat(leader, epoch, revision, members,
-			QDateTime::currentMSecsSinceEpoch());
-	}
-
-	void sendAuthorityHeartbeats() {
-		for (const auto& descriptor : localCatalog.services()) {
-			sendAuthorityHeartbeat(descriptor.id);
-		}
-	}
-
-	void sendStandbyApply(const PeerId& peer, const QString& serviceId) {
-		const auto descriptor = localCatalog.service(serviceId);
-		if (!descriptor) {
-			return;
-		}
-		sendToChannel(peer, kControlChannel, AuthorityMessages::encodeStandbyApply(
-			serviceId, descriptor->toJson(), policies.value(serviceId).toJson()));
-	}
-
 	void sendBoardState(const PeerId& peer, const QString& serviceId,
 		const QString& documentId) {
 		auto* runtime = runtimeFor(serviceId);
@@ -1113,10 +1293,16 @@ public:
 		if (document == runtime->documents.constEnd()) {
 			return;
 		}
+		const bool standbyReplica = termState(serviceId).standbyPeerModes.contains(peer);
+		if (!standbyReplica && !canPeerView(peer, serviceId, documentId)) {
+			return;
+		}
+		const QString personalKey = serviceId + QLatin1Char('\n') + documentId
+			+ QLatin1Char('\n') + QString::fromLatin1(normalizePeerId(peer));
 		const auto& replica = *document.value()->boardState;
 		if (replica.isEmpty()) {
 			// Документ доски мог быть открыт до привязки к сервису. Тогда
-			// отдаём сохранённый файл сервиса как начальный снимок.
+			// отдаём сохранённый файл сервиса как начальный снимок (после проекции прав).
 			const auto descriptor = q->service(serviceId);
 			if (descriptor && descriptor->document.storageKind
 				== QStringLiteral("file")
@@ -1145,18 +1331,23 @@ public:
 					const QJsonObject state = QJsonDocument::fromJson(
 						*bytes).object();
 					if (!state.isEmpty()) {
+						const quint64 personalRevision = replica.revision()
+							+ (++personalBoardRevisions[personalKey]);
 						sendToChannel(peer, kCollabDocumentChannel,
-							BoardMessages::encodeState(serviceId, documentId, 1,
-								QStringLiteral("storage"), state));
+							BoardMessages::encodeState(serviceId, documentId,
+								personalRevision, QStringLiteral("storage"),
+								standbyReplica ? state : projectBoardStateForPeer(peer, serviceId, documentId, state)));
 						return;
 					}
 				}
 			}
 			return;
 		}
+		const quint64 personalRevision = replica.revision()
+			+ (++personalBoardRevisions[personalKey]);
 		sendToChannel(peer, kCollabDocumentChannel, BoardMessages::encodeState(
-			serviceId, documentId, replica.revision(), replica.author(),
-			replica.state()));
+			serviceId, documentId, personalRevision, replica.author(),
+			standbyReplica ? replica.state() : projectBoardStateForPeer(peer, serviceId, documentId, replica.state())));
 	}
 
 	void attachMediaStoreSignals(CollabMediaStore* store) const {
@@ -1608,13 +1799,66 @@ public:
 		if (!runtime) {
 			return;
 		}
-		if (runtime->hosting
-			&& !canPeerEdit(peer, message->service, message->document)) {
+		const bool activeLeaderHere = isLocalActiveLeader(message->service);
+		if (activeLeaderHere) {
+			const quint64 msgEpoch = static_cast<quint64>(
+				body.value(QStringLiteral("epoch")).toInteger(0));
+			if (termState(message->service).draining
+				|| (msgEpoch != 0 && msgEpoch != currentServiceEpoch(message->service))) {
+				metricCounter("redcomplex.collab.denied");
+				sendAccessDenied(peer, message->service, QStringLiteral("authority.epoch"),
+					message->document, QStringLiteral("Устаревшая эпоха ведущего — переподключитесь."));
+				sendAuthorityHeartbeat(message->service, peer);
+				return;
+			}
+		}
+		else if (runtime->hosting) {
+			metricCounter("redcomplex.collab.denied");
+			return;
+		}
+		if (activeLeaderHere
+			&& !message->state.contains(QStringLiteral("items"))) {
+			if (!canPeerEdit(peer, message->service, message->document)) {
+				metricCounter("redcomplex.collab.denied");
+				sendAccessDenied(peer, message->service,
+					editKeyFor(message->service, message->document),
+					message->document, QStringLiteral("Нет права на снимок доски."));
+				return;
+			}
+		}
+		else if (activeLeaderHere) {
+			const auto currentDoc = runtime->documents.constFind(message->document);
+			if (currentDoc == runtime->documents.constEnd()
+				|| !currentDoc.value() || !currentDoc.value()->boardState) {
+				return;
+			}
+			const QJsonObject currentState = currentDoc.value()->boardState->state();
+			QString deniedKey;
+			const auto descriptor = localCatalog.service(message->service);
+			const bool allowed = descriptor && RoomBoardRules::validateBoardStateDiff(
+				*descriptor, policies.value(message->service), peerUsers.value(peer),
+				message->document, currentState, message->state, &deniedKey);
+			if (!allowed) {
+				if (deniedKey.isEmpty()) {
+					deniedKey = QStringLiteral("board.card.content.edit");
+				}
+				metricCounter("redcomplex.collab.denied");
+				recordAudit(message->service, QStringLiteral("board.state.denied"),
+					QStringLiteral("peer:") + QString::fromLatin1(normalizePeerId(peer)),
+					deniedKey);
+				sendAccessDenied(peer, message->service, deniedKey,
+					message->document, QStringLiteral("Снимок содержит операции без права."));
+				return;
+			}
+		}
+		if (!activeLeaderHere && (runtime->hostPeer.isEmpty()
+			|| normalizePeerId(peer) != normalizePeerId(runtime->hostPeer))) {
+			metricCounter("redcomplex.collab.denied");
 			return;
 		}
 		auto document = runtime->documents.find(message->document);
 		if (document == runtime->documents.end()) {
-			if (runtime->hosting) {
+			if (activeLeaderHere) {
 				return;
 			}
 			documentRuntime(*runtime, message->document);
@@ -1625,10 +1869,20 @@ public:
 			message->author)) {
 			return;
 		}
-		if (runtime->hosting) {
-			fanout(*runtime, BoardMessages::encodeState(message->service,
-				message->document, message->revision, message->author,
-				message->state), peer);
+		if (activeLeaderHere) {
+			for (const auto& targetPeer : runtime->peers) {
+				if (targetPeer != peer && canPeerView(targetPeer, message->service,
+					message->document)) {
+					sendBoardState(targetPeer, message->service, message->document);
+				}
+			}
+		}
+		else {
+			noteRebindState(peer, message->service);
+			if (standbyDescriptors.contains(message->service)) {
+				saveStandbyCheckpoint(message->service,
+					acceptedStandbyModes.value(message->service, QStringLiteral("hot")));
+			}
 		}
 		q->notifyBoardStateChanged(message->service, message->document);
 	}
@@ -2000,141 +2254,93 @@ public:
 		return result;
 	}
 
-	bool shouldPromote(const QString& serviceId) const {
-		const auto state = authorityStates.constFind(serviceId);
-		if (state == authorityStates.constEnd()) {
-			return false;
-		}
-		const QStringList successors = state.value().successors();
-		return !successors.isEmpty() && successors.first() == localSubject();
-	}
-
-	void schedulePromotion(const QString& serviceId) {
-		if (!shouldPromote(serviceId)) {
-			return;
-		}
-		QTimer::singleShot(0, q, [q = q, serviceId] {
-			QString error;
-			if (!q->promoteStandby(serviceId, &error)) {
-				qWarning() << "CollabHostService: standby promotion failed for"
-					<< serviceId << error;
-			}
-		});
-	}
-
-	void markAuthorityDegradedForPeer(const PeerId& peer) {
-		for (auto it = authorityStates.begin(); it != authorityStates.end(); ++it) {
-			const auto* runtime = runtimeFor(it.key());
-			if (runtime && !runtime->hosting && runtime->hostPeer == peer) {
-				it.value().setStatus(AuthorityStatus::Degraded);
-				q->notifyAuthorityChanged(it.key());
-				schedulePromotion(it.key());
-			}
-		}
-	}
-
-	void tickAuthorityFailures() {
-		const qint64 now = QDateTime::currentMSecsSinceEpoch();
-		for (auto it = authorityStates.begin(); it != authorityStates.end(); ++it) {
-			const auto* runtime = runtimeFor(it.key());
-			if (!runtime || runtime->hosting) {
-				continue;
-			}
-			if (it.value().failed(now)
-				&& it.value().status() != AuthorityStatus::Degraded) {
-				it.value().setStatus(AuthorityStatus::Degraded);
-				q->notifyAuthorityChanged(it.key());
-				schedulePromotion(it.key());
-			}
-		}
-	}
-
-	void sendAuthorityAck(const PeerId& peer, const QString& serviceId,
-		const QString& candidate, quint64 epoch, bool accepted,
-		const QString& reason) {
-		sendToChannel(peer, kControlChannel, AuthorityMessages::encodeAck(
-			serviceId, localHolder(), candidate, epoch, accepted, reason));
-	}
-
-	void handleAuthorityMessage(const PeerId& peer, const QString& type,
-		const QJsonObject& body) {
-		QString error;
-		const auto message = AuthorityMessages::fromDecoded(type, body, &error);
-		if (!message) {
-			return;
-		}
-		ServiceRuntime* runtime = runtimeFor(message->service);
-		if (!runtime) {
-			return;
-		}
-		const qint64 now = QDateTime::currentMSecsSinceEpoch();
-		if (type == QStringLiteral("standby-apply")) {
-			const auto descriptor = ServiceDescriptor::fromJson(
-				message->descriptor, &error);
-			if (!descriptor || descriptor->id != message->service) {
-				return;
-			}
-			const auto policy = AccessPolicy::fromJson(message->policy, &error);
-			standbyDescriptors.insert(message->service, *descriptor);
-			if (policy) {
-				standbyPolicies.insert(message->service, *policy);
-			}
-			q->notifyAuthorityChanged(message->service);
-			return;
-		}
-		if (type == QStringLiteral("authority-heartbeat")) {
-			if (runtime->hosting) {
-				return;
-			}
-			AuthorityState& state = authorityStates[message->service];
-			state.setService(message->service);
-			const auto remote = remoteCatalogs.constFind(runtime->hostPeer);
-			if (remote != remoteCatalogs.constEnd()) {
-				const auto descriptor = remote->service(message->service);
-				if (descriptor) {
-					state.setOwner(authorityOwner(*descriptor));
-					state.setSuccessors(descriptor->authority.successors);
-				}
-			}
-			const quint64 previousEpoch = state.epoch();
-			if (state.applyHeartbeat(message->leader, message->epoch,
-				message->revision, message->members, now)) {
-				if (message->epoch > previousEpoch) {
-					q->clearLocks(message->service);
-				}
-				q->notifyAuthorityChanged(message->service);
-			}
-			return;
-		}
-		if (type == QStringLiteral("authority-changed")) {
-			if (runtime->hosting) {
-				return;
-			}
-			AuthorityState& state = authorityStates[message->service];
-			state.setService(message->service);
-			const quint64 previousEpoch = state.epoch();
-			if (state.applyChanged(message->owner, message->leader,
-				message->epoch, message->reason, now)) {
-				if (message->epoch > previousEpoch) {
-					q->clearLocks(message->service);
-				}
-				q->notifyAuthorityChanged(message->service);
-			}
-			return;
-		}
-		if (type == QStringLiteral("authority-claim")) {
-			AuthorityState& state = authorityStates[message->service];
-			bool accepted = state.acceptEpoch(message->epoch);
-			if (accepted && !message->members.isEmpty()
-				&& !message->members.contains(localHolder())) {
-				accepted = false;
-			}
-			sendAuthorityAck(peer, message->service, message->candidate,
-				message->epoch, accepted,
-				accepted ? QString()
-					: QStringLiteral("Эпоха или состав не подтверждены."));
-		}
-	}
+	qint64 authorityNowMs() const;
+	QString selfPeerKey() const;
+	QString selfUserHash() const;
+	QString localEndpointText() const;
+	AuthorityTermState& termState(const QString& serviceId);
+	void persistVoterSnapshot(const QString& serviceId, const AuthorityVoterSnapshot& snapshot);
+	void persistCurrentVoter(const QString& serviceId);
+	QByteArray signAuthority(const QByteArray& data) const;
+	std::optional<IdentityCard> sessionCardFor(const PeerId& peer);
+	bool verifyAuthoritySignature(const PeerId& senderPeer, const AuthorityMessage& message);
+	void refreshSessionCards();
+	bool sessionConnected(const PeerId& peerId) const;
+	void connectPeerEndpoint(const PeerId& peerId, const QString& endpoint);
+	void sendSignedAuthority(const PeerId& peer, AuthorityMessage message);
+	bool isLocalActiveLeader(const QString& serviceId) const;
+	quint64 currentServiceEpoch(const QString& serviceId) const;
+	bool isServiceWritable(const QString& serviceId) const;
+	QStringList successorSubjectsFor(const ServiceDescriptor& descriptor) const;
+	bool isSuccessorSubject(const ServiceDescriptor& descriptor, const QString& subject,
+		QString* modeOut = nullptr, int* rankOut = nullptr) const;
+	bool localHoldsAcceptedReplica(const QString& serviceId, QString* modeOut = nullptr) const;
+	QString deputyModeForSubject(const ServiceDescriptor& descriptor, const QString& subject) const;
+	void rememberServiceDescriptor(const QString& serviceId, const ServiceDescriptor& descriptor);
+	void maybeSendStandbyOffer(const PeerId& peer, const QString& serviceId);
+	void sendAuthorityHeartbeat(const QString& serviceId, const PeerId& onlyPeer = {});
+	void sendAuthorityHeartbeats();
+	void sendStandbyApplyTo(const PeerId& peer, const QString& serviceId);
+	void sendStandbyApply(const PeerId& peer, const QString& serviceId);
+	QStringList standbySubjectsForMessage(const QString& serviceId) const;
+	void handleAuthorityMessage(const PeerId& peer, const QString& type, const QJsonObject& body);
+	void handleAuthorityClaim(const PeerId& senderPeer, const AuthorityMessage& message);
+	void handleAuthorityAck(const PeerId& senderPeer, const AuthorityMessage& message);
+	void handleAuthorityChanged(const PeerId& senderPeer, const AuthorityMessage& message);
+	void handleStandbyOffer(const PeerId& senderPeer, const AuthorityMessage& message);
+	void handleStandbyResponse(const PeerId& senderPeer, const AuthorityMessage& message);
+	void acceptStandbyOffer(const QString& serviceId, const PeerId& hostPeer,
+		const QString& mode, bool rememberAccepted);
+	void packReplicaState(const QString& serviceId, QJsonObject* outState) const;
+	void restoreReplicaState(const QString& serviceId, const QJsonObject& state);
+	void saveStandbyCheckpoint(const QString& serviceId, const QString& mode);
+	bool promoteLocalToLeader(const QString& serviceId, quint64 newEpoch,
+		const QString& reason, bool coldWithSnapshot, bool coldWithoutSnapshot,
+		QString* error);
+	void commitElectedCampaign(const QString& serviceId, const QString& reason);
+	bool startTwoPhaseTransfer(const QString& serviceId, const PeerId& targetPeer,
+		const QString& kind, QString* error);
+	void handleTransferMessage(const PeerId& senderPeer, const AuthorityMessage& message);
+	void handleHandbackMessage(const PeerId& senderPeer, const AuthorityMessage& message);
+	void abortTransfer(const QString& serviceId, const QString& reason, bool notifyTarget);
+	bool resolveTargetPeer(const QString& serviceId, const QString& target,
+		PeerId* outPeer, QString* error) const;
+	PeerId resolveSuccessorPeer(const QString& serviceId,
+		const QString& successorSubject) const;
+	void markAuthorityDegradedForPeer(const PeerId& peer);
+	void recordFailoverDuration(const QString& serviceId, qint64 startMs);
+	void tickAuthorityFailures();
+	void advanceElectionForService(const QString& serviceId, qint64 nowMs);
+	void sendCurrentClaim(const QString& serviceId);
+	void maybeStartSelfCampaign(const QString& serviceId, qint64 nowMs);
+	void startOrUpdateRebind(const QString& serviceId, const PeerId& leaderPeer,
+		const QString& endpoint, const QString& reason);
+	void driveRebind(const QString& serviceId);
+	void noteRebindRights(const PeerId& senderPeer, const QString& serviceId);
+	void noteRebindState(const PeerId& senderPeer, const QString& serviceId);
+	void maybeFinishRebind(const QString& serviceId);
+	void publishAuthorityState(const QString& serviceId);
+	std::optional<ServiceDescriptor> knownServiceDescriptor(const QString& serviceId) const;
+	bool senderIsServiceOwner(const PeerId& peer, const QString& serviceId) const;
+	QString fanoutMode() const;
+	void markFanoutDirty(const QString& serviceId = {});
+	bool isLeaderFanoutTreeActive(const QString& serviceId) const;
+	bool isLocalFanoutTreeActive(const QString& serviceId) const;
+	bool isFromServiceLeader(const PeerId& sender, const QString& serviceId) const;
+	QString endpointForFanoutPeer(const QString& serviceId, const QString& canonicalHex) const;
+	void rebuildFanout(const QString& serviceId);
+	void resetLocalFanout(const QString& serviceId);
+	void tickFanout();
+	void handleFanoutMessage(const PeerId& sender, const FanoutMessage& message);
+	void handleFanoutFrame(const PeerId& sender, const QByteArray& payload);
+	bool relayPresenceTree(const QString& serviceId, const QString& documentId,
+		const CollabPresence& presence);
+	void applyFanoutDownPresence(const FanoutFrame& frame, const QByteArray& body);
+	void sendFanoutCapability(const QString& serviceId, const PeerId& toPeer = {});
+	void sendFanoutAttach(const QString& serviceId, bool force);
+	void handleFanoutPeerDisconnected(const PeerId& peer);
+	void applyLeaderPresence(const PeerId& canonicalSender, const QString& serviceId,
+		const QString& documentId, CollabPresence incoming);
 
 	ServiceRuntime* runtimeFor(const QString& serviceId) const {
 		const auto it = runtimes.constFind(serviceId);
@@ -2169,10 +2375,25 @@ public:
 				runtime = std::make_shared<ServiceRuntime>();
 				runtime->serviceId = descriptor.id;
 			}
-			runtime->hosting = true;
-			runtime->hostPeer.clear();
+runtime->hosting = true;
+	runtime->hostPeer.clear();
+	runtime->isLeader = descriptor.authority.leader.isEmpty()
+		|| descriptor.authority.leader == selfPeerKey();
+	if (runtime->isLeader) {
+		AuthorityState& st = authorityStates[descriptor.id];
+		st.setTimings(authorityTimings);
+		st.setService(descriptor.id);
+		st.setOwner(authorityOwner(descriptor));
+		st.setSuccessors(descriptor.authority.successors);
+		if (st.leader() != selfPeerKey() || st.epoch() < descriptor.authority.epoch
+			|| st.status() != AuthorityStatus::Running) {
+			st.setLeader(selfPeerKey(), qMax(st.epoch(), descriptor.authority.epoch));
+			st.setStatus(AuthorityStatus::Running);
+		}
+	}
+	rememberServiceDescriptor(descriptor.id, descriptor);
 
-			if (!runtime->documents.contains(descriptor.document.id)) {
+	if (!runtime->documents.contains(descriptor.document.id)) {
 				runtime->documents.insert(descriptor.document.id,
 					std::make_shared<DocumentRuntime>(q, descriptor.id,
 						descriptor.document.id));
@@ -2306,7 +2527,20 @@ public:
 	}
 
 	void sendServicePayload(const PeerId& peer, const QByteArray& payload) {
-		sendToChannel(peer, kCollabDocumentChannel, payload);
+		QByteArray out = payload;
+		const QJsonObject object = QJsonDocument::fromJson(payload).object();
+		const QString type = object.value(QStringLiteral("type")).toString();
+		if (type == QLatin1String("text-insert") || type == QLatin1String("text-delete")
+			|| type == QLatin1String("board-upsert") || type == QLatin1String("board-remove")
+			|| type == QLatin1String("board-state")) {
+			QJsonObject copy = object;
+			const QString sid = copy.value(QStringLiteral("service")).toString();
+			if (!copy.contains(QStringLiteral("epoch"))) {
+				copy.insert(QStringLiteral("epoch"), QJsonValue(static_cast<qint64>(currentServiceEpoch(sid))));
+			}
+			out = QJsonDocument(copy).toJson(QJsonDocument::Compact);
+		}
+		sendToChannel(peer, kCollabDocumentChannel, out);
 	}
 
 	void fanout(ServiceRuntime& runtime, const QByteArray& payload,
@@ -2335,14 +2569,24 @@ public:
 	}
 
 	void broadcastAccess(const QString& serviceId, bool updated) {
+		markFanoutDirty(serviceId);
 		const auto* runtime = runtimeFor(serviceId);
 		if (!runtime) {
 			return;
 		}
 		for (const auto& peer : runtime->peers) {
 			sendAccessToPeer(peer, serviceId, updated);
-		}
-	}
+			for (auto it = runtime->documents.constBegin();
+				it != runtime->documents.constEnd(); ++it) {
+if (canPeerView(peer, serviceId, it.key())) {
+	sendBoardState(peer, serviceId, it.key());
+}
+}
+}
+for (const auto& standbyPeer : authorityTerms.value(serviceId).standbyPeerModes.keys()) {
+	sendStandbyApplyTo(standbyPeer, serviceId);
+}
+}
 
 	void sendAccessDenied(const PeerId& peer, const QString& serviceId,
 		const QString& key, const QString& documentId, const QString& reason) {
@@ -2383,10 +2627,14 @@ public:
 			return;
 		}
 
-		if (message->type == QStringLiteral("sync-request")) {
-			if (!runtime->hosting || documentId.isEmpty()) {
-				return;
-			}
+if (message->type == QStringLiteral("sync-request")) {
+		if (!isLocalActiveLeader(serviceId) || documentId.isEmpty()) {
+			return;
+		}
+		const int listenPortVal = message->body.value(QStringLiteral("listenPort")).toInt(0);
+		if (listenPortVal > 0 && listenPortVal <= 65535) {
+			peerListenPorts.insert(peer, static_cast<quint16>(listenPortVal));
+		}
 			const auto serviceDescriptor = localCatalog.service(serviceId);
 			if (serviceDescriptor && !runtime->peers.contains(peer)
 				&& runtime->peers.size() + 1
@@ -2400,8 +2648,9 @@ public:
 				return;
 			}
 			const QString guestSubject = q->subjectForPeer(peer);
-			if (!isTrustedSubject(serviceId, guestSubject)
-				&& !lobbyApproved.contains(peer)) {
+if (!isTrustedSubject(serviceId, guestSubject)
+	&& !lobbyApproved.contains(peer)
+	&& !preApprovedMemberSubjects.value(serviceId).contains(guestSubject)) {
 				if (serviceDescriptor
 					&& serviceDescriptor->trustMode == ServiceTrustMode::Open) {
 					roles[serviceId].insert(guestSubject, ServiceRole::Guest);
@@ -2449,24 +2698,30 @@ public:
 				sendBoardState(peer, serviceId, it.key());
 			}
 			runtime->peers.insert(peer);
+			markFanoutDirty(serviceId);
 			sendChatHistory(peer, serviceId);
 			q->rebuildAdvertisedCatalog();
-			sendAuthorityHeartbeat(serviceId, peer);
-			sendStandbyApply(peer, serviceId);
+sendAuthorityHeartbeat(serviceId, peer);
+	maybeSendStandbyOffer(peer, serviceId);
 			return;
 		}
 
-		if (message->type == QStringLiteral("snapshot")) {
-			if (runtime->hosting || documentId.isEmpty()) {
-				return;
-			}
+if (message->type == QStringLiteral("snapshot")) {
+		if (isLocalActiveLeader(serviceId) || documentId.isEmpty()) {
+			return;
+		}
+		if (!runtime->hostPeer.isEmpty()
+			&& normalizePeerId(peer) != normalizePeerId(runtime->hostPeer)) {
+			return;
+		}
 			auto* document = documentRuntime(*runtime, documentId);
 			QString snapshotError;
 			document->text->applySnapshot(
 				message->body.value(QStringLiteral("text")).toObject(), &snapshotError);
-			document->board->applySnapshot(
-				message->body.value(QStringLiteral("board")).toObject(), &snapshotError);
-			return;
+document->board->applySnapshot(
+	message->body.value(QStringLiteral("board")).toObject(), &snapshotError);
+	noteRebindState(peer, serviceId);
+	return;
 		}
 
 		const bool isOperation = message->type == QStringLiteral("text-insert")
@@ -2476,10 +2731,41 @@ public:
 		if (!isOperation || documentId.isEmpty()) {
 			return;
 		}
-		if (runtime->hosting && !canPeerEdit(peer, serviceId, documentId)) {
-			sendAccessDenied(peer, serviceId, editKeyFor(serviceId, documentId),
-				documentId, QStringLiteral("Нет права на редактирование."));
-			return;
+if (isLocalActiveLeader(serviceId)) {
+	const quint64 msgEpoch = static_cast<quint64>(
+		message->body.value(QStringLiteral("epoch")).toInteger(0));
+	if (termState(serviceId).draining
+		|| (msgEpoch != 0 && msgEpoch != currentServiceEpoch(serviceId))) {
+		metricCounter("redcomplex.collab.denied");
+		sendAccessDenied(peer, serviceId, QStringLiteral("authority.epoch"),
+			documentId, QStringLiteral("Устаревшая эпоха ведущего — переподключитесь."));
+		sendAuthorityHeartbeat(serviceId, peer);
+		return;
+	}
+}
+else if (runtime->hosting) {
+	metricCounter("redcomplex.collab.denied");
+	sendAccessDenied(peer, serviceId, editKeyFor(serviceId, documentId),
+		documentId, QStringLiteral("Этот узел больше не является ведущим сервиса."));
+	return;
+}
+if (isLocalActiveLeader(serviceId)) {
+	const bool boardOperation = message->type == QStringLiteral("board-upsert")
+				|| message->type == QStringLiteral("board-remove");
+			QString deniedKey = editKeyFor(serviceId, documentId);
+			const bool allowed = boardOperation
+				? canPeerPerformBoardOp(peer, serviceId, documentId, message->type,
+					message->body, &deniedKey)
+				: canPeerEdit(peer, serviceId, documentId);
+			if (!allowed) {
+				metricCounter("redcomplex.collab.denied");
+				recordAudit(serviceId, QStringLiteral("board.op.denied"),
+					QStringLiteral("peer:") + QString::fromLatin1(normalizePeerId(peer)),
+					deniedKey);
+				sendAccessDenied(peer, serviceId, deniedKey,
+					documentId, QStringLiteral("Нет права на операцию с объектом доски."));
+				return;
+			}
 		}
 
 		auto documentIt = runtime->documents.find(documentId);
@@ -2521,11 +2807,2981 @@ public:
 				message->body.value(QStringLiteral("id")).toString());
 		}
 
-		if (runtime->hosting) {
-			fanout(*runtime, payload, peer);
-		}
+if (isLocalActiveLeader(serviceId)) {
+	fanout(*runtime, payload, peer);
+}
 	}
 };
+
+qint64 CollabHostService::Private::authorityNowMs() const {
+	return monotonicClock.isValid() ? monotonicClock.elapsed() + 1 : 1;
+}
+
+QString CollabHostService::Private::selfPeerKey() const {
+	return network ? QString::fromLatin1(normalizePeerId(network->localPeerId())) : QString();
+}
+
+QString CollabHostService::Private::selfUserHash() const {
+	if (network && !network->localIdentityCard().userHash.isEmpty()) {
+		return network->localIdentityCard().userHash;
+	}
+	return users ? users->currentUserHash() : QString();
+}
+
+QString CollabHostService::Private::localEndpointText() const {
+	if (!network || network->localPort() == 0) {
+		return {};
+	}
+	QHostAddress host = QHostAddress::LocalHost;
+	for (const QHostAddress& address : QNetworkInterface::allAddresses()) {
+		if (address.protocol() == QAbstractSocket::IPv4Protocol
+			&& !address.isLoopback()
+			&& (address.toIPv4Address() & 0xffff0000u) != 0xa9fe0000u) {
+			host = address;
+			break;
+		}
+	}
+	const QString text = host.toString();
+	return host.protocol() == QAbstractSocket::IPv4Protocol
+		? QStringLiteral("%1:%2").arg(text).arg(network->localPort())
+		: QStringLiteral("[%1]:%2").arg(text).arg(network->localPort());
+}
+
+CollabHostService::Private::AuthorityTermState& CollabHostService::Private::termState(
+	const QString& serviceId) {
+	auto it = authorityTerms.find(serviceId);
+	if (it == authorityTerms.end()) {
+		AuthorityTermState state;
+		state.campaign.setTimings(authorityTimings);
+		it = authorityTerms.insert(serviceId, state);
+	}
+	if (!it->voterLoaded) {
+		it->voterLoaded = true;
+		if (storage) {
+			AuthorityVoteRecord record;
+			if (storage->loadAuthorityVote(serviceId, &record, nullptr)) {
+				AuthorityVoterSnapshot snapshot;
+				snapshot.maxSeenEpoch = record.maxSeenEpoch;
+				snapshot.lastVotedEpoch = record.lastVotedEpoch;
+				snapshot.votedCandidatePeerId = record.votedCandidatePeerId;
+				snapshot.votedTermNonce = record.votedTermNonce;
+				it->voter.setSnapshot(snapshot);
+			}
+		}
+	}
+	return it.value();
+}
+
+void CollabHostService::Private::persistVoterSnapshot(const QString& serviceId,
+	const AuthorityVoterSnapshot& snapshot) {
+	if (!storage) {
+		return;
+	}
+	AuthorityVoteRecord record;
+	record.serviceId = serviceId;
+	record.maxSeenEpoch = snapshot.maxSeenEpoch;
+	record.lastVotedEpoch = snapshot.lastVotedEpoch;
+	record.votedCandidatePeerId = snapshot.votedCandidatePeerId;
+	record.votedTermNonce = snapshot.votedTermNonce;
+	storage->saveAuthorityVote(record, nullptr);
+}
+
+void CollabHostService::Private::persistCurrentVoter(const QString& serviceId) {
+	persistVoterSnapshot(serviceId, termState(serviceId).voter.snapshot());
+}
+
+QByteArray CollabHostService::Private::signAuthority(const QByteArray& data) const {
+	return network ? network->signTranscriptData(data) : QByteArray();
+}
+
+void CollabHostService::Private::refreshSessionCards() {
+	if (!network) {
+		return;
+	}
+	for (const auto& session : network->peers()) {
+		sessionCards.insert(session.id, session.identity);
+		if (!session.identity.userHash.isEmpty()) {
+			peerUserHashByPeer.insert(session.id, session.identity.userHash);
+		}
+	}
+}
+
+std::optional<IdentityCard> CollabHostService::Private::sessionCardFor(
+	const PeerId& peer) {
+	refreshSessionCards();
+	const auto exact = sessionCards.constFind(peer);
+	if (exact != sessionCards.constEnd()) {
+		return exact.value();
+	}
+	const QByteArray normalized = normalizePeerId(peer);
+	for (auto it = sessionCards.constBegin(); it != sessionCards.constEnd(); ++it) {
+		if (normalizePeerId(it.key()) == normalized) {
+			return it.value();
+		}
+	}
+	return std::nullopt;
+}
+
+bool CollabHostService::Private::verifyAuthoritySignature(const PeerId& senderPeer,
+	const AuthorityMessage& message) {
+	if (message.signature.isEmpty()) {
+		return false;
+	}
+	const auto card = sessionCardFor(senderPeer);
+	if (!card || card->signPublicKey.isEmpty()) {
+		return false;
+	}
+	const QByteArray expectedPeer = Identity::peerId(card->signPublicKey).toLatin1();
+	if (!normalizePeerId(expectedPeer).isEmpty()
+		&& normalizePeerId(expectedPeer) != normalizePeerId(senderPeer)) {
+		return false;
+	}
+	const QByteArray signatureBytes = QByteArray::fromHex(message.signature.toLatin1());
+	if (signatureBytes.isEmpty()) {
+		return false;
+	}
+	return Identity::verify(card->signPublicKey,
+		AuthorityMessages::signatureTranscript(message), signatureBytes);
+}
+
+bool CollabHostService::Private::sessionConnected(const PeerId& peerId) const {
+	if (!network || peerId.isEmpty()) {
+		return false;
+	}
+	const QByteArray normalized = normalizePeerId(peerId);
+	if (normalized.isEmpty()) {
+		return false;
+	}
+	for (const auto& session : network->peers()) {
+		if (normalizePeerId(session.id) == normalized) {
+			return true;
+		}
+	}
+	return false;
+}
+
+void CollabHostService::Private::connectPeerEndpoint(const PeerId& peerId,
+	const QString& endpoint) {
+	if (!network || peerId.isEmpty() || sessionConnected(peerId)) {
+		return;
+	}
+	const QString trimmed = endpoint.trimmed();
+	const int colon = trimmed.lastIndexOf(QLatin1Char(':'));
+	if (colon <= 0 || colon == trimmed.size() - 1) {
+		return;
+	}
+	bool portOk = false;
+	const quint16 port = trimmed.mid(colon + 1).toUShort(&portOk);
+	QString host = trimmed.left(colon).trimmed();
+	if (host.startsWith(QLatin1Char('[')) && host.endsWith(QLatin1Char(']'))) {
+		host = host.mid(1, host.size() - 2);
+	}
+	QHostAddress address;
+	if (host.compare(QLatin1String("localhost"), Qt::CaseInsensitive) == 0) {
+		address = QHostAddress::LocalHost;
+	}
+	else {
+		address.setAddress(host);
+	}
+	if (!portOk || port == 0 || address.isNull()) {
+		return;
+	}
+	PeerInfo info;
+	info.id = peerId;
+	info.address = address;
+	info.port = port;
+	info.appId = QByteArrayLiteral("redcomplex.tools");
+	network->connectToPeer(info, QString(), nullptr);
+}
+
+void CollabHostService::Private::sendSignedAuthority(const PeerId& peer,
+	AuthorityMessage message) {
+	const QByteArray raw = signAuthority(AuthorityMessages::signatureTranscript(message));
+	if (raw.isEmpty()) {
+		qWarning() << "CollabHostService: authority signing key unavailable, message skipped"
+			<< message.type;
+		return;
+	}
+	message.signature = QString::fromLatin1(raw.toHex());
+	sendToChannel(peer, kControlChannel, AuthorityMessages::encode(message));
+}
+
+bool CollabHostService::Private::isLocalActiveLeader(const QString& serviceId) const {
+	const auto* runtime = runtimeFor(serviceId);
+	return runtime && runtime->hosting && runtime->isLeader;
+}
+
+namespace {
+
+QString canonicalFanoutHex(const QByteArray& peer) {
+	return QString::fromLatin1(normalizePeerId(peer));
+}
+
+} // namespace
+
+QString CollabHostService::Private::fanoutMode() const {
+	if (network && network->globalContext()) {
+		return network->globalContext()
+			->variable(QString::fromLatin1(SystemOptions::kCollabFanout),
+				QString::fromLatin1(SystemOptions::kCollabFanoutStar)).toString();
+	}
+	return QString::fromLatin1(SystemOptions::kCollabFanoutStar);
+}
+
+void CollabHostService::Private::markFanoutDirty(const QString& serviceId) {
+	if (serviceId.isEmpty()) {
+		for (auto it = fanoutStates.begin(); it != fanoutStates.end(); ++it) {
+			it.value().dirty = true;
+		}
+	}
+	else {
+		fanoutStates[serviceId].dirty = true;
+	}
+}
+
+bool CollabHostService::Private::isLeaderFanoutTreeActive(const QString& serviceId) const {
+	if (fanoutMode() != QLatin1String(SystemOptions::kCollabFanoutRelayTree)
+		|| !isLocalActiveLeader(serviceId)) {
+		return false;
+	}
+	const auto it = fanoutStates.constFind(serviceId);
+	if (it == fanoutStates.constEnd() || !it->builtOnce || !it->router.isTreeActive()) {
+		return false;
+	}
+	return it->builtEpoch == currentServiceEpoch(serviceId)
+		&& it->epoch == currentServiceEpoch(serviceId) && !rebinds.contains(serviceId);
+}
+
+bool CollabHostService::Private::isLocalFanoutTreeActive(const QString& serviceId) const {
+	if (isLocalActiveLeader(serviceId)) {
+		return false;
+	}
+	const auto it = fanoutStates.constFind(serviceId);
+	if (it == fanoutStates.constEnd() || !it->localActive || !it->router.localTreeActive()) {
+		return false;
+	}
+	return it->epoch == currentServiceEpoch(serviceId)
+		&& network && network->isRunning() && network->hasGroupRoomKey();
+}
+
+bool CollabHostService::Private::isFromServiceLeader(const PeerId& sender,
+	const QString& serviceId) const {
+	if (isLocalActiveLeader(serviceId)) {
+		return false;
+	}
+	const auto* runtime = runtimeFor(serviceId);
+	if (!runtime || runtime->hostPeer.isEmpty()) {
+		return false;
+	}
+	const QByteArray senderNorm = normalizePeerId(sender);
+	const QByteArray leaderNorm = normalizePeerId(runtime->hostPeer);
+	return !senderNorm.isEmpty() && senderNorm == leaderNorm;
+}
+
+QString CollabHostService::Private::endpointForFanoutPeer(const QString& serviceId,
+	const QString& canonicalHex) const {
+	const auto it = fanoutStates.constFind(serviceId);
+	if (it != fanoutStates.constEnd()) {
+		const QString cached = it->endpoints.value(canonicalHex);
+		if (!cached.isEmpty()) {
+			return cached;
+		}
+	}
+	quint16 port = 0;
+	for (auto pit = peerListenPorts.constBegin(); pit != peerListenPorts.constEnd(); ++pit) {
+		if (canonicalFanoutHex(pit.key()) == canonicalHex) {
+			port = pit.value();
+			break;
+		}
+	}
+	if (port == 0 || !network) {
+		return {};
+	}
+	QHostAddress host = QHostAddress::LocalHost;
+	const QByteArray needle = normalizePeerId(canonicalHex.toLatin1());
+	for (const auto& session : network->peers()) {
+		if (normalizePeerId(session.id) == needle) {
+			if (!session.address.isNull() && session.address != QHostAddress::Any
+				&& session.address != QHostAddress::AnyIPv4
+				&& session.address != QHostAddress::AnyIPv6) {
+				host = session.address;
+			}
+			break;
+		}
+	}
+	const QString hostText = host.toString();
+	return host.protocol() == QAbstractSocket::IPv4Protocol
+		? QStringLiteral("%1:%2").arg(hostText).arg(port)
+		: QStringLiteral("[%1]:%2").arg(hostText).arg(port);
+}
+
+void CollabHostService::Private::rebuildFanout(const QString& serviceId) {
+	if (!isLocalActiveLeader(serviceId)) {
+		return;
+	}
+	auto& st = fanoutStates[serviceId];
+	const quint64 epoch = currentServiceEpoch(serviceId);
+	const auto context = network ? network->globalContext() : nullptr;
+	int width = SystemOptions::kCollabFanoutWidthDefault;
+	int fanoutThreshold = SystemOptions::kCollabFanoutThresholdDefault;
+	if (context) {
+		width = context->variable(QString::fromLatin1(SystemOptions::kCollabFanoutWidth), width).toInt();
+		fanoutThreshold = context->variable(
+			QString::fromLatin1(SystemOptions::kCollabFanoutThreshold), fanoutThreshold).toInt();
+	}
+	const QString selfCanonical = selfPeerKey();
+	const auto* runtime = runtimeFor(serviceId);
+	const auto descriptor = localCatalog.service(serviceId);
+	const QString mainDocId = descriptor ? descriptor->document.id : QString();
+
+	QVector<FanoutParticipant> participants;
+	if (runtime && network) {
+		for (const PeerId& peer : runtime->peers) {
+			const QByteArray peerNorm = normalizePeerId(peer);
+			if (peerNorm.isEmpty() || !sessionConnected(peerNorm)) {
+				continue;
+			}
+			const QString hex = QString::fromLatin1(peerNorm);
+			if (hex == selfCanonical) {
+				continue;
+			}
+			FanoutParticipant p;
+			p.peerId = hex;
+			p.endpoint = endpointForFanoutPeer(serviceId, hex);
+			p.relayConsent = st.relayConsent.value(hex, false);
+			p.relayCapable = !p.endpoint.isEmpty();
+			p.hasView = !mainDocId.isEmpty() && canPeerView(peerNorm, serviceId, mainDocId);
+			for (const auto& session : network->peers()) {
+				if (normalizePeerId(session.id) == peerNorm) {
+					p.rttMs = session.rttMs;
+					break;
+				}
+			}
+			participants.append(p);
+		}
+	}
+
+	const QStringList previousFanoutViewers = st.router.allViewers();
+	st.router.setParameters(width, fanoutThreshold);
+	st.router.recompute(selfCanonical, epoch, participants,
+		fanoutMode() == QLatin1String(SystemOptions::kCollabFanoutRelayTree));
+	st.epoch = epoch;
+	st.builtEpoch = epoch;
+	st.builtOnce = true;
+	st.dirty = false;
+	st.lastBuildMs = authorityNowMs();
+
+	QSet<QString> nextMoved;
+	for (const QString& child : st.movedChildren) {
+		const QString parent = st.router.parentOf(child);
+		if (!parent.isEmpty() && st.router.relayIds().contains(parent)
+			&& st.router.childrenOf(parent).contains(child)) {
+			nextMoved.insert(child);
+		}
+	}
+	st.movedChildren = nextMoved;
+
+	const auto updateRelaysGauge = [this]() {
+		qint64 activeRelays = 0;
+		for (auto it = fanoutStates.constBegin(); it != fanoutStates.constEnd(); ++it) {
+			if (isLocalActiveLeader(it.key()) && it.value().router.isTreeActive()) {
+				activeRelays += it.value().router.relayIds().size();
+			}
+		}
+		metricGauge("redcomplex.collab.fanout.relays", activeRelays);
+	};
+
+	if (!st.router.isTreeActive()) {
+		if (st.wasTreeActive) {
+			FanoutMessage detach;
+			detach.type = QStringLiteral("fanout-detach");
+			detach.service = serviceId;
+			detach.epoch = epoch;
+			detach.topologyRevision = st.router.topologyRevision();
+			detach.leaderPeerId = selfCanonical;
+			const QByteArray payload = encodeFanoutMessage(detach);
+			for (const auto& session : network->peers()) {
+				if (sessionConnected(session.id)) {
+					sendToChannel(session.id, kControlChannel, payload);
+				}
+			}
+		}
+		st.wasTreeActive = false;
+		st.movedChildren.clear();
+		updateRelaysGauge();
+		return;
+	}
+
+	st.wasTreeActive = true;
+	const QStringList relays = st.router.relayIds();
+	const quint64 revision = st.router.topologyRevision();
+	for (const QString& relay : relays) {
+		FanoutMessage offer;
+		offer.type = QStringLiteral("fanout-offer");
+		offer.service = serviceId;
+		offer.epoch = epoch;
+		offer.topologyRevision = revision;
+		offer.leaderPeerId = selfCanonical;
+		offer.children = st.router.childrenOf(relay);
+		sendToChannel(normalizePeerId(relay.toLatin1()), kControlChannel,
+			encodeFanoutMessage(offer));
+	}
+	for (const QString& viewer : st.router.allViewers()) {
+		const PeerId viewerBytes = normalizePeerId(viewer.toLatin1());
+		if (!sessionConnected(viewerBytes)) {
+			continue;
+		}
+		const QString parent = st.router.parentOf(viewer);
+		const bool isRelay = relays.contains(viewer);
+		FanoutMessage assign;
+		assign.type = QStringLiteral("fanout-assign");
+		assign.service = serviceId;
+		assign.epoch = epoch;
+		assign.topologyRevision = revision;
+		assign.leaderPeerId = selfCanonical;
+		assign.parentPeerId = parent;
+		assign.parentEndpoint = parent == selfCanonical
+			? localEndpointText() : endpointForFanoutPeer(serviceId, parent);
+		if (assign.parentEndpoint.isEmpty()) {
+			assign.parentEndpoint = QStringLiteral("127.0.0.1:%1").arg(network->localPort());
+		}
+		assign.isRelay = isRelay;
+		assign.children = isRelay ? st.router.childrenOf(viewer) : QStringList();
+		sendToChannel(viewerBytes, kControlChannel, encodeFanoutMessage(assign));
+	}
+	const QStringList currentViewers = st.router.allViewers();
+	for (const QString& previous : previousFanoutViewers) {
+		if (currentViewers.contains(previous)) {
+			continue;
+		}
+		const PeerId prevBytes = normalizePeerId(previous.toLatin1());
+		if (sessionConnected(prevBytes)) {
+			FanoutMessage detach;
+			detach.type = QStringLiteral("fanout-detach");
+			detach.service = serviceId;
+			detach.epoch = epoch;
+			detach.topologyRevision = revision;
+			detach.leaderPeerId = selfCanonical;
+			sendToChannel(prevBytes, kControlChannel, encodeFanoutMessage(detach));
+		}
+	}
+	updateRelaysGauge();
+
+}
+
+void CollabHostService::Private::resetLocalFanout(const QString& serviceId) {
+	const auto it = fanoutStates.find(serviceId);
+	if (it == fanoutStates.end()) {
+		return;
+	}
+	it.value().localActive = false;
+	it.value().epoch = 0;
+	it.value().router.resetLocal();
+	it.value().lastAttachSentMs.clear();
+	it.value().movedChildren.clear();
+}
+
+void CollabHostService::Private::tickFanout() {
+	const qint64 now = authorityNowMs();
+	if (now - lastFanoutTickMs < 500) {
+		return;
+	}
+	lastFanoutTickMs = now;
+	const QStringList keys = fanoutStates.keys();
+	for (const QString& serviceId : keys) {
+		if (isLocalActiveLeader(serviceId)) {
+			auto& st = fanoutStates[serviceId];
+			if (st.dirty || !st.builtOnce || st.builtEpoch != currentServiceEpoch(serviceId)) {
+				rebuildFanout(serviceId);
+			}
+			continue;
+		}
+		auto it = fanoutStates.find(serviceId);
+		if (it == fanoutStates.end() || !it->localActive) {
+			continue;
+		}
+		if (it->epoch != currentServiceEpoch(serviceId)
+			|| !network || !network->isRunning()) {
+			resetLocalFanout(serviceId);
+			continue;
+		}
+		sendFanoutAttach(serviceId, false);
+	}
+}
+
+void CollabHostService::Private::sendFanoutCapability(const QString& serviceId,
+	const PeerId& toPeer) {
+	if (!network || !network->isRunning()) {
+		return;
+	}
+	const auto* runtime = runtimeFor(serviceId);
+	PeerId target = toPeer;
+	if (target.isEmpty() && runtime && !runtime->hosting) {
+		target = runtime->hostPeer;
+	}
+	if (target.isEmpty() || isLocalActiveLeader(serviceId)) {
+		return;
+	}
+	FanoutMessage cap;
+	cap.type = QStringLiteral("fanout-capability");
+	cap.service = serviceId;
+	cap.epoch = currentServiceEpoch(serviceId);
+	cap.relayAllowed = optionBool(SystemOptions::kCollabFanoutRelayAllowed,
+		SystemOptions::kCollabFanoutRelayAllowedDefault);
+	cap.listenPort = network->localPort();
+	sendToChannel(target, kControlChannel, encodeFanoutMessage(cap));
+}
+
+void CollabHostService::Private::sendFanoutAttach(const QString& serviceId, bool force) {
+	const auto it = fanoutStates.find(serviceId);
+	if (it == fanoutStates.end() || !it->localActive || isLocalActiveLeader(serviceId)
+		|| it->epoch != currentServiceEpoch(serviceId)) {
+		return;
+	}
+	const QString parentHex = it->router.localParent();
+	if (parentHex.isEmpty() || parentHex == selfPeerKey()) {
+		return;
+	}
+	const PeerId parentBytes = normalizePeerId(parentHex.toLatin1());
+	if (!sessionConnected(parentBytes)) {
+		return;
+	}
+	const qint64 now = authorityNowMs();
+	if (!force && now - it->lastAttachSentMs.value(parentHex, -100000) < 1500) {
+		return;
+	}
+	it->lastAttachSentMs.insert(parentHex, now);
+	FanoutMessage attach;
+	attach.type = QStringLiteral("fanout-attach");
+	attach.service = serviceId;
+	attach.epoch = it->epoch;
+	attach.topologyRevision = it->router.localTopologyRevision();
+	attach.childPeerId = selfPeerKey();
+	sendToChannel(parentBytes, kControlChannel, encodeFanoutMessage(attach));
+}
+
+void CollabHostService::Private::handleFanoutMessage(const PeerId& sender,
+	const FanoutMessage& message) {
+	if (!network || !network->isRunning()) {
+		return;
+	}
+	const QString serviceId = message.service;
+	const PeerId senderNorm = normalizePeerId(sender);
+	if (senderNorm.isEmpty()) {
+		return;
+	}
+	const QString senderHex = QString::fromLatin1(senderNorm);
+	const quint64 currentEpoch = currentServiceEpoch(serviceId);
+	const QString selfHex = selfPeerKey();
+
+	if (message.type == QLatin1String("fanout-capability")) {
+		auto& st = fanoutStates[serviceId];
+		st.relayConsent.insert(senderHex, message.relayAllowed);
+		if (message.listenPort > 0) {
+			peerListenPorts.insert(sender, message.listenPort);
+			const QByteArray bytes = normalizePeerId(sender);
+			QHostAddress host = QHostAddress::LocalHost;
+			for (const auto& session : network->peers()) {
+				if (normalizePeerId(session.id) == bytes && !session.address.isNull()) {
+					host = session.address;
+					break;
+				}
+			}
+			const QString hostText = host.toString();
+			const QString endpoint = host.protocol() == QAbstractSocket::IPv4Protocol
+				? QStringLiteral("%1:%2").arg(hostText).arg(message.listenPort)
+				: QStringLiteral("[%1]:%2").arg(hostText).arg(message.listenPort);
+			st.endpoints.insert(senderHex, endpoint);
+		}
+		if (isLocalActiveLeader(serviceId)) {
+			st.dirty = true;
+		}
+		return;
+	}
+
+	if (message.type == QLatin1String("fanout-offer")) {
+		if (!isFromServiceLeader(sender, serviceId) || message.epoch != currentEpoch) {
+			return;
+		}
+		const auto* runtime = runtimeFor(serviceId);
+		const QString leaderHex = canonicalFanoutHex(runtime->hostPeer);
+		if (!message.leaderPeerId.isEmpty()
+			&& canonicalFanoutHex(message.leaderPeerId.toLatin1()) != leaderHex) {
+			return;
+		}
+		if (!optionBool(SystemOptions::kCollabFanoutRelayAllowed,
+			SystemOptions::kCollabFanoutRelayAllowedDefault)) {
+			FanoutMessage decline;
+			decline.type = QStringLiteral("fanout-decline");
+			decline.service = serviceId;
+			decline.epoch = message.epoch;
+			decline.topologyRevision = message.topologyRevision;
+			decline.reason = QStringLiteral("disabled");
+			sendToChannel(sender, kControlChannel, encodeFanoutMessage(decline));
+			resetLocalFanout(serviceId);
+			return;
+		}
+		auto& st = fanoutStates[serviceId];
+		if (!st.router.applyLocalAssign(message.topologyRevision, message.epoch,
+			leaderHex, true, message.children)) {
+			return;
+		}
+		st.localActive = true;
+		st.epoch = message.epoch;
+		st.lastAttachSentMs.clear();
+		FanoutMessage accept;
+		accept.type = QStringLiteral("fanout-accept");
+		accept.service = serviceId;
+		accept.epoch = message.epoch;
+		accept.topologyRevision = message.topologyRevision;
+		sendToChannel(sender, kControlChannel, encodeFanoutMessage(accept));
+		return;
+	}
+
+	if (message.type == QLatin1String("fanout-accept")) {
+		return;
+	}
+
+	if (message.type == QLatin1String("fanout-decline")) {
+		if (!isLocalActiveLeader(serviceId) || message.epoch != currentEpoch) {
+			return;
+		}
+		auto it = fanoutStates.find(serviceId);
+		if (it == fanoutStates.end()) {
+			return;
+		}
+		it->relayConsent.insert(senderHex, false);
+		it->router.noteRelayUnavailable(senderHex);
+		rebuildFanout(serviceId);
+		return;
+	}
+
+	if (message.type == QLatin1String("fanout-assign")) {
+		if (!isFromServiceLeader(sender, serviceId) || message.epoch != currentEpoch) {
+			return;
+		}
+		const auto* runtime = runtimeFor(serviceId);
+		const QString leaderHex = canonicalFanoutHex(runtime->hostPeer);
+		if (!message.leaderPeerId.isEmpty()
+			&& canonicalFanoutHex(message.leaderPeerId.toLatin1()) != leaderHex) {
+			return;
+		}
+		bool isRelay = message.isRelay;
+		if (isRelay && !optionBool(SystemOptions::kCollabFanoutRelayAllowed,
+			SystemOptions::kCollabFanoutRelayAllowedDefault)) {
+			FanoutMessage decline;
+			decline.type = QStringLiteral("fanout-decline");
+			decline.service = serviceId;
+			decline.epoch = message.epoch;
+			decline.topologyRevision = message.topologyRevision;
+			decline.reason = QStringLiteral("disabled");
+			sendToChannel(sender, kControlChannel, encodeFanoutMessage(decline));
+			return;
+		}
+		QString parentHex = canonicalFanoutHex(message.parentPeerId.toLatin1());
+		if (parentHex.isEmpty()) {
+			parentHex = leaderHex;
+		}
+		if (parentHex == selfHex) {
+			return;
+		}
+		auto& st = fanoutStates[serviceId];
+		if (!st.router.applyLocalAssign(message.topologyRevision, message.epoch,
+			parentHex, isRelay, message.children)) {
+			return;
+		}
+		st.localActive = true;
+		st.epoch = message.epoch;
+		st.lastAttachSentMs.clear();
+		if (!message.parentEndpoint.isEmpty()) {
+			st.endpoints.insert(parentHex, message.parentEndpoint);
+		}
+		if (parentHex != leaderHex) {
+			connectPeerEndpoint(normalizePeerId(parentHex.toLatin1()), message.parentEndpoint);
+			sendFanoutAttach(serviceId, true);
+		}
+		return;
+	}
+
+	if (message.type == QLatin1String("fanout-attach")) {
+		const auto it = fanoutStates.find(serviceId);
+		if (it == fanoutStates.end() || !it->localActive || !it->router.localIsRelay()) {
+			return;
+		}
+		QString childHex = canonicalFanoutHex(message.childPeerId.toLatin1());
+		if (childHex.isEmpty()) {
+			childHex = senderHex;
+		}
+		if (childHex != senderHex) {
+			return;
+		}
+		if (it->router.acceptAttach(childHex, message.topologyRevision, message.epoch)) {
+			const auto* runtime = runtimeFor(serviceId);
+			if (runtime && !runtime->hostPeer.isEmpty()
+				&& canonicalFanoutHex(runtime->hostPeer) != selfPeerKey()) {
+				FanoutMessage attached;
+				attached.type = QStringLiteral("fanout-attached");
+				attached.service = serviceId;
+				attached.epoch = message.epoch;
+				attached.topologyRevision = message.topologyRevision;
+				attached.childPeerId = childHex;
+				sendToChannel(runtime->hostPeer, kControlChannel,
+					encodeFanoutMessage(attached));
+			}
+		}
+		return;
+	}
+
+	if (message.type == QLatin1String("fanout-attached")) {
+		if (!isLocalActiveLeader(serviceId) || message.epoch != currentEpoch) {
+			return;
+		}
+		auto it = fanoutStates.find(serviceId);
+		if (it == fanoutStates.end()
+			|| message.topologyRevision != it->router.topologyRevision()) {
+			return;
+		}
+		const QString childHex = canonicalFanoutHex(message.childPeerId.toLatin1());
+		if (it->router.relayIds().contains(senderHex)
+			&& it->router.childrenOf(senderHex).contains(childHex)) {
+			it->movedChildren.insert(childHex);
+		}
+		return;
+	}
+
+	if (message.type == QLatin1String("fanout-detach")) {
+		if (isFromServiceLeader(sender, serviceId) && message.epoch == currentEpoch) {
+			resetLocalFanout(serviceId);
+		}
+		return;
+	}
+}
+
+bool CollabHostService::Private::relayPresenceTree(const QString& serviceId,
+	const QString& documentId, const CollabPresence& presence) {
+	if (!network || !isLeaderFanoutTreeActive(serviceId)) {
+		return false;
+	}
+	QByteArray origin = normalizePeerId(presence.peerId.toLatin1());
+	if (origin.isEmpty()) {
+		origin = normalizePeerId(network->localPeerId());
+	}
+	if (origin.isEmpty()) {
+		return false;
+	}
+	const QByteArray payload = CollabMessages::encodePresence(presence, serviceId, documentId);
+	const QByteArray sealed = network->sealGroupForOrigin(kCollabPresenceChannel, origin, payload);
+	const QByteArray frame = FanoutFrameCodec::encode(serviceId, origin,
+		presence.seq, true, 0, sealed);
+	if (sealed.isEmpty() || frame.isEmpty()) {
+		return false;
+	}
+	auto& st = fanoutStates[serviceId];
+	QSet<QString> targetSet;
+	for (const QString& id : st.router.downlinkPeerIds()) {
+		targetSet.insert(id);
+	}
+	for (const QString& viewer : st.router.allViewers()) {
+		if (!st.movedChildren.contains(viewer)) {
+			targetSet.insert(viewer);
+		}
+	}
+	QStringList targets = targetSet.values();
+	targets.sort();
+	qint64 sent = 0;
+	for (const QString& hex : targets) {
+		const PeerId peerBytes = normalizePeerId(hex.toLatin1());
+		if (peerBytes.isEmpty() || !sessionConnected(peerBytes)) {
+			continue;
+		}
+		if (network->send(peerBytes, kCollabPresenceChannel, frame, nullptr)) {
+			sent++;
+			st.rootPresenceCopies++;
+		}
+	}
+	if (sent > 0) {
+		metricCounter("redcomplex.collab.fanout.copies", sent);
+	}
+	return true;
+}
+
+void CollabHostService::Private::applyFanoutDownPresence(const FanoutFrame& frame,
+	const QByteArray& body) {
+	if (!network) {
+		return;
+	}
+	QString error;
+	const auto message = CollabMessages::decode(body, &error);
+	if (!message) {
+		return;
+	}
+	const QString serviceId = message->body.value(QStringLiteral("service")).toString();
+	const QString documentId = message->body.value(QStringLiteral("doc")).toString();
+	if (serviceId != frame.service || documentId.isEmpty()) {
+		return;
+	}
+	const PeerId selfCanonical = normalizePeerId(network->localPeerId());
+	const PeerId originPeer = normalizePeerId(frame.origin);
+	if (originPeer.isEmpty() || originPeer == selfCanonical || frame.seq == 0) {
+		return;
+	}
+	CollabPresence incoming = CollabPresence::fromJson(message->body);
+	if (incoming.seq != frame.seq
+		|| normalizePeerId(incoming.peerId.toLatin1()) != originPeer) {
+		metricCounter("redcomplex.collab.presence.dropped");
+		return;
+	}
+	const QString key = presenceKey(serviceId, documentId);
+	auto& entries = presences[key];
+	const auto existing = entries.constFind(originPeer);
+	if (existing != entries.constEnd() && incoming.seq != 0
+		&& incoming.seq <= existing.value().presence.seq) {
+		metricCounter("redcomplex.collab.presence.dropped");
+		return;
+	}
+	incoming.peerId = QString::fromLatin1(originPeer);
+	incoming.name.clear();
+	incoming.color.clear();
+	incoming.doc = documentId;
+	entries.insert(originPeer, PresenceEntry{ incoming, QDateTime::currentMSecsSinceEpoch() });
+	metricCounter("redcomplex.collab.presence.messages");
+	q->notifyPresenceChanged(serviceId, documentId);
+}
+
+void CollabHostService::Private::handleFanoutFrame(const PeerId& sender,
+	const QByteArray& payload) {
+	const auto frame = FanoutFrameCodec::decode(payload);
+	if (!frame || !network || frame->hops > FanoutFrameCodec::kMaxHops) {
+		return;
+	}
+	const QString& serviceId = frame->service;
+	auto* runtime = runtimeFor(serviceId);
+	if (!runtime) {
+		return;
+	}
+	const QByteArray selfCanonical = normalizePeerId(network->localPeerId());
+	const quint64 currentEpoch = currentServiceEpoch(serviceId);
+
+	if (!frame->down) {
+		if (isLocalActiveLeader(serviceId)) {
+			auto it = fanoutStates.find(serviceId);
+			if (it == fanoutStates.end() || it->epoch != currentEpoch) {
+				return;
+			}
+			const QString originHex = QString::fromLatin1(frame->origin);
+			if (!it->router.isViewer(originHex)) {
+				metricCounter("redcomplex.collab.denied");
+				return;
+			}
+			const auto body = network->openRelayedGroup(kCollabPresenceChannel,
+				frame->origin, frame->groupFrame);
+			if (!body) {
+				metricCounter("redcomplex.collab.denied");
+				return;
+			}
+			QString error;
+			const auto decoded = CollabMessages::decode(*body, &error);
+			if (!decoded || decoded->body.value(QStringLiteral("service")).toString() != serviceId) {
+				return;
+			}
+			const QString doc = decoded->body.value(QStringLiteral("doc")).toString();
+			if (doc.isEmpty()) {
+				return;
+			}
+			CollabPresence incoming = CollabPresence::fromJson(decoded->body);
+			const PeerId originPeer = normalizePeerId(frame->origin);
+			if (incoming.seq != frame->seq || frame->seq == 0
+				|| normalizePeerId(incoming.peerId.toLatin1()) != originPeer) {
+				metricCounter("redcomplex.collab.presence.dropped");
+				return;
+			}
+			if (!it->router.acceptFrame(frame->origin, kCollabPresenceChannel,
+				frame->seq, authorityNowMs())) {
+				return;
+			}
+			applyLeaderPresence(originPeer, serviceId, doc, incoming);
+			return;
+		}
+
+		auto it = fanoutStates.find(serviceId);
+		if (it == fanoutStates.end() || !it->localActive || !it->router.localIsRelay()
+			|| it->epoch != currentEpoch || frame->hops >= FanoutFrameCodec::kMaxHops) {
+			return;
+		}
+		const QString originHex = QString::fromLatin1(frame->origin);
+		if (normalizePeerId(sender) != frame->origin
+			|| !it->router.localAssignedChildren().contains(originHex)) {
+			metricCounter("redcomplex.collab.denied");
+			return;
+		}
+		if (!it->router.acceptFrame(frame->origin, kCollabPresenceChannel,
+			frame->seq, authorityNowMs())) {
+			return;
+		}
+		const QByteArray updated = FanoutFrameCodec::encode(serviceId, frame->origin,
+			frame->seq, false, frame->hops + 1, frame->groupFrame);
+		if (!updated.isEmpty() && !runtime->hostPeer.isEmpty()
+			&& network->send(runtime->hostPeer, kCollabPresenceChannel, updated, nullptr)) {
+			metricCounter("redcomplex.collab.fanout.copies");
+		}
+		return;
+	}
+
+	// DOWN: принимаем от лидера комнаты или от назначенного родителя-ретранслятора.
+	const PeerId senderNorm = normalizePeerId(sender);
+	const PeerId hostNorm = normalizePeerId(runtime->hostPeer);
+	bool fromUpstream = !hostNorm.isEmpty() && senderNorm == hostNorm;
+	auto stateIt = fanoutStates.find(serviceId);
+	if (!fromUpstream && stateIt != fanoutStates.end() && stateIt->localActive) {
+		const QString senderHex = QString::fromLatin1(senderNorm);
+		fromUpstream = !senderHex.isEmpty() && senderHex == stateIt->router.localParent()
+			&& stateIt->epoch == currentEpoch;
+	}
+	if (!fromUpstream) {
+		return;
+	}
+	auto& st = fanoutStates[serviceId];
+	if (st.localActive && st.epoch != currentEpoch) {
+		return;
+	}
+	if (frame->origin == selfCanonical) {
+		return;
+	}
+	const auto body = network->openRelayedGroup(kCollabPresenceChannel,
+		frame->origin, frame->groupFrame);
+	if (!body) {
+		return;
+	}
+	if (!st.router.acceptFrame(frame->origin, kCollabPresenceChannel,
+		frame->seq, authorityNowMs(), true)) {
+		return;
+	}
+	applyFanoutDownPresence(*frame, *body);
+	if (st.localActive && st.router.localIsRelay() && st.epoch == currentEpoch
+		&& frame->hops < FanoutFrameCodec::kMaxHops) {
+		const QByteArray updated = FanoutFrameCodec::encode(serviceId, frame->origin,
+			frame->seq, true, frame->hops + 1, frame->groupFrame);
+		if (updated.isEmpty()) {
+			return;
+		}
+		qint64 forwarded = 0;
+		for (const QString& childHex : st.router.localAttachedChildren()) {
+			const PeerId childPeer = normalizePeerId(childHex.toLatin1());
+			if (childPeer.isEmpty() || !sessionConnected(childPeer)) {
+				continue;
+			}
+			if (network->send(childPeer, kCollabPresenceChannel, updated, nullptr)) {
+				forwarded++;
+			}
+		}
+		if (forwarded > 0) {
+			metricCounter("redcomplex.collab.fanout.copies", forwarded);
+		}
+	}
+}
+
+void CollabHostService::Private::applyLeaderPresence(const PeerId& canonicalSender,
+	const QString& serviceId, const QString& documentId, CollabPresence incoming) {
+	const PeerId canonical = normalizePeerId(canonicalSender);
+	if (canonical.isEmpty()) {
+		return;
+	}
+	if (!canPeerView(canonical, serviceId, documentId)) {
+		metricCounter("redcomplex.collab.denied");
+		return;
+	}
+	const QString key = presenceKey(serviceId, documentId);
+	auto& entries = presences[key];
+	const auto existing = entries.constFind(canonical);
+	if (existing != entries.constEnd() && incoming.seq != 0
+		&& incoming.seq <= existing.value().presence.seq) {
+		metricCounter("redcomplex.collab.presence.dropped");
+		return;
+	}
+	incoming.peerId = QString::fromLatin1(canonical);
+	incoming.name.clear();
+	incoming.color.clear();
+	incoming.doc = documentId;
+	entries.insert(canonical, PresenceEntry{ incoming, QDateTime::currentMSecsSinceEpoch() });
+	metricCounter("redcomplex.collab.presence.messages");
+	q->notifyPresenceChanged(serviceId, documentId);
+	relayPresence(serviceId, documentId, incoming, canonical);
+}
+
+void CollabHostService::Private::handleFanoutPeerDisconnected(const PeerId& peer) {
+	const PeerId lostNorm = normalizePeerId(peer);
+	const QString lostHex = QString::fromLatin1(lostNorm);
+	for (auto it = fanoutStates.begin(); it != fanoutStates.end(); ++it) {
+		const QString serviceId = it.key();
+		if (isLocalActiveLeader(serviceId)) {
+			rebuildFanout(serviceId);
+		}
+		else if (it->localActive && it->router.localParent() == lostHex) {
+			// Временно шлём up напрямую ведущему, пока не придёт новый fanout-assign.
+			const auto* runtime = runtimeFor(serviceId);
+			const QString leaderHex = runtime ? canonicalFanoutHex(runtime->hostPeer) : QString();
+			it->router.applyLocalAssign(it->router.localTopologyRevision(), it->epoch,
+				leaderHex, false, {});
+			it->localActive = !leaderHex.isEmpty();
+			it->lastAttachSentMs.clear();
+		}
+	}
+}
+
+QJsonObject CollabHostService::diagnosticSummary() const {
+	QJsonObject root;
+	QJsonObject net;
+	const bool netRunning = d->network && d->network->isRunning();
+	net.insert(QStringLiteral("enabled"), d->network && d->network->isNetworkEnabled());
+	net.insert(QStringLiteral("running"), netRunning);
+	net.insert(QStringLiteral("port"), d->network ? static_cast<int>(d->network->localPort()) : 0);
+	const QByteArray selfHex = d->network ? normalizePeerId(d->network->localPeerId()) : QByteArray();
+	net.insert(QStringLiteral("peerId"), QString::fromLatin1(selfHex.left(12)));
+	net.insert(QStringLiteral("e2e"), d->network && d->network->isE2EEnabled());
+	net.insert(QStringLiteral("discovery"), d->network && d->network->isDiscoveryEnabled());
+	if (d->network && d->network->globalContext()) {
+		net.insert(QStringLiteral("discoveryOption"), d->network->globalContext()
+			->variable(QStringLiteral("collab.discovery"), false).toBool());
+	}
+	net.insert(QStringLiteral("peers"), d->network ? d->network->peers().size() : 0);
+	net.insert(QStringLiteral("relayedSessions"), d->network ? d->network->relayedSessionCount() : 0);
+	if (d->network) {
+		const TransportStats st = d->network->transportStats();
+		net.insert(QStringLiteral("bytesSent"), static_cast<qint64>(st.bytesSent));
+		net.insert(QStringLiteral("bytesReceived"), static_cast<qint64>(st.bytesReceived));
+		net.insert(QStringLiteral("messagesDropped"), static_cast<qint64>(st.messagesDropped));
+		QJsonArray peersArr;
+		const auto sessions = d->network->peers();
+		for (int i = 0; i < sessions.size() && i < 32; i++) {
+			const auto& s = sessions.at(i);
+			QJsonObject po;
+			po.insert(QStringLiteral("peerId"),
+				QString::fromLatin1(normalizePeerId(s.id).left(12)));
+			po.insert(QStringLiteral("rttMs"), static_cast<qint64>(s.rttMs));
+			po.insert(QStringLiteral("connectedAtMs"), static_cast<qint64>(s.connectedAtMs));
+			peersArr.append(po);
+		}
+		net.insert(QStringLiteral("peerSample"), peersArr);
+	}
+	root.insert(QStringLiteral("network"), net);
+
+	QJsonObject natObj;
+	if (d->network) {
+		const NatMappingInfo info = d->network->natMapping();
+		natObj.insert(QStringLiteral("mode"), d->network->natMode());
+		natObj.insert(QStringLiteral("mapped"), info.mapped);
+		natObj.insert(QStringLiteral("method"), info.method);
+		natObj.insert(QStringLiteral("status"), info.status);
+		natObj.insert(QStringLiteral("cgnatOrDoubleNat"), info.cgnatOrDoubleNat);
+		if (info.mapped && info.externalPort > 0) {
+			natObj.insert(QStringLiteral("externalEndpoint"),
+				QStringLiteral("%1:%2").arg(info.externalAddress.toString()).arg(info.externalPort));
+		}
+	}
+	root.insert(QStringLiteral("nat"), natObj);
+	root.insert(QStringLiteral("locks"), static_cast<int>(d->lockRegistry.leases(
+		QDateTime::currentMSecsSinceEpoch()).size()));
+
+	QJsonArray servicesArr;
+	for (const auto& descriptor : d->localCatalog.services()) {
+		QJsonObject so;
+		so.insert(QStringLiteral("id"), descriptor.id);
+		so.insert(QStringLiteral("name"), descriptor.name);
+		so.insert(QStringLiteral("enabled"), descriptor.enabled);
+		so.insert(QStringLiteral("maxParticipants"), static_cast<int>(descriptor.maxParticipants));
+		const QString trustStr = descriptor.trustMode == ServiceTrustMode::Open ? QStringLiteral("open")
+			: descriptor.trustMode == ServiceTrustMode::GuestRoom ? QStringLiteral("guest-room")
+			: QStringLiteral("approval");
+		so.insert(QStringLiteral("trustMode"), trustStr);
+		const auto* rt = d->runtimeFor(descriptor.id);
+		so.insert(QStringLiteral("peers"), rt ? rt->peers.size() : 0);
+		so.insert(QStringLiteral("policyRevision"), static_cast<qint64>(d->policyRevisionFor(descriptor.id)));
+		const auto policy = d->policies.constFind(descriptor.id);
+		so.insert(QStringLiteral("policyRules"), policy != d->policies.constEnd()
+			? policy->rules().size() : 0);
+		const auto auth = authority(descriptor.id);
+		QJsonObject authObj;
+		if (auth) {
+			authObj.insert(QStringLiteral("epoch"), static_cast<qint64>(auth->epoch()));
+			authObj.insert(QStringLiteral("status"), authorityStatusName(auth->status()));
+			authObj.insert(QStringLiteral("leader"), auth->leader());
+			authObj.insert(QStringLiteral("owner"), auth->owner().left(12));
+			authObj.insert(QStringLiteral("reason"), auth->reason());
+			authObj.insert(QStringLiteral("successors"), auth->successors().size());
+		}
+		so.insert(QStringLiteral("authority"), authObj);
+		so.insert(QStringLiteral("standbyCopy"), d->standbyDescriptors.contains(descriptor.id));
+		QJsonObject fanObj;
+		fanObj.insert(QStringLiteral("active"), d->isLeaderFanoutTreeActive(descriptor.id)
+			|| d->isLocalFanoutTreeActive(descriptor.id));
+		fanObj.insert(QStringLiteral("relays"), fanoutActiveRelayCount(descriptor.id));
+		so.insert(QStringLiteral("fanout"), fanObj);
+		servicesArr.append(so);
+	}
+	root.insert(QStringLiteral("services"), servicesArr);
+	root.insert(QStringLiteral("joinedServices"), joinedServices().size());
+
+	QJsonObject metricsObj;
+	if (auto* metrics = MetricsService::active()) {
+		const auto snapshot = metrics->snapshot();
+		for (const auto& point : snapshot.points) {
+			if (!point.name.startsWith(QStringLiteral("redcomplex.collab."))) {
+				continue;
+			}
+			metricsObj.insert(point.name, point.isGauge
+				? QJsonValue(point.doubleValue) : QJsonValue(point.intValue));
+		}
+	}
+	root.insert(QStringLiteral("metrics"), metricsObj);
+
+	auto sanitizeText = [](const QString& input) {
+		QString text = input.left(160);
+		static const QRegularExpression secretRe(
+			QStringLiteral("(token|password|key)=([^\\s,;]+)"),
+			QRegularExpression::CaseInsensitiveOption);
+		text.replace(secretRe, QStringLiteral("\\1=***"));
+		return text;
+	};
+	QVector<AuditEntry> auditAll;
+	if (d->storage) {
+		for (const auto& descriptor : d->localCatalog.services()) {
+			QVector<AuditEntry> part;
+			if (d->storage->loadAudit(descriptor.id, 25, &part, nullptr)) {
+				auditAll += part;
+			}
+		}
+	}
+	std::sort(auditAll.begin(), auditAll.end(), [](const AuditEntry& a, const AuditEntry& b) {
+		return a.timestampMs > b.timestampMs;
+	});
+	QJsonArray auditArr;
+	for (int i = 0; i < auditAll.size() && i < 50; i++) {
+		const auto& e = auditAll.at(i);
+		QJsonObject ao;
+		ao.insert(QStringLiteral("timestampMs"), static_cast<qint64>(e.timestampMs));
+		ao.insert(QStringLiteral("service"), e.serviceId);
+		ao.insert(QStringLiteral("action"), e.action);
+		ao.insert(QStringLiteral("details"), sanitizeText(e.details));
+		auditArr.append(ao);
+	}
+	root.insert(QStringLiteral("recentAudit"), auditArr);
+	return root;
+}
+
+bool CollabHostService::isFanoutTreeActive(const QString& serviceId) const {
+
+	return d->isLeaderFanoutTreeActive(serviceId) || d->isLocalFanoutTreeActive(serviceId);
+}
+
+int CollabHostService::fanoutActiveRelayCount(const QString& serviceId) const {
+	const auto it = d->fanoutStates.constFind(serviceId);
+	if (it == d->fanoutStates.constEnd() || !d->isLeaderFanoutTreeActive(serviceId)) {
+		return 0;
+	}
+	return it->router.relayIds().size();
+}
+
+QString CollabHostService::fanoutLocalParent(const QString& serviceId) const {
+	const auto it = d->fanoutStates.constFind(serviceId);
+	if (it == d->fanoutStates.constEnd() || !it->localActive) {
+		return {};
+	}
+	return it->router.localParent();
+}
+
+quint64 CollabHostService::rootPresenceCopiesSent(const QString& serviceId) const {
+	return d->fanoutStates.value(serviceId).rootPresenceCopies;
+}
+
+quint64 CollabHostService::Private::currentServiceEpoch(const QString& serviceId) const {
+	quint64 epoch = 0;
+	const auto state = authorityStates.constFind(serviceId);
+	if (state != authorityStates.constEnd()) {
+		epoch = state.value().epoch();
+	}
+	const auto local = localCatalog.service(serviceId);
+	if (local && local->authority.epoch > epoch) {
+		epoch = local->authority.epoch;
+	}
+	const auto known = lastKnownDescriptors.constFind(serviceId);
+	if (known != lastKnownDescriptors.constEnd() && known->authority.epoch > epoch) {
+		epoch = known->authority.epoch;
+	}
+	return epoch;
+}
+
+bool CollabHostService::Private::isServiceWritable(const QString& serviceId) const {
+	if (rebinds.contains(serviceId)) {
+		return false;
+	}
+	const auto term = authorityTerms.constFind(serviceId);
+	if (term != authorityTerms.constEnd() && (term->campaignActive || term->draining)) {
+		return false;
+	}
+	const auto state = authorityStates.constFind(serviceId);
+	if (state != authorityStates.constEnd() && state->status() != AuthorityStatus::Running) {
+		return false;
+	}
+	const auto* runtime = runtimeFor(serviceId);
+	if (!runtime) {
+		return false;
+	}
+	if (isLocalActiveLeader(serviceId)) {
+		const auto descriptor = localCatalog.service(serviceId);
+		return descriptor && descriptor->enabled;
+	}
+	return !runtime->hostPeer.isEmpty();
+}
+
+QStringList CollabHostService::Private::successorSubjectsFor(
+	const ServiceDescriptor& descriptor) const {
+	return descriptor.authority.successors;
+}
+
+bool CollabHostService::Private::isSuccessorSubject(
+	const ServiceDescriptor& descriptor, const QString& subject,
+	QString* modeOut, int* rankOut) const {
+	const QStringList successors = successorSubjectsFor(descriptor);
+	for (int index = 0; index < successors.size(); ++index) {
+		if (AuthorityIds::sameSuccessorSubject(successors.at(index), subject)) {
+			if (modeOut) {
+				*modeOut = deputyModeForSubject(descriptor, successors.at(index));
+			}
+			if (rankOut) {
+				*rankOut = index;
+			}
+			return true;
+		}
+	}
+	return false;
+}
+
+QString CollabHostService::Private::deputyModeForSubject(
+	const ServiceDescriptor& descriptor, const QString& subject) const {
+	for (const auto& deputy : descriptor.authority.deputies) {
+		if (AuthorityIds::sameSuccessorSubject(deputy.subject, subject)) {
+			return deputy.mode == QLatin1String("cold") ? QStringLiteral("cold")
+				: QStringLiteral("hot");
+		}
+	}
+	return QStringLiteral("hot");
+}
+
+bool CollabHostService::Private::localHoldsAcceptedReplica(
+	const QString& serviceId, QString* modeOut) const {
+	const auto it = acceptedStandbyModes.constFind(serviceId);
+	if (it == acceptedStandbyModes.constEnd()) {
+		return false;
+	}
+	if (modeOut) {
+		*modeOut = it.value();
+	}
+	return true;
+}
+
+void CollabHostService::Private::rememberServiceDescriptor(const QString& serviceId,
+	const ServiceDescriptor& descriptor) {
+	lastKnownDescriptors.insert(serviceId, descriptor);
+}
+
+void CollabHostService::Private::maybeSendStandbyOffer(const PeerId& peer,
+	const QString& serviceId) {
+	const auto descriptor = localCatalog.service(serviceId);
+	if (!descriptor || !network) {
+		return;
+	}
+	QString mode;
+	bool match = isSuccessorSubject(*descriptor, q->subjectForPeer(peer), &mode);
+	if (!match && !peerUsers.value(peer).isEmpty()) {
+		match = isSuccessorSubject(*descriptor,
+			QStringLiteral("user:") + peerUsers.value(peer), &mode);
+	}
+	if (!match) {
+		return;
+	}
+	sendToChannel(peer, kControlChannel, AuthorityMessages::encodeStandbyOffer(
+		serviceId, mode, descriptor->authority.epoch));
+}
+
+QStringList CollabHostService::Private::standbySubjectsForMessage(
+	const QString& serviceId) const {
+	QSet<QString> subjects;
+	for (const QString& roleKey : roles.value(serviceId).keys()) {
+		subjects.insert(roleKey);
+	}
+	if (const auto descriptor = localCatalog.service(serviceId)) {
+		if (!descriptor->owner.isEmpty()) {
+			subjects.insert(descriptor->owner);
+		}
+	}
+	const auto* runtime = runtimeFor(serviceId);
+	if (runtime) {
+		for (const auto& peer : runtime->peers) {
+			const QString subj = q->subjectForPeer(peer);
+			if (!subj.isEmpty()) {
+				subjects.insert(subj);
+			}
+		}
+	}
+	return subjects.values();
+}
+
+void CollabHostService::Private::sendStandbyApplyTo(const PeerId& peer,
+	const QString& serviceId) {
+	const auto descriptor = localCatalog.service(serviceId)
+		? localCatalog.service(serviceId) : lastKnownDescriptors.value(serviceId);
+	if (!descriptor || !network) {
+		return;
+	}
+	AuthorityMessage message;
+	message.type = QStringLiteral("standby-apply");
+	message.service = serviceId;
+	message.descriptor = descriptor->toJson();
+	message.policy = policies.value(serviceId).toJson();
+	message.epoch = descriptor->authority.epoch;
+	message.memberSubjects = standbySubjectsForMessage(serviceId);
+	sendSignedAuthority(peer, message);
+}
+
+void CollabHostService::Private::sendStandbyApply(const PeerId& peer,
+	const QString& serviceId) {
+	sendStandbyApplyTo(peer, serviceId);
+}
+
+void CollabHostService::Private::sendAuthorityHeartbeat(const QString& serviceId,
+	const PeerId& onlyPeer) {
+	if (!isLocalActiveLeader(serviceId) || !network || !network->isRunning()) {
+		return;
+	}
+	const auto descriptor = localCatalog.service(serviceId);
+	if (!descriptor || !descriptor->enabled) {
+		return;
+	}
+	const auto* runtime = runtimeFor(serviceId);
+	const QString leader = selfPeerKey();
+	if (leader.isEmpty()) {
+		return;
+	}
+	QSet<QString> memberSet;
+	memberSet.insert(leader);
+	QSet<PeerId> recipients = runtime->peers;
+	if (onlyPeer.isEmpty()) {
+		for (const auto& session : network->peers()) {
+			recipients.insert(session.id);
+		}
+	}
+	else {
+		recipients = { onlyPeer };
+	}
+	for (const auto& peer : runtime->peers) {
+		const QString key = QString::fromLatin1(normalizePeerId(peer));
+		if (!key.isEmpty()) {
+			memberSet.insert(key);
+		}
+	}
+	QStringList members = memberSet.values();
+	members.sort();
+
+	QJsonObject endpoints;
+	endpoints.insert(leader, localEndpointText());
+	for (const auto& peer : runtime->peers) {
+		const QString key = QString::fromLatin1(normalizePeerId(peer));
+		quint16 port = peerListenPorts.value(peer, 0);
+		if (port == 0) {
+			for (const auto& info : network->discoveredPeers()) {
+				if (normalizePeerId(info.id) == normalizePeerId(peer)) {
+					port = info.port;
+					break;
+				}
+			}
+		}
+		QString host = QStringLiteral("127.0.0.1");
+		for (const auto& session : network->peers()) {
+			if (session.id == peer && !session.address.isNull()) {
+				const QString sessionHost = session.address.toString();
+				if (!session.address.isLoopback() && !sessionHost.isEmpty()) {
+					host = sessionHost;
+				}
+			}
+		}
+		if (port != 0) {
+			endpoints.insert(key, QStringLiteral("%1:%2").arg(host).arg(port));
+		}
+	}
+
+	const quint64 epoch = qMax(descriptor->authority.epoch,
+		authorityStates.value(serviceId).epoch());
+	const quint64 revision = descriptor->revision;
+	AuthorityMessage message;
+	message.type = QStringLiteral("authority-heartbeat");
+	message.service = serviceId;
+	message.leader = leader;
+	message.epoch = epoch;
+	message.revision = revision;
+	message.members = members;
+	message.endpoints = endpoints;
+	const QByteArray signature = signAuthority(AuthorityMessages::signatureTranscript(message));
+	if (signature.isEmpty()) {
+		return;
+	}
+	message.signature = QString::fromLatin1(signature.toHex());
+	const QByteArray payload = AuthorityMessages::encode(message);
+	for (const auto& peer : recipients) {
+		sendToChannel(peer, kControlChannel, payload);
+	}
+
+	AuthorityState& state = authorityStates[serviceId];
+	state.setTimings(authorityTimings);
+	state.setService(serviceId);
+	state.setOwner(authorityOwner(*descriptor));
+	state.setSuccessors(descriptor->authority.successors);
+	state.setEndpoint(endpoints.value(leader).toString());
+	state.applyHeartbeat(leader, epoch, revision, members, authorityNowMs());
+	auto& term = termState(serviceId);
+	term.knownMembers = state.members();
+	for (auto it = endpoints.constBegin(); it != endpoints.constEnd(); ++it) {
+		term.memberEndpoints.insert(it.key(), it.value());
+	}
+	publishAuthorityState(serviceId);
+}
+
+void CollabHostService::Private::sendAuthorityHeartbeats() {
+	for (const auto& descriptor : localCatalog.services()) {
+		sendAuthorityHeartbeat(descriptor.id);
+	}
+}
+
+void CollabHostService::Private::packReplicaState(const QString& serviceId,
+	QJsonObject* outState) const {
+	if (!outState) {
+		return;
+	}
+	QJsonObject documents;
+	const auto* runtime = runtimeFor(serviceId);
+	if (runtime) {
+		for (auto it = runtime->documents.constBegin(); it != runtime->documents.constEnd(); ++it) {
+			const auto& doc = it.value();
+			if (!doc) {
+				continue;
+			}
+			QJsonObject entry;
+			entry.insert(QStringLiteral("text"), doc->text->snapshot());
+			entry.insert(QStringLiteral("board"), doc->board->snapshot());
+			entry.insert(QStringLiteral("boardState"), doc->boardState->state());
+			entry.insert(QStringLiteral("boardRevision"),
+				QJsonValue(static_cast<qint64>(doc->boardState->revision())));
+			documents.insert(it.key(), entry);
+		}
+	}
+	QJsonObject state;
+	state.insert(QStringLiteral("documents"), documents);
+	*outState = state;
+}
+
+void CollabHostService::Private::restoreReplicaState(const QString& serviceId,
+	const QJsonObject& state) {
+	auto& runtimePtr = runtimes[serviceId];
+	if (!runtimePtr) {
+		runtimePtr = std::make_shared<ServiceRuntime>();
+		runtimePtr->serviceId = serviceId;
+	}
+	auto* runtime = runtimePtr.get();
+	const QJsonObject documents = state.value(QStringLiteral("documents")).toObject();
+	for (auto it = documents.constBegin(); it != documents.constEnd(); ++it) {
+		const QJsonObject entry = it.value().toObject();
+		auto* doc = documentRuntime(*runtime, it.key());
+		const QJsonObject textSnapshot = entry.value(QStringLiteral("text")).toObject();
+		if (!textSnapshot.isEmpty()) {
+			doc->text->applySnapshot(textSnapshot, nullptr);
+		}
+		const QJsonObject boardSnapshot = entry.value(QStringLiteral("board")).toObject();
+		if (!boardSnapshot.isEmpty()) {
+			doc->board->applySnapshot(boardSnapshot, nullptr);
+		}
+		const QJsonObject boardState = entry.value(QStringLiteral("boardState")).toObject();
+		if (!boardState.isEmpty()) {
+			const quint64 rev = static_cast<quint64>(
+				qMax<qint64>(1, entry.value(QStringLiteral("boardRevision")).toInteger(1)));
+			doc->boardState->applyLocal(boardState, rev + 2, QStringLiteral("promoted"));
+		}
+	}
+}
+
+void CollabHostService::Private::saveStandbyCheckpoint(const QString& serviceId,
+	const QString& mode) {
+	if (!storage || !network || !network->isRunning()) {
+		return;
+	}
+	StandbySnapshotRecord record;
+	record.serviceId = serviceId;
+	record.mode = mode;
+	const auto state = authorityStates.constFind(serviceId);
+	record.epoch = state != authorityStates.constEnd() ? state->epoch()
+		: currentServiceEpoch(serviceId);
+	packReplicaState(serviceId, &record.state);
+	const auto boardDoc = localCatalog.service(serviceId);
+	record.revision = boardDoc ? boardDoc->revision : record.epoch;
+	storage->saveStandbySnapshot(record, nullptr);
+}
+
+bool CollabHostService::Private::promoteLocalToLeader(const QString& serviceId,
+	quint64 newEpoch, const QString& reason, bool coldWithSnapshot,
+	bool coldWithoutSnapshot, QString* error) {
+	ServiceDescriptor promoted;
+	if (standbyDescriptors.contains(serviceId)) {
+		promoted = standbyDescriptors.value(serviceId);
+	}
+	else if (lastKnownDescriptors.contains(serviceId)) {
+		promoted = lastKnownDescriptors.value(serviceId);
+	}
+	else if (localCatalog.service(serviceId)) {
+		promoted = *localCatalog.service(serviceId);
+	}
+	else {
+		if (error) {
+			*error = QStringLiteral("Нет дескриптора резерва для сервиса %1.").arg(serviceId);
+		}
+		return false;
+	}
+
+	const quint64 previousEpoch = currentServiceEpoch(serviceId);
+	const quint64 epoch = qMax<quint64>(1, qMax(newEpoch, previousEpoch + (reason == QLatin1String("timeout") ? 0 : 1)));
+	const QString originalOwner = authorityOwner(promoted);
+
+	if (coldWithSnapshot) {
+		if (storage) {
+			StandbySnapshotRecord snapshot;
+			if (storage->loadStandbySnapshot(serviceId, &snapshot, nullptr)
+				&& !snapshot.state.isEmpty()) {
+				restoreReplicaState(serviceId, snapshot.state);
+			}
+		}
+	}
+
+	auto& runtimePtr = runtimes[serviceId];
+	if (!runtimePtr) {
+		runtimePtr = std::make_shared<ServiceRuntime>();
+		runtimePtr->serviceId = serviceId;
+	}
+	auto* runtime = runtimePtr.get();
+	const QString mainDocId = promoted.document.id;
+	if (!mainDocId.isEmpty() && !runtime->documents.contains(mainDocId)) {
+		documentRuntime(*runtime, mainDocId);
+	}
+	for (auto it = runtime->documents.begin(); it != runtime->documents.end(); ++it) {
+		if (it.value()) {
+			it.value()->boardState->applyLocal(it.value()->boardState->state(),
+				it.value()->boardState->revision() + 5, selfPeerKey());
+		}
+	}
+
+	promoted.authority.epoch = epoch;
+	promoted.authority.leader = selfPeerKey();
+	promoted.authority.endpoint = localEndpointText();
+	promoted.authority.owner = originalOwner;
+	promoted.revision = qMax<quint64>(1, promoted.revision + 1);
+	promoted.enabled = true;
+
+	AccessPolicy replicaPolicy = standbyPolicies.value(serviceId);
+	if (!replicaPolicy.revision() && policies.contains(serviceId)) {
+		replicaPolicy = policies.value(serviceId);
+	}
+	if (!replicaPolicy.revision()) {
+		replicaPolicy = AccessPolicy();
+	}
+
+	if (storage) {
+		if (!storage->saveService(promoted, error)) {
+			return false;
+		}
+		if (replicaPolicy.revision()) {
+			storage->saveAccessPolicy(serviceId, replicaPolicy, error);
+		}
+	}
+	if (replicaPolicy.revision()) {
+		policies.insert(serviceId, replicaPolicy);
+	}
+
+	localCatalog.addOrUpdate(promoted);
+	rememberServiceDescriptor(serviceId, promoted);
+	standbyDescriptors.remove(serviceId);
+	standbyPolicies.remove(serviceId);
+	QSet<QString> approvedMembers;
+	for (const QString& subj : standbyMemberSubjects.value(serviceId)) {
+		approvedMembers.insert(subj);
+	}
+	for (const QString& roleSubj : roles.value(serviceId).keys()) {
+		approvedMembers.insert(roleSubj);
+	}
+	preApprovedMemberSubjects[serviceId] = approvedMembers;
+	acceptedStandbyModes.remove(serviceId);
+	runtime->hosting = true;
+	runtime->isLeader = true;
+	runtime->hostPeer.clear();
+	runtime->peers.clear();
+	syncLocalRuntimes();
+
+	auto& state = authorityStates[serviceId];
+	state.setTimings(authorityTimings);
+	state.setService(serviceId);
+	state.setOwner(originalOwner);
+	state.setSuccessors(promoted.authority.successors);
+	state.setEndpoint(promoted.authority.endpoint);
+	state.setLeader(selfPeerKey(), epoch);
+	state.setStatus(coldWithoutSnapshot ? AuthorityStatus::Degraded : AuthorityStatus::Running);
+	state.setReason(coldWithoutSnapshot
+		? QStringLiteral("cold-no-snapshot") : reason);
+	state.applyHeartbeat(selfPeerKey(), epoch, promoted.revision,
+		termState(serviceId).knownMembers, authorityNowMs());
+	state.setStatus(coldWithoutSnapshot ? AuthorityStatus::Degraded : AuthorityStatus::Running);
+	state.setReason(coldWithoutSnapshot
+		? QStringLiteral("Резерв без снимка — только чтение до возвращения владельца")
+		: reason);
+	state.setEndpoint(promoted.authority.endpoint);
+
+	auto& term = termState(serviceId);
+	term.campaignActive = false;
+	term.campaign.stopCampaign();
+	term.voter.recordObservedEpoch(epoch);
+	persistCurrentVoter(serviceId);
+
+	q->clearLocks(serviceId);
+	q->rebuildAdvertisedCatalog();
+
+	AuthorityMessage changed;
+	changed.type = QStringLiteral("authority-changed");
+	changed.service = serviceId;
+	changed.owner = originalOwner;
+	changed.leader = selfPeerKey();
+	changed.endpoint = promoted.authority.endpoint;
+	changed.epoch = epoch;
+	changed.revision = promoted.revision;
+	changed.reason = reason;
+	changed.termNonce = QUuid::createUuid().toString(QUuid::WithoutBraces).left(16);
+	if (network) {
+		for (const auto& session : network->peers()) {
+			sendSignedAuthority(session.id, changed);
+		}
+	}
+	sendAuthorityHeartbeat(serviceId);
+	saveStandbyCheckpoint(serviceId, QStringLiteral("leader"));
+	metricCounter("redcomplex.collab.failover.count");
+	auto& failoverTerm = termState(serviceId);
+	if (failoverTerm.failoverStartedMs > 0) {
+		recordFailoverDuration(serviceId, failoverTerm.failoverStartedMs);
+		failoverTerm.failoverStartedMs = 0;
+	}
+	q->notifyAuthorityChanged(serviceId);
+	emit q->servicesChanged();
+	return true;
+}
+
+void CollabHostService::Private::commitElectedCampaign(const QString& serviceId,
+	const QString& reason) {
+	const auto& term = authorityTerms.value(serviceId);
+	const quint64 epoch = term.campaign.epoch();
+	QString error;
+	if (promoteLocalToLeader(serviceId, epoch, reason, false, false, &error)) {
+		recordAudit(serviceId, QStringLiteral("authority.elected"), selfPeerKey(),
+			QStringLiteral("epoch=%1 reason=%2").arg(epoch).arg(reason));
+	}
+	else {
+		qWarning() << "CollabHostService: elected promotion failed for" << serviceId << error;
+	}
+}
+
+std::optional<ServiceDescriptor> CollabHostService::Private::knownServiceDescriptor(
+	const QString& serviceId) const {
+	if (const auto local = localCatalog.service(serviceId)) {
+		return *local;
+	}
+	if (standbyDescriptors.contains(serviceId)) {
+		return standbyDescriptors.value(serviceId);
+	}
+	if (lastKnownDescriptors.contains(serviceId)) {
+		return lastKnownDescriptors.value(serviceId);
+	}
+	for (auto it = remoteCatalogs.constBegin(); it != remoteCatalogs.constEnd(); ++it) {
+		if (const auto remote = it.value().service(serviceId)) {
+			return *remote;
+		}
+	}
+	return std::nullopt;
+}
+
+bool CollabHostService::Private::senderIsServiceOwner(const PeerId& peer,
+	const QString& serviceId) const {
+	const auto descriptor = knownServiceDescriptor(serviceId);
+	if (!descriptor) {
+		return false;
+	}
+	const QString owner = descriptor->authority.owner.isEmpty()
+		? descriptor->owner : descriptor->authority.owner;
+	const QString subject = q->subjectForPeer(peer);
+	if (!subject.isEmpty() && (subject == owner
+		|| AuthorityIds::sameSuccessorSubject(subject, owner))) {
+		return true;
+	}
+	if (network) {
+		for (const auto& session : network->peers()) {
+			if (session.id == peer && !session.identity.userHash.isEmpty()
+				&& session.identity.userHash == AuthorityIds::userHashFromSubject(owner)) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+PeerId CollabHostService::Private::resolveSuccessorPeer(const QString& serviceId,
+	const QString& successorSubject) const {
+	Q_UNUSED(serviceId);
+	if (successorSubject.trimmed().isEmpty()) {
+		return {};
+	}
+	if (network) {
+		for (const auto& session : network->peers()) {
+			const QString canonicalPeer = QString::fromLatin1(normalizePeerId(session.id));
+			const QString subj = session.identity.userHash.isEmpty()
+				? QStringLiteral("peer:") + canonicalPeer
+				: QStringLiteral("user:") + session.identity.userHash;
+			if (AuthorityIds::sameSuccessorSubject(successorSubject, subj)
+				|| successorSubject.compare(canonicalPeer, Qt::CaseInsensitive) == 0) {
+				return session.id;
+			}
+		}
+	}
+	for (auto it = peerUserHashByPeer.constBegin(); it != peerUserHashByPeer.constEnd(); ++it) {
+		if (AuthorityIds::sameSuccessorSubject(successorSubject, it.value())
+			|| AuthorityIds::sameSuccessorSubject(successorSubject,
+				QStringLiteral("user:") + it.value())) {
+			return it.key();
+		}
+	}
+	return {};
+}
+
+bool CollabHostService::Private::resolveTargetPeer(const QString& serviceId,
+	const QString& target, PeerId* outPeer, QString* error) const {
+	Q_UNUSED(serviceId);
+	const QString trimmed = target.trimmed();
+	if (trimmed.isEmpty()) {
+		if (error) {
+			*error = QStringLiteral("Не указана цель передачи полномочий.");
+		}
+		return false;
+	}
+	QString hexPart = trimmed;
+	if (hexPart.startsWith(QLatin1String("peer:"))) {
+		hexPart = hexPart.mid(5).trimmed();
+	}
+	const QByteArray asPeerId = normalizePeerId(hexPart.toLatin1());
+	if (!asPeerId.isEmpty()) {
+		if (outPeer) {
+			*outPeer = asPeerId;
+		}
+		return true;
+	}
+	const QString bareHash = AuthorityIds::userHashFromSubject(trimmed);
+	if (network) {
+		for (const auto& session : network->peers()) {
+			if (!session.identity.userHash.isEmpty()
+				&& session.identity.userHash.compare(bareHash, Qt::CaseInsensitive) == 0) {
+				if (outPeer) {
+					*outPeer = session.id;
+				}
+				return true;
+			}
+		}
+	}
+	for (auto it = peerUserHashByPeer.constBegin(); it != peerUserHashByPeer.constEnd(); ++it) {
+		if (it.value().compare(bareHash, Qt::CaseInsensitive) == 0
+			&& (!network || sessionConnected(it.key()))) {
+			if (outPeer) {
+				*outPeer = it.key();
+			}
+			return true;
+		}
+	}
+	if (error) {
+		*error = QStringLiteral("Пир для цели '%1' сейчас не подключён.").arg(target);
+	}
+	return false;
+}
+
+void CollabHostService::Private::handleAuthorityMessage(const PeerId& peer,
+	const QString& type, const QJsonObject& body) {
+	QString error;
+	const auto message = AuthorityMessages::fromDecoded(type, body, &error);
+	if (!message) {
+		return;
+	}
+	refreshSessionCards();
+
+	if (type == QLatin1String("standby-offer")) {
+		handleStandbyOffer(peer, *message);
+		return;
+	}
+	if (type == QLatin1String("standby-response")) {
+		handleStandbyResponse(peer, *message);
+		return;
+	}
+	if (type == QLatin1String("standby-apply")) {
+		if (!verifyAuthoritySignature(peer, *message)) {
+			metricCounter("redcomplex.collab.denied");
+			return;
+		}
+		const auto* runtime = runtimeFor(message->service);
+		if (!runtime) {
+			return;
+		}
+		const QByteArray hostKey = normalizePeerId(runtime->hostPeer);
+		if (hostKey.isEmpty() || hostKey != normalizePeerId(peer)) {
+			return;
+		}
+		const auto descriptor = ServiceDescriptor::fromJson(message->descriptor, &error);
+		if (!descriptor || descriptor->id != message->service) {
+			return;
+		}
+		const auto policy = AccessPolicy::fromJson(message->policy, &error);
+		standbyDescriptors.insert(message->service, *descriptor);
+		if (policy) {
+			standbyPolicies.insert(message->service, *policy);
+		}
+		if (!message->memberSubjects.isEmpty()) {
+			standbyMemberSubjects.insert(message->service, message->memberSubjects);
+		}
+		rememberServiceDescriptor(message->service, *descriptor);
+		QString mode = acceptedStandbyModes.value(message->service);
+		if (mode.isEmpty()) {
+			mode = QStringLiteral("hot");
+		}
+		saveStandbyCheckpoint(message->service, mode);
+		q->notifyAuthorityChanged(message->service);
+		emit q->servicesChanged();
+		return;
+	}
+	if (type == QLatin1String("authority-heartbeat")) {
+		if (!verifyAuthoritySignature(peer, *message)
+			|| AuthorityIds::peerKey(message->leader) != QString::fromLatin1(normalizePeerId(peer))) {
+			metricCounter("redcomplex.collab.denied");
+			return;
+		}
+		const QString serviceId = message->service;
+		const QByteArray senderCanonicalPeer = normalizePeerId(peer);
+		if (isLocalActiveLeader(serviceId)) {
+			const QString incomingLeader = AuthorityIds::peerKey(message->leader);
+			const quint64 currentEpoch = currentServiceEpoch(serviceId);
+			if (incomingLeader != selfPeerKey() && message->epoch > currentEpoch) {
+				// Валидный heartbeat новой эпохи от другого лидера изолирует нашу старую эпоху.
+				runtimeFor(serviceId)->isLeader = false;
+				if (auto descriptor = localCatalog.service(serviceId)) {
+					ServiceDescriptor demoted = *descriptor;
+					demoted.authority.epoch = message->epoch;
+					demoted.authority.leader = incomingLeader;
+					demoted.authority.endpoint = message->endpoints.value(incomingLeader).toString();
+					localCatalog.addOrUpdate(demoted);
+					rememberServiceDescriptor(serviceId, demoted);
+					if (storage) {
+						storage->saveService(demoted, nullptr);
+					}
+				}
+				AuthorityState& st = authorityStates[serviceId];
+				st.setTimings(authorityTimings);
+				st.setEndpoint(message->endpoints.value(incomingLeader).toString());
+				st.applyHeartbeat(incomingLeader, message->epoch, message->revision,
+					message->members, authorityNowMs());
+				st.setStatus(AuthorityStatus::Standby);
+				st.setReason(QStringLiteral("timeout"));
+				auto& term = termState(serviceId);
+				term.knownMembers = st.members();
+				term.fastElectionAtMs = 0;
+				term.campaignActive = false;
+				term.campaign.stopCampaign();
+				q->clearLocks(serviceId);
+				publishAuthorityState(serviceId);
+				emit q->servicesChanged();
+			}
+			return;
+		}
+		auto* runtime = runtimeFor(serviceId);
+		if (!runtime) {
+			if (!lastKnownDescriptors.contains(serviceId)
+				&& !standbyDescriptors.contains(serviceId)) {
+				return;
+			}
+			auto created = std::make_shared<ServiceRuntime>();
+			created->serviceId = serviceId;
+			created->hostPeer = senderCanonicalPeer;
+			runtimes.insert(serviceId, created);
+			runtime = created.get();
+		}
+		if (!runtime->isLeader) {
+			runtime->hostPeer = senderCanonicalPeer;
+		}
+		AuthorityState& st = authorityStates[serviceId];
+		st.setTimings(authorityTimings);
+		st.setService(serviceId);
+		const auto desc = knownServiceDescriptor(serviceId);
+		if (desc) {
+			st.setOwner(authorityOwner(*desc));
+			st.setSuccessors(desc->authority.successors);
+		}
+		const quint64 previousEpoch = st.epoch();
+		const qint64 now = authorityNowMs();
+		if (!st.applyHeartbeat(message->leader, message->epoch, message->revision,
+			message->members, now)) {
+			return;
+		}
+		if (!message->endpoint.isEmpty()) {
+			st.setEndpoint(message->endpoint);
+		}
+		else {
+			const QString leaderEp = message->endpoints.value(AuthorityIds::peerKey(message->leader)).toString();
+			if (!leaderEp.isEmpty()) {
+				st.setEndpoint(leaderEp);
+			}
+		}
+		st.setReason(QString());
+		auto& term = termState(serviceId);
+		term.knownMembers = st.members();
+		for (auto it = message->endpoints.constBegin(); it != message->endpoints.constEnd(); ++it) {
+			term.memberEndpoints.insert(it.key(), it.value());
+		}
+		const quint64 beforeMax = term.voter.snapshot().maxSeenEpoch;
+		term.voter.recordObservedEpoch(message->epoch);
+		if (term.voter.snapshot().maxSeenEpoch != beforeMax) {
+			persistCurrentVoter(serviceId);
+		}
+		if (message->epoch > previousEpoch) {
+			q->clearLocks(serviceId);
+		}
+		publishAuthorityState(serviceId);
+		return;
+	}
+	if (type == QLatin1String("authority-changed")) {
+		handleAuthorityChanged(peer, *message);
+		return;
+	}
+	if (type == QLatin1String("authority-claim")) {
+		handleAuthorityClaim(peer, *message);
+		return;
+	}
+	if (type == QLatin1String("authority-ack")) {
+		handleAuthorityAck(peer, *message);
+		return;
+	}
+	if (type == QLatin1String("authority-transfer")) {
+		if (verifyAuthoritySignature(peer, *message)) {
+			handleTransferMessage(peer, *message);
+		}
+		else {
+			metricCounter("redcomplex.collab.denied");
+		}
+		return;
+	}
+	if (type == QLatin1String("authority-handback")) {
+		if (verifyAuthoritySignature(peer, *message)) {
+			handleHandbackMessage(peer, *message);
+		}
+		else {
+			metricCounter("redcomplex.collab.denied");
+		}
+		return;
+	}
+}
+
+void CollabHostService::Private::handleStandbyOffer(const PeerId& senderPeer,
+	const AuthorityMessage& message) {
+	auto* runtime = runtimeFor(message.service);
+	if (!runtime || normalizePeerId(runtime->hostPeer) != normalizePeerId(senderPeer)) {
+		return;
+	}
+	const QString mode = message.mode == QLatin1String("cold")
+		? QStringLiteral("cold") : QStringLiteral("hot");
+	QString policyValue = QStringLiteral("ask");
+	if (network && network->globalContext()) {
+		policyValue = network->globalContext()->variable(
+			QStringLiteral("collab.autoStandby"), QStringLiteral("ask")).toString().trimmed().toLower();
+	}
+	if (policyValue == QLatin1String("always")) {
+		acceptStandbyOffer(message.service, senderPeer, mode, true);
+	}
+	else if (policyValue == QLatin1String("never")) {
+		standbyDescriptors.remove(message.service);
+		standbyPolicies.remove(message.service);
+		acceptedStandbyModes.remove(message.service);
+		if (storage) {
+			storage->removeStandbySnapshot(message.service, nullptr);
+		}
+		sendToChannel(senderPeer, kControlChannel, AuthorityMessages::encodeStandbyResponse(
+			message.service, mode, message.epoch, false, QStringLiteral("never")));
+		emit q->servicesChanged();
+	}
+	else {
+		StandbyOfferState offer;
+		offer.hostPeer = senderPeer;
+		offer.mode = mode;
+		offer.epoch = message.epoch;
+		pendingStandbyOffers.insert(message.service, offer);
+		emit q->standbyOffered(message.service, mode);
+	}
+}
+
+void CollabHostService::Private::acceptStandbyOffer(const QString& serviceId,
+	const PeerId& hostPeer, const QString& mode, bool rememberAccepted) {
+	pendingStandbyOffers.remove(serviceId);
+	if (rememberAccepted) {
+		acceptedStandbyModes.insert(serviceId, mode);
+	}
+	sendToChannel(hostPeer, kControlChannel, AuthorityMessages::encodeStandbyResponse(
+		serviceId, mode, currentServiceEpoch(serviceId), true));
+	// Клиент-заместитель уже подписан на поток сервиса; запрашиваем актуальные снимки
+	// у ведущего дополнительно через sync-request на все локальные документы сервиса.
+	if (auto* runtime = runtimeFor(serviceId)) {
+		for (auto it = runtime->documents.constBegin(); it != runtime->documents.constEnd(); ++it) {
+			sendServicePayload(hostPeer, CollabMessages::encodeSyncRequest(serviceId, it.key(),
+				network ? network->localPort() : 0));
+		}
+	}
+	emit q->servicesChanged();
+}
+
+void CollabHostService::Private::handleStandbyResponse(const PeerId& senderPeer,
+	const AuthorityMessage& message) {
+	if (!isLocalActiveLeader(message.service)) {
+		return;
+	}
+	auto& term = termState(message.service);
+	const QString mode = message.mode == QLatin1String("cold")
+		? QStringLiteral("cold") : QStringLiteral("hot");
+	if (message.accepted) {
+		term.standbyPeerModes.insert(senderPeer, mode);
+	}
+	else {
+		term.standbyPeerModes.remove(senderPeer);
+	}
+	if (const auto local = localCatalog.service(message.service)) {
+		ServiceDescriptor updated = *local;
+		if (!updated.authority.deputies.isEmpty() || !updated.authority.successors.isEmpty()) {
+			if (updated.authority.deputies.isEmpty()) {
+				updated.authority.syncDeputiesFromSuccessors();
+			}
+			const QString subj = q->subjectForPeer(senderPeer);
+			for (auto& deputy : updated.authority.deputies) {
+				if (AuthorityIds::sameSuccessorSubject(deputy.subject, subj)) {
+					deputy.accepted = message.accepted;
+					deputy.mode = mode;
+				}
+			}
+			updated.authority.syncSuccessorsFromDeputies();
+			localCatalog.addOrUpdate(updated);
+			rememberServiceDescriptor(message.service, updated);
+			if (storage) {
+				storage->saveService(updated, nullptr);
+			}
+		}
+	}
+	if (message.accepted) {
+		sendStandbyApplyTo(senderPeer, message.service);
+		if (const auto* rt = runtimeFor(message.service)) {
+			for (auto it = rt->documents.constBegin(); it != rt->documents.constEnd(); ++it) {
+				if (it.value()) {
+					sendServicePayload(senderPeer,
+						CollabMessages::encodeSnapshot(*it.value()->text, *it.value()->board,
+							message.service, it.key()));
+					sendBoardState(senderPeer, message.service, it.key());
+				}
+			}
+		}
+	}
+	emit q->servicesChanged();
+}
+
+void CollabHostService::Private::handleAuthorityClaim(const PeerId& senderPeer,
+	const AuthorityMessage& message) {
+	if (!verifyAuthoritySignature(senderPeer, message)) {
+		metricCounter("redcomplex.collab.denied");
+		return;
+	}
+	const QString candidateKey = AuthorityIds::peerKey(message.candidate);
+	if (candidateKey.isEmpty() || candidateKey != QString::fromLatin1(normalizePeerId(senderPeer))
+		|| message.epoch == 0 || message.termNonce.trimmed().isEmpty()) {
+		return;
+	}
+	const auto descriptor = knownServiceDescriptor(message.service);
+	if (!descriptor) {
+		return;
+	}
+	auto& term = termState(message.service);
+	if (term.knownMembers.isEmpty()) {
+		term.knownMembers = authorityStates.value(message.service).members();
+	}
+	const auto card = sessionCardFor(senderPeer);
+	const QString userHash = card && !card->userHash.isEmpty() ? card->userHash
+		: peerUserHashByPeer.value(senderPeer);
+	const QString candidateSubject = userHash.isEmpty()
+		? QStringLiteral("peer:") + candidateKey : QStringLiteral("user:") + userHash;
+	const QStringList allowed = successorSubjectsFor(*descriptor);
+	const AuthorityVoteDecision decision = term.voter.vote(candidateKey, message.epoch,
+		message.termNonce, candidateSubject, selfPeerKey(), term.knownMembers, allowed);
+	if (decision.accepted) {
+		// Синхронная запись голоса ДО отправки ack: перезапуск не снимет уже данный голос.
+		persistCurrentVoter(message.service);
+	}
+	AuthorityMessage ack;
+	ack.type = QStringLiteral("authority-ack");
+	ack.service = message.service;
+	ack.voter = selfPeerKey();
+	ack.candidate = candidateKey;
+	ack.epoch = message.epoch;
+	ack.accepted = decision.accepted;
+	ack.reason = decision.reason;
+	ack.termNonce = message.termNonce;
+	sendSignedAuthority(senderPeer, ack);
+
+	if (term.campaignActive && term.campaign.isRunning()
+		&& message.epoch > term.campaign.epoch()) {
+		term.campaign.noteHigherEpochClaim(message.epoch, authorityNowMs());
+		term.campaignActive = false;
+	}
+}
+
+void CollabHostService::Private::handleAuthorityAck(const PeerId& senderPeer,
+	const AuthorityMessage& message) {
+	if (!verifyAuthoritySignature(senderPeer, message)) {
+		metricCounter("redcomplex.collab.denied");
+		return;
+	}
+	const QString voterKey = AuthorityIds::peerKey(message.voter);
+	if (voterKey.isEmpty() || voterKey != QString::fromLatin1(normalizePeerId(senderPeer))
+		|| AuthorityIds::peerKey(message.candidate) != selfPeerKey()) {
+		return;
+	}
+	auto& term = termState(message.service);
+	term.campaign.onAck(voterKey, message.epoch, message.termNonce,
+		message.accepted, authorityNowMs());
+}
+
+void CollabHostService::Private::handleAuthorityChanged(const PeerId& senderPeer,
+	const AuthorityMessage& message) {
+	if (!verifyAuthoritySignature(senderPeer, message)) {
+		metricCounter("redcomplex.collab.denied");
+		return;
+	}
+	const QString leaderKey = AuthorityIds::peerKey(message.leader);
+	const QString senderKey = QString::fromLatin1(normalizePeerId(senderPeer));
+	if (leaderKey.isEmpty() || leaderKey != senderKey) {
+		return;
+	}
+	if (leaderKey == selfPeerKey()) {
+		return;
+	}
+	const QString serviceId = message.service;
+	const bool knownService = runtimeFor(serviceId) || localCatalog.service(serviceId)
+		|| lastKnownDescriptors.contains(serviceId) || standbyDescriptors.contains(serviceId);
+	if (!knownService) {
+		return;
+	}
+	const quint64 currentEpoch = currentServiceEpoch(serviceId);
+	if (message.epoch < currentEpoch) {
+		return;
+	}
+
+	const bool wasLeader = isLocalActiveLeader(serviceId);
+	auto& term = termState(serviceId);
+	term.campaignActive = false;
+	term.campaign.stopCampaign();
+	term.fastElectionAtMs = 0;
+	term.nextCycleAllowedMs = 0;
+	term.draining = false;
+	term.transferActive = false;
+
+	const quint64 previousStateEpoch = authorityStates.value(serviceId).epoch();
+	AuthorityState& st = authorityStates[serviceId];
+	st.setTimings(authorityTimings);
+	st.setService(serviceId);
+	st.applyChanged(message.owner, leaderKey, message.epoch, message.reason, authorityNowMs());
+	st.setEndpoint(message.endpoint);
+	st.setReason(message.reason);
+
+	const quint64 beforeMax = term.voter.snapshot().maxSeenEpoch;
+	term.voter.recordObservedEpoch(message.epoch);
+	if (term.voter.snapshot().maxSeenEpoch != beforeMax) {
+		persistCurrentVoter(serviceId);
+	}
+	if (message.epoch != previousStateEpoch) {
+		q->clearLocks(serviceId);
+	}
+
+	if (wasLeader) {
+		if (auto* runtime = runtimeFor(serviceId)) {
+			runtime->isLeader = false;
+			if (auto descriptor = localCatalog.service(serviceId)) {
+				ServiceDescriptor demoted = *descriptor;
+				demoted.authority.epoch = message.epoch;
+				demoted.authority.leader = leaderKey;
+				demoted.authority.endpoint = message.endpoint;
+				localCatalog.addOrUpdate(demoted);
+				rememberServiceDescriptor(serviceId, demoted);
+				if (storage) {
+					storage->saveService(demoted, nullptr);
+				}
+			}
+		}
+		st.setStatus(AuthorityStatus::Standby);
+		st.setEndpoint(message.endpoint);
+		st.setReason(message.reason);
+		publishAuthorityState(serviceId);
+		emit q->servicesChanged();
+		return;
+	}
+
+	ServiceDescriptor changedDescriptor = knownServiceDescriptor(serviceId).value_or(ServiceDescriptor());
+	changedDescriptor.id = serviceId;
+	if (changedDescriptor.authority.owner.isEmpty()) {
+		changedDescriptor.authority.owner = message.owner;
+	}
+	changedDescriptor.authority.epoch = message.epoch;
+	changedDescriptor.authority.leader = leaderKey;
+	changedDescriptor.authority.endpoint = message.endpoint;
+	rememberServiceDescriptor(serviceId, changedDescriptor);
+	startOrUpdateRebind(serviceId, normalizePeerId(senderPeer), message.endpoint,
+		message.reason);
+}
+
+void CollabHostService::Private::startOrUpdateRebind(const QString& serviceId,
+	const PeerId& leaderPeer, const QString& endpoint, const QString& reason) {
+	auto& runtimePtr = runtimes[serviceId];
+	if (!runtimePtr) {
+		runtimePtr = std::make_shared<ServiceRuntime>();
+		runtimePtr->serviceId = serviceId;
+	}
+	auto* runtime = runtimePtr.get();
+	runtime->isLeader = false;
+	runtime->hostPeer = leaderPeer;
+
+	const auto existing = rebinds.constFind(serviceId);
+	const bool sameTarget = existing != rebinds.constEnd()
+		&& normalizePeerId(existing->targetLeader) == normalizePeerId(leaderPeer);
+	RebindState rebind;
+	if (sameTarget) {
+		rebind = existing.value();
+	}
+	else {
+		rebind.startedMs = authorityNowMs();
+	}
+	rebind.targetLeader = leaderPeer;
+	if (!endpoint.isEmpty()) {
+		rebind.endpoint = endpoint;
+	}
+	rebind.reason = reason;
+	if (rebind.documentIds.isEmpty()) {
+		for (auto it = runtime->documents.constBegin(); it != runtime->documents.constEnd(); ++it) {
+			rebind.documentIds.append(it.key());
+		}
+		if (rebind.documentIds.isEmpty()) {
+			const auto desc = knownServiceDescriptor(serviceId);
+			if (desc && !desc->document.id.isEmpty()) {
+				rebind.documentIds.append(desc->document.id);
+			}
+		}
+	}
+	rebinds.insert(serviceId, rebind);
+
+	AuthorityState& st = authorityStates[serviceId];
+	st.setTimings(authorityTimings);
+	st.setStatus(AuthorityStatus::NoLeader);
+	st.setReason(reason.isEmpty() ? QStringLiteral("reconnect") : reason);
+	publishAuthorityState(serviceId);
+	driveRebind(serviceId);
+}
+
+void CollabHostService::Private::driveRebind(const QString& serviceId) {
+	auto it = rebinds.find(serviceId);
+	if (it == rebinds.end()) {
+		return;
+	}
+	auto& rebind = it.value();
+	const qint64 now = authorityNowMs();
+	auto& term = termState(serviceId);
+	if (!sessionConnected(rebind.targetLeader)) {
+		if (now - term.lastConnectAttemptMs >= 800) {
+			term.lastConnectAttemptMs = now;
+			connectPeerEndpoint(rebind.targetLeader, rebind.endpoint);
+		}
+		if (now - rebind.startedMs > authorityTimings.reconnectTimeoutMs) {
+			rebinds.erase(it);
+			AuthorityState& st = authorityStates[serviceId];
+			st.setStatus(AuthorityStatus::Degraded);
+			st.setReason(QStringLiteral("timeout"));
+			publishAuthorityState(serviceId);
+		}
+		return;
+	}
+	if (auto* runtime = runtimeFor(serviceId)) {
+		runtime->hostPeer = rebind.targetLeader;
+	}
+	if (rebind.lastJoinSentMs == 0 || now - rebind.lastJoinSentMs >= 1000) {
+		rebind.lastJoinSentMs = now;
+		if (network) {
+			for (const QString& docId : rebind.documentIds) {
+				sendServicePayload(rebind.targetLeader,
+					CollabMessages::encodeSyncRequest(serviceId, docId, network->localPort()));
+			}
+		}
+	}
+}
+
+void CollabHostService::Private::noteRebindRights(const PeerId& senderPeer,
+	const QString& serviceId) {
+	auto it = rebinds.find(serviceId);
+	if (it == rebinds.end()
+		|| normalizePeerId(it->targetLeader) != normalizePeerId(senderPeer)) {
+		return;
+	}
+	it->rightsReceived = true;
+	maybeFinishRebind(serviceId);
+}
+
+void CollabHostService::Private::noteRebindState(const PeerId& senderPeer,
+	const QString& serviceId) {
+	auto it = rebinds.find(serviceId);
+	if (it == rebinds.end()
+		|| normalizePeerId(it->targetLeader) != normalizePeerId(senderPeer)) {
+		return;
+	}
+	it->stateReceived = true;
+	maybeFinishRebind(serviceId);
+}
+
+void CollabHostService::Private::maybeFinishRebind(const QString& serviceId) {
+	auto it = rebinds.constFind(serviceId);
+	if (it == rebinds.constEnd() || !it->rightsReceived || !it->stateReceived) {
+		return;
+	}
+	const QString reason = it->reason;
+	{
+		auto& rbTerm = termState(serviceId);
+		const qint64 startMs = rbTerm.failoverStartedMs > 0
+			? rbTerm.failoverStartedMs : it->startedMs;
+		recordFailoverDuration(serviceId, startMs);
+		rbTerm.failoverStartedMs = 0;
+	}
+	rebinds.remove(serviceId);
+	AuthorityState& st = authorityStates[serviceId];
+	st.setStatus(AuthorityStatus::Running);
+	st.setReason(reason);
+	publishAuthorityState(serviceId);
+	emit q->servicesChanged();
+	emit q->joinedServicesChanged();
+}
+
+void CollabHostService::Private::maybeStartSelfCampaign(const QString& serviceId,
+	qint64 nowMs) {
+	if (isLocalActiveLeader(serviceId) || rebinds.contains(serviceId)) {
+		return;
+	}
+	auto& term = termState(serviceId);
+	if (term.campaignActive || term.nextCycleAllowedMs > nowMs) {
+		return;
+	}
+	const auto descriptor = knownServiceDescriptor(serviceId);
+	if (!descriptor) {
+		return;
+	}
+	const QString selfSubject = !selfUserHash().isEmpty() ? selfUserHash() : localSubject();
+	QString mode = QStringLiteral("hot");
+	int rank = 0;
+	if (!isSuccessorSubject(*descriptor, selfSubject, &mode, &rank)) {
+		return;
+	}
+	if (!localHoldsAcceptedReplica(serviceId)) {
+		return;
+	}
+	if (term.knownMembers.isEmpty() || !term.knownMembers.contains(selfPeerKey())) {
+		return;
+	}
+
+	QVector<AuthoritySuccessor> candidates;
+	const QStringList successors = successorSubjectsFor(*descriptor);
+	for (const QString& subj : successors) {
+		AuthoritySuccessor candidate;
+		candidate.subject = subj;
+		const QString cMode = deputyModeForSubject(*descriptor, subj);
+		candidate.hot = cMode != QLatin1String("cold");
+		candidate.connected = true;
+		const PeerId resolved = resolveSuccessorPeer(serviceId, subj);
+		candidate.id = resolved.isEmpty() ? subj
+			: QString::fromLatin1(normalizePeerId(resolved));
+		candidates.append(candidate);
+	}
+	const QVector<AuthoritySuccessor> ordered = AuthorityElection::orderedCandidates(candidates);
+	qint64 backoffMs = 0;
+	for (int index = 0; index < ordered.size(); ++index) {
+		if (AuthorityIds::sameSuccessorSubject(ordered.at(index).subject, selfSubject)
+			|| ordered.at(index).id == selfPeerKey()) {
+			backoffMs = index * authorityTimings.campaignStaggerMs
+				+ (mode == QLatin1String("cold") ? authorityTimings.coldDelayMs : 0);
+			break;
+		}
+	}
+	backoffMs = qMax<qint64>(0, backoffMs);
+
+	term.campaign.setTimings(authorityTimings);
+	const quint64 baseEpoch = qMax(currentServiceEpoch(serviceId),
+		term.voter.snapshot().maxSeenEpoch);
+	term.campaignActive = term.campaign.startCampaign(serviceId, selfPeerKey(),
+		term.knownMembers, baseEpoch, nowMs, backoffMs);
+	term.lastSelfVotedNonce.clear();
+	term.lastClaimSendMs = 0;
+
+	AuthorityState& st = authorityStates[serviceId];
+	st.setStatus(AuthorityStatus::NoLeader);
+	st.setReason(QStringLiteral("election"));
+	publishAuthorityState(serviceId);
+}
+
+void CollabHostService::Private::advanceElectionForService(const QString& serviceId,
+	qint64 nowMs) {
+	auto& term = termState(serviceId);
+	if (!term.campaignActive) {
+		return;
+	}
+	if (term.campaign.isRunning()) {
+		term.campaign.tick(nowMs);
+		if (term.campaign.isClaimIssued()) {
+			if (term.campaign.termNonce() != term.lastSelfVotedNonce) {
+				const QString nonce = term.campaign.termNonce();
+				const quint64 claimEpoch = term.campaign.epoch();
+				if (!term.voter.recordSelfVote(selfPeerKey(), claimEpoch, nonce)) {
+					term.campaign.stopCampaign();
+					term.campaignActive = false;
+					return;
+				}
+				term.lastSelfVotedNonce = nonce;
+				persistCurrentVoter(serviceId);
+				term.lastClaimSendMs = 0;
+			}
+			if (nowMs - term.lastClaimSendMs >= 200) {
+				term.lastClaimSendMs = nowMs;
+				sendCurrentClaim(serviceId);
+			}
+		}
+	}
+	const bool elected = term.campaign.isElected();
+	const bool failed = term.campaign.isNoQuorum();
+	if (elected) {
+		commitElectedCampaign(serviceId, QStringLiteral("timeout"));
+		return;
+	}
+	if (failed) {
+		auto& t = termState(serviceId);
+		t.campaignActive = false;
+		t.nextCycleAllowedMs = nowMs + authorityTimings.retryCooldownMs;
+		AuthorityState& st = authorityStates[serviceId];
+		st.setStatus(AuthorityStatus::NoLeader);
+		st.setReason(QStringLiteral("no-quorum"));
+		publishAuthorityState(serviceId);
+	}
+}
+
+void CollabHostService::Private::sendCurrentClaim(const QString& serviceId) {
+	const auto& term = termState(serviceId);
+	if (!term.campaign.isClaimIssued() || term.campaign.termNonce().isEmpty()) {
+		return;
+	}
+	AuthorityMessage msg;
+	msg.type = QStringLiteral("authority-claim");
+	msg.service = serviceId;
+	msg.candidate = selfPeerKey();
+	msg.epoch = term.campaign.epoch();
+	msg.members = term.campaign.members();
+	msg.termNonce = term.campaign.termNonce();
+	const QByteArray signature = signAuthority(AuthorityMessages::signatureTranscript(msg));
+	if (signature.isEmpty()) {
+		return;
+	}
+	msg.signature = QString::fromLatin1(signature.toHex());
+	const QByteArray payload = AuthorityMessages::encode(msg);
+
+	for (const QString& memberKey : term.knownMembers) {
+		if (memberKey.isEmpty() || memberKey == selfPeerKey()) {
+			continue;
+		}
+		const PeerId memberPeer = memberKey.toLatin1();
+		if (!sessionConnected(memberPeer)) {
+			const QString endpoint = term.memberEndpoints.value(memberKey).toString();
+			if (!endpoint.isEmpty()) {
+				connectPeerEndpoint(memberPeer, endpoint);
+			}
+		}
+		if (sessionConnected(memberPeer)) {
+			sendToChannel(memberPeer, kControlChannel, payload);
+		}
+	}
+}
+
+void CollabHostService::Private::recordFailoverDuration(const QString& serviceId,
+	qint64 startMs) {
+	if (startMs <= 0) {
+		return;
+	}
+	const qint64 durationMs = qMax<qint64>(0, authorityNowMs() - startMs);
+	metricGauge("redcomplex.collab.failover.duration_ms",
+		static_cast<double>(durationMs));
+	metricCounter("redcomplex.collab.failover.duration_sum", durationMs);
+	Q_UNUSED(serviceId);
+}
+
+void CollabHostService::Private::markAuthorityDegradedForPeer(const PeerId& peer) {
+
+	const QByteArray canonical = normalizePeerId(peer);
+	if (canonical.isEmpty()) {
+		return;
+	}
+	const QString senderKey = QString::fromLatin1(canonical);
+	const qint64 now = authorityNowMs();
+	for (auto it = authorityStates.begin(); it != authorityStates.end(); ++it) {
+		const auto* runtime = runtimeFor(it.key());
+		if (!runtime || isLocalActiveLeader(it.key())) {
+			continue;
+		}
+		const bool matchesLeader = normalizePeerId(runtime->hostPeer) == canonical
+			|| it.value().leader() == senderKey;
+		if (!matchesLeader) {
+			continue;
+		}
+		auto& term = termState(it.key());
+		if (term.failoverStartedMs <= 0) {
+			term.failoverStartedMs = now;
+		}
+		const qint64 due = now + authorityTimings.disconnectGraceMs;
+		if (term.fastElectionAtMs == 0 || due < term.fastElectionAtMs) {
+			term.fastElectionAtMs = due;
+		}
+	}
+}
+
+void CollabHostService::Private::tickAuthorityFailures() {
+	const qint64 now = authorityNowMs();
+
+	QSet<QString> serviceIds;
+	for (auto it = authorityStates.constBegin(); it != authorityStates.constEnd(); ++it) {
+		serviceIds.insert(it.key());
+	}
+	for (auto it = authorityTerms.constBegin(); it != authorityTerms.constEnd(); ++it) {
+		serviceIds.insert(it.key());
+	}
+
+	for (const QString& serviceId : serviceIds) {
+		auto& term = termState(serviceId);
+		if (term.transferActive
+			&& now - term.transferStartedMs > authorityTimings.transferPrepareTimeoutMs) {
+			abortTransfer(serviceId, QStringLiteral("timeout"), true);
+		}
+		if (term.pendingPrepareEpoch != 0
+			&& now - term.pendingPrepareReceivedMs > authorityTimings.transferPrepareTimeoutMs) {
+			term.pendingPrepareEpoch = 0;
+			term.pendingPrepareKind.clear();
+		}
+	}
+
+	for (auto it = pendingHandbacks.begin(); it != pendingHandbacks.end();) {
+		if (now - it->receivedMs > authorityTimings.handbackOfferTimeoutMs) {
+			AuthorityMessage decline;
+			decline.type = QStringLiteral("authority-handback");
+			decline.service = it.key();
+			decline.epoch = it->epoch;
+			decline.phase = QStringLiteral("response");
+			decline.accepted = false;
+			decline.reason = QStringLiteral("timeout");
+			sendSignedAuthority(it->requesterPeer, decline);
+			it = pendingHandbacks.erase(it);
+		}
+		else {
+			++it;
+		}
+	}
+
+	for (const QString& serviceId : serviceIds) {
+		auto& term = termState(serviceId);
+		if (acceptedStandbyModes.contains(serviceId)
+			&& network && network->isRunning()
+			&& now - term.lastCheckpointMs >= 5000) {
+			term.lastCheckpointMs = now;
+			saveStandbyCheckpoint(serviceId, acceptedStandbyModes.value(serviceId));
+		}
+		if (isLocalActiveLeader(serviceId)) {
+			continue;
+		}
+		if (term.campaignActive) {
+			advanceElectionForService(serviceId, now);
+		}
+		if (rebinds.contains(serviceId)) {
+			driveRebind(serviceId);
+			continue;
+		}
+		const auto stateIt = authorityStates.constFind(serviceId);
+		if (stateIt == authorityStates.constEnd() || stateIt->leader().isEmpty()) {
+			continue;
+		}
+		const bool dueDisconnect = term.fastElectionAtMs > 0 && now >= term.fastElectionAtMs;
+		const bool dueTimeout = stateIt->failed(now);
+		if (dueDisconnect || dueTimeout) {
+			if (term.failoverStartedMs <= 0) {
+			term.failoverStartedMs = now;
+		}
+			term.fastElectionAtMs = 0;
+			AuthorityState& mutableState = authorityStates[serviceId];
+			mutableState.setStatus(AuthorityStatus::NoLeader);
+			mutableState.setReason(QStringLiteral("timeout"));
+			q->clearLocks(serviceId);
+			publishAuthorityState(serviceId);
+		}
+		if (authorityStates.value(serviceId).status() == AuthorityStatus::NoLeader) {
+			maybeStartSelfCampaign(serviceId, now);
+			if (termState(serviceId).campaignActive) {
+				advanceElectionForService(serviceId, now);
+			}
+		}
+	}
+}
+
+bool CollabHostService::Private::startTwoPhaseTransfer(const QString& serviceId,
+	const PeerId& targetPeer, const QString& kind, QString* error) {
+	if (!isLocalActiveLeader(serviceId)) {
+		if (error) {
+			*error = QStringLiteral("Этот узел сейчас не является ведущим сервиса.");
+		}
+		return false;
+	}
+	if (targetPeer.isEmpty()) {
+		if (error) {
+			*error = QStringLiteral("Не указан новый ведущий.");
+		}
+		return false;
+	}
+	if (!sessionConnected(targetPeer)) {
+		if (error) {
+			*error = QStringLiteral("Целевой узел передачи сейчас не подключён к этому узлу.");
+		}
+		return false;
+	}
+	auto& term = termState(serviceId);
+	term.transferActive = true;
+	term.draining = true;
+	term.transferKind = kind;
+	term.transferTargetPeer = QString::fromLatin1(normalizePeerId(targetPeer));
+	term.transferBaseEpoch = currentServiceEpoch(serviceId);
+	term.transferStartedMs = authorityNowMs();
+
+	AuthorityMessage prepare;
+	prepare.type = QStringLiteral("authority-transfer");
+	prepare.service = serviceId;
+	prepare.target = term.transferTargetPeer;
+	prepare.epoch = term.transferBaseEpoch;
+	prepare.phase = QStringLiteral("prepare");
+	prepare.accepted = true;
+	prepare.reason = kind;
+	sendSignedAuthority(targetPeer, prepare);
+	return true;
+}
+
+void CollabHostService::Private::abortTransfer(const QString& serviceId,
+	const QString& reason, bool notifyTarget) {
+	auto& term = termState(serviceId);
+	if (notifyTarget && !term.transferTargetPeer.isEmpty()) {
+		AuthorityMessage abortMsg;
+		abortMsg.type = QStringLiteral("authority-transfer");
+		abortMsg.service = serviceId;
+		abortMsg.target = term.transferTargetPeer;
+		abortMsg.epoch = term.transferBaseEpoch;
+		abortMsg.phase = QStringLiteral("abort");
+		abortMsg.accepted = false;
+		abortMsg.reason = reason;
+		sendSignedAuthority(term.transferTargetPeer.toLatin1(), abortMsg);
+	}
+	term.transferActive = false;
+	term.draining = false;
+	term.transferTargetPeer.clear();
+	term.transferStartedMs = 0;
+	emit q->authorityChanged(serviceId);
+}
+
+void CollabHostService::Private::handleTransferMessage(const PeerId& senderPeer,
+	const AuthorityMessage& message) {
+	const QString serviceId = message.service;
+	const QString senderKey = QString::fromLatin1(normalizePeerId(senderPeer));
+	const QString targetKey = AuthorityIds::peerKey(message.target);
+
+	if (message.phase == QLatin1String("request")) {
+		if (!isLocalActiveLeader(serviceId) || !senderIsServiceOwner(senderPeer, serviceId)) {
+			return;
+		}
+		PeerId targetPeer;
+		QString error;
+		if (resolveTargetPeer(serviceId, message.target, &targetPeer, &error)) {
+			startTwoPhaseTransfer(serviceId, targetPeer, QStringLiteral("transfer"), nullptr);
+		}
+		return;
+	}
+	if (message.phase == QLatin1String("prepare")) {
+		if (targetKey != selfPeerKey()) {
+			return;
+		}
+		auto& term = termState(serviceId);
+		const auto stateIt = authorityStates.constFind(serviceId);
+		const QString currentLeader = stateIt != authorityStates.constEnd()
+			? stateIt->leader() : QString();
+		const auto* runtime = runtimeFor(serviceId);
+		const bool fromLeader = (!currentLeader.isEmpty() && currentLeader == senderKey)
+			|| (runtime && !runtime->hostPeer.isEmpty()
+				&& normalizePeerId(runtime->hostPeer) == normalizePeerId(senderPeer));
+
+		bool ready = fromLeader;
+		if (ready) {
+			ready = localHoldsAcceptedReplica(serviceId)
+				|| q->isServiceJoined(serviceId)
+				|| (message.reason == QLatin1String("handback") && runtime
+					&& !runtime->documents.isEmpty());
+		}
+		term.pendingPrepareEpoch = ready ? message.epoch : 0;
+		term.pendingPrepareKind = message.reason;
+		term.pendingPrepareReceivedMs = authorityNowMs();
+
+		quint64 maxRevision = 0;
+		if (runtime) {
+			for (const auto& doc : runtime->documents) {
+				if (doc) {
+					maxRevision = qMax(maxRevision, doc->boardState->revision());
+				}
+			}
+		}
+		AuthorityMessage readyMsg;
+		readyMsg.type = QStringLiteral("authority-transfer");
+		readyMsg.service = serviceId;
+		readyMsg.target = selfPeerKey();
+		readyMsg.epoch = message.epoch;
+		readyMsg.phase = QStringLiteral("ready");
+		readyMsg.accepted = ready;
+		readyMsg.reason = ready ? message.reason : QStringLiteral("not-ready");
+		readyMsg.revision = maxRevision;
+		sendSignedAuthority(senderPeer, readyMsg);
+		return;
+	}
+	if (message.phase == QLatin1String("ready")) {
+		if (!isLocalActiveLeader(serviceId)) {
+			return;
+		}
+		auto& term = termState(serviceId);
+		if (!term.transferActive || message.epoch != term.transferBaseEpoch
+			|| targetKey != term.transferTargetPeer || senderKey != targetKey) {
+			return;
+		}
+		if (!message.accepted) {
+			abortTransfer(serviceId, QStringLiteral("rejected"), true);
+			return;
+		}
+		const quint64 newEpoch = qMax(term.transferBaseEpoch,
+			currentServiceEpoch(serviceId)) + 1;
+		const QString kind = term.transferKind.isEmpty()
+			? QStringLiteral("transfer") : term.transferKind;
+		const QString targetCanonical = term.transferTargetPeer;
+
+		AuthorityMessage commitMsg;
+		commitMsg.type = QStringLiteral("authority-transfer");
+		commitMsg.service = serviceId;
+		commitMsg.target = targetCanonical;
+		commitMsg.epoch = term.transferBaseEpoch;
+		commitMsg.targetEpoch = newEpoch;
+		commitMsg.phase = QStringLiteral("commit");
+		commitMsg.accepted = true;
+		commitMsg.reason = kind;
+		sendSignedAuthority(term.transferTargetPeer.toLatin1(), commitMsg);
+
+		term.transferActive = false;
+		term.draining = false;
+		term.transferStartedMs = 0;
+		if (auto* runtime = runtimeFor(serviceId)) {
+			runtime->isLeader = false;
+			if (auto descriptor = localCatalog.service(serviceId)) {
+				ServiceDescriptor demoted = *descriptor;
+				demoted.authority.epoch = newEpoch;
+				demoted.authority.leader = targetCanonical;
+				if (term.memberEndpoints.contains(targetCanonical)) {
+					demoted.authority.endpoint = term.memberEndpoints.value(targetCanonical).toString();
+				}
+				localCatalog.addOrUpdate(demoted);
+				rememberServiceDescriptor(serviceId, demoted);
+				if (storage) {
+					storage->saveService(demoted, nullptr);
+				}
+			}
+		}
+		AuthorityState& st = authorityStates[serviceId];
+		st.applyChanged(st.owner(), targetCanonical, newEpoch, kind, authorityNowMs());
+		st.setStatus(AuthorityStatus::Standby);
+		st.setReason(kind);
+		q->clearLocks(serviceId);
+		publishAuthorityState(serviceId);
+		emit q->servicesChanged();
+		return;
+	}
+	if (message.phase == QLatin1String("commit")) {
+		if (targetKey != selfPeerKey()) {
+			return;
+		}
+		auto& term = termState(serviceId);
+		if (term.pendingPrepareEpoch == 0 || term.pendingPrepareEpoch != message.epoch) {
+			return;
+		}
+		const auto stateIt = authorityStates.constFind(serviceId);
+		const QString currentLeader = stateIt != authorityStates.constEnd()
+			? stateIt->leader() : QString();
+		const auto* runtime = runtimeFor(serviceId);
+		if (!currentLeader.isEmpty() && currentLeader != senderKey
+			&& (!runtime || normalizePeerId(runtime->hostPeer) != normalizePeerId(senderPeer))) {
+			return;
+		}
+		term.pendingPrepareEpoch = 0;
+		term.pendingPrepareKind.clear();
+		QString error;
+		promoteLocalToLeader(serviceId, message.targetEpoch,
+			message.reason.isEmpty() ? QStringLiteral("transfer") : message.reason,
+			false, false, &error);
+		return;
+	}
+	if (message.phase == QLatin1String("abort")) {
+		auto& term = termState(serviceId);
+		term.pendingPrepareEpoch = 0;
+		term.pendingPrepareKind.clear();
+		term.transferActive = false;
+		term.draining = false;
+		emit q->authorityChanged(serviceId);
+	}
+}
+
+void CollabHostService::Private::handleHandbackMessage(const PeerId& senderPeer,
+	const AuthorityMessage& message) {
+	const QString serviceId = message.service;
+	if (message.phase == QLatin1String("response")) {
+		if (!message.accepted) {
+			const QString reason = message.reason.isEmpty()
+				? QStringLiteral("возврат отклонён текущим ведущим") : message.reason;
+			recordAudit(serviceId, QStringLiteral("authority.handback.declined"),
+				selfPeerKey(), reason);
+			if (network && network->globalContext()
+				&& network->globalContext()->commandController()) {
+				network->globalContext()->commandController()->print(
+					QStringLiteral("Возврат владельца не выполнен: %1").arg(reason));
+			}
+		}
+		emit q->authorityChanged(serviceId);
+		return;
+	}
+	// Запрос возврата от владельца текущему ведущему. Автоматического возврата по connect нет.
+	if (!isLocalActiveLeader(serviceId) || !senderIsServiceOwner(senderPeer, serviceId)) {
+		return;
+	}
+	QString policy = QStringLiteral("confirm");
+	if (network && network->globalContext()) {
+		policy = network->globalContext()->variable(
+			QStringLiteral("collab.handbackPolicy"), QStringLiteral("confirm")).toString().trimmed().toLower();
+	}
+	if (policy == QLatin1String("always")) {
+		QString error;
+		startTwoPhaseTransfer(serviceId, senderPeer, QStringLiteral("handback"), &error);
+		return;
+	}
+	HandbackOfferState offer;
+	offer.requesterPeer = senderPeer;
+	offer.epoch = message.epoch;
+	offer.receivedMs = authorityNowMs();
+	if (const auto card = sessionCardFor(senderPeer)) {
+		offer.ownerUserHash = card->userHash;
+	}
+	pendingHandbacks.insert(serviceId, offer);
+	const QString label = offer.ownerUserHash.isEmpty() ? QString::fromLatin1(senderPeer)
+		: QStringLiteral("user:") + offer.ownerUserHash;
+	recordAudit(serviceId, QStringLiteral("authority.handback.request"), label,
+		QStringLiteral("confirm-pending"));
+	emit q->handbackRequested(serviceId, label);
+	emit q->authorityChanged(serviceId);
+}
+
+void CollabHostService::Private::publishAuthorityState(const QString& serviceId) {
+	const auto state = q->authority(serviceId);
+	if (!state.has_value()) {
+		return;
+	}
+	QString endpoint = state->endpoint();
+	if (endpoint.isEmpty()) {
+		if (const auto local = localCatalog.service(serviceId)) {
+			endpoint = local->authority.endpoint;
+		}
+		else if (const auto desc = knownServiceDescriptor(serviceId)) {
+			endpoint = desc->authority.endpoint;
+		}
+	}
+	QVariantMap map;
+	map.insert(QStringLiteral("service"), serviceId);
+	map.insert(QStringLiteral("owner"), state->owner());
+	map.insert(QStringLiteral("leader"), state->leader());
+	map.insert(QStringLiteral("epoch"), QVariant::fromValue<qint64>(state->epoch()));
+	map.insert(QStringLiteral("status"), authorityStatusName(state->status()));
+	map.insert(QStringLiteral("reason"), state->reason());
+	map.insert(QStringLiteral("endpoint"), endpoint);
+
+	const QVariantMap previous = publishedAuthorityMaps.value(serviceId);
+	if (previous == map && publishedAuthorityMaps.contains(serviceId)) {
+		return;
+	}
+	publishedAuthorityMaps.insert(serviceId, map);
+	if (network && network->globalContext()) {
+		network->globalContext()->setVariable(
+			QStringLiteral("collab.authority.") + serviceId, map);
+	}
+	emit q->authorityChanged(serviceId);
+
+	const QString statusText = map.value(QStringLiteral("status")).toString();
+	const QString reason = map.value(QStringLiteral("reason")).toString();
+	const bool statusChanged = previous.value(QStringLiteral("status")) != map.value(QStringLiteral("status"));
+	const bool reasonChanged = previous.value(QStringLiteral("reason")) != map.value(QStringLiteral("reason"));
+	if (!statusChanged && !reasonChanged && !previous.isEmpty()) {
+		return;
+	}
+	QString message;
+	if (statusText == QLatin1String("no-leader")) {
+		message = reason == QLatin1String("no-quorum")
+			? QStringLiteral("Сервис %1: нет кворума — нет ведущего, режим только чтения.")
+				.arg(serviceId)
+			: QStringLiteral("Сервис %1: нет ведущего — режим только чтения, идут выборы…")
+				.arg(serviceId);
+	}
+	else if (statusText == QLatin1String("degraded")) {
+		message = QStringLiteral("Сервис %1: %2").arg(serviceId,
+			reason.isEmpty() ? QStringLiteral("ведущий недоступен — только чтение.") : reason);
+	}
+	else if (reason == QLatin1String("transfer")) {
+		message = QStringLiteral("Сервис %1: полномочия переданы новому ведущему (эпоха %2).")
+			.arg(serviceId).arg(state->epoch());
+	}
+	else if (reason == QLatin1String("handback")) {
+		message = QStringLiteral("Сервис %1: управление возвращено владельцу (эпоха %2).")
+			.arg(serviceId).arg(state->epoch());
+	}
+	if (message.isEmpty()) {
+		return;
+	}
+	if (network && network->globalContext()
+		&& network->globalContext()->commandController()) {
+		network->globalContext()->commandController()->print(message);
+	}
+	recordAudit(serviceId, QStringLiteral("authority.changed"), state->owner(),
+		QStringLiteral("leader=%1 epoch=%2 status=%3 reason=%4")
+			.arg(state->leader()).arg(state->epoch()).arg(statusText, reason));
+}
 
 CollabHostService::CollabHostService(CollabNetworkService* network, UsersService* users,
 	std::unique_ptr<ICollabStorage> storage, CollabNamesService* names,
@@ -2609,17 +5865,35 @@ CollabHostService::CollabHostService(CollabNetworkService* network, UsersService
 	});
 	lockTimer->start();
 
-	auto* authorityHeartbeatTimer = new QTimer(this);
-	authorityHeartbeatTimer->setInterval(2000);
-	connect(authorityHeartbeatTimer, &QTimer::timeout, this,
-		[this] { d->sendAuthorityHeartbeats(); });
-	authorityHeartbeatTimer->start();
+auto* authorityHeartbeatTimer = new QTimer(this);
+authorityHeartbeatTimer->setInterval(d->authorityTimings.heartbeatIntervalMs);
+connect(authorityHeartbeatTimer, &QTimer::timeout, this,
+	[this] { d->sendAuthorityHeartbeats(); });
+authorityHeartbeatTimer->start();
+d->heartbeatTimerPtr = authorityHeartbeatTimer;
 
-	auto* authorityFailureTimer = new QTimer(this);
-	authorityFailureTimer->setInterval(1000);
-	connect(authorityFailureTimer, &QTimer::timeout, this,
-		[this] { d->tickAuthorityFailures(); });
-	authorityFailureTimer->start();
+auto* authorityFailureTimer = new QTimer(this);
+authorityFailureTimer->setInterval(200);
+connect(authorityFailureTimer, &QTimer::timeout, this,
+	[this] { d->tickAuthorityFailures(); d->tickFanout(); });
+authorityFailureTimer->start();
+	if (network && network->globalContext()) {
+		connect(network->globalContext().get(), &CommandContext::variableChanged, this,
+			[this](const QString&, const QString& variable) {
+				if (variable == QLatin1String(SystemOptions::kCollabFanout)
+					|| variable == QLatin1String(SystemOptions::kCollabFanoutWidth)
+					|| variable == QLatin1String(SystemOptions::kCollabFanoutThreshold)) {
+					d->markFanoutDirty();
+				}
+				if (variable == QLatin1String(SystemOptions::kCollabFanoutRelayAllowed)
+					|| variable == QLatin1String(SystemOptions::kCollabFanout)) {
+					for (const QString& joinedId : joinedServices()) {
+						d->sendFanoutCapability(joinedId);
+					}
+				}
+			});
+	}
+d->failureTimerPtr = authorityFailureTimer;
 }
 
 CollabHostService::~CollabHostService() {
@@ -3168,9 +6442,9 @@ bool CollabHostService::joinService(const PeerId& peer, const QString& serviceId
 	if (!connected) {
 		return fail(QStringLiteral("Пир не подключён."));
 	}
-	if (d->localCatalog.service(serviceId)) {
-		return fail(QStringLiteral("Это собственный сервис узла."));
-	}
+if (d->isLocalActiveLeader(serviceId)) {
+	return fail(QStringLiteral("Это собственный активный сервис узла."));
+}
 	const auto remote = d->remoteCatalogs.constFind(peer);
 	if (remote == d->remoteCatalogs.constEnd()) {
 		return fail(QStringLiteral("Каталог пира ещё не получен."));
@@ -3193,17 +6467,18 @@ bool CollabHostService::joinService(const PeerId& peer, const QString& serviceId
 	if (!documentFound) {
 		return fail(QStringLiteral("Документ не найден в описании сервиса."));
 	}
-	d->standbyDescriptors.insert(serviceId, *descriptor);
+d->rememberServiceDescriptor(serviceId, *descriptor);
 
 	auto& runtime = d->runtimes[serviceId];
 	if (!runtime) {
 		runtime = std::make_shared<Private::ServiceRuntime>();
 		runtime->serviceId = serviceId;
 	}
-	if (runtime->hosting) {
-		return fail(QStringLiteral("Это собственный сервис узла."));
+	if (runtime->hosting && runtime->isLeader) {
+		return fail(QStringLiteral("Это собственный активный сервис узла."));
 	}
-	if (!runtime->hostPeer.isEmpty() && runtime->hostPeer != peer) {
+	if (!runtime->hostPeer.isEmpty() && runtime->hostPeer != peer
+		&& !d->rebinds.contains(serviceId)) {
 		return fail(QStringLiteral("Сервис уже подключён к другому пиру."));
 	}
 	runtime->hostPeer = peer;
@@ -3212,19 +6487,34 @@ bool CollabHostService::joinService(const PeerId& peer, const QString& serviceId
 		runtime->documents.insert(targetDocument,
 			std::make_shared<Private::DocumentRuntime>(this, serviceId, targetDocument));
 	}
+	AuthorityState& guestState = d->authorityStates[serviceId];
+	guestState.setTimings(d->authorityTimings);
+	guestState.setService(serviceId);
+	guestState.setOwner(d->authorityOwner(*descriptor));
+	guestState.setSuccessors(descriptor->authority.successors);
+	QStringList initialMembers;
+	initialMembers.append(QString::fromLatin1(normalizePeerId(peer)));
+	initialMembers.append(d->selfPeerKey());
+	guestState.applyHeartbeat(QString::fromLatin1(normalizePeerId(peer)),
+		descriptor->authority.epoch, descriptor->revision, initialMembers,
+		d->authorityNowMs());
+	auto& term = d->termState(serviceId);
+	term.knownMembers = initialMembers;
+	term.knownMembers.sort();
 
 	d->sendServicePayload(peer,
-		CollabMessages::encodeSyncRequest(serviceId, targetDocument));
+		CollabMessages::encodeSyncRequest(serviceId, targetDocument,
+			d->network->localPort()));
 	// Вход уже ушёл на том же упорядоченном канале: хост обработает его раньше
 	// авторских состояний и примет синхронизацию своих сообщений автора.
 	d->sendOwnChatStatesToHost(serviceId);
+	d->sendFanoutCapability(serviceId);
 	emit joinedServicesChanged();
 	return true;
 }
 
 bool CollabHostService::isServiceHostedLocally(const QString& serviceId) const {
-	const auto* runtime = d->runtimeFor(serviceId);
-	return runtime && runtime->hosting;
+	return d->isLocalActiveLeader(serviceId);
 }
 
 bool CollabHostService::leaveService(const QString& serviceId) {
@@ -3246,6 +6536,8 @@ bool CollabHostService::leaveService(const QString& serviceId) {
 	d->standbyDescriptors.remove(serviceId);
 	d->standbyPolicies.remove(serviceId);
 	d->removeServicePresence(serviceId);
+	d->resetLocalFanout(serviceId);
+	d->fanoutStates.remove(serviceId);
 	clearLocks(serviceId);
 	emit joinedServicesChanged();
 	return true;
@@ -3317,9 +6609,12 @@ bool CollabHostService::insertText(const QString& serviceId,
 	if (!runtime) {
 		return fail(QStringLiteral("Сервис не найден или не подключён."));
 	}
-	if (!d->canLocalEdit(serviceId, documentId)) {
-		return fail(QStringLiteral("Нет права на редактирование."));
-	}
+if (!d->isServiceWritable(serviceId)) {
+	return fail(QStringLiteral("Сервис сейчас только для чтения: нет ведущего или идёт смена власти."));
+}
+if (!d->canLocalEdit(serviceId, documentId)) {
+	return fail(QStringLiteral("Нет права на редактирование."));
+}
 	const auto document = runtime->documents.find(documentId);
 	if (document == runtime->documents.end()) {
 		return fail(QStringLiteral("Документ сервиса не найден."));
@@ -3335,7 +6630,7 @@ bool CollabHostService::insertText(const QString& serviceId,
 	for (const auto& character : characters) {
 		const QByteArray payload = CollabMessages::encodeTextInsert(
 			character, serviceId, documentId);
-		if (runtime->hosting) {
+		if (d->isLocalActiveLeader(serviceId)) {
 			d->fanout(*runtime, payload);
 		}
 		else {
@@ -3362,9 +6657,12 @@ bool CollabHostService::removeText(const QString& serviceId,
 	if (!runtime) {
 		return fail(QStringLiteral("Сервис не найден или не подключён."));
 	}
-	if (!d->canLocalEdit(serviceId, documentId)) {
-		return fail(QStringLiteral("Нет права на редактирование."));
-	}
+if (!d->isServiceWritable(serviceId)) {
+	return fail(QStringLiteral("Сервис сейчас только для чтения: нет ведущего или идёт смена власти."));
+}
+if (!d->canLocalEdit(serviceId, documentId)) {
+	return fail(QStringLiteral("Нет права на редактирование."));
+}
 	const auto document = runtime->documents.find(documentId);
 	if (document == runtime->documents.end()) {
 		return fail(QStringLiteral("Документ сервиса не найден."));
@@ -3380,7 +6678,7 @@ bool CollabHostService::removeText(const QString& serviceId,
 	for (const auto& id : ids) {
 		const QByteArray payload = CollabMessages::encodeTextDelete(
 			id, serviceId, documentId);
-		if (runtime->hosting) {
+		if (d->isLocalActiveLeader(serviceId)) {
 			d->fanout(*runtime, payload);
 		}
 		else {
@@ -3408,9 +6706,12 @@ bool CollabHostService::addBoardShape(const QString& serviceId,
 	if (!runtime) {
 		return fail(QStringLiteral("Сервис не найден или не подключён."));
 	}
-	if (!d->canLocalEdit(serviceId, documentId)) {
-		return fail(QStringLiteral("Нет права на редактирование."));
-	}
+if (!d->isServiceWritable(serviceId)) {
+	return fail(QStringLiteral("Сервис сейчас только для чтения: нет ведущего или идёт смена власти."));
+}
+if (!d->canLocalEdit(serviceId, documentId)) {
+	return fail(QStringLiteral("Нет права на редактирование."));
+}
 	const auto document = runtime->documents.find(documentId);
 	if (document == runtime->documents.end()) {
 		return fail(QStringLiteral("Документ сервиса не найден."));
@@ -3422,7 +6723,7 @@ bool CollabHostService::addBoardShape(const QString& serviceId,
 		type, points, color, width);
 	const QByteArray payload = CollabMessages::encodeBoardUpsert(
 		shape, serviceId, documentId);
-	if (runtime->hosting) {
+	if (d->isLocalActiveLeader(serviceId)) {
 		d->fanout(*runtime, payload);
 	}
 	else {
@@ -3448,9 +6749,12 @@ bool CollabHostService::removeBoardShape(const QString& serviceId,
 	if (!runtime) {
 		return fail(QStringLiteral("Сервис не найден или не подключён."));
 	}
-	if (!d->canLocalEdit(serviceId, documentId)) {
-		return fail(QStringLiteral("Нет права на редактирование."));
-	}
+if (!d->isServiceWritable(serviceId)) {
+	return fail(QStringLiteral("Сервис сейчас только для чтения: нет ведущего или идёт смена власти."));
+}
+if (!d->canLocalEdit(serviceId, documentId)) {
+	return fail(QStringLiteral("Нет права на редактирование."));
+}
 	const auto document = runtime->documents.find(documentId);
 	if (document == runtime->documents.end()) {
 		return fail(QStringLiteral("Документ сервиса не найден."));
@@ -3463,7 +6767,7 @@ bool CollabHostService::removeBoardShape(const QString& serviceId,
 	}
 	const QByteArray payload = CollabMessages::encodeBoardRemove(
 		shapeId, serviceId, documentId);
-	if (runtime->hosting) {
+	if (d->isLocalActiveLeader(serviceId)) {
 		d->fanout(*runtime, payload);
 	}
 	else {
@@ -3603,10 +6907,16 @@ bool CollabHostService::canBoardCard(const QString& serviceId,
 	const QString& subject) const {
 	const QString target = subject.isEmpty() ? d->localSubject() : subject;
 	const auto rights = d->rightsForSubject(serviceId, target, documentId, itemId);
-	if (!rights) {
+	if (rights) {
+		return d->allowedByRights(*rights, key, itemId);
+	}
+	// На гостевом узле локальной политики ACL нет: используем права из
+	// access-effective/access-updated (значения и item-исключения).
+	const auto cached = effectiveRights(serviceId);
+	if (!cached) {
 		return false;
 	}
-	return d->allowedByRights(*rights, key, itemId);
+	return d->allowedByRights(*cached, key, itemId);
 }
 
 bool CollabHostService::setBoardAdministrator(const QString& serviceId,
@@ -4208,6 +7518,12 @@ bool CollabHostService::sendChat(const QString& serviceId, const QString& text,
 		}
 		return false;
 	}
+	if (!d->isServiceWritable(serviceId)) {
+		if (error) {
+			*error = QStringLiteral("Чат только для чтения: идёт смена ведущего или ведущий недоступен.");
+		}
+		return false;
+	}
 	const auto rights = effectiveRights(serviceId);
 	if (rights && !rights->allowed(QStringLiteral("chat.send"), true)) {
 		if (error) {
@@ -4232,7 +7548,7 @@ bool CollabHostService::sendChat(const QString& serviceId, const QString& text,
 	}
 	// Цвет назначает ведущий: у гостя номер в палитре проставит сервер,
 	// иначе при переподключении цвет разошёлся бы с профилем узла.
-	if (runtime->hosting) {
+	if (d->isLocalActiveLeader(serviceId)) {
 		message.color = d->participantColor(message.author);
 		if (auto* journal = d->chatJournalFor(serviceId)) {
 			if (!journal->append(message, error)) {
@@ -4305,12 +7621,42 @@ bool CollabHostService::sendReplicaOperation(const PeerId& peer,
 	}
 	QJsonObject envelope;
 	envelope.insert(QStringLiteral("v"), 1);
-	envelope.insert(QStringLiteral("type"), QStringLiteral("replica-op"));
+envelope.insert(QStringLiteral("type"), QStringLiteral("replica-op"));
+	envelope.insert(QStringLiteral("epoch"), QJsonValue(static_cast<qint64>(d->currentServiceEpoch(serviceId))));
 	envelope.insert(QStringLiteral("op"), object);
 	d->recordDebugEvent(peer, QJsonDocument(envelope).toJson(
 		QJsonDocument::Compact), QStringLiteral("out"), serviceId);
 	return d->network->send(peer, kControlChannel,
 		QJsonDocument(envelope).toJson(QJsonDocument::Compact), error);
+}
+
+void CollabHostService::relayBoardReplicaOperation(const QString& serviceId,
+	const QString& documentId, const ReplicaOp& op, const PeerId& exclude) {
+	auto* runtime = d->runtimeFor(serviceId);
+	if (!runtime || !runtime->hosting) {
+		return;
+	}
+	const QString docId = documentId.isEmpty()
+		? d->primaryDocumentId(serviceId) : documentId;
+	for (const auto& peer : runtime->peers) {
+		if (peer == exclude || !d->canPeerView(peer, serviceId, docId)) {
+			continue;
+		}
+		const ReplicaOp projected = d->projectReplicaOpForPeer(peer, serviceId,
+			docId, op);
+		sendReplicaOperation(peer, projected, nullptr);
+	}
+}
+
+bool CollabHostService::refreshPeerBoardView(const PeerId& peer,
+	const QString& serviceId, const QString& documentId) {
+	auto* runtime = d->runtimeFor(serviceId);
+	if (!runtime || !runtime->hosting
+		|| !d->canPeerView(peer, serviceId, documentId)) {
+		return false;
+	}
+	d->sendBoardState(peer, serviceId, documentId);
+	return true;
 }
 
 bool CollabHostService::broadcastReplicaOperation(const QString& serviceId,
@@ -4538,7 +7884,7 @@ bool CollabHostService::editChatMessage(const QString& roomId,
 		emit chatMessageReceived(roomId, *journal->message(messageId));
 		return true;
 	}
-	if (runtime->hosting) {
+	if (d->isLocalActiveLeader(roomId)) {
 		if (!journal->edit(updated, error)) {
 			return false;
 		}
@@ -4602,7 +7948,7 @@ bool CollabHostService::deleteChatMessage(const QString& roomId,
 		emit chatMessageRemoved(roomId, messageId);
 		return true;
 	}
-	if (runtime->hosting) {
+	if (d->isLocalActiveLeader(roomId)) {
 		if (!journal->remove(messageId, error)) {
 			return false;
 		}
@@ -4765,16 +8111,38 @@ bool CollabHostService::sendPresence(const QString& serviceId,
 	wire.doc = documentId;
 	wire.name.clear();
 	wire.color.clear();
-	wire.peerId = QString::fromLatin1(d->network->localPeerId().toHex());
+	wire.peerId = QString::fromLatin1(normalizePeerId(d->network->localPeerId()));
 	wire.visible = presence.visible
 		&& d->optionBool(SystemOptions::kCollabPresenceShow, true);
 	wire.seq = ++d->localPresenceSeq[key];
-	d->presences[key].insert(d->network->localPeerId(),
+	d->presences[key].insert(normalizePeerId(d->network->localPeerId()),
 		Private::PresenceEntry{ wire, QDateTime::currentMSecsSinceEpoch() });
 	emit presenceChanged(serviceId, documentId);
 
-	if (runtime->hosting) {
+	if (d->isLocalActiveLeader(serviceId)) {
 		d->relayPresence(serviceId, documentId, wire, d->network->localPeerId());
+	}
+	else if (d->isLocalFanoutTreeActive(serviceId)) {
+		auto& st = d->fanoutStates[serviceId];
+		const QString parentHex = st.router.localParent();
+		PeerId targetPeer = runtime->hostPeer;
+		if (!parentHex.isEmpty() && parentHex != d->selfPeerKey()) {
+			const PeerId parentBytes = normalizePeerId(parentHex.toLatin1());
+			if (d->sessionConnected(parentBytes)) {
+				targetPeer = parentBytes;
+			}
+		}
+		const QByteArray origin = normalizePeerId(d->network->localPeerId());
+		const QByteArray sealed = d->network->sealGroupForOrigin(
+			kCollabPresenceChannel, origin,
+			CollabMessages::encodePresence(wire, serviceId, documentId));
+		const QByteArray frame = FanoutFrameCodec::encode(serviceId, origin,
+			wire.seq, false, 0, sealed);
+		if (!sealed.isEmpty() && !frame.isEmpty() && !targetPeer.isEmpty()) {
+			st.router.acceptFrame(origin, kCollabPresenceChannel, wire.seq,
+				d->authorityNowMs(), true);
+			d->network->send(targetPeer, kCollabPresenceChannel, frame, nullptr);
+		}
 	}
 	else if (!runtime->hostPeer.isEmpty()) {
 		d->sendToChannel(runtime->hostPeer, kCollabPresenceChannel,
@@ -4808,6 +8176,11 @@ bool CollabHostService::isPeerObserver(const QString& serviceId,
 	return !d->canPeerEdit(peer, serviceId, documentId);
 }
 
+QString CollabHostService::localPresencePeerId() const {
+	return QString::fromLatin1(normalizePeerId(
+		d->network ? d->network->localPeerId() : QByteArray()));
+}
+
 bool CollabHostService::acquireLock(const QString& serviceId,
 	const QString& documentId, const QString& itemId, QString* error) {
 	d->lastError.clear();
@@ -4828,9 +8201,12 @@ bool CollabHostService::acquireLock(const QString& serviceId,
 	if (!d->network || !d->network->isRunning()) {
 		return fail(QStringLiteral("Сетевой режим выключен."));
 	}
-	if (!d->canLocalEdit(serviceId, documentId)) {
-		return fail(QStringLiteral("Нет права на редактирование."));
-	}
+if (!d->isServiceWritable(serviceId)) {
+	return fail(QStringLiteral("Сервис сейчас только для чтения: нет ведущего или идёт смена власти."));
+}
+if (!d->canLocalEdit(serviceId, documentId)) {
+	return fail(QStringLiteral("Нет права на редактирование."));
+}
 	const QString key = Private::lockItemKey(documentId, itemId);
 	const QString sequenceKey = serviceId + QLatin1Char('\n') + key;
 	const quint64 seq = ++d->localLockSeq[sequenceKey];
@@ -4999,58 +8375,81 @@ QString CollabHostService::localSubject() const {
 
 std::optional<AuthorityState> CollabHostService::authority(
 	const QString& serviceId) const {
-	const auto local = d->localCatalog.service(serviceId);
-	if (local) {
-		AuthorityState& state = d->authorityStates[serviceId];
-		state.setService(serviceId);
-		state.setOwner(local->authority.owner.isEmpty()
-			? local->owner : local->authority.owner);
-		state.setSuccessors(local->authority.successors);
-		const QString leader = d->network
-			? QString::fromLatin1(d->network->localPeerId().toHex()) : QString();
-		if (state.leader().isEmpty()
-			|| state.epoch() < local->authority.epoch) {
-			state.setLeader(leader, local->authority.epoch);
+	auto existing = d->authorityStates.constFind(serviceId);
+	if (existing != d->authorityStates.constEnd()) {
+		AuthorityState state = existing.value();
+		if (const auto local = d->localCatalog.service(serviceId)) {
+			state.setOwner(d->authorityOwner(*local));
+			state.setSuccessors(local->authority.successors);
+			if (!local->enabled && state.status() == AuthorityStatus::Running) {
+				state.setStatus(AuthorityStatus::Standby);
+			}
 		}
-		state.setStatus(local->enabled
+		return state;
+	}
+	if (const auto local = d->localCatalog.service(serviceId)) {
+		AuthorityState state(d->authorityTimings);
+		state.setService(serviceId);
+		state.setOwner(d->authorityOwner(*local));
+		state.setSuccessors(local->authority.successors);
+		const auto* runtime = d->runtimeFor(serviceId);
+		const bool leaderHere = runtime && runtime->isLeader;
+		state.setLeader(leaderHere ? d->selfPeerKey() : local->authority.leader,
+			local->authority.epoch);
+		state.setStatus(leaderHere && local->enabled
 			? AuthorityStatus::Running : AuthorityStatus::Standby);
+		d->authorityStates.insert(serviceId, state);
 		return state;
 	}
 	const auto* runtime = d->runtimeFor(serviceId);
 	if (!runtime) {
 		return std::nullopt;
 	}
-	const auto remote = d->remoteCatalogs.constFind(runtime->hostPeer);
-	if (remote == d->remoteCatalogs.constEnd()) {
-		return std::nullopt;
-	}
-	const auto descriptor = remote->service(serviceId);
-	if (!descriptor) {
-		return std::nullopt;
-	}
-	const auto existing = d->authorityStates.constFind(serviceId);
-	if (existing != d->authorityStates.constEnd()) {
-		AuthorityState state = existing.value();
-		state.setOwner(descriptor->authority.owner.isEmpty()
-			? descriptor->owner : descriptor->authority.owner);
-		state.setSuccessors(descriptor->authority.successors);
-		d->authorityStates.insert(serviceId, state);
-		return state;
-	}
-	AuthorityState state;
+	AuthorityState state(d->authorityTimings);
 	state.setService(serviceId);
-	state.setOwner(descriptor->authority.owner.isEmpty()
-		? descriptor->owner : descriptor->authority.owner);
-	state.setSuccessors(descriptor->authority.successors);
-	state.setLeader(QString::fromLatin1(runtime->hostPeer.toHex()),
-		descriptor->authority.epoch);
+	if (const auto desc = d->knownServiceDescriptor(serviceId)) {
+		state.setOwner(d->authorityOwner(*desc));
+		state.setSuccessors(desc->authority.successors);
+		state.setLeader(desc->authority.leader.isEmpty()
+			? QString::fromLatin1(normalizePeerId(runtime->hostPeer)) : desc->authority.leader,
+			desc->authority.epoch);
+	}
+	else {
+		state.setLeader(QString::fromLatin1(normalizePeerId(runtime->hostPeer)), 0);
+	}
 	state.setStatus(AuthorityStatus::Running);
 	d->authorityStates.insert(serviceId, state);
 	return state;
 }
 
+void CollabHostService::setAuthorityTimings(const AuthorityTimings& timings) {
+	d->authorityTimings = timings;
+	for (auto it = d->authorityStates.begin(); it != d->authorityStates.end(); ++it) {
+		it.value().setTimings(timings);
+	}
+	for (auto it = d->authorityTerms.begin(); it != d->authorityTerms.end(); ++it) {
+		it.value().campaign.setTimings(timings);
+	}
+	if (d->heartbeatTimerPtr) {
+		d->heartbeatTimerPtr->setInterval(qMax(100, static_cast<int>(timings.heartbeatIntervalMs)));
+	}
+}
+
+AuthorityTimings CollabHostService::authorityTimings() const {
+	return d->authorityTimings;
+}
+
+bool CollabHostService::isServiceWritable(const QString& serviceId) const {
+	return d->isServiceWritable(serviceId);
+}
+
 bool CollabHostService::addSuccessor(const QString& serviceId,
 	const QString& subject, int priority, QString* error) {
+	return addSuccessor(serviceId, subject, priority, QStringLiteral("hot"), error);
+}
+
+bool CollabHostService::addSuccessor(const QString& serviceId,
+	const QString& subject, int priority, const QString& mode, QString* error) {
 	d->lastError.clear();
 	if (error) {
 		error->clear();
@@ -5070,23 +8469,75 @@ bool CollabHostService::addSuccessor(const QString& serviceId,
 	if (trimmed.isEmpty()) {
 		return fail(QStringLiteral("Не задан заместитель."));
 	}
+	QString normalizedMode = mode.trimmed().toLower();
+	if (normalizedMode.isEmpty()) {
+		normalizedMode = QStringLiteral("hot");
+	}
+	if (normalizedMode != QLatin1String("hot") && normalizedMode != QLatin1String("cold")) {
+		return fail(QStringLiteral("Режим заместителя должен быть hot или cold."));
+	}
 	ServiceDescriptor updated = *descriptor;
-	QStringList successors = updated.authority.successors;
-	successors.removeAll(trimmed);
-	successors.insert(qBound(0, priority, successors.size()), trimmed);
-	updated.authority.successors = successors;
+	if (updated.authority.deputies.isEmpty() && !updated.authority.successors.isEmpty()) {
+		updated.authority.syncDeputiesFromSuccessors();
+	}
+	QVector<ServiceSuccessor> deputies;
+	for (const auto& deputy : updated.authority.deputies) {
+		if (!AuthorityIds::sameSuccessorSubject(deputy.subject, trimmed)) {
+			deputies.append(deputy);
+		}
+	}
+	const int insertAt = qBound(0, priority, deputies.size());
+	deputies.insert(insertAt, { trimmed, normalizedMode, insertAt, false });
+	updated.authority.deputies = deputies;
+	updated.authority.syncSuccessorsFromDeputies();
 	if (!updateService(updated, error)) {
 		return false;
 	}
 	const auto state = d->authorityStates.find(serviceId);
 	if (state != d->authorityStates.end()) {
-		state.value().setSuccessors(successors);
-		emit authorityChanged(serviceId);
+		state.value().setSuccessors(updated.authority.successors);
 	}
+	if (d->isLocalActiveLeader(serviceId)) {
+		const PeerId targetPeer = d->resolveSuccessorPeer(serviceId, trimmed);
+		if (!targetPeer.isEmpty()) {
+			d->sendToChannel(targetPeer, kControlChannel, AuthorityMessages::encodeStandbyOffer(
+				serviceId, normalizedMode, updated.authority.epoch));
+		}
+	}
+	emit authorityChanged(serviceId);
 	return true;
 }
 
-bool CollabHostService::promoteStandby(const QString& serviceId, QString* error) {
+bool CollabHostService::removeSuccessor(const QString& serviceId,
+	const QString& subject, QString* error) {
+	const auto descriptor = d->localCatalog.service(serviceId);
+	if (!descriptor) {
+		if (error) {
+			*error = QStringLiteral("Сервис не найден.");
+		}
+		return false;
+	}
+	ServiceDescriptor updated = *descriptor;
+	if (updated.authority.deputies.isEmpty() && !updated.authority.successors.isEmpty()) {
+		updated.authority.syncDeputiesFromSuccessors();
+	}
+	QVector<ServiceSuccessor> deputies;
+	for (const auto& deputy : updated.authority.deputies) {
+		if (!AuthorityIds::sameSuccessorSubject(deputy.subject, subject)) {
+			deputies.append(deputy);
+		}
+	}
+	updated.authority.deputies = deputies;
+	updated.authority.syncSuccessorsFromDeputies();
+	if (!updateService(updated, error)) {
+		return false;
+	}
+	emit authorityChanged(serviceId);
+	return true;
+}
+
+bool CollabHostService::promoteStandby(const QString& serviceId, QString* error,
+	bool force) {
 	d->lastError.clear();
 	if (error) {
 		error->clear();
@@ -5102,50 +8553,214 @@ bool CollabHostService::promoteStandby(const QString& serviceId, QString* error)
 	if (!runtime) {
 		return fail(QStringLiteral("Сервис не найден или не подключён."));
 	}
-	if (runtime->hosting) {
+	if (runtime->hosting && runtime->isLeader) {
 		return fail(QStringLiteral("Сервис уже ведётся этим узлом."));
 	}
 	const auto standby = d->standbyDescriptors.constFind(serviceId);
 	if (standby == d->standbyDescriptors.constEnd()) {
-		return fail(QStringLiteral("Нет резервной копии сервиса."));
+		return fail(QStringLiteral("Нет согласованной резервной копии сервиса."));
 	}
-
-	ServiceDescriptor promoted = standby.value();
-	const AccessPolicy standbyPolicy = d->standbyPolicies.value(serviceId);
-	promoted.authority.epoch = standby->authority.epoch + 1;
-	promoted.revision = standby->revision + 1;
-	promoted.policyRevision = standbyPolicy.revision();
-	promoted.enabled = true;
-	if (d->storage && !d->storage->saveService(promoted, error)) {
-		return fail(error ? *error : QStringLiteral("Не удалось сохранить резервную копию."));
+	const auto state = authority(serviceId);
+	const bool leaderUnreachable = runtime->hostPeer.isEmpty()
+		|| !d->sessionConnected(runtime->hostPeer)
+		|| !state.has_value() || state->status() != AuthorityStatus::Running
+		|| (state.has_value() && state->failed(d->authorityNowMs()));
+	if (!force && !leaderUnreachable) {
+		return fail(QStringLiteral("Текущий ведущий доступен — ручной promote запрещён (нужен force=true)."));
 	}
-	if (d->storage && !d->storage->saveAccessPolicy(serviceId, standbyPolicy, error)) {
-		return fail(error ? *error : QStringLiteral("Не удалось сохранить политику резерва."));
+	QString mode = d->acceptedStandbyModes.value(serviceId, QStringLiteral("hot"));
+	StandbySnapshotRecord storedSnapshot;
+	const bool hasStored = d->storage
+		&& d->storage->loadStandbySnapshot(serviceId, &storedSnapshot, nullptr)
+		&& !storedSnapshot.state.isEmpty();
+	const bool coldWithoutSnapshot = mode == QLatin1String("cold") && !hasStored;
+	const bool useStoredSnapshot = hasStored
+		&& (mode == QLatin1String("cold") || runtime->documents.isEmpty());
+	const quint64 voterMax = d->termState(serviceId).voter.snapshot().maxSeenEpoch;
+	const quint64 baseEpoch = state.has_value()
+		? qMax(qMax(state->epoch(), standby->authority.epoch), voterMax)
+		: qMax(standby->authority.epoch, voterMax);
+	const quint64 newEpoch = qMax<quint64>(1, baseEpoch) + 1;
+	return d->promoteLocalToLeader(serviceId, newEpoch, QStringLiteral("timeout"),
+		useStoredSnapshot, coldWithoutSnapshot, error);
+}
+
+bool CollabHostService::transferAuthority(const QString& serviceId,
+	const QString& target, QString* error) {
+	d->lastError.clear();
+	if (error) {
+		error->clear();
 	}
-	d->localCatalog.addOrUpdate(promoted);
-	d->policies.insert(serviceId, standbyPolicy);
-	d->standbyPolicies.remove(serviceId);
-	runtime->hosting = true;
-	runtime->hostPeer.clear();
-	d->standbyDescriptors.remove(serviceId);
-	d->syncLocalRuntimes();
-	rebuildAdvertisedCatalog();
-
-	AuthorityState& state = d->authorityStates[serviceId];
-	state.setService(serviceId);
-	state.setOwner(promoted.authority.owner.isEmpty()
-		? promoted.owner : promoted.authority.owner);
-	state.setSuccessors(promoted.authority.successors);
-	state.setLeader(d->localHolder(), promoted.authority.epoch);
-	state.setStatus(AuthorityStatus::Running);
-	state.applyHeartbeat(d->localHolder(), promoted.authority.epoch,
-		promoted.revision, {}, QDateTime::currentMSecsSinceEpoch());
-
-	clearLocks(serviceId);
-	d->metricCounter("redcomplex.collab.failover.count");
-	emit authorityChanged(serviceId);
-	emit servicesChanged();
+	auto fail = [this, error](const QString& message) {
+		d->lastError = message;
+		if (error) {
+			*error = message;
+		}
+		return false;
+	};
+	PeerId targetPeer;
+	QString resolveError;
+	if (!d->resolveTargetPeer(serviceId, target, &targetPeer, &resolveError)) {
+		return fail(resolveError);
+	}
+	if (!d->sessionConnected(targetPeer)) {
+		return fail(QStringLiteral("Целевой узел передачи сейчас не подключён."));
+	}
+	const auto desc = d->knownServiceDescriptor(serviceId);
+	if (!desc) {
+		return fail(QStringLiteral("Дескриптор сервиса не найден."));
+	}
+	QString mode;
+	const QString targetKeyStr = QString::fromLatin1(normalizePeerId(targetPeer));
+	bool successorTarget = d->isSuccessorSubject(*desc,
+		QStringLiteral("peer:") + targetKeyStr, &mode);
+	if (const auto card = d->sessionCardFor(targetPeer)) {
+		if (!card->userHash.isEmpty()
+			&& d->isSuccessorSubject(*desc, QStringLiteral("user:") + card->userHash)) {
+			successorTarget = true;
+		}
+	}
+	if (!successorTarget) {
+		return fail(QStringLiteral("Цель transfer не входит в список заместителей сервиса."));
+	}
+	if (d->isLocalActiveLeader(serviceId)) {
+		if (!d->startTwoPhaseTransfer(serviceId, targetPeer,
+			QStringLiteral("transfer"), &resolveError)) {
+			return fail(resolveError);
+		}
+		return true;
+	}
+	const QString owner = desc->authority.owner.isEmpty() ? desc->owner : desc->authority.owner;
+	const bool localIsOwner = (d->localSubject() == owner)
+		|| (!d->selfUserHash().isEmpty()
+			&& d->selfUserHash().compare(AuthorityIds::userHashFromSubject(owner),
+				Qt::CaseInsensitive) == 0);
+	if (!localIsOwner) {
+		return fail(QStringLiteral("Передать полномочия может владелец или текущий ведущий."));
+	}
+	const auto* runtime = d->runtimeFor(serviceId);
+	const PeerId leaderPeer = runtime ? runtime->hostPeer : PeerId();
+	if (leaderPeer.isEmpty()) {
+		return fail(QStringLiteral("Текущий ведущий не найден."));
+	}
+	AuthorityMessage request;
+	request.type = QStringLiteral("authority-transfer");
+	request.service = serviceId;
+	request.target = targetKeyStr;
+	request.epoch = d->currentServiceEpoch(serviceId);
+	request.phase = QStringLiteral("request");
+	request.accepted = true;
+	request.owner = d->selfUserHash();
+	d->sendSignedAuthority(leaderPeer, request);
 	return true;
+}
+
+bool CollabHostService::requestHandback(const QString& serviceId, QString* error) {
+	const auto* runtime = d->runtimeFor(serviceId);
+	PeerId leaderPeer = runtime ? runtime->hostPeer : PeerId();
+	if (leaderPeer.isEmpty() && d->network) {
+		const QString leaderStr = d->authorityStates.value(serviceId).leader();
+		if (!leaderStr.isEmpty()) {
+			leaderPeer = leaderStr.toLatin1();
+		}
+	}
+	if (leaderPeer.isEmpty() || !d->sessionConnected(leaderPeer)) {
+		if (error) {
+			*error = QStringLiteral("Нет сессии с текущим ведущим для запроса возврата.");
+		}
+		return false;
+	}
+	AuthorityMessage request;
+	request.type = QStringLiteral("authority-handback");
+	request.service = serviceId;
+	request.epoch = d->currentServiceEpoch(serviceId);
+	request.phase = QStringLiteral("request");
+	request.accepted = true;
+	request.target = d->selfPeerKey();
+	request.owner = d->selfUserHash();
+	d->sendSignedAuthority(leaderPeer, request);
+	return true;
+}
+
+bool CollabHostService::respondToHandback(const QString& serviceId, bool accept,
+	QString* error) {
+	if (!d->isLocalActiveLeader(serviceId)) {
+		if (error) {
+			*error = QStringLiteral("Этот узел сейчас не ведущий сервиса.");
+		}
+		return false;
+	}
+	if (!d->pendingHandbacks.contains(serviceId)) {
+		if (error) {
+			*error = QStringLiteral("Нет ожидающего запроса на возврат владельца.");
+		}
+		return false;
+	}
+	const auto offer = d->pendingHandbacks.take(serviceId);
+	if (!accept) {
+		AuthorityMessage decline;
+		decline.type = QStringLiteral("authority-handback");
+		decline.service = serviceId;
+		decline.epoch = offer.epoch;
+		decline.phase = QStringLiteral("response");
+		decline.accepted = false;
+		decline.reason = QStringLiteral("declined");
+		d->sendSignedAuthority(offer.requesterPeer, decline);
+		emit authorityChanged(serviceId);
+		return true;
+	}
+	return d->startTwoPhaseTransfer(serviceId, offer.requesterPeer,
+		QStringLiteral("handback"), error);
+}
+
+bool CollabHostService::respondToStandbyOffer(const QString& serviceId, bool accept,
+	bool always, QString* error) {
+	if (!d->pendingStandbyOffers.contains(serviceId)) {
+		if (error) {
+			*error = QStringLiteral("Нет ожидающего предложения заместителя.");
+		}
+		return false;
+	}
+	const auto offer = d->pendingStandbyOffers.value(serviceId);
+	if (always && d->network && d->network->globalContext()) {
+		d->network->globalContext()->setVariable(QStringLiteral("collab.autoStandby"),
+			QStringLiteral("always"));
+	}
+	if (accept) {
+		d->acceptStandbyOffer(serviceId, offer.hostPeer, offer.mode, true);
+	}
+	else {
+		d->pendingStandbyOffers.remove(serviceId);
+		d->sendToChannel(offer.hostPeer, kControlChannel,
+			AuthorityMessages::encodeStandbyResponse(serviceId, offer.mode,
+				offer.epoch, false, QStringLiteral("declined")));
+		emit servicesChanged();
+	}
+	return true;
+}
+
+QVariantMap CollabHostService::pendingStandbyOffer(const QString& serviceId) const {
+	QVariantMap map;
+	if (!d->pendingStandbyOffers.contains(serviceId)) {
+		return map;
+	}
+	const auto& offer = d->pendingStandbyOffers.value(serviceId);
+	map.insert(QStringLiteral("hostPeer"), QString::fromLatin1(offer.hostPeer));
+	map.insert(QStringLiteral("mode"), offer.mode);
+	map.insert(QStringLiteral("epoch"), QVariant::fromValue<qint64>(offer.epoch));
+	return map;
+}
+
+QVariantMap CollabHostService::pendingHandbackInfo(const QString& serviceId) const {
+	QVariantMap map;
+	if (!d->pendingHandbacks.contains(serviceId)) {
+		return map;
+	}
+	const auto& offer = d->pendingHandbacks.value(serviceId);
+	map.insert(QStringLiteral("requesterPeer"), QString::fromLatin1(offer.requesterPeer));
+	map.insert(QStringLiteral("ownerUserHash"), offer.ownerUserHash);
+	map.insert(QStringLiteral("epoch"), QVariant::fromValue<qint64>(offer.epoch));
+	return map;
 }
 
 bool CollabHostService::hasStandbyCopy(const QString& serviceId) const {
@@ -5177,9 +8792,12 @@ bool CollabHostService::setBoardState(const QString& serviceId,
 	if (document == runtime->documents.end()) {
 		return fail(QStringLiteral("Документ сервиса не найден."));
 	}
-	if (!d->canLocalEdit(serviceId, documentId)) {
-		return fail(QStringLiteral("Нет права на редактирование."));
-	}
+if (!d->isServiceWritable(serviceId)) {
+	return fail(QStringLiteral("Сервис сейчас только для чтения: нет ведущего или идёт смена власти."));
+}
+if (!d->canLocalEdit(serviceId, documentId)) {
+	return fail(QStringLiteral("Нет права на редактирование."));
+}
 	if (state.isEmpty()) {
 		return fail(QStringLiteral("Пустое состояние доски."));
 	}
@@ -5192,10 +8810,17 @@ bool CollabHostService::setBoardState(const QString& serviceId,
 	if (!replica->applyLocal(state, revision, author)) {
 		return fail(QStringLiteral("Не удалось применить состояние доски."));
 	}
-	const QByteArray payload = BoardMessages::encodeState(serviceId, documentId,
-		revision, author, state);
-	if (runtime->hosting) {
-		d->fanout(*runtime, payload);
+QByteArray payload = BoardMessages::encodeState(serviceId, documentId,
+	revision, author, state);
+QJsonObject stateJson = QJsonDocument::fromJson(payload).object();
+stateJson.insert(QStringLiteral("epoch"), QJsonValue(static_cast<qint64>(d->currentServiceEpoch(serviceId))));
+payload = QJsonDocument(stateJson).toJson(QJsonDocument::Compact);
+	if (d->isLocalActiveLeader(serviceId)) {
+		for (const auto& peer : runtime->peers) {
+			if (d->canPeerView(peer, serviceId, documentId)) {
+				d->sendBoardState(peer, serviceId, documentId);
+			}
+		}
 	}
 	else if (!runtime->hostPeer.isEmpty()) {
 		d->sendToChannel(runtime->hostPeer, kCollabDocumentChannel, payload);
@@ -5297,6 +8922,8 @@ void CollabHostService::requestCatalog(const PeerId& peer) {
 }
 
 void CollabHostService::onPeerConnected(const PeerSessionInfo& session) {
+	d->refreshSessionCards();
+	d->sessionCards.insert(session.id, session.identity);
 	d->recordAudit(QString(), QStringLiteral("connection.open"),
 		QString::fromLatin1(session.id),
 		QStringLiteral("name=%1; userHash=%2; features=%3")
@@ -5357,8 +8984,39 @@ void CollabHostService::onPeerConnected(const PeerSessionInfo& session) {
 		emit serverGuestsChanged();
 	}
 	requestCatalog(session.id);
+	for (const auto& runtime : d->runtimes) {
+		if (runtime && !runtime->hosting && !d->isLocalActiveLeader(runtime->serviceId)) {
+			d->sendFanoutCapability(runtime->serviceId, session.id);
+		}
+	}
+	d->markFanoutDirty();
 	if (!d->localCatalog.services().isEmpty()) {
 		rebuildAdvertisedCatalog();
+	}
+
+	for (const auto& descriptor : d->localCatalog.services()) {
+		if (!d->isLocalActiveLeader(descriptor.id)) {
+			continue;
+		}
+		d->sendAuthorityHeartbeat(descriptor.id, session.id);
+		AuthorityMessage changed;
+		changed.type = QStringLiteral("authority-changed");
+		changed.service = descriptor.id;
+		changed.owner = d->authorityOwner(descriptor);
+		changed.leader = d->selfPeerKey();
+		changed.endpoint = d->localEndpointText();
+		changed.epoch = qMax(descriptor.authority.epoch, d->currentServiceEpoch(descriptor.id));
+		changed.revision = descriptor.revision;
+		changed.reason = d->authorityStates.value(descriptor.id).reason();
+		changed.termNonce = QUuid::createUuid().toString(QUuid::WithoutBraces).left(16);
+		d->sendSignedAuthority(session.id, changed);
+	}
+	const QList<QString> rebindKeys = d->rebinds.keys();
+	for (const QString& rebindService : rebindKeys) {
+		if (d->rebinds.contains(rebindService)
+			&& normalizePeerId(d->rebinds.value(rebindService).targetLeader) == normalizePeerId(session.id)) {
+			d->driveRebind(rebindService);
+		}
 	}
 }
 
@@ -5369,6 +9027,7 @@ void CollabHostService::onPeerDisconnected(const PeerId& peer, DisconnectReason 
 			.arg(static_cast<int>(reason))
 			.arg(disconnectReasonName(reason)));
 	d->removePeer(peer);
+	d->handleFanoutPeerDisconnected(peer);
 	d->removePeerPresence(peer);
 	d->removeLocksForHolder(QString::fromLatin1(peer.toHex()));
 	d->markAuthorityDegradedForPeer(peer);
@@ -5392,11 +9051,28 @@ void CollabHostService::onMessageReceived(const PeerId& peer, ChannelId channel,
 		return;
 	}
 	if (channel == kCollabPresenceChannel) {
-		onPresenceMessage(peer, payload);
+		if (FanoutFrameCodec::isFanoutFrame(payload)) {
+			d->handleFanoutFrame(peer, payload);
+		}
+		else {
+			onPresenceMessage(peer, payload);
+		}
 		return;
 	}
 	if (channel != kControlChannel && channel != kAssetsChannel) {
 		return;
+	}
+	if (channel == kControlChannel) {
+		const auto headerDoc = QJsonDocument::fromJson(payload);
+		if (headerDoc.isObject()
+			&& headerDoc.object().value(QStringLiteral("type")).toString()
+				.startsWith(QLatin1String("fanout-"))) {
+			const auto fanout = decodeFanoutMessage(payload);
+			if (fanout) {
+				d->handleFanoutMessage(peer, *fanout);
+			}
+			return;
+		}
 	}
 	QString error;
 	const auto message = CollabMessages::decode(payload, &error);
@@ -5414,6 +9090,7 @@ void CollabHostService::onMessageReceived(const PeerId& peer, ChannelId channel,
 		if (auto* runtime = d->runtimeFor(serviceId);
 			runtime && runtime->hosting) {
 			runtime->peers.remove(peer);
+			d->markFanoutDirty(serviceId);
 			rebuildAdvertisedCatalog();
 			emit serverGuestsChanged();
 		}
@@ -5430,9 +9107,10 @@ void CollabHostService::onMessageReceived(const PeerId& peer, ChannelId channel,
 			qWarning() << "CollabHostService: bad access message from" << peer << error;
 			return;
 		}
-		d->guestRights.insert(serviceId, *rights);
-		emit accessChanged(serviceId);
-		return;
+d->guestRights.insert(serviceId, *rights);
+emit accessChanged(serviceId);
+d->noteRebindRights(peer, serviceId);
+return;
 	}
 	if (message->type == QStringLiteral("access-denied")) {
 		const auto denied = AccessMessages::decodeAccessDenied(message->body, &error);
@@ -5455,9 +9133,55 @@ void CollabHostService::onMessageReceived(const PeerId& peer, ChannelId channel,
 		return;
 	}
 	if (message->type == QStringLiteral("replica-op")) {
-		emit replicaOperationReceived(peer,
-			ReplicaOp::fromJson(message->body.value(
-				QStringLiteral("op")).toObject()));
+		const ReplicaOp op = ReplicaOp::fromJson(message->body.value(
+			QStringLiteral("op")).toObject());
+		if (op.streamId.startsWith(QStringLiteral("board:")) && !op.type.isEmpty()) {
+			const QString boardServiceId = op.streamId.mid(6);
+			auto* boardRuntime = d->runtimeFor(boardServiceId);
+if (boardRuntime && d->isLocalActiveLeader(boardServiceId)) {
+	const quint64 opEpoch = static_cast<quint64>(
+		message->body.value(QStringLiteral("epoch")).toInteger(0));
+	if ((opEpoch != 0 && opEpoch != d->currentServiceEpoch(boardServiceId))
+		|| d->termState(boardServiceId).draining) {
+		d->metricCounter("redcomplex.collab.denied");
+		d->sendAccessDenied(peer, boardServiceId, QStringLiteral("authority.epoch"),
+			d->primaryDocumentId(boardServiceId),
+			QStringLiteral("Устаревшая эпоха ведущего — переподключитесь."));
+		return;
+	}
+	const QString docId = d->primaryDocumentId(boardServiceId);
+				QString deniedKey = QStringLiteral("board.card.content.edit");
+				if (!d->canPeerView(peer, boardServiceId, docId)
+					|| !d->canPeerPerformBoardOp(peer, boardServiceId, docId,
+						op.type, op.payload, &deniedKey)) {
+					d->metricCounter("redcomplex.collab.denied");
+					d->recordAudit(boardServiceId, QStringLiteral("board.op.denied"),
+						QStringLiteral("peer:") + QString::fromLatin1(normalizePeerId(peer)),
+						deniedKey);
+					d->sendAccessDenied(peer, boardServiceId, deniedKey, docId,
+						QStringLiteral("Нет права на эту операцию доски."));
+					return;
+				}
+				// Состояние сервера обновляется и без открытого окна документа.
+				if (auto docRuntime = boardRuntime->documents.value(docId)) {
+					BoardCrdtState nextState(docRuntime->boardState->state());
+					if (nextState.apply(op)) {
+						docRuntime->boardState->applyLocal(nextState.snapshot(),
+							docRuntime->boardState->revision() + 1,
+							QStringLiteral("host"));
+					}
+				}
+				relayBoardReplicaOperation(boardServiceId, docId, op, peer);
+		}
+		else if (boardRuntime && boardRuntime->hosting && !boardRuntime->isLeader) {
+			d->metricCounter("redcomplex.collab.denied");
+			d->sendAccessDenied(peer, boardServiceId, QStringLiteral("authority.epoch"),
+				d->primaryDocumentId(boardServiceId),
+				QStringLiteral("Этот узел больше не является ведущим сервиса."));
+			return;
+		}
+	}
+	emit replicaOperationReceived(peer, op);
 		return;
 	}
 	if (message->type == QStringLiteral("replica-sync-request")) {
@@ -5562,7 +9286,7 @@ void CollabHostService::notifyLocksChanged(const QString& serviceId,
 }
 
 void CollabHostService::notifyAuthorityChanged(const QString& serviceId) {
-	emit authorityChanged(serviceId);
+	d->publishAuthorityState(serviceId);
 }
 
 void CollabHostService::notifyBoardStateChanged(const QString& serviceId,

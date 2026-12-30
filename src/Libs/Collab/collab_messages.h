@@ -26,7 +26,7 @@ struct Message {
 };
 
 QByteArray encodeSyncRequest(const QString& serviceId = {},
-	const QString& documentId = {});
+	const QString& documentId = {}, quint16 listenPort = 0);
 QByteArray encodeSnapshot(const TextReplica& text, const WhiteboardReplica& board,
 	const QString& serviceId = {}, const QString& documentId = {});
 QByteArray encodeTextInsert(const CollabTextChar& character,
