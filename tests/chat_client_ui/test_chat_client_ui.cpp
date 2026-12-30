@@ -312,6 +312,7 @@ private slots:
   void portraitLandscapeKeyboardFontScaleAndFontFallbackLayout();
   void applicationLifecycleMappingThroughController();
   void connectionFailureReasonShownInErrorLabelAndLog();
+  void logDialogOpensSeparatelyFromMainWindow();
 
 private:
   std::unique_ptr<QTemporaryDir> tempDir;
@@ -710,7 +711,9 @@ void TestChatClientUi::portraitLandscapeKeyboardFontScaleAndFontFallbackLayout()
   QTRY_COMPARE_WITH_TIMEOUT(controller.session()->pendingOutboxCount(), 0, 5000);
 
   QVERIFY(w.minimumSizeHint().width() < 340);
-  QVERIFY(w.minimumSizeHint().height() < 340);
+  QVERIFY2(w.minimumSizeHint().height() < 340,
+    qPrintable(QStringLiteral("minimumSizeHint=%1x%2")
+      .arg(w.minimumSizeHint().width()).arg(w.minimumSizeHint().height())));
   const QList<QSize> sizes = {
     QSize(360, 740),   // портрет
     QSize(740, 360),   // альбомная
@@ -842,6 +845,54 @@ void TestChatClientUi::connectionFailureReasonShownInErrorLabelAndLog() {
   QVERIFY2(logText.contains(QStringLiteral("Причина отказа:")), qPrintable(logText));
   QVERIFY2(logText.contains(QStringLiteral("Connection refused")), qPrintable(logText));
   QVERIFY(w.logFilePathLabel()->text().contains(QStringLiteral("red-complex-chat.log")));
+}
+
+void TestChatClientUi::logDialogOpensSeparatelyFromMainWindow() {
+  UiFakeHolder holder;
+  ChatClientUiDeps deps;
+  deps.authRootDir = tempDir->filePath(QStringLiteral("auth-log"));
+  deps.storeDir = tempDir->filePath(QStringLiteral("store-log"));
+  deps.wordlistPath = QStringLiteral(RED_TEST_BIP39_WORDLIST);
+  deps.settingsFilePath = tempDir->filePath(QStringLiteral("settings-log.ini"));
+  deps.gatewayFactory = [&holder](const ChatClientIdentity&, const ChatClientConfig&) {
+    return holder.create();
+  };
+
+  ChatClientUiController controller(deps);
+  MobileChatWidget w(&controller);
+  w.resize(360, 740);
+  w.show();
+  QTest::qWait(30);
+
+  // На экране сервера больше нет большого журнала и подписи пути к файлу.
+  auto* serverPage = w.pageWidget(static_cast<int>(ChatUiPage::ServerConnect));
+  QVERIFY(serverPage != nullptr);
+  QCOMPARE(serverPage->findChild<QPlainTextEdit*>(QStringLiteral("connectionLogView")),
+    nullptr);
+  auto* logButton = w.openLogButton();
+  QVERIFY(logButton != nullptr);
+  QCOMPARE(logButton->text(), QStringLiteral("Лог"));
+
+  const QPoint statusPos = w.statusLabel()->mapTo(&w, QPoint(0, 0));
+  const QPoint buttonPos = logButton->mapTo(&w, QPoint(0, 0));
+  QVERIFY2(buttonPos.x() >= statusPos.x() + w.statusLabel()->width() - 2,
+    qPrintable(QStringLiteral("Кнопка «Лог» должна быть правее надписи подключения: %1 vs %2")
+      .arg(buttonPos.x()).arg(statusPos.x() + w.statusLabel()->width())));
+
+  auto* dialog = w.findChild<QWidget*>(QStringLiteral("connectionLogDialog"));
+  QVERIFY(dialog != nullptr);
+  QVERIFY(!dialog->isVisible());
+
+  w.connectionLogView()->appendPlainText(QStringLiteral("log-entry-marker"));
+  logButton->click();
+  QTRY_VERIFY_WITH_TIMEOUT(dialog->isVisible(), 3000);
+  QVERIFY(w.connectionLogView()->toPlainText().contains(QStringLiteral("log-entry-marker")));
+  // Текст занимает практически всю площадь окна журнала.
+  QVERIFY(w.connectionLogView()->height() >= int(dialog->height() * 0.85));
+
+  dialog->close();
+  QTRY_VERIFY_WITH_TIMEOUT(!dialog->isVisible(), 3000);
+  QVERIFY(w.isVisible());
 }
 
 QTEST_MAIN(TestChatClientUi)

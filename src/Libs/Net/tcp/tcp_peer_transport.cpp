@@ -391,7 +391,18 @@ public:
       return;
     }
 
-    if (tls.allowInsecureDev && entry->pin.isEmpty()) {
+    if (!entry->pin.isEmpty()) {
+      // Fingerprint pinning: решение о доверии принимает строгая сверка SHA-256
+      // сертификата в onPendingEncrypted после сигнала encrypted. Qt/OpenSSL при
+      // VerifyNone всё равно может прислать sslErrors (например, IP клиента не
+      // входит в SAN сертификата) — обрывать handshake здесь нельзя, иначе pin
+      // работает только для SAN localhost/127.0.0.1. Чужой сертификат с другим
+      // отпечатком будет отклонён в onPendingEncrypted после завершения TLS.
+      ssl->ignoreSslErrors(errors);
+      return;
+    }
+
+    if (tls.allowInsecureDev) {
       if (!entry->insecureWarned) {
         entry->insecureWarned = true;
         qWarning() << "ВНИМАНИЕ: небезопасный режим TLS (allowInsecureDev): ошибки сертификата игнорируются, проверка подлинности сервера отключена!";
@@ -434,7 +445,7 @@ public:
       reason = QStringLiteral("Ошибка TCP-сокета при подключении к %1 (код %2: %3).")
         .arg(endpoint).arg(static_cast<int>(code)).arg(socketError);
       if (code == QAbstractSocket::ConnectionRefusedError) {
-        reason += QStringLiteral(" Сервер отклонил подключение: проверьте, что на этой машине и порту запущен CollabRoom с --transport tcp (не GNS), и порт разрешён в firewall.");
+        reason += QStringLiteral(" Сервер отклонил TCP-подключение: проверьте, что сервер комнат запущен (CollabRoom --transport tcp или «Сеть» → «Сервер комнат» в Launcher), указаны верный адрес и порт сервера, а порт разрешён в firewall. Порт GNS/STUN не подходит для TCP-чата.");
       }
       else if (code == QAbstractSocket::HostNotFoundError) {
         reason += QStringLiteral(" DNS-имя сервера не разрешено — проверьте адрес хоста.");

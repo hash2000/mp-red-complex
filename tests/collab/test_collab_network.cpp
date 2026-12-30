@@ -50,6 +50,14 @@
 #include "Libs/DocumentsUI/commands/widget_zone_command.h"
 #include "Libs/Engine/scripting/command_processor.h"
 #include "Content/CollabModule/services/collab_host_service.h"
+#include "Content/CollabModule/services/collab_room_host_service.h"
+#include "Content/CollabModule/widgets/collab_audit_widget.h"
+#include "Content/CollabModule/widgets/collab_devtools_widget.h"
+#include "Libs/ChatClient/chat_client_session.h"
+#include <QSpinBox>
+#include <QCryptographicHash>
+#include <QStandardPaths>
+#include <QNetworkInterface>
 #include "Libs/Collab/e2e/collab_e2e.h"
 #include "Content/CollabModule/services/collab_names_service.h"
 #include "Content/CollabModule/services/collab_service.h"
@@ -76,7 +84,7 @@
 #include "Libs/Collab/catalog/catalog_messages.h"
 #include "Libs/Collab/access/access_messages.h"
 #include "Libs/Collab/board/board_messages.h"
-#include "Servers/CollabRoom/sqlcipher_room_store.h"
+#include "Libs/CollabRoomStore/sqlcipher_room_store.h"
 #include <QProcess>
 #include "Libs/Collab/collab_presence.h"
 #include "Libs/Collab/invite/invite_token.h"
@@ -743,6 +751,9 @@ private slots:
 	void testRoomStore_SqlCipherPersistenceAndWrongKey();
 	void testRoomServer_ProcessEndToEndAndRestart();
 	void testRoomServer_PasswordStatusAndHeadless();
+	void testRoomHost_InProcessTcpTlsClientsSyncAuditAndRestart();
+	void testRoomHost_LanIpPinIgnoresSanMismatchAndRejectsWrongPin();
+	void testRoomHost_NetworkWidgetTabLayoutAndControls();
 	void testServiceJoinCommandByAddressAndPeerHex();
 	void testDiagnostics_CollabSummaryJsonAndMetrics();
 	void testPresence_Load16NodesLiveLoopback();
@@ -8729,6 +8740,367 @@ void TestCollabNetwork::testRoomServer_PasswordStatusAndHeadless() {
 	proc->closeWriteChannel();
 	QVERIFY(proc->waitForFinished(15000));
 	QCOMPARE(proc->exitCode(), 0);
+}
+
+void TestCollabNetwork::testRoomHost_LanIpPinIgnoresSanMismatchAndRejectsWrongPin() {
+	QStandardPaths::setTestModeEnabled(true);
+	QHostAddress lanIp;
+	for (const QHostAddress& a : QNetworkInterface::allAddresses()) {
+		if (a.protocol() == QAbstractSocket::IPv4Protocol && !a.isLoopback()
+			&& !a.isInSubnet(QHostAddress(QStringLiteral("169.254.0.0")), 16)) {
+			lanIp = a;
+			break;
+		}
+	}
+	QVERIFY2(!lanIp.isNull(), "LAN IPv4 address must exist on test host");
+	qInfo() << "LAN_IP_FOR_TEST:" << lanIp.toString();
+
+	QTemporaryDir serverDir;
+	QVERIFY(serverDir.isValid());
+	CollabRoomHostService roomHost(nullptr, nullptr, nullptr);
+	CollabRoomHostConfig serverCfg;
+	serverCfg.dataDir = serverDir.path();
+	serverCfg.bindAddress = QStringLiteral("0.0.0.0");
+	serverCfg.port = 0;
+	serverCfg.insecurePlainTcp = false;
+	QString error;
+	QVERIFY2(roomHost.start(serverCfg, &error), qPrintable(error));
+
+	ChatClientSession client;
+	QTemporaryDir storeDir;
+	QVERIFY(storeDir.isValid());
+	ChatClientConfig cfg;
+	cfg.serverHost = lanIp.toString();
+	cfg.serverPort = roomHost.localPort();
+	cfg.expectedServerPeerIdHex = QString::fromLatin1(roomHost.localPeerIdHex());
+	cfg.storeDir = storeDir.path();
+	cfg.initialServiceId = QStringLiteral("chat-main");
+	// Точный формат pin из ChatClientUiController::connectWithParams:
+	cfg.tlsOptions.mode = TcpTlsMode::TlsRequired;
+	cfg.tlsOptions.pinnedServerCertSha256 = QByteArray::fromHex(
+		roomHost.certificatePinSha256Hex().toLatin1());
+	QCOMPARE(cfg.tlsOptions.pinnedServerCertSha256.size(), 32);
+	cfg.reconnectJitterRatio = 0.0;
+	cfg.reconnectBaseDelayMs = 1000;
+	cfg.reconnectMaxDelayMs = 2000;
+	client.configure(cfg);
+	QVERIFY2(client.setIdentity(ChatClientIdentity{
+		Identity::fromMasterSeed(QByteArray(32, '7')).value(), QStringLiteral("LanUser"),
+		QByteArray(32, '9').toHex()}, &error), qPrintable(error));
+	QSignalSpy logSpy(&client, &ChatClientSession::logMessage);
+	QVERIFY2(client.connectToServer(&error), qPrintable(error));
+	const bool reached = QTest::qWaitFor([&client] {
+		return client.state() == ChatSessionState::Online;
+	}, 15000);
+	if (!reached) {
+		for (const auto& a : logSpy) {
+			qInfo().noquote() << "LOG:" << a.at(0).toString();
+		}
+	}
+	QVERIFY2(reached, qPrintable(client.lastError()));
+	qInfo() << "LAN CONNECT RESULT state=" << int(client.state())
+		<< "serverPeerId=" << client.serverPeerIdHex();
+	client.logout();
+
+	// Неверный pin (при совпадающем serverPeerId) обязан отклонить чужой сертификат.
+	ChatClientSession badPinClient;
+	QTemporaryDir badStoreDir;
+	QVERIFY(badStoreDir.isValid());
+	cfg.storeDir = badStoreDir.path();
+	cfg.tlsOptions.pinnedServerCertSha256 = QByteArray(32, char(0x42));
+	QCOMPARE(cfg.tlsOptions.pinnedServerCertSha256.size(), 32);
+	badPinClient.configure(cfg);
+	QVERIFY2(badPinClient.setIdentity(ChatClientIdentity{
+		Identity::fromMasterSeed(QByteArray(32, '8')).value(), QStringLiteral("BadPin"),
+		QByteArray(32, '6').toHex()}, &error), qPrintable(error));
+	QSignalSpy badErrSpy(&badPinClient, &ChatClientSession::errorOccurred);
+	QVERIFY2(badPinClient.connectToServer(&error), qPrintable(error));
+	QTRY_VERIFY_WITH_TIMEOUT(!badErrSpy.isEmpty(), 10000);
+	QCOMPARE(badPinClient.state(), ChatSessionState::Offline);
+	QVERIFY2(badPinClient.lastError().contains(QStringLiteral("pin")),
+		qPrintable(badPinClient.lastError()));
+	badPinClient.logout();
+	roomHost.stop();
+}
+
+void TestCollabNetwork::testRoomHost_InProcessTcpTlsClientsSyncAuditAndRestart() {
+	QStandardPaths::setTestModeEnabled(true);
+	LoopbackNetwork network;
+	TestController controller;
+	auto networkService = makeService(controller, network, 211,
+		QStringLiteral("RoomHostAudit"), false, false);
+	QVERIFY(networkService);
+	auto storage = std::make_unique<MemoryStorage>();
+	MemoryStorage* storagePtr = storage.get();
+	auto host = std::make_unique<CollabHostService>(networkService.get(), nullptr,
+		std::move(storage));
+
+	CollabRoomHostService roomHost(nullptr, host.get(), nullptr);
+	QSignalSpy debugSpy(&roomHost, &CollabRoomHostService::debugEvent);
+	QSignalSpy auditSpy(&roomHost, &CollabRoomHostService::auditAppended);
+	QTemporaryDir serverDir;
+	QVERIFY(serverDir.isValid());
+	CollabRoomHostConfig serverCfg;
+	serverCfg.dataDir = serverDir.path();
+	serverCfg.bindAddress = QStringLiteral("127.0.0.1");
+	serverCfg.port = 0;
+	serverCfg.insecurePlainTcp = false;
+	serverCfg.roomPassword = QStringLiteral("room-pass-secret-77");
+	serverCfg.defaultRoomId = QStringLiteral("chat-main");
+	serverCfg.defaultRoomName = QStringLiteral("Общий чат");
+
+	QString error;
+	QVERIFY2(roomHost.start(serverCfg, &error), qPrintable(error));
+	QVERIFY(roomHost.isRunning());
+	QVERIFY(roomHost.localPort() > 0);
+	QCOMPARE(roomHost.certificatePinSha256Hex().size(), 64);
+	QVERIFY(roomHost.localPeerIdHex().size() == 32);
+	QCOMPARE(roomHost.serverEndpointHint(),
+		QStringLiteral("127.0.0.1:%1").arg(roomHost.localPort()));
+	QCOMPARE(roomHost.serverEndpointHints().size(), 1);
+	QVERIFY(!roomHost.addOrUpdateChatRoom(QStringLiteral("bad id"), QStringLiteral("Bad"),
+		true, &error));
+
+	auto makeClientIdentity = [](int tag, const QString& name) {
+		QByteArray seed(32, '\0');
+		for (int i = 0; i < 32; ++i) {
+			seed[i] = static_cast<char>((tag * 37 + i * 13 + 1) & 0xFF);
+		}
+		const auto keys = Identity::fromMasterSeed(seed);
+		ChatClientIdentity identity;
+		identity.keys = *keys;
+		identity.displayName = name;
+		identity.storeKeyHex = QCryptographicHash::hash(
+			seed + QByteArrayLiteral("-store"), QCryptographicHash::Sha256).toHex();
+		return identity;
+	};
+
+	ChatClientSession clientA;
+	ChatClientSession clientB;
+	QTemporaryDir storeDirA;
+	QTemporaryDir storeDirB;
+	QVERIFY(storeDirA.isValid() && storeDirB.isValid());
+	auto makeClientCfg = [&](const QString& storeDir) {
+		ChatClientConfig cfg;
+		cfg.serverHost = QStringLiteral("127.0.0.1");
+		cfg.serverPort = roomHost.localPort();
+		cfg.roomPassword = QStringLiteral("room-pass-secret-77");
+		cfg.initialServiceId = QStringLiteral("chat-main");
+		cfg.expectedServerPeerIdHex = QString::fromLatin1(roomHost.localPeerIdHex());
+		cfg.storeDir = storeDir;
+		cfg.tlsOptions.mode = TcpTlsMode::TlsRequired;
+		cfg.tlsOptions.pinnedServerCertSha256 = roomHost.certificatePinSha256Hex().toLatin1();
+		cfg.reconnectJitterRatio = 0.0;
+		cfg.reconnectBaseDelayMs = 1000;
+		cfg.reconnectMaxDelayMs = 2000;
+		return cfg;
+	};
+	const auto cfgA = makeClientCfg(storeDirA.path());
+	const auto cfgB = makeClientCfg(storeDirB.path());
+	clientA.configure(cfgA);
+	clientB.configure(cfgB);
+	QVERIFY2(clientA.setIdentity(makeClientIdentity(301, QStringLiteral("ClientA")), &error),
+		qPrintable(error));
+	QVERIFY2(clientB.setIdentity(makeClientIdentity(302, QStringLiteral("ClientB")), &error),
+		qPrintable(error));
+	QVERIFY2(clientA.connectToServer(&error), qPrintable(error));
+	QTRY_COMPARE_WITH_TIMEOUT(clientA.state(), ChatSessionState::Online, 20000);
+	QVERIFY2(clientB.connectToServer(&error), qPrintable(error));
+	QTRY_COMPARE_WITH_TIMEOUT(clientB.state(), ChatSessionState::Online, 20000);
+	QTRY_COMPARE_WITH_TIMEOUT(roomHost.connectedClientCount(), 2, 5000);
+	QVERIFY2(roomHost.addOrUpdateChatRoom(QStringLiteral("second-room"),
+		QStringLiteral("Вторая комната"), true, &error), qPrintable(error));
+	QCOMPARE(roomHost.roomsSummary().size(), 2);
+
+	CollabDevToolsWidget devTools(host.get(), nullptr, nullptr, nullptr, nullptr, &roomHost);
+	CollabAuditWidget auditWidget(host.get(), QString(), nullptr);
+	auto* devTable = devTools.findChild<QTableWidget*>(QStringLiteral("CollabDevToolsEvents"));
+	auto* auditTable = auditWidget.findChild<QTableWidget*>(QStringLiteral("CollabAuditTable"));
+	QVERIFY(devTable && auditTable);
+	QTRY_VERIFY_WITH_TIMEOUT(auditTable->rowCount() >= 3, 5000);
+
+	auto countText = [](ChatClientSession& session, const QString& room,
+		const QString& text) {
+		QVector<ChatMessage> history;
+		if (!session.store() || !session.store()->loadHistory(room, 0, &history, nullptr)) {
+			return -1;
+		}
+		int count = 0;
+		for (const auto& msg : history) {
+			if (msg.text == text) {
+				++count;
+			}
+		}
+		return count;
+	};
+
+	const int devRowsBefore = devTable->rowCount();
+	QVERIFY2(clientA.sendText(QStringLiteral("hello-from-A"), &error), qPrintable(error));
+	QTRY_COMPARE_WITH_TIMEOUT(countText(clientB, QStringLiteral("chat-main"),
+		QStringLiteral("hello-from-A")), 1, 15000);
+	QTRY_COMPARE_WITH_TIMEOUT(countText(clientA, QStringLiteral("chat-main"),
+		QStringLiteral("hello-from-A")), 1, 15000);
+	QTRY_COMPARE_WITH_TIMEOUT(clientA.pendingOutboxCount(), 0, 10000);
+	QVERIFY2(clientB.sendText(QStringLiteral("hello-from-B"), &error), qPrintable(error));
+	QTRY_COMPARE_WITH_TIMEOUT(countText(clientA, QStringLiteral("chat-main"),
+		QStringLiteral("hello-from-B")), 1, 15000);
+	QTRY_VERIFY_WITH_TIMEOUT(devTable->rowCount() > devRowsBefore, 10000);
+
+	QSet<QString> actions;
+	for (const auto& entry : storagePtr->auditLog) {
+		actions.insert(entry.action);
+		QVERIFY(!entry.details.contains(QStringLiteral("room-pass-secret-77")));
+	}
+	QVERIFY(actions.contains(QStringLiteral("roomhost.start")));
+	QVERIFY(actions.contains(QStringLiteral("roomhost.client.connect")));
+	QVERIFY(actions.contains(QStringLiteral("roomhost.chat.join")));
+	QVERIFY(actions.contains(QStringLiteral("roomhost.room.save")));
+	QVERIFY(host->auditServer(200).size() >= 5);
+	QVERIFY(!debugSpy.isEmpty());
+	for (const auto& args : debugSpy) {
+		const auto event = qvariant_cast<CollabDebugEvent>(args.at(0));
+		QVERIFY(!event.payload.contains(QByteArrayLiteral("room-pass-secret-77")));
+	}
+	QVERIFY(!auditSpy.isEmpty());
+
+	const QByteArray firstServerPeerId = roomHost.localPeerIdHex();
+	clientA.logout();
+	clientB.logout();
+	QTRY_COMPARE_WITH_TIMEOUT(roomHost.connectedClientCount(), 0, 5000);
+	roomHost.stop();
+	QVERIFY(!roomHost.isRunning());
+	QCOMPARE(roomHost.localPort(), quint16(0));
+
+	QVERIFY2(roomHost.start(serverCfg, &error), qPrintable(error));
+	QCOMPARE(roomHost.localPeerIdHex(), firstServerPeerId);
+	QCOMPARE(roomHost.certificatePinSha256Hex().size(), 64);
+
+	ChatClientSession clientAfter;
+	clientAfter.configure(makeClientCfg(storeDirA.path()));
+	QVERIFY2(clientAfter.setIdentity(makeClientIdentity(301, QStringLiteral("ClientA")), &error),
+		qPrintable(error));
+	QVERIFY2(clientAfter.connectToServer(&error), qPrintable(error));
+	QTRY_COMPARE_WITH_TIMEOUT(clientAfter.state(), ChatSessionState::Online, 20000);
+	QTRY_COMPARE_WITH_TIMEOUT(countText(clientAfter, QStringLiteral("chat-main"),
+		QStringLiteral("hello-from-A")), 1, 10000);
+	QTRY_COMPARE_WITH_TIMEOUT(countText(clientAfter, QStringLiteral("chat-main"),
+		QStringLiteral("hello-from-B")), 1, 10000);
+	clientAfter.logout();
+	roomHost.stop();
+}
+
+void TestCollabNetwork::testRoomHost_NetworkWidgetTabLayoutAndControls() {
+	QStandardPaths::setTestModeEnabled(true);
+	LoopbackNetwork network;
+	TestController controller;
+	auto service = makeService(controller, network, 212,
+		QStringLiteral("RoomHostUi"), false, false);
+	QVERIFY(service);
+
+	CollabRoomHostService roomHost(nullptr, nullptr, nullptr);
+	CollabNetworkWidget widget(service.get(), nullptr, nullptr, &roomHost);
+
+	const char* requiredNames[] = {
+		"CollabNetworkDiscoveryCheck", "CollabNetworkTransport",
+		"CollabNetworkAddressEdit", "CollabNetworkConnectAddress",
+		"CollabNetworkNatGroup", "CollabNetworkNatMode", "CollabNetworkNatStatus",
+		"CollabNetworkManualCode", "CollabManualExternalAddress",
+		"CollabManualExternalApply", "CollabNetworkNatCopyEndpoint",
+		"CollabNetworkNatRefresh", "CollabNetworkTcpModeInfo", "CollabNetworkDevTools",
+		"CollabRoomHostToggleButton", "CollabRoomHostStatusLabel",
+		"CollabRoomHostPortSpin", "CollabRoomHostBindEdit", "CollabRoomHostTlsModeCombo",
+		"CollabRoomHostCertEdit", "CollabRoomHostKeyEdit", "CollabRoomHostPasswordEdit",
+		"CollabRoomHostInsecureLabel", "CollabRoomHostEndpointLabel",
+		"CollabRoomHostBindScopeLabel",
+		"CollabRoomHostPeerIdLabel", "CollabRoomHostCertPinLabel",
+		"CollabRoomHostRoomsList", "CollabRoomHostNewRoomIdEdit",
+		"CollabRoomHostNewRoomNameEdit", "CollabRoomHostOpenAccessCheck",
+		"CollabRoomHostAddRoomButton", "CollabRoomHostLogView",
+		"CollabRoomHostOpenAuditButton", "CollabRoomHostOpenDevToolsButton"
+	};
+	for (const char* name : requiredNames) {
+		QVERIFY2(widget.findChild<QWidget*>(QString::fromLatin1(name)) != nullptr, name);
+	}
+
+	auto* tabs = widget.findChild<QTabWidget*>();
+	QVERIFY(tabs != nullptr);
+	QCOMPARE(tabs->count(), 3);
+	QCOMPARE(tabs->tabText(0), QStringLiteral("Сеть"));
+	QCOMPARE(tabs->tabText(1), QStringLiteral("Рядом"));
+	QCOMPARE(tabs->tabText(2), QStringLiteral("Сервер комнат"));
+	QVERIFY(widget.minimumSizeHint().width() < 700);
+
+	auto* tlsCombo = widget.findChild<QComboBox*>(QStringLiteral("CollabRoomHostTlsModeCombo"));
+	auto* insecureLabel = widget.findChild<QLabel*>(QStringLiteral("CollabRoomHostInsecureLabel"));
+	QVERIFY(insecureLabel->isHidden());
+	tlsCombo->setCurrentIndex(tlsCombo->findData(QStringLiteral("plain")));
+	QVERIFY(!insecureLabel->isHidden());
+	tlsCombo->setCurrentIndex(tlsCombo->findData(QStringLiteral("tls")));
+	QVERIFY(insecureLabel->isHidden());
+
+	auto* bindEdit = widget.findChild<QLineEdit*>(QStringLiteral("CollabRoomHostBindEdit"));
+	auto* portSpin = widget.findChild<QSpinBox*>(QStringLiteral("CollabRoomHostPortSpin"));
+	auto* toggleButton = widget.findChild<QPushButton*>(QStringLiteral("CollabRoomHostToggleButton"));
+	auto* pinLabel = widget.findChild<QLabel*>(QStringLiteral("CollabRoomHostCertPinLabel"));
+	auto* peerIdLabel = widget.findChild<QLabel*>(QStringLiteral("CollabRoomHostPeerIdLabel"));
+	auto* endpointLabel = widget.findChild<QLabel*>(QStringLiteral("CollabRoomHostEndpointLabel"));
+	QVERIFY(bindEdit && portSpin && toggleButton && pinLabel && peerIdLabel && endpointLabel);
+
+	bindEdit->setText(QStringLiteral("127.0.0.1"));
+	portSpin->setValue(0);
+	widget.resize(900, 700);
+	widget.show();
+	QTest::qWait(30);
+
+	const QStringList navNames = { QStringLiteral("Сервисы"), QStringLiteral("Лобби"),
+		QStringLiteral("Гостевая комната") };
+	QVector<QRect> rects;
+	for (const QString& navName : navNames) {
+		for (auto* button : widget.findChildren<QPushButton*>()) {
+			if (button->accessibleName() == navName) {
+				rects.append(QRect(button->mapTo(&widget, QPoint(0, 0)), button->size()));
+			}
+		}
+	}
+	QCOMPARE(rects.size(), 3);
+	QVERIFY(rects.at(0).right() <= rects.at(1).left());
+	QVERIFY(rects.at(1).right() <= rects.at(2).left());
+
+	toggleButton->click();
+	QTRY_VERIFY_WITH_TIMEOUT(roomHost.isRunning(), 10000);
+	QCOMPARE(pinLabel->text(), roomHost.certificatePinSha256Hex());
+	QCOMPARE(peerIdLabel->text(), QString::fromLatin1(roomHost.localPeerIdHex()));
+	QVERIFY(endpointLabel->text().contains(QString::number(roomHost.localPort())));
+	auto* scopeLabel = widget.findChild<QLabel*>(QStringLiteral("CollabRoomHostBindScopeLabel"));
+	QVERIFY(scopeLabel->text().contains(QStringLiteral("НЕДОСТУПЕН")));
+	// Перезапуск на wildcard bind 0.0.0.0: UI перестаёт показывать предупреждение о LAN.
+	toggleButton->click();
+	QTRY_VERIFY_WITH_TIMEOUT(!roomHost.isRunning(), 10000);
+	bindEdit->setText(QStringLiteral("0.0.0.0"));
+	toggleButton->click();
+	QTRY_VERIFY_WITH_TIMEOUT(roomHost.isRunning(), 10000);
+	QVERIFY(!roomHost.serverEndpointHints().isEmpty());
+	QVERIFY(!scopeLabel->text().contains(QStringLiteral("НЕДОСТУПЕН")));
+
+	widget.findChild<QLineEdit*>(QStringLiteral("CollabRoomHostNewRoomIdEdit"))
+		->setText(QStringLiteral("ui-room"));
+	widget.findChild<QLineEdit*>(QStringLiteral("CollabRoomHostNewRoomNameEdit"))
+		->setText(QStringLiteral("Комната UI"));
+	widget.findChild<QPushButton*>(QStringLiteral("CollabRoomHostAddRoomButton"))->click();
+	bool foundUiRoom = false;
+	for (const auto& room : roomHost.roomsSummary()) {
+		if (room.id == QLatin1String("ui-room")) {
+			foundUiRoom = true;
+		}
+	}
+	QVERIFY(foundUiRoom);
+	QTRY_VERIFY_WITH_TIMEOUT(
+		widget.findChild<QListWidget*>(QStringLiteral("CollabRoomHostRoomsList"))->count() >= 2,
+		3000);
+
+	toggleButton->click();
+	QTRY_VERIFY_WITH_TIMEOUT(!roomHost.isRunning(), 10000);
+	QVERIFY(!roomHost.localPort());
 }
 
 void TestCollabNetwork::testServiceJoinCommandByAddressAndPeerHex() {

@@ -7045,6 +7045,24 @@ QVector<AuditEntry> CollabHostService::auditServer(int limit) const {
 	return entries;
 }
 
+void CollabHostService::recordAuditEntry(const AuditEntry& entry) {
+	if (!d->storage || d->shuttingDown) {
+		return;
+	}
+	AuditEntry copy = entry;
+	if (copy.timestampMs <= 0) {
+		copy.timestampMs = QDateTime::currentMSecsSinceEpoch();
+	}
+	if (copy.actor.isEmpty()) {
+		copy.actor = d->localSubject();
+	}
+	QString error;
+	if (!d->storage->appendAudit(copy, &error)) {
+		qWarning() << "CollabHostService: audit write failed:" << error;
+	}
+	emit auditAppended();
+}
+
 bool CollabHostService::createInvite(const QString& serviceId, ServiceRole role,
 	int ttlSeconds, int maxUses, QString* token, QString* error) {
 	d->lastError.clear();

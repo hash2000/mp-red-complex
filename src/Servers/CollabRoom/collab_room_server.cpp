@@ -1,6 +1,6 @@
 #include "collab_room_server.h"
 
-#include "sqlcipher_room_store.h"
+#include "Libs/CollabRoomStore/sqlcipher_room_store.h"
 #include "Libs/Collab/collab_channels.h"
 #include "Libs/Collab/e2e/collab_e2e_session.h"
 #if defined(REDCOMPLEX_WITH_GNS)

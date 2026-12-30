@@ -7,16 +7,18 @@
 
 class CollabHostService;
 class CollabNetworkService;
+class CollabRoomHostService;
 class FormatterPluginManager;
 class LanguageService;
 
-/// Отладочная панель сетевых событий Collab.
+/// Отладочная панель сетевых событий Collab и встроенного сервера комнат.
 class CollabDevToolsWidget final : public QWidget {
 	Q_OBJECT
 public:
 	CollabDevToolsWidget(CollabHostService* host,
 		CollabNetworkService* network, LanguageService* languages,
-		FormatterPluginManager* formatters, QWidget* parent = nullptr);
+		FormatterPluginManager* formatters, QWidget* parent = nullptr,
+		CollabRoomHostService* roomHost = nullptr);
 	~CollabDevToolsWidget() override;
 
 public slots:

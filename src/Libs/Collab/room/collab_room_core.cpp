@@ -1326,6 +1326,7 @@ QJsonObject CollabRoomCore::statusSummary() const {
       QJsonValue(static_cast<qint64>(it->descriptor.authority.epoch)));
     entry.insert(QStringLiteral("leader"), it->descriptor.authority.leader);
     entry.insert(QStringLiteral("peers"), it->peers.size());
+    entry.insert(QStringLiteral("chatSubscribers"), it->chatSubscribers.size());
     entry.insert(QStringLiteral("participantsLimit"), d->participantLimit(it.value()));
     const auto docIt = it->docs.constFind(it->descriptor.document.id);
     if (docIt != it->docs.constEnd() && docIt.value()) {

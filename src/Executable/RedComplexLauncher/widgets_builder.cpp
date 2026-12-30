@@ -28,6 +28,7 @@
 #include "Content/CollabModule/services/collab_service.h"
 #include "Libs/CollabNet/collab_network_service.h"
 #include "Content/CollabModule/services/collab_host_service.h"
+#include "Content/CollabModule/services/collab_room_host_service.h"
 #include "Content/DiagnosticsModule/documents/diagnostics_document.h"
 #include "Content/DiagnosticsModule/services/diagnostics_service.h"
 #include "Content/DirectoryExplorerModule/documents/dual_explorer_document.h"
@@ -382,8 +383,11 @@ void WidgetsBuilder::Private::registerAll() {
 				servicesFor(type, handler), type, "CollabNetworkService");
 			auto* host = servicesFor(type, handler)
 				? servicesFor(type, handler)->get<CollabHostService>() : nullptr;
+			auto* roomHost = servicesFor(type, handler)
+				? servicesFor(type, handler)->get<CollabRoomHostService>() : nullptr;
 			return service
-				? new CollabNetworkDocument(service, host, handler.parent) : nullptr;
+				? new CollabNetworkDocument(service, host, handler.parent,
+					roomHost) : nullptr;
 		});
 
 	// «Сервисы»: список сервисов узла; «Сервис» — редактор одного сервиса.
@@ -485,9 +489,11 @@ void WidgetsBuilder::Private::registerAll() {
 				? services->get<LanguageService>() : nullptr;
 			auto* formatters = services
 				? services->get<FormatterPluginManager>() : nullptr;
+			auto* roomHost = services
+				? services->get<CollabRoomHostService>() : nullptr;
 			return host
 				? new CollabDevToolsDocument(host, network, languages,
-					formatters, handler.parent) : nullptr;
+					formatters, handler.parent, roomHost) : nullptr;
 		});
 
 	// Диагностика: журнал, отчёты о падениях, сборка архива и отправка.

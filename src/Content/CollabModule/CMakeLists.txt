@@ -12,8 +12,11 @@ list(FILTER SRCS EXCLUDE REGEX "/chat/")
 list(FILTER SRCS EXCLUDE REGEX "services/collab_network_service\.cpp$")
 list(FILTER SRCS EXCLUDE REGEX "services/collab_options\.cpp$")
 
+qt_add_resources(COLLAB_DEV_TLS_RCC_SOURCES collab_module_resources.qrc)
+
 qt_add_library(RedComplexCollabModule STATIC
 	${SRCS}
+	${COLLAB_DEV_TLS_RCC_SOURCES}
 )
 
 set_target_properties(RedComplexCollabModule PROPERTIES CMAKE_AUTOMOC ON)
@@ -45,5 +48,6 @@ target_link_libraries(RedComplexCollabModule
 )
 
 target_link_libraries(RedComplexCollabModule PUBLIC RedComplexCollabNet RedComplexChatWidgets)
+target_link_libraries(RedComplexCollabModule PRIVATE RedComplexCollabRoomStore)
 
 target_include_directories(RedComplexCollabModule PRIVATE ${SODIUM_INCLUDE_DIRS})

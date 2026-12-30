@@ -6,14 +6,17 @@
 
 class CollabNetworkService;
 class CollabHostService;
+class CollabRoomHostService;
 
-/// Виджет документа «Сеть»: выключатель, состояние узла и список соседей.
+/// Виджет документа «Сеть»: выключатель, состояние узла, соседи и встроенный
+/// сервер комнат TCP/TLS (тот же стек, что CollabRoom).
 class CollabNetworkWidget final : public QWidget {
 	Q_OBJECT
 
 public:
 	explicit CollabNetworkWidget(CollabNetworkService* service,
-		CollabHostService* host = nullptr, QWidget* parent = nullptr);
+		CollabHostService* host = nullptr, QWidget* parent = nullptr,
+		CollabRoomHostService* roomHost = nullptr);
 	~CollabNetworkWidget() override;
 
 	CollabNetworkService* service() const;
@@ -34,6 +37,7 @@ private:
 	void refreshPeers();
 	void connectSelectedPeer();
 	void updateLobbyButton();
+	void refreshRoomHost();
 
 	class Private;
 	std::unique_ptr<Private> d;

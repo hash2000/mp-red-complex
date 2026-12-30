@@ -19,7 +19,9 @@ enum class TcpTlsMode { PlainTcp, TlsRequired };
 /// - по умолчанию VerifyPeer: системные CA + caCertificateFiles, проверка имени хоста;
 /// - если задан pinnedServerCertSha256 (32 байта raw SHA-256 или 64 hex-символа):
 ///   используется VerifyNone и отпечаток peerCertificate строго сверяется с pin
-///   в момент encrypted — это позволяет работать с самоподписанным сервером без CA,
+///   в момент encrypted — это позволяет работать с самоподписанным сервером без CA
+///   и по LAN-IP вне SAN сертификата (sslErrors о SAN при VerifyNone игнорируются
+///   только ради перехода к сверке pin, сам pin обязан совпасть строго),
 ///   при этом чужой сертификат (даже подписанный доверенным CA) отвергается;
 /// - если allowInsecureDev == true и pin пуст: VerifyNone и ignoreSslErrors с
 ///   громким qWarning на каждое соединение (только для явного dev-режима).

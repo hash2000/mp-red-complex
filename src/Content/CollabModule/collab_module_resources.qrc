@@ -1,0 +1,6 @@
+<RCC>
+  <qresource prefix="/collab/dev-room-tls">
+    <file alias="server.pem">assets/dev_room_tls/dev-server.pem</file>
+    <file alias="server.key">assets/dev_room_tls/dev-server.key</file>
+  </qresource>
+</RCC>

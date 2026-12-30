@@ -43,6 +43,7 @@
 #include "Content/CollabModule/services/collab_service.h"
 #include "Libs/CollabNet/collab_network_service.h"
 #include "Content/CollabModule/services/collab_host_service.h"
+#include "Content/CollabModule/services/collab_room_host_service.h"
 #include "Content/CollabModule/services/collab_names_service.h"
 #include "Content/CollabModule/services/sticker_pack_service.h"
 #include "Content/CollabModule/storage/collab_storage.h"
@@ -153,6 +154,14 @@ public:
 		}
 		return host;
 
+		});
+
+		// Встроенный сервер комнат (TCP/TLS) для документа «Сеть»: живёт в
+		// ServicesRegistry, не открывает сеть до явного start() и переживает
+		// закрытие вкладки. Родитель QObject не назначается — владелец реестр.
+		registerFactory<CollabRoomHostService>([this] {
+			return std::make_unique<CollabRoomHostService>(
+				resources, get<CollabHostService>(), nullptr);
 		});
 
 		registerFactory<CollabNamesService>([this] {

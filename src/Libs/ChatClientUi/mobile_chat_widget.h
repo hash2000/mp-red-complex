@@ -52,8 +52,10 @@ public:
   QPushButton* connectButton() const;
   QPlainTextEdit* connectionLogView() const;
   QLabel* logFilePathLabel() const;
+  QPushButton* openLogButton() const;
 
 private:
+  void openLogDialog();
   class Private;
   std::unique_ptr<Private> d;
 };

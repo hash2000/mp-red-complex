@@ -6,6 +6,7 @@
 class CollabDevToolsWidget;
 class CollabHostService;
 class CollabNetworkService;
+class CollabRoomHostService;
 class FormatterPluginManager;
 class LanguageService;
 
@@ -15,7 +16,8 @@ class CollabDevToolsDocument final : public DocumentWidget {
 public:
 	CollabDevToolsDocument(CollabHostService* host,
 		CollabNetworkService* network, LanguageService* languages,
-		FormatterPluginManager* formatters, QWidget* parent = nullptr);
+		FormatterPluginManager* formatters, QWidget* parent = nullptr,
+		CollabRoomHostService* roomHost = nullptr);
 	~CollabDevToolsDocument() override;
 
 	CollabDevToolsWidget* widget() const;

@@ -64,6 +64,10 @@ CollabAuditWidget::CollabAuditWidget(CollabHostService* host,
 					QJsonDocument::Compact)));
 		});
 	layout->addWidget(d->table);
+	if (d->host) {
+		connect(d->host, &CollabHostService::auditAppended, this,
+			[this] { refresh(); });
+	}
 	refresh();
 }
 

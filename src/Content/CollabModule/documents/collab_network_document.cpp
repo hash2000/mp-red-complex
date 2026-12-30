@@ -14,12 +14,13 @@ struct CollabNetworkDocument::Private {
 };
 
 CollabNetworkDocument::CollabNetworkDocument(CollabNetworkService* service,
-	CollabHostService* host, QWidget* parent)
+	CollabHostService* host, QWidget* parent,
+	CollabRoomHostService* roomHost)
 	: DocumentWidget(parent)
 	, d(std::make_unique<Private>()) {
 	d->service = service;
 	d->host = host;
-	d->widget = new CollabNetworkWidget(service, host, this);
+	d->widget = new CollabNetworkWidget(service, host, this, roomHost);
 
 	auto* layout = new QVBoxLayout(this);
 	layout->setContentsMargins(0, 0, 0, 0);

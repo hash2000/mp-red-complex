@@ -18,13 +18,14 @@ struct CollabDevToolsDocument::Private {
 
 CollabDevToolsDocument::CollabDevToolsDocument(CollabHostService* host,
 	CollabNetworkService* network, LanguageService* languages,
-	FormatterPluginManager* formatters, QWidget* parent)
+	FormatterPluginManager* formatters, QWidget* parent,
+	CollabRoomHostService* roomHost)
 	: DocumentWidget(parent)
 	, d(std::make_unique<Private>()) {
 	d->host = host;
 	d->network = network;
 	d->widget = new CollabDevToolsWidget(host, network, languages,
-		formatters, this);
+		formatters, this, roomHost);
 	auto* layout = new QVBoxLayout(this);
 	layout->setContentsMargins(0, 0, 0, 0);
 	layout->addWidget(d->widget);

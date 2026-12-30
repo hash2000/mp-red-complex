@@ -180,6 +180,10 @@ public:
 	QHash<QString, ServiceRole> serviceRoles(const QString& serviceId) const;
 	QVector<AuditEntry> audit(const QString& serviceId, int limit = 100) const;
 	QVector<AuditEntry> auditServer(int limit = 500) const;
+	/// Записать внешнее событие в общий аудит профиля (используется встроенным
+	/// сервером комнат, чтобы записи видели документы аудита). При пустом actor
+	/// или timestampMs они подставляются контроллером.
+	void recordAuditEntry(const AuditEntry& entry);
 	bool createInvite(const QString& serviceId, ServiceRole role, int ttlSeconds,
 		int maxUses, QString* token, QString* error = nullptr);
 	bool verifyInvite(const QString& token, InvitePayload* payload,
@@ -362,6 +366,8 @@ signals:
 	void peerAccessChanged();
 	/// Сетевое событие для collab-devtools.
 	void debugEvent(const CollabDebugEvent& event);
+	/// В журнал аудита добавлена запись (для автообновления документа аудита).
+	void auditAppended();
 
 private:
 	void onPeerConnected(const PeerSessionInfo& session);

@@ -8,6 +8,7 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QComboBox>
+#include <QDialog>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QGuiApplication>
@@ -28,6 +29,18 @@
 #include <QVBoxLayout>
 
 namespace {
+
+// На главном экране оставляем только краткую первую фразу ошибки (последняя строка
+// о подключении), полный текст и инструкция остаются в окне журнала и подсказке.
+QString briefErrorLine(const QString& text) {
+  const QString trimmed = text.trimmed();
+  const int sep = trimmed.indexOf(QStringLiteral(". "));
+  if (sep > 0 && sep < 140) {
+    return trimmed.left(sep + 1);
+  }
+  return trimmed.size() > 150
+    ? trimmed.left(150) + QStringLiteral("…") : trimmed;
+}
 
 QString formatEndpointText(const ChatServerEndpoint& ep) {
   if (ep.host.contains(QLatin1Char(':'))) {
@@ -135,6 +148,8 @@ public:
   QLabel* insecureBanner = nullptr;
   QLabel* historyGapLabel = nullptr;
   QLabel* errorStatusLabel = nullptr;
+  QDialog* logDialog = nullptr;
+  QPushButton* openLogButton = nullptr;
   QPlainTextEdit* connectionLogView = nullptr;
   QLabel* logFilePathLabel = nullptr;
   QLabel* statusLabel = nullptr;
@@ -243,7 +258,8 @@ public:
       ? QStringLiteral("Сообщение…")
       : QStringLiteral("Только чтение — нет права отправки"));
 
-    errorStatusLabel->setText(controller->lastErrorText());
+    errorStatusLabel->setText(briefErrorLine(controller->lastErrorText()));
+    errorStatusLabel->setToolTip(controller->lastErrorText());
     errorStatusLabel->setVisible(!controller->lastErrorText().isEmpty());
   }
 
@@ -473,43 +489,6 @@ public:
     serverLogoutButton->setObjectName(QStringLiteral("serverLogoutButton"));
     outer->addWidget(connectButton);
     outer->addWidget(serverLogoutButton);
-
-    auto* logBox = new QGroupBox(QStringLiteral("Журнал подключения (что происходит)"), formPage);
-    logBox->setCheckable(true);
-    logBox->setChecked(true);
-    logBox->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
-    auto* logLayout = new QVBoxLayout(logBox);
-    logLayout->setContentsMargins(8, 8, 8, 8);
-    logLayout->setSpacing(4);
-
-    connectionLogView = new QPlainTextEdit(logBox);
-    connectionLogView->setObjectName(QStringLiteral("connectionLogView"));
-    connectionLogView->setReadOnly(true);
-    connectionLogView->setMinimumWidth(0);
-    connectionLogView->setFixedHeight(115);
-    connectionLogView->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-    connectionLogView->document()->setMaximumBlockCount(300);
-    connectionLogView->setPlaceholderText(
-      QStringLiteral("Здесь появятся адрес и порт попытки, режим TLS, ошибки сокета/TLS и проверки ID сервера."));
-    logLayout->addWidget(connectionLogView);
-
-    logFilePathLabel = new QLabel(
-      QStringLiteral("Файл лога: ") + ChatClientUiController::defaultSessionLogFilePath(), logBox);
-    logFilePathLabel->setObjectName(QStringLiteral("logFilePathLabel"));
-    logFilePathLabel->setWordWrap(true);
-    logFilePathLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    logFilePathLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    logLayout->addWidget(logFilePathLabel);
-
-    QObject::connect(logBox, &QGroupBox::toggled, formPage, [this](bool on) {
-      if (connectionLogView) {
-        connectionLogView->setVisible(on);
-      }
-      if (logFilePathLabel) {
-        logFilePathLabel->setVisible(on);
-      }
-    });
-    outer->addWidget(logBox);
     outer->addStretch(1);
 
     scroll->setWidget(formPage);
@@ -674,6 +653,35 @@ MobileChatWidget::MobileChatWidget(ChatClientUiController* controller,
   d->stack->addWidget(d->buildRoomPage(d->stack));
   rootLayout->addWidget(d->stack, 1);
 
+  // Полный журнал живёт в отдельном немодальном окне (на Android закрывается
+  // штатной кнопкой «Назад»), на основном экране остаются только строки статуса.
+  d->logDialog = new QDialog(this);
+  d->logDialog->setObjectName(QStringLiteral("connectionLogDialog"));
+  d->logDialog->setWindowTitle(QStringLiteral("Журнал подключения"));
+  d->logDialog->setModal(false);
+  d->logDialog->resize(560, 640);
+  auto* logDialogLayout = new QVBoxLayout(d->logDialog);
+  logDialogLayout->setContentsMargins(0, 0, 0, 0);
+  logDialogLayout->setSpacing(0);
+
+  d->connectionLogView = new QPlainTextEdit(d->logDialog);
+  d->connectionLogView->setObjectName(QStringLiteral("connectionLogView"));
+  d->connectionLogView->setReadOnly(true);
+  d->connectionLogView->setMinimumWidth(0);
+  d->connectionLogView->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+  d->connectionLogView->document()->setMaximumBlockCount(500);
+  d->connectionLogView->setPlaceholderText(QStringLiteral(
+    "Здесь будут записи о подключении, проверке TLS и доставке сообщений."));
+  logDialogLayout->addWidget(d->connectionLogView);
+
+  const QString logFilePath = ChatClientUiController::defaultSessionLogFilePath();
+  d->logFilePathLabel = new QLabel(
+    QStringLiteral("Файл лога: ") + logFilePath, d->logDialog);
+  d->logFilePathLabel->setObjectName(QStringLiteral("logFilePathLabel"));
+  d->logFilePathLabel->setVisible(false);
+  d->logDialog->setToolTip(
+    QStringLiteral("Журнал подключения. Файл лога: %1").arg(logFilePath));
+
   d->insecureBanner = new QLabel(this);
   d->insecureBanner->setObjectName(QStringLiteral("insecureBanner"));
   d->insecureBanner->setWordWrap(true);
@@ -701,7 +709,20 @@ MobileChatWidget::MobileChatWidget(ChatClientUiController* controller,
   d->statusLabel->setWordWrap(true);
   d->statusLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
   d->statusLabel->setMinimumWidth(0);
-  rootLayout->addWidget(d->statusLabel);
+  auto* statusRow = new QHBoxLayout();
+  statusRow->setContentsMargins(0, 0, 0, 0);
+  statusRow->setSpacing(6);
+  statusRow->addWidget(d->statusLabel, 1);
+  d->openLogButton = new QPushButton(QStringLiteral("Лог"), this);
+  d->openLogButton->setObjectName(QStringLiteral("openLogButton"));
+  d->openLogButton->setAccessibleName(QStringLiteral("Лог"));
+  d->openLogButton->setToolTip(
+    QStringLiteral("Открыть полный журнал подключения в отдельном окне"));
+  d->openLogButton->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+  d->openLogButton->setStyleSheet(QStringLiteral(
+    "QPushButton { min-height: 24px; max-height: 28px; padding: 2px 10px; }"));
+  statusRow->addWidget(d->openLogButton, 0, Qt::AlignVCenter);
+  rootLayout->addLayout(statusRow);
 
   d->outboxStatusLabel = new QLabel(this);
   d->outboxStatusLabel->setObjectName(QStringLiteral("outboxStatusLabel"));
@@ -725,7 +746,8 @@ MobileChatWidget::MobileChatWidget(ChatClientUiController* controller,
     });
   connect(d->controller, &ChatClientUiController::errorOccurred, this,
     [this](const QString& message) {
-      d->errorStatusLabel->setText(message);
+      d->errorStatusLabel->setText(briefErrorLine(message));
+      d->errorStatusLabel->setToolTip(message);
       d->errorStatusLabel->setVisible(true);
     });
   connect(d->controller, &ChatClientUiController::logAppended, this,
@@ -737,10 +759,8 @@ MobileChatWidget::MobileChatWidget(ChatClientUiController* controller,
         .arg(QTime::currentTime().toString(QStringLiteral("HH:mm:ss")), message));
       d->connectionLogView->moveCursor(QTextCursor::End);
     });
-  if (d->connectionLogView) {
-    d->connectionLogView->appendPlainText(
-      QStringLiteral("Подсказка: chat-клиент подключается к CollabRoom.exe с --transport tcp. Порт GNS из Launcher для TCP-клиента не подходит."));
-  }
+  connect(d->openLogButton, &QPushButton::clicked, this,
+    &MobileChatWidget::openLogDialog);
 
   d->stack->setCurrentIndex(d->controller->currentPageIndex());
   d->populateServerFields();
@@ -840,4 +860,25 @@ QPlainTextEdit* MobileChatWidget::connectionLogView() const {
 
 QLabel* MobileChatWidget::logFilePathLabel() const {
   return d->logFilePathLabel;
+}
+
+QPushButton* MobileChatWidget::openLogButton() const {
+  return d->openLogButton;
+}
+
+void MobileChatWidget::openLogDialog() {
+  if (!d->logDialog) {
+    return;
+  }
+  if (!d->logDialog->isVisible()) {
+    // Компактный размер по умолчанию для настольного окна; на Android окно
+    // диалога разворачивает системная оболочка.
+    d->logDialog->resize(560, 640);
+  }
+  d->logDialog->show();
+  d->logDialog->raise();
+  d->logDialog->activateWindow();
+  if (d->connectionLogView) {
+    d->connectionLogView->moveCursor(QTextCursor::End);
+  }
 }

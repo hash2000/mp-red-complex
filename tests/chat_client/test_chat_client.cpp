@@ -21,7 +21,7 @@
 #include "Libs/UserAuth/user_auth_service.h"
 
 #include "Servers/CollabRoom/collab_room_server.h"
-#include "Servers/CollabRoom/sqlcipher_room_store.h"
+#include "Libs/CollabRoomStore/sqlcipher_room_store.h"
 
 #include <QCryptographicHash>
 #include <QDateTime>

@@ -1,5 +1,6 @@
 #include "Content/CollabModule/widgets/collab_devtools_widget.h"
 #include "Content/CollabModule/services/collab_host_service.h"
+#include "Content/CollabModule/services/collab_room_host_service.h"
 #include "Libs/CollabNet/collab_network_service.h"
 #include "Libs/BaseWidgets/editor/formatters/formatter_plugin_manager.h"
 #include "Libs/BaseWidgets/editor/highlights/highlight_language.h"
@@ -35,7 +36,8 @@ public:
 
 CollabDevToolsWidget::CollabDevToolsWidget(CollabHostService* host,
 	CollabNetworkService* network, LanguageService* languages,
-	FormatterPluginManager* formatters, QWidget* parent)
+	FormatterPluginManager* formatters, QWidget* parent,
+	CollabRoomHostService* roomHost)
 	: QWidget(parent)
 	, d(std::make_unique<Private>()) {
 	d->q = this;
@@ -118,6 +120,10 @@ CollabDevToolsWidget::CollabDevToolsWidget(CollabHostService* host,
 		});
 	if (host) {
 		connect(host, &CollabHostService::debugEvent, this,
+			[this](const CollabDebugEvent& event) { addEvent(event); });
+	}
+	if (roomHost) {
+		connect(roomHost, &CollabRoomHostService::debugEvent, this,
 			[this](const CollabDebugEvent& event) { addEvent(event); });
 	}
 }

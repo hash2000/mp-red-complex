@@ -1,4 +1,4 @@
-#include "sqlcipher_room_store.h"
+#include "Libs/CollabRoomStore/sqlcipher_room_store.h"
 
 #include "Libs/Collab/chat/chat_sync_messages.h"
 

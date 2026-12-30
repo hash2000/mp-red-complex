@@ -5,7 +5,7 @@
 #include "Libs/Collab/collab_messages.h"
 #include "Libs/Collab/room/collab_room_core.h"
 #include "Servers/CollabRoom/collab_room_server.h"
-#include "Servers/CollabRoom/sqlcipher_room_store.h"
+#include "Libs/CollabRoomStore/sqlcipher_room_store.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
