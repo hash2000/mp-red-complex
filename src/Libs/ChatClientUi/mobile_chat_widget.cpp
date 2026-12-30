@@ -22,6 +22,9 @@
 #include <QSpinBox>
 #include <QStackedWidget>
 #include <QTabWidget>
+#include <QTextCursor>
+#include <QTextDocument>
+#include <QTime>
 #include <QVBoxLayout>
 
 namespace {
@@ -132,6 +135,8 @@ public:
   QLabel* insecureBanner = nullptr;
   QLabel* historyGapLabel = nullptr;
   QLabel* errorStatusLabel = nullptr;
+  QPlainTextEdit* connectionLogView = nullptr;
+  QLabel* logFilePathLabel = nullptr;
   QLabel* statusLabel = nullptr;
   QLabel* outboxStatusLabel = nullptr;
 
@@ -468,6 +473,43 @@ public:
     serverLogoutButton->setObjectName(QStringLiteral("serverLogoutButton"));
     outer->addWidget(connectButton);
     outer->addWidget(serverLogoutButton);
+
+    auto* logBox = new QGroupBox(QStringLiteral("Журнал подключения (что происходит)"), formPage);
+    logBox->setCheckable(true);
+    logBox->setChecked(true);
+    logBox->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
+    auto* logLayout = new QVBoxLayout(logBox);
+    logLayout->setContentsMargins(8, 8, 8, 8);
+    logLayout->setSpacing(4);
+
+    connectionLogView = new QPlainTextEdit(logBox);
+    connectionLogView->setObjectName(QStringLiteral("connectionLogView"));
+    connectionLogView->setReadOnly(true);
+    connectionLogView->setMinimumWidth(0);
+    connectionLogView->setFixedHeight(115);
+    connectionLogView->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    connectionLogView->document()->setMaximumBlockCount(300);
+    connectionLogView->setPlaceholderText(
+      QStringLiteral("Здесь появятся адрес и порт попытки, режим TLS, ошибки сокета/TLS и проверки ID сервера."));
+    logLayout->addWidget(connectionLogView);
+
+    logFilePathLabel = new QLabel(
+      QStringLiteral("Файл лога: ") + ChatClientUiController::defaultSessionLogFilePath(), logBox);
+    logFilePathLabel->setObjectName(QStringLiteral("logFilePathLabel"));
+    logFilePathLabel->setWordWrap(true);
+    logFilePathLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    logFilePathLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    logLayout->addWidget(logFilePathLabel);
+
+    QObject::connect(logBox, &QGroupBox::toggled, formPage, [this](bool on) {
+      if (connectionLogView) {
+        connectionLogView->setVisible(on);
+      }
+      if (logFilePathLabel) {
+        logFilePathLabel->setVisible(on);
+      }
+    });
+    outer->addWidget(logBox);
     outer->addStretch(1);
 
     scroll->setWidget(formPage);
@@ -686,6 +728,19 @@ MobileChatWidget::MobileChatWidget(ChatClientUiController* controller,
       d->errorStatusLabel->setText(message);
       d->errorStatusLabel->setVisible(true);
     });
+  connect(d->controller, &ChatClientUiController::logAppended, this,
+    [this](const QString& message) {
+      if (!d->connectionLogView) {
+        return;
+      }
+      d->connectionLogView->appendPlainText(QStringLiteral("[%1] %2")
+        .arg(QTime::currentTime().toString(QStringLiteral("HH:mm:ss")), message));
+      d->connectionLogView->moveCursor(QTextCursor::End);
+    });
+  if (d->connectionLogView) {
+    d->connectionLogView->appendPlainText(
+      QStringLiteral("Подсказка: chat-клиент подключается к CollabRoom.exe с --transport tcp. Порт GNS из Launcher для TCP-клиента не подходит."));
+  }
 
   d->stack->setCurrentIndex(d->controller->currentPageIndex());
   d->populateServerFields();
@@ -777,4 +832,12 @@ QLineEdit* MobileChatWidget::roomPasswordEdit() const {
 
 QPushButton* MobileChatWidget::connectButton() const {
   return d->connectButton;
+}
+
+QPlainTextEdit* MobileChatWidget::connectionLogView() const {
+  return d->connectionLogView;
+}
+
+QLabel* MobileChatWidget::logFilePathLabel() const {
+  return d->logFilePathLabel;
 }

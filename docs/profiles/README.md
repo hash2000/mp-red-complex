@@ -60,10 +60,21 @@ documents.text.block.highlight: true
 
 - при запуске `CommandController::initSystemContexts()` сначала применяет
   значения по умолчанию из `SystemOptionsRegistry`, затем накладывает
-  `options.yaml` (`SystemOptionsStore::load`);
+  `options.yaml` текущего профиля (`default`) через `SystemOptionsStore::load`;
+- при смене профиля пользователя (`Resources::loadProfile` / `selectProfile`,
+  в том числе вход и выход через `UsersService`) срабатывает callback
+  `Resources::setProfileChangedCallback`, и контроллер вызывает
+  `CommandController::reloadSystemOptions()`: параметры сначала возвращаются к
+  значениям по умолчанию (чужие значения прежнего профиля не переносятся), затем
+  накладывается `options.yaml` **нового текущего профиля**. Во время такой
+  загрузки автосохранение отключено (файл профиля не перезаписывается чтением),
+  но сигнал `variableChanged` рассылается, поэтому слушатели вроде
+  `CollabNetworkService` сразу применяют сохранённые настройки (например,
+  `collab.stunServers` через `setStunServers`). Исключение — сессионное
+  `collab.enabled`: включение сети из файла при смене профиля не вызывается;
 - любое изменение параметра из документа системных настроек или консоли
-  (`variable action=set`) сразу записывается в `options.yaml`
-  (`SystemOptionsStore::save`);
+  (`variable action=set`) сразу записывается в `options.yaml` **текущего** профиля
+  (`SystemOptionsStore::save` берёт путь `path.profiles.current` на момент записи);
 - отсутствующий файл — не ошибка: остаются значения по умолчанию. Неизвестные
   ключи и значения неверного типа пропускаются с предупреждением;
 - текстовые документы читают эти глобальные значения как значения по умолчанию
@@ -175,7 +186,8 @@ $env:REDCOMPLEX_PROFILE_DIR = 'C:\temp\redcomplex-profile'
 - `src/Libs/Resources/profiles/profile_name.*` — имя `default` и проверка
   допустимых имён профилей;
 - `src/Libs/Resources/resources.*` — `path.profiles`, `path.profiles.current`,
-  `currentProfileName()`, `selectProfile()`, `allowsEncryptedStores()`;
+  `currentProfileName()`, `selectProfile()`, `loadProfile()`,
+  `setProfileChangedCallback()`, `allowsEncryptedStores()`;
 - `src/Libs/Engine/scripting/bootstrap/bootstrap_manager.*` — применение
   профиля при запуске;
 - `src/Libs/Engine/scripting/system_options/system_options_store.*` — чтение и

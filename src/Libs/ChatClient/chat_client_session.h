@@ -101,6 +101,8 @@ signals:
   void roomOpenFailed(const QString& serviceId, const QString& reason);
   void messageRejected(const QString& serviceId, const QString& messageId,
     const QString& reason, bool retryable);
+  /// Строка журнала диагностики подключения (без секретов) для UI и stderr/logcat.
+  void logMessage(const QString& message);
   void loggedOut();
 
 private:

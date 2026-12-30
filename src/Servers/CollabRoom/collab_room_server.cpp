@@ -194,13 +194,15 @@ struct CollabRoomServer::Private : public IPeerTransportListener {
     }
     connectedPeers.insert(session.id);
     sessionCards.insert(session.id, session.identity);
+    qInfo() << "CollabRoom: клиент подключён, peerId=" << session.id;
     if (core) {
       core->onPeerConnected(session);
     }
   }
 
   void onPeerDisconnected(const PeerId& peer, DisconnectReason reason) override {
-    Q_UNUSED(reason);
+    qInfo() << "CollabRoom: клиент отключён, peerId=" << peer
+      << "reason=" << static_cast<int>(reason);
     connectedPeers.remove(peer);
     sessionCards.remove(peer);
     if (e2eSession) {

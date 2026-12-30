@@ -140,9 +140,15 @@ public:
     : q(owner) {
   }
 
+  void logLine(const QString& line) {
+    qInfo().noquote() << QStringLiteral("[ChatClient]") << line;
+    emit q->logMessage(line);
+  }
+
   void setState(ChatSessionState next) {
     if (currentState != next) {
       currentState = next;
+      logLine(QStringLiteral("Состояние: %1").arg(chatSessionStateName(next)));
       emit q->stateChanged();
     }
   }
@@ -365,6 +371,22 @@ public:
 
     const ChatServerEndpoint endpoint =
       endpoints.at(endpointCursor % endpoints.size());
+    QString tlsDescription = QStringLiteral("Plain TCP без TLS");
+    if (config.tlsOptions.mode == TcpTlsMode::TlsRequired) {
+      if (config.tlsOptions.allowInsecureDev) {
+        tlsDescription = QStringLiteral("TLS без проверки сертификата (dev)");
+      }
+      else if (!config.tlsOptions.pinnedServerCertSha256.isEmpty()) {
+        tlsDescription = QStringLiteral("TLS pin отпечатка");
+      }
+      else {
+        tlsDescription = QStringLiteral("TLS проверка CA");
+      }
+    }
+    const QString expectedPin = config.expectedServerPeerIdHex.trimmed().isEmpty()
+      ? QStringLiteral("не задан") : config.expectedServerPeerIdHex.trimmed();
+    logLine(QStringLiteral("Попытка подключения к %1:%2; защита: %3; ожидаемый serverPeerId: %4")
+      .arg(endpoint.host).arg(endpoint.port).arg(tlsDescription, expectedPin));
     setState(ChatSessionState::Connecting);
 
     QString startError;
@@ -443,6 +465,8 @@ public:
     if (!reason.isEmpty()) {
       lastErrorText = reason;
       qWarning().noquote() << QStringLiteral("ChatClientSession offline:") << reason;
+      emit q->errorOccurred(reason);
+      emit q->logMessage(QStringLiteral("Причина отказа: ") + reason);
     }
     endpointCursor = endpointCursor + 1;
     setState(ChatSessionState::Offline);
@@ -453,7 +477,6 @@ public:
     const QString text = QStringLiteral("Ошибка локального хранилища чата: %1")
       .arg(storeError);
     lastErrorText = text;
-    emit q->errorOccurred(text);
     handleAttemptFailed(text);
   }
 
@@ -694,8 +717,10 @@ public:
     if (!config.expectedServerPeerIdHex.trimmed().isEmpty()
         && (expectedPeer.isEmpty() || actualPeer != expectedPeer)) {
       lastErrorText = QStringLiteral(
-        "Сервер не соответствует ожидаемому serverPeerId (проверка подлинности сервера не пройдена).");
-      emit q->errorOccurred(lastErrorText);
+        "Сервер не соответствует ожидаемому serverPeerId (проверка подлинности сервера не пройдена). Ожидался %1, сервер представился %2 — в комнату не вошли, outbox не отправлялся.")
+        .arg(config.expectedServerPeerIdHex.trimmed(), QString::fromLatin1(session.id));
+      logLine(QStringLiteral("Проверка ID сервера провалена: ожидался %1, фактический %2")
+        .arg(config.expectedServerPeerIdHex.trimmed(), QString::fromLatin1(session.id)));
       handleAttemptFailed(lastErrorText);
       return;
     }
@@ -704,6 +729,8 @@ public:
     connectedServerPeer = actualPeer.isEmpty() ? session.id : actualPeer;
     connectedServerHex = QString::fromLatin1(connectedServerPeer);
     cancelHandle(connectWatchdogTask);
+    logLine(QStringLiteral("Handshake и проверка сервера пройдены, serverPeerId=%1")
+      .arg(QString::fromLatin1(connectedServerPeer)));
 
     if (!catalogRequested) {
       catalogRequested = true;

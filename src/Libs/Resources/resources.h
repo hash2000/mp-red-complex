@@ -6,6 +6,7 @@
 
 #include <QDir>
 
+#include <functional>
 #include <list>
 #include <memory>
 #include <optional>
@@ -37,6 +38,10 @@ public:
 	/// Выбирает профиль и создаёт его каталог
 	/// (<path.profile>/profiles/<name>), если его ещё нет.
 	bool selectProfile(const QString& name);
+
+	/// Подписчик успешного переключения профиля настроек (владелец — контроллер
+	/// системных параметров). Вызывается после обновления path.profiles.current.
+	void setProfileChangedCallback(std::function<void(const QString& profileName)> callback);
 
 	using ItemsCollection = decltype(make_deref_view(std::declval<const std::list<std::unique_ptr<DataStreamContainer>>&>()));
 	ItemsCollection items() const;

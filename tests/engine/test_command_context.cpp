@@ -166,6 +166,133 @@ void TestEngine::testContext_SystemOptionsStoreClampsInteger() {
 	QCOMPARE(global->variable(option.name).toInt(), 64);
 }
 
+void TestEngine::testContext_SystemOptionsReloadOnProfileSwitch() {
+	QTemporaryDir dir;
+	QVERIFY(dir.isValid());
+
+	struct EnvRestore {
+		QByteArray previous;
+		~EnvRestore() {
+			if (previous.isEmpty()) {
+				qunsetenv("REDCOMPLEX_PROFILE_DIR");
+			}
+			else {
+				qputenv("REDCOMPLEX_PROFILE_DIR", previous);
+			}
+		}
+	} envGuard{ qgetenv("REDCOMPLEX_PROFILE_DIR") };
+
+	qputenv("REDCOMPLEX_PROFILE_DIR", dir.path().toUtf8());
+
+	const QString stunName = QString::fromLatin1(SystemOptions::kCollabStunServers);
+	const QString enabledName = QString::fromLatin1(SystemOptions::kCollabEnabled);
+	const QString userHash = QStringLiteral("abcdef0123456789abcdef0123456789");
+	const QString userStun = QStringLiteral("stun:user.example:3478");
+	const QString changedUserStun = QStringLiteral("stun:changed.example:3478");
+	const QString defaultStun = QStringLiteral("stun:default.example:3478");
+
+	auto registerOptions = [&](CommandController& controller) {
+		SystemOption stunOption;
+		stunOption.name = stunName;
+		stunOption.title = QStringLiteral("STUN серверы");
+		stunOption.type = SystemOptionType::Text;
+		stunOption.defaultValue = QString();
+		controller.systemOptions()->registerOption(stunOption);
+
+		SystemOption enabledOption;
+		enabledOption.name = enabledName;
+		enabledOption.title = QStringLiteral("Сеть включена");
+		enabledOption.type = SystemOptionType::Boolean;
+		enabledOption.defaultValue = false;
+		controller.systemOptions()->registerOption(enabledOption);
+	};
+
+	// Загруженный Resources с профилем default и реальными каталогами профилей.
+	Resources resources;
+	QVERIFY(resources.load());
+	const QString profilesRoot = resources.Directories.get("path.profiles")->absolutePath();
+	const QString userProfileDir = QDir(profilesRoot).filePath(userHash);
+	QVERIFY(QDir().mkpath(userProfileDir));
+	const QString userOptionsPath = QDir(userProfileDir).filePath(QStringLiteral("options.yaml"));
+	const QByteArray initialUserYaml =
+		"collab.stunServers: stun:user.example:3478\ncollab.enabled: true\n";
+	{
+		QFile userFile(userOptionsPath);
+		QVERIFY(userFile.open(QIODevice::WriteOnly | QIODevice::Truncate));
+		QCOMPARE(userFile.write(initialUserYaml), static_cast<qint64>(initialUserYaml.size()));
+	}
+
+	{
+		TestCommandController controller(&resources);
+		registerOptions(controller);
+		controller.initSystemContexts();
+		auto global = controller.globalContext();
+
+		// Сохраняем значение в профиле default через обычное автосохранение.
+		QVERIFY(global->setVariable(stunName, defaultStun));
+		const QString defaultOptionsPath = SystemOptionsStore::filePath(resources);
+		{
+			QFile defaultFile(defaultOptionsPath);
+			QVERIFY(defaultFile.open(QIODevice::ReadOnly));
+			QVERIFY(defaultFile.readAll().contains(defaultStun.toUtf8()));
+		}
+
+		int stunNotifications = 0;
+		QObject::connect(global.get(), &CommandContext::variableChanged, &controller,
+			[&](const QString&, const QString& name, const QVariant&, const QVariant&) {
+				if (name == stunName) {
+					stunNotifications++;
+				}
+			});
+
+		// Вход пользователя: значение stunServers читается из его options.yaml,
+		// а сессионный collab.enabled файлом не переопределяется.
+		QVERIFY(resources.loadProfile(userHash));
+		QCOMPARE(global->variable(stunName).toString(), userStun);
+		QCOMPARE(global->variable(enabledName).toBool(), false);
+		QVERIFY(stunNotifications >= 1);
+
+		// При загрузке профиля автосохранение не перезаписывает читаемый файл.
+		{
+			QFile userFile(userOptionsPath);
+			QVERIFY(userFile.open(QIODevice::ReadOnly));
+			QCOMPARE(userFile.readAll(), initialUserYaml);
+		}
+
+		// Изменение настроек пользователя пишет только его options.yaml.
+		QVERIFY(global->setVariable(stunName, changedUserStun));
+		{
+			QFile userFile(userOptionsPath);
+			QVERIFY(userFile.open(QIODevice::ReadOnly));
+			QVERIFY(userFile.readAll().contains(changedUserStun.toUtf8()));
+			QFile defaultFile(defaultOptionsPath);
+			QVERIFY(defaultFile.open(QIODevice::ReadOnly));
+			const QByteArray defaultBytes = defaultFile.readAll();
+			QVERIFY(defaultBytes.contains(defaultStun.toUtf8()));
+			QVERIFY(!defaultBytes.contains(changedUserStun.toUtf8()));
+		}
+
+		// Выход в default и повторный вход читают значения соответствующих профилей.
+		QVERIFY(resources.loadProfile());
+		QCOMPARE(global->variable(stunName).toString(), defaultStun);
+		QVERIFY(resources.loadProfile(userHash));
+		QCOMPARE(global->variable(stunName).toString(), changedUserStun);
+	}
+
+	// Имитация перезапуска приложения: старт в default, затем вход в пользователя.
+	{
+		Resources freshResources;
+		QVERIFY(freshResources.load());
+		TestCommandController freshController(&freshResources);
+		registerOptions(freshController);
+		freshController.initSystemContexts();
+		auto freshGlobal = freshController.globalContext();
+		QCOMPARE(freshGlobal->variable(stunName).toString(), defaultStun);
+		QVERIFY(freshResources.loadProfile(userHash));
+		QCOMPARE(freshGlobal->variable(stunName).toString(), changedUserStun);
+	}
+}
+
 void TestEngine::testContext_BuildChildContext() {
 	// Given
 	auto ctl = std::make_unique<TestCommandController>();

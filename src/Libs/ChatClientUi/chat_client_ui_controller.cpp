@@ -297,6 +297,9 @@ ChatClientUiController::ChatClientUiController(const ChatClientUiDeps& deps,
 
   connect(d->session, &ChatClientSession::stateChanged, this, [this] {
     const ChatSessionState state = d->session->state();
+    if (state == ChatSessionState::Online) {
+      d->lastError.clear();
+    }
     if (state == ChatSessionState::Online && d->session->activeServiceId().isEmpty()
         && (d->page == ChatUiPage::ServerConnect || d->page == ChatUiPage::RoomList)) {
       d->cachedRooms = d->session->availableRooms();
@@ -359,6 +362,8 @@ ChatClientUiController::ChatClientUiController(const ChatClientUiDeps& deps,
       emit historyGapChanged();
       emit statusChanged();
     });
+  connect(d->session, &ChatClientSession::logMessage, this,
+    &ChatClientUiController::logAppended);
   connect(d->session, &ChatClientSession::loggedOut, this, [this] {
     if (!d->handlingLogout && d->auth->isAuthenticated()) {
       d->doLogoutCleanup();
@@ -427,6 +432,11 @@ QString ChatClientUiController::sessionStatusText() const {
 
 int ChatClientUiController::pendingOutboxCount() const {
   return d->session->pendingOutboxCount();
+}
+
+QString ChatClientUiController::defaultSessionLogFilePath() {
+  return QDir(UserAuthService::defaultRootDir())
+    .filePath(QStringLiteral("logs/red-complex-chat.log"));
 }
 
 QString ChatClientUiController::lastErrorText() const {
@@ -593,6 +603,14 @@ bool ChatClientUiController::connectWithParams(const QString& host,
   d->session->configure(d->config);
 
   emit configChanged();
+
+  emit logAppended(QStringLiteral("Подключение: %1:%2; режим %3; доп. адресов: %4; ожидаемый ID сервера: %5; пароль комнаты задан: %6")
+    .arg(cleanHost).arg(port).arg(tlsMode).arg(endpoints.size())
+    .arg(expectedServerPeerIdHex.trimmed().isEmpty()
+      ? QStringLiteral("не задан") : expectedServerPeerIdHex.trimmed())
+    .arg(roomPassword.isEmpty() ? QStringLiteral("нет") : QStringLiteral("да")));
+
+  d->lastError.clear();
   emit statusChanged();
 
   QString connectError;
@@ -601,7 +619,6 @@ bool ChatClientUiController::connectWithParams(const QString& host,
       ? QStringLiteral("Не удалось начать подключение к серверу.") : connectError, error);
     return false;
   }
-  d->lastError.clear();
   emit statusChanged();
   return true;
 }

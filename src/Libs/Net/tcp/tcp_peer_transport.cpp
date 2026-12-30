@@ -220,6 +220,14 @@ public:
     }
   }
 
+  QString endpointLabelFor(QTcpSocket* socket) const {
+    auto it = pending.constFind(socket);
+    if (it != pending.constEnd() && it.value()) {
+      return QStringLiteral("%1:%2").arg(it.value()->host).arg(it.value()->port);
+    }
+    return socket ? socket->peerAddress().toString() : QString();
+  }
+
   void loadCustomCaCertificates(QSslConfiguration* conf) const {
     if (!conf || tls.caCertificateFiles.isEmpty()) {
       return;
@@ -311,13 +319,14 @@ public:
 
     entry->timer = std::make_unique<QTimer>();
     entry->timer->setSingleShot(true);
-    connect(entry->timer.get(), &QTimer::timeout, q, [this, raw] {
+    connect(entry->timer.get(), &QTimer::timeout, q, [this, raw, host, port] {
       auto it = pending.constFind(raw);
       if (it == pending.constEnd() || !it.value() || it.value()->handled || stopping) {
         return;
       }
       failPendingSocket(raw,
-        QStringLiteral("Таймаут подключения к %1.").arg(raw->peerAddress().toString()),
+        QStringLiteral("Таймаут подключения к %1:%2 за %3 мс: сервер не ответил. Проверьте маршрут, адрес (из эмулятора Android хост — 10.0.2.2), firewall и что порт — TCP комнаты, а не UDP/STUN/GNS.")
+          .arg(host).arg(port).arg(connectTimeoutMs),
         true);
     });
     const int timeout = connectTimeoutMs > 0 ? connectTimeoutMs : 5000;
@@ -353,9 +362,12 @@ public:
       const QSslCertificate cert = ssl ? ssl->peerCertificate() : QSslCertificate();
       const QByteArray actual = TcpTlsOptions::certificateSha256Fingerprint(cert);
       if (!constantTimeEquals(actual, entry->pin)) {
-        qWarning() << "TcpPeerTransport: отпечаток сертификата сервера не совпадает с pin.";
+        const QString expectedHex = QString::fromLatin1(entry->pin.toHex());
+        const QString actualHex = QString::fromLatin1(actual.toHex());
+        qWarning() << "TcpPeerTransport: отпечаток сертификата сервера не совпадает с pin. Ожидался" << expectedHex << "получен" << actualHex;
         failPendingSocket(key,
-          QStringLiteral("Отпечаток сертификата сервера не совпадает с закреплённым (pin)."),
+          QStringLiteral("Отпечаток сертификата сервера не совпадает с pin. Ожидался SHA-256 %1, получен %2.")
+            .arg(expectedHex, actualHex),
           true);
         return;
       }
@@ -388,9 +400,16 @@ public:
       return;
     }
 
+    QStringList details;
+    for (const auto& error : errors) {
+      if (details.size() >= 3) {
+        break;
+      }
+      details.append(error.errorString());
+    }
     failPendingSocket(key,
-      QStringLiteral("Проверка сертификата TLS не пройдена (ошибок SSL: %1).")
-        .arg(errors.size()), true);
+      QStringLiteral("Проверка сертификата TLS не пройдена (%1: %2). При самоподписанном сертификате используйте режим pin отпечатка SHA-256 или укажите CA PEM; проверьте также, что IP/домен сервера входит в SAN сертификата.")
+        .arg(endpointLabelFor(key), details.join(QStringLiteral("; "))), true);
   }
 
   void onPendingClosed(QTcpSocket* key) {
@@ -401,8 +420,30 @@ public:
     if (it == pending.constEnd() || !it.value() || it.value()->handled) {
       return;
     }
-    failPendingSocket(key,
-      QStringLiteral("Соединение закрыто до установки сессии TCP/TLS."), true);
+    auto entry = it.value();
+    const QAbstractSocket::SocketError code = key->error();
+    const QString socketError = key->errorString();
+    const QString endpoint = QStringLiteral("%1:%2").arg(entry->host).arg(entry->port);
+
+    QString reason;
+    if (code == QAbstractSocket::UnknownSocketError) {
+      reason = QStringLiteral("Сервер %1 закрыл TCP-соединение до завершения handshake. Проверьте, что на этом порту работает сервер TCP-комнаты (--transport tcp), а не GNS или несовместимый порт.")
+        .arg(endpoint);
+    }
+    else {
+      reason = QStringLiteral("Ошибка TCP-сокета при подключении к %1 (код %2: %3).")
+        .arg(endpoint).arg(static_cast<int>(code)).arg(socketError);
+      if (code == QAbstractSocket::ConnectionRefusedError) {
+        reason += QStringLiteral(" Сервер отклонил подключение: проверьте, что на этой машине и порту запущен CollabRoom с --transport tcp (не GNS), и порт разрешён в firewall.");
+      }
+      else if (code == QAbstractSocket::HostNotFoundError) {
+        reason += QStringLiteral(" DNS-имя сервера не разрешено — проверьте адрес хоста.");
+      }
+      else if (entry->mode == TcpTlsMode::TlsRequired) {
+        reason += QStringLiteral(" Проверьте TLS-режим порта сервера (для --insecure-dev на сервере у клиента выбирайте Plain TCP).");
+      }
+    }
+    failPendingSocket(key, reason, true);
   }
 
   void promotePending(QTcpSocket* key) {
@@ -884,6 +925,10 @@ bool TcpPeerTransport::start(const TransportConfig& newConfig) {
       qWarning() << "TcpPeerTransport: listen() не удался:" << message;
       return false;
     }
+    qInfo() << "TcpPeerTransport: сервер слушает TCP"
+      << d->server->serverAddress().toString() << "порт" << d->server->serverPort()
+      << "TLS:" << (d->effectiveMode() == TcpTlsMode::TlsRequired
+        ? QStringLiteral("да") : QStringLiteral("НЕТ (plain)"));
   }
 
   d->running = true;

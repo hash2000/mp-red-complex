@@ -68,7 +68,8 @@ QString SystemOptionsStore::filePath(const Resources& resources) {
 }
 
 bool SystemOptionsStore::load(const Resources& resources,
-	const SystemOptionsRegistry& registry, CommandContext& context) {
+	const SystemOptionsRegistry& registry, CommandContext& context,
+	const QStringList& excludedNames) {
 	const QString path = filePath(resources);
 	if (path.isEmpty() || !QFileInfo::exists(path)) {
 		return true;
@@ -106,6 +107,9 @@ bool SystemOptionsStore::load(const Resources& resources,
 	}
 
 	for (const SystemOption& option : registry.options()) {
+		if (excludedNames.contains(option.name)) {
+			continue;
+		}
 		const YAML::Node node = root[option.name.toStdString()];
 		const auto value = valueFor(option, node);
 		if (!value) {

@@ -12,6 +12,8 @@
 #include "Libs/Resources/resources.h"
 
 #include <QDebug>
+#include <QPointer>
+#include <QScopedValueRollback>
 #include <QThread>
 #include <QTimer>
 #include <QUuid>
@@ -32,6 +34,9 @@ public:
 	std::unique_ptr<SystemOptionsRegistry> systemOptions;
 	/// Идёт возврат системного параметра в границы: не сохраняем промежуточное.
 	bool clampingSystemOption = false;
+	/// Идёт загрузка параметров профиля: variableChanged рассылается слушателям,
+	/// но автосохранение в options.yaml не выполняется.
+	bool loadingSystemOptions = false;
 	/// Фоновые задачи приложения: один реестр на контроллер.
 	std::unique_ptr<BackgroundTaskRegistry> backgroundTasks;
 	Resources* resources;
@@ -173,7 +178,7 @@ void CommandController::initSystemContexts() {
 		connect(d->globalContext.get(), &CommandContext::variableChanged, this,
 			[this](const QString&, const QString& name, const QVariant&,
 				const QVariant& newValue) {
-				if (!d->systemOptions) {
+				if (!d->systemOptions || d->loadingSystemOptions) {
 					return;
 				}
 				const auto option = d->systemOptions->option(name);
@@ -205,7 +210,39 @@ void CommandController::initSystemContexts() {
 				SystemOptionsStore::save(*d->resources, *d->systemOptions,
 					*d->globalContext);
 			});
+
+		if (d->resources) {
+			QPointer<CommandController> guard(this);
+			d->resources->setProfileChangedCallback(
+				[guard](const QString&) {
+					if (guard) {
+						guard->reloadSystemOptions();
+					}
+				});
+		}
 	}
+}
+
+void CommandController::reloadSystemOptions() {
+	if (!d->globalContext || !d->systemOptions || !d->resources) {
+		return;
+	}
+
+	// Состояние включения сети — решение текущей сессии: сохранённое в файле
+	// collab.enabled=true не должно само поднимать сеть при входе в профиль.
+	const QStringList runtimeOnlyOptions = {
+		QString::fromLatin1(SystemOptions::kCollabEnabled)
+	};
+
+	QScopedValueRollback<bool> loadingGuard(d->loadingSystemOptions, true);
+	for (const auto& option : d->systemOptions->options()) {
+		if (runtimeOnlyOptions.contains(option.name)) {
+			continue;
+		}
+		d->globalContext->setVariable(option.name, option.defaultValue);
+	}
+	SystemOptionsStore::load(*d->resources, *d->systemOptions,
+		*d->globalContext, runtimeOnlyOptions);
 }
 
 SystemOptionsRegistry* CommandController::systemOptions() const {

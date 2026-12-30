@@ -25,6 +25,7 @@
 #include <QListWidget>
 #include <QPushButton>
 #include <QSet>
+#include <QPlainTextEdit>
 #include <QSpinBox>
 #include <QStackedWidget>
 #include <QTemporaryDir>
@@ -97,6 +98,9 @@ public:
     lastHost = host;
     lastPort = port;
     if (failConnect) {
+      if (error) {
+        *error = QStringLiteral("Ошибка TCP-сокета при подключении: Connection refused (имитация закрытого порта)");
+      }
       return false;
     }
     if (autoConnect) {
@@ -307,6 +311,7 @@ private slots:
   void qsettingsStoresNoSecretsAndLogoutClosesStore();
   void portraitLandscapeKeyboardFontScaleAndFontFallbackLayout();
   void applicationLifecycleMappingThroughController();
+  void connectionFailureReasonShownInErrorLabelAndLog();
 
 private:
   std::unique_ptr<QTemporaryDir> tempDir;
@@ -793,6 +798,50 @@ void TestChatClientUi::applicationLifecycleMappingThroughController() {
   QVERIFY(controller.session()->state() != ChatSessionState::Suspended);
   QTRY_COMPARE_WITH_TIMEOUT(controller.session()->state(),
     ChatSessionState::Online, 10000);
+}
+
+void TestChatClientUi::connectionFailureReasonShownInErrorLabelAndLog() {
+  UiFakeHolder holder;
+  holder.customize = [](UiFakeGateway* gateway) {
+    gateway->failConnect = true;
+  };
+
+  ChatClientUiDeps deps;
+  deps.authRootDir = tempDir->filePath(QStringLiteral("auth"));
+  deps.storeDir = tempDir->filePath(QStringLiteral("store"));
+  deps.wordlistPath = QStringLiteral(RED_TEST_BIP39_WORDLIST);
+  deps.settingsFilePath = tempDir->filePath(QStringLiteral("settings.ini"));
+  deps.gatewayFactory = [&holder](const ChatClientIdentity&, const ChatClientConfig&) {
+    return holder.create();
+  };
+
+  ChatClientUiController controller(deps);
+  MobileChatWidget w(&controller);
+  w.resize(360, 740);
+  w.show();
+
+  QString err;
+  QVERIFY(controller.registerUser(QStringLiteral("bob"),
+    QStringLiteral("pass12345"), QStringLiteral("Bob"), nullptr, &err));
+  controller.confirmSeedBackup();
+  QCOMPARE(controller.currentPageIndex(), static_cast<int>(ChatUiPage::ServerConnect));
+
+  QVERIFY(controller.connectWithParams(QStringLiteral("127.0.0.1"), 49123, {},
+    QString(), QStringLiteral("plain-dev"), QString(), QString(), QString(), &err));
+  QVERIFY(holder.last != nullptr);
+
+  QCOMPARE(controller.session()->state(), ChatSessionState::Offline);
+  QVERIFY2(controller.lastErrorText().contains(QStringLiteral("Connection refused")),
+    qPrintable(controller.lastErrorText()));
+  QVERIFY2(w.errorStatusLabel()->text().contains(QStringLiteral("Connection refused")),
+    qPrintable(w.errorStatusLabel()->text()));
+  QVERIFY(w.errorStatusLabel()->isVisibleTo(&w));
+
+  const QString logText = w.connectionLogView()->toPlainText();
+  QVERIFY2(logText.contains(QStringLiteral("49123")), qPrintable(logText));
+  QVERIFY2(logText.contains(QStringLiteral("Причина отказа:")), qPrintable(logText));
+  QVERIFY2(logText.contains(QStringLiteral("Connection refused")), qPrintable(logText));
+  QVERIFY(w.logFilePathLabel()->text().contains(QStringLiteral("red-complex-chat.log")));
 }
 
 QTEST_MAIN(TestChatClientUi)

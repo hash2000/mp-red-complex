@@ -5,6 +5,8 @@
 #include <QFileInfo>
 #include <QStandardPaths>
 
+#include <utility>
+
 namespace {
 
 /// Эталонная конфигурация рядом с приложением (упаковка) или в дереве
@@ -46,6 +48,7 @@ public:
 	std::list<std::unique_ptr<DataStreamContainer>> resources;
 	QString currentProfileName;
 	bool allowEncryptedStores = true;
+	std::function<void(const QString& profileName)> profileChangedCallback;
 
 	bool loadDefaults();
 };
@@ -105,6 +108,10 @@ std::optional<QDir> Resources::currentProfilePath() const {
 	return Directories.get("path.profiles.current");
 }
 
+void Resources::setProfileChangedCallback(std::function<void(const QString& profileName)> callback) {
+	d->profileChangedCallback = std::move(callback);
+}
+
 bool Resources::allowsEncryptedStores() const {
 	return d->allowEncryptedStores;
 }
@@ -133,6 +140,9 @@ bool Resources::selectProfile(const QString& name) {
 	Directories.set("path.profiles.current", profilePath);
 	qDebug() << "Current profile:" << normalized << "path:" << profilePath.absolutePath()
 		<< "encrypted stores:" << d->allowEncryptedStores;
+	if (d->profileChangedCallback) {
+		d->profileChangedCallback(normalized);
+	}
 	return true;
 }
 

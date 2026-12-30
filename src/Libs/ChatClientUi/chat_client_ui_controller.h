@@ -49,6 +49,9 @@ public:
     QObject* parent = nullptr);
   ~ChatClientUiController() override;
 
+  /// Путь к текстовому файлу диагностического лога приложения (без секретов).
+  static QString defaultSessionLogFilePath();
+
   UserAuthService* auth() const;
   ChatClientSession* session() const;
 
@@ -101,6 +104,7 @@ signals:
   void seedBackupReady(const QStringList& seedWords);
   void errorOccurred(const QString& message);
   void historyGapChanged();
+  void logAppended(const QString& message);
 
 private:
   class Private;

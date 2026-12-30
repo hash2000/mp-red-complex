@@ -56,6 +56,7 @@ private slots:
 	void testContext_SystemOptionsStoreRoundTrip();
 	void testContext_SystemOptionBounds();
 	void testContext_SystemOptionsStoreClampsInteger();
+	void testContext_SystemOptionsReloadOnProfileSwitch();
 
 	// test_context_buffer
 	void testContextBuffer_TextMetrics();

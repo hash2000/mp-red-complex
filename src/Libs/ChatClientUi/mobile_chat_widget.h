@@ -7,6 +7,7 @@
 class QLabel;
 class QLineEdit;
 class QListWidget;
+class QPlainTextEdit;
 class QPushButton;
 class QSpinBox;
 class QStackedWidget;
@@ -49,6 +50,8 @@ public:
   QComboBox* tlsModeCombo() const;
   QLineEdit* roomPasswordEdit() const;
   QPushButton* connectButton() const;
+  QPlainTextEdit* connectionLogView() const;
+  QLabel* logFilePathLabel() const;
 
 private:
   class Private;

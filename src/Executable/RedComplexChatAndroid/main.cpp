@@ -10,9 +10,70 @@
 #include <QFontDatabase>
 #include <QGuiApplication>
 #include <QIcon>
+#include <QMutex>
 #include <QPalette>
+#include <QDateTime>
+#include <QFileInfo>
 #include <QDebug>
 #include <QStyleFactory>
+
+namespace {
+
+struct ChatLogFileState {
+  QMutex mutex;
+  QFile file;
+  QtMessageHandler previous = nullptr;
+};
+
+ChatLogFileState& chatLogState() {
+  // Живёт до конца процесса: логгер может вызываться даже из разрушения Qt.
+  static auto* state = new ChatLogFileState;
+  return *state;
+}
+
+void chatFileMessageHandler(QtMsgType type, const QMessageLogContext& context,
+  const QString& message) {
+  auto& state = chatLogState();
+  {
+    QMutexLocker locker(&state.mutex);
+    if (state.file.isOpen()) {
+      const QString line = QStringLiteral("%1 [lvl %2] %3\n")
+        .arg(QDateTime::currentDateTime().toString(QStringLiteral("HH:mm:ss.zzz")))
+        .arg(static_cast<int>(type))
+        .arg(message);
+      state.file.write(line.toUtf8());
+      state.file.flush();
+    }
+  }
+  // Сохраняем штатный вывод Qt: stderr в консоли Windows и logcat на Android.
+  if (state.previous) {
+    state.previous(type, context, message);
+  }
+}
+
+void installChatFileLogger(const QString& logFilePath) {
+  QDir().mkpath(QFileInfo(logFilePath).absolutePath());
+  const QString prevPath = logFilePath + QStringLiteral(".prev");
+  const qint64 existingSize = QFileInfo::exists(logFilePath)
+    ? QFileInfo(logFilePath).size() : 0;
+  if (existingSize > 5 * 1024 * 1024) {
+    QFile::remove(prevPath);
+    QFile::rename(logFilePath, prevPath);
+  }
+
+  auto& state = chatLogState();
+  QMutexLocker locker(&state.mutex);
+  state.file.setFileName(logFilePath);
+  if (state.file.open(QIODevice::WriteOnly | QIODevice::Append)) {
+    state.file.write(QStringLiteral("\n=== Сеанс %1 ===\n")
+      .arg(QDateTime::currentDateTime().toString(Qt::ISODate)).toUtf8());
+    state.previous = qInstallMessageHandler(chatFileMessageHandler);
+    locker.unlock();
+    qInfo() << "Журнал подключения и лог пишутся в файл:" << logFilePath;
+  }
+}
+
+} // namespace
 
 int main(int argc, char* argv[]) {
   QApplication app(argc, argv);
@@ -20,6 +81,7 @@ int main(int argc, char* argv[]) {
   QCoreApplication::setOrganizationName(QStringLiteral("Hash2000"));
   QCoreApplication::setApplicationName(QStringLiteral("red-complex-chat"));
   QGuiApplication::setApplicationDisplayName(QStringLiteral("RedComplex Chat"));
+  installChatFileLogger(ChatClientUiController::defaultSessionLogFilePath());
 
   app.setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
   app.setFont(QFontDatabase::systemFont(QFontDatabase::GeneralFont));

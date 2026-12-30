@@ -26,13 +26,32 @@ target_link_libraries(RedComplexChatAndroid
 )
 
 if(WIN32 AND NOT ANDROID)
-	# Хост-сборка Windows: подсистема GUI вне Debug; OpenSSL DLL рядом для локального запуска.
+	# Хост-сборка Windows: подсистема GUI вне Debug; OpenSSL DLL и плагины Qt
+	# (platforms/qwindows и tls/qopensslbackend) рядом с exe — чтобы хост-сборку
+	# можно было запускать двойным кликом/из консоли без QT_PLUGIN_PATH.
 	set_target_properties(RedComplexChatAndroid PROPERTIES
 		WIN32_EXECUTABLE $<NOT:$<CONFIG:Debug>>
 	)
 	set(OPENSSL_DLL_DIR "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/tools/openssl")
 	set(OPENSSL_CRYPTO_DLL "${OPENSSL_DLL_DIR}/libcrypto-3-${RedComplex_TARGET_ARCHITECTURE}.dll")
-	set(OPENSSL_SSL_DLL "${OPENSSL_DLL_DIR}/libssl-3-${RedComplex_TARGET_ARCHITECTURE}.dll")
+	set(OPENSSL_SSL_DLL "${OPENSSL_SSL_DIR}/libssl-3-${RedComplex_TARGET_ARCHITECTURE}.dll")
+	set(CHAT_QT_PLUGINS_DEBUG "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/debug/Qt6/plugins")
+	set(CHAT_QT_PLUGINS_REL "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/Qt6/plugins")
+	set(CHAT_QT_PLUGINS "$<$<CONFIG:Debug>:${CHAT_QT_PLUGINS_DEBUG}>$<$<NOT:$<CONFIG:Debug>>:${CHAT_QT_PLUGINS_REL}>")
+
+	add_custom_command(TARGET RedComplexChatAndroid POST_BUILD
+		COMMAND ${CMAKE_COMMAND} -E make_directory
+			"$<TARGET_FILE_DIR:RedComplexChatAndroid>/tls"
+			"$<TARGET_FILE_DIR:RedComplexChatAndroid>/platforms"
+		COMMAND ${CMAKE_COMMAND} -E copy_if_different
+			"${CHAT_QT_PLUGINS}/tls/qopensslbackend$<$<CONFIG:Debug>:d>.dll"
+			"${CHAT_QT_PLUGINS}/tls/qcertonlybackend$<$<CONFIG:Debug>:d>.dll"
+			"$<TARGET_FILE_DIR:RedComplexChatAndroid>/tls"
+		COMMAND ${CMAKE_COMMAND} -E copy_if_different
+			"${CHAT_QT_PLUGINS}/platforms/qwindows$<$<CONFIG:Debug>:d>.dll"
+			"$<TARGET_FILE_DIR:RedComplexChatAndroid>/platforms"
+		VERBATIM
+	)
 	if(EXISTS "${OPENSSL_CRYPTO_DLL}" AND EXISTS "${OPENSSL_SSL_DLL}")
 		add_custom_command(TARGET RedComplexChatAndroid POST_BUILD
 			COMMAND ${CMAKE_COMMAND} -E copy_if_different
