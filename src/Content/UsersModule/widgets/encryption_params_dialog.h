@@ -1,5 +1,5 @@
 #pragma once
-#include "Content/UsersModule/extensions/auth_kdf.h"
+#include "Libs/UserAuth/auth_kdf.h"
 
 #include <QDialog>
 

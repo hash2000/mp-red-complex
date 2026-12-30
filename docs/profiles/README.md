@@ -117,8 +117,8 @@ documents.text.block.highlight: true
 Тема и yaml-приложение из командной строки имеют приоритет над профилем:
 
 ```text
-Launcher.exe --theme light --application singletone
-Launcher.exe -t light -a singletone
+RedComplexLauncher.exe --theme light --application singletone
+RedComplexLauncher.exe -t light -a singletone
 ```
 
 Параметры применяются после чтения `appearance.yaml` и в него не записываются:
@@ -128,8 +128,8 @@ Launcher.exe -t light -a singletone
 Рабочую копию конфигурации можно обновить, не удаляя пользовательские данные:
 
 ```text
-Launcher.exe --system-check-reset   # только файлы из Configurations, без удаления
-Launcher.exe --system-hard-reset    # архив текущей конфигурации + полное обновление
+RedComplexLauncher.exe --system-check-reset   # только файлы из Configurations, без удаления
+RedComplexLauncher.exe --system-hard-reset    # архив текущей конфигурации + полное обновление
 ```
 
 Те же действия доступны командой `system action=check-reset` и
@@ -144,7 +144,7 @@ Launcher.exe --system-hard-reset    # архив текущей конфигур
 
 ```powershell
 $env:REDCOMPLEX_PROFILE_DIR = 'C:\temp\redcomplex-profile'
-.\build\x64-Clang-Debug\Launcher.exe
+.\build\x64-Clang-Debug\RedComplexLauncher.exe
 ```
 
 Каталог должен содержать рабочую копию конфигурации (`bootstrap.yaml`,

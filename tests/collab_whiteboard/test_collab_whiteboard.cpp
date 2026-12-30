@@ -1,6 +1,6 @@
 #include <QtTest/QtTest>
 
-#include "Content/CollabModule/chat/chat_widget.h"
+#include "Libs/ChatWidgets/chat_widget.h"
 #include "Content/CollabModule/documents/collab_chat_document.h"
 #include "Content/CollabModule/documents/collab_whiteboard_document.h"
 #include "Content/CollabModule/services/board_recent_files_service.h"

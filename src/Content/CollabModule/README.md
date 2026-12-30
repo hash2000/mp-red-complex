@@ -6,10 +6,19 @@
 
 ## Состав
 
-- `services/collab_network_service.*` — единственный транспорт узла
-  (`GnsPeerTransport`), выключатель `collab.enabled`, порт, обнаружение и
-  доставка сигналов `peerConnected`/`messageReceived` сервисам. Сеть стартует
-  выключенной; сохранённое `collab.enabled = true` транспорт не поднимает.
+- `CollabNetworkService` вынесен в cross-platform non-UI библиотеку
+  `RedComplexCollabNet` (`src/Libs/CollabNet/collab_network_service.*`, без
+  зависимости от `UsersModule` и `DocumentsUI`). В модуле остался только файл
+  `services/collab_network_service_users.cpp` с конструктором от `UsersService`
+  (и `users_collab_crypto.*`). Транспорт по умолчанию на desktop — `GnsPeerTransport`
+  (`collab.transport = gns`); явный выбор `collab.transport = tcp` (комбо
+  «Транспорт сети» в документе «Сеть») создаёт клиентский `TcpPeerTransport`
+  для подключения к серверу комнаты по `host:port`. В TCP-режиме GNS-only
+  настройки P2P/ICE/NAT и ручного сигналинга в `collab_network_widget`
+  отключены с пояснением. В сборке с `RedComplex_ENABLE_GNS=OFF` GNS не
+  компилируется и GNS-only методы возвращают понятный отказ. Выключатель
+  `collab.enabled`, сетевой старт выключенным и сохранённое поведение профиля
+  не изменились.
 - `Libs/Collab/e2e/collab_e2e.*` — app-level E2E v1/1б: `ICollabCrypto`,
   `IdentityCollabCrypto`, pair-wise конверт `[version][seq][payload]`,
   `ReplayGuard`, групповые `generateRoomKey`/`sealGroup`/`openGroup`
@@ -23,8 +32,16 @@
   тот же класс использует headless-сервер `Servers/CollabRoom` (`CollabRoomServer`).
 - `services/collab_service.*` — общие `TextReplica`/`WhiteboardReplica`, сессии
   пиров и presence; транспорт берёт у `CollabNetworkService`, сам его не создаёт.
-- `services/collab_options.*` — регистрация системных параметров `collab.*`
-  (порт, `maxPeers`, presence, топология).
+- `collab_options.*` — перенесены в `src/Libs/CollabNet/` (`RedComplexCollabNet`):
+  регистрация системных параметров `collab.*` (порт, `maxPeers`, presence,
+  топология и `collab.transport` `gns|tcp`).
+- Чистый UI чата (`ChatWidget`, `ChatInput`, `ChatFeedView`, `ChatTheme`,
+  `chat_entry_builder`, `collab_chat_message.h`) перенесён в
+  `src/Libs/ChatWidgets/` (цель `RedComplexChatWidgets`, capability
+  `ChatFeatures::textOnlyMvp()` для мобильного text-only MVP). Модуль больше не
+  компилирует эти файлы сам, а линкует `RedComplexChatWidgets` и
+  `RedComplexCollabNet` публично; `CollabChatWidget` и хранилища чата остаются в
+  модуле.
 - `documents/collab_network_document.*` — документ `collab-network` («Сеть»):
   выключатель, peerId, порт и список соседей; `widgets/collab_network_widget.*`
   — его виджет с вкладками «Сеть» и «Рядом». Список соседей сохраняет
@@ -244,7 +261,7 @@ LWW, передаётся по сети); сервер валидирует по
 - Диагностический архив `DiagnosticsService`: сервис имеет универсальные
   `BundleContributor` (`registerBundleContributor`/`unregisterBundleContributor`,
   `QMap` под `QMutex`, защита ключей `profile`/`previousCrash` и `try/catch` на
-  каждый вызов). В `ServicesFactory` (`src/Launcher/services.cpp`) фабрика
+  каждый вызов). В `ServicesFactory` (`src/Executable/RedComplexLauncher/services.cpp`) фабрика
   `CollabHostService` регистрирует contributor `collab` с `QPointer` (не будит
   `CollabHostService` на старте только ради диагностики). Секция попадает в
   `manifest.json` архива по пути `extra.collab` и содержит сеть, NAT, сервисы без
@@ -356,7 +373,7 @@ LWW, передаётся по сети); сервер валидирует по
     `media:<hash>` ссылки, дедупликация, лимит `chat.attachment.maxBytes`,
     квота `chat.media.maxBytes`, срок `chat.media.cacheDays`, LRU-очистка;
     при недоступной БД — сеансовый кеш в памяти. Сервис в `ServicesFactory`.
-  - глобальные параметры (`services/collab_options.*`, константы в
+  - глобальные параметры (`Libs/CollabNet/collab_options.*`, константы в
     `SystemOptions`): `chat.media.maxBytes`, `chat.media.cacheDays`,
     `chat.attachment.maxBytes`, `chat.history.maxBytes`,
     `chat.media.autoDownload`, `chat.media.dbAlias`.
@@ -454,7 +471,9 @@ LWW, передаётся по сети); сервер валидирует по
   `redcomplex.collab.fanout.copies` — counter пересланных копий.
 - Headless-сервер комнат `CollabRoom.exe` реализован (шаг 23, раздел 28 плана
   `docs/collab-servers/README.md`): цель `Servers/CollabRoom` на `QCoreApplication`
-  без Qt Widgets/Gui, `GnsPeerTransport` + общий `CollabE2ESession` (обязательный
+  без Qt Widgets/Gui, транспорт `--transport gns|tcp` (по умолчанию `gns` —
+  `GnsPeerTransport`; `tcp` — многоклиентский `TcpPeerTransport` с TLS и
+  `--insecure-dev` только для явного LAN теста) + общий `CollabE2ESession` (обязательный
   E2E и пароль комнаты), SQLCipher `room.db` (`SqlCipherRoomStore` через C API
   `sqlite3` и `sqlcipher::sqlcipher`) и QtCore-ядро `CollabRoomCore`
   (`Libs/Collab/room/`) — каталог, вход по `policy`/`roles`/`trustMode`, синхронизация

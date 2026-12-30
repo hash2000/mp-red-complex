@@ -1,18 +1,25 @@
 
-find_package(OpenGL REQUIRED)
+if(NOT ANDROID)
+	find_package(OpenGL REQUIRED)
+endif()
+
+set(RedComplex_Qt6_Components
+	Core
+	Gui
+	Widgets
+	Network
+	Xml
+	Svg
+	Concurrent
+	Core5Compat
+)
+if(NOT ANDROID)
+	list(APPEND RedComplex_Qt6_Components OpenGL OpenGLWidgets)
+endif()
 
 find_package(Qt6
 	REQUIRED COMPONENTS
-		Core
-		Gui
-		Widgets
-		OpenGL
-		OpenGLWidgets
-		Network
-		Xml
-		Svg
-		Concurrent
-		Core5Compat
+		${RedComplex_Qt6_Components}
 )
 
 qt_standard_project_setup()

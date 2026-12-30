@@ -64,7 +64,7 @@ diag action=open
 
 `scripts\run-crash-test.ps1` — регрессия на весь пайплайн, три сценария:
 
-1. `Launcher --command "diag action=crash-test"` — SEH через внешний обработчик;
+1. `RedComplexLauncher --command "diag action=crash-test"` — SEH через внешний обработчик;
 2. `TestCrashHelper fast-fail` — `0xC0000602`/`0xC0000409`;
 3. `TestCrashHelper stack-overflow` — `0xC00000FD`.
 

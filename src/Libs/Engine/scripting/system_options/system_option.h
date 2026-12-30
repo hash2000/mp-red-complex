@@ -91,6 +91,7 @@ constexpr const char* kCollabNatMode = "collab.natMode";
 constexpr const char* kCollabNatModeOff = "off";
 constexpr const char* kCollabNatModeAuto = "auto";
 constexpr const char* kCollabStunServers = "collab.stunServers";
+constexpr const char* kCollabTransport = "collab.transport";
 constexpr const char* kCollabExternalAddress = "collab.externalAddress";
 constexpr const char* kCollabHandbackPolicy = "collab.handbackPolicy";
 

@@ -11,7 +11,7 @@
 RedComplex — multiapp: общая оболочка и движок отделены от прикладных модулей, зависимости направлены только вниз.
 
 ```
-Launcher              точка входа и композиция: main.cpp, LauncherApplication, ApplicationController, ServicesFactory
+RedComplexLauncher     точка входа и композиция: main.cpp, LauncherApplication, ApplicationController, ServicesFactory
  └─ Content/{Module}  модули: команды, сервисы, провайдеры данных, модели, виджеты, миграции
      └─ Libs/DocumentsUI  GUI-слой: Application, MainWindow, DocumentWidget, панели, темы, WidgetRegistry
          └─ Libs/Engine   контексты, команды, парсер DSL, сервисы, профили и конфигурация
@@ -21,18 +21,83 @@ Launcher              точка входа и композиция: main.cpp, L
              └─ Libs/Base        утилиты, исключения, crypto, container_view
 ```
 
-- `src/Launcher` → цель `Launcher` (`qt_add_executable`): `LauncherApplication`, `ApplicationController`, `Services` (фабрика сервисов), `WidgetsBuilder`; контроллер регистрирует команды, в том числе `documents`/`info-panels`/`side-panels`.
-- `src/Libs/DocumentsUI` → статическая `RedComplexDocumentsUI`: `Application`, `MainWindow`, `DocumentWidget`, панели, темы и `WidgetRegistry`; зависит от `RedComplexEngine` и `RedComplexBaseWidgets`.
+- `src/Executable/RedComplexLauncher` → цель `RedComplexLauncher` (`qt_add_executable`): `LauncherApplication`, `ApplicationController`, `Services` (фабрика сервисов), `WidgetsBuilder`; контроллер регистрирует команды, в том числе `documents`/`info-panels`/`side-panels`.
+- `src/Libs/DocumentsUI` → статическая `RedComplexDocumentsUI`: `Application`, `MainWindow`, `DocumentWidget`, панели, темы и `WidgetRegistry`; зависит от `RedComplexEngine` и `RedComplexBaseWidgets` (неиспользуемые ранее прямые ссылки на `RedComplexGraphics` и `Qt6::OpenGLWidgets` удалены: код библиотеки их не использует, а desktop `RedComplexLauncher` линкует `RedComplexGraphics`, `Qt6::OpenGL` и `Qt6::OpenGLWidgets` явно).
 - `src/Libs/Engine` → статическая `RedComplexEngine`: система команд и контекстов, парсер DSL, `ServicesRegistry`, профили и конфигурация. Не зависит от `DocumentsUI`, `BaseWidgets` и Qt Widgets, поэтому может использоваться в консольном приложении.
-- `src/Content/*` → статические `RedComplex<Module>`: ConsoleModule, DatabaseModule, DirectoryExplorerModule, UsersModule, FetchApiModule, MessagerModule, SystemRouter, TextEditorModule.
+- `src/Content/*` → статические `RedComplex<Module>`: ConsoleModule, DatabaseModule, DirectoryExplorerModule, UsersModule, FetchApiModule, MessagerModule, SystemRouter, TextEditorModule (только в desktop-сборке: `if(NOT ANDROID)`). `UsersModule` использует `crypto_extensions`/`auth_kdf` из `RedComplexUserAuth` (`Libs/UserAuth`).
 - `src/Libs/*` → инфраструктура, не знающая о прикладных модулях (Base, BaseWidgets, Resources, Graphics, DataStream, DataFormat). `RedComplexBaseWidgets` содержит редактор (`editor/widgets`: `PagedTextEditor`, `SearchBar`, `EncodingDialog`, `EditorEncodings`; `editor/highlights`, `editor/formatters`, `editor/navigation`, `extensions`) и поэтому линкует `RedComplexBase`, `RedComplexDataStream` и `RedComplexResources`.
 - `src/externals` — внешние зависимости, которых нет в vcpkg (сейчас `FastNoiseLite`, header-only).
-- Состав сборки задают `src/Libs/CMakeLists.txt` и `src/Content/CMakeLists.txt`, линковка — `src/Launcher/CMakeLists.txt`; пакеты ищутся в `cmake/modules.cmake` (Qt6 Core/Gui/Widgets/OpenGL/OpenGLWidgets/Network/Xml/Svg/Concurrent/Core5Compat, ZLIB, EnTT, sqlcipher, OpenSSL, libsodium, yaml-cpp; `qt5compat` ставится из vcpkg ради `QTextCodec` для кодировок документа).
+- Состав сборки задают `src/Libs/CMakeLists.txt` и `src/Content/CMakeLists.txt`, линковка — `src/Executable/RedComplexLauncher/CMakeLists.txt`; пакеты ищутся в `cmake/modules.cmake` (Qt6 Core/Gui/Widgets/Network/Xml/Svg/Concurrent/Core5Compat; `OpenGL`/`OpenGLWidgets` и системный OpenGL — только при `NOT ANDROID`, ZLIB, EnTT, sqlcipher, OpenSSL, libsodium, yaml-cpp; `qt5compat` ставится из vcpkg ради `QTextCodec` для кодировок документа).
 - Исходники собираются через `file(GLOB_RECURSE SRCS .../*.cpp)`; заголовки доступны через `include_directories(src)` из корневого `CMakeLists.txt`. Новый .cpp в существующем каталоге подхватывается автоматически, новый каталог-модуль нужно добавить в `add_subdirectory`.
+
+### Платформенное разделение целей и chat-only клиент
+
+Помимо desktop `RedComplexLauncher` в проекте есть отдельное chat-only приложение
+`RedComplexChatAndroid` (`src/Executable/RedComplexChatAndroid/`, на Android —
+APK/AAB через Qt for Android, package `ru.hash2000.redcomplex.chat`, имя
+`RedComplex Chat`; собирается также на Windows для проверки общего кода).
+Точки входа и библиотеки делятся на три класса по графу зависимостей, а не по
+распределённым `#ifdef` в бизнес-логике:
+
+- **`cross-platform`** (Qt Core/Network, `sqlite3` C API SQLCipher, libsodium;
+  работают на desktop и на Android, тестируются на Windows):
+  `RedComplexNet` (включая `src/Libs/Net/tcp/` — `TcpPeerTransport` и `TcpPeerLink`;
+  GNS подключается только при `RedComplex_ENABLE_GNS=ON` и наличии пакета и
+  выставляет `REDCOMPLEX_WITH_GNS=1`), `RedComplexIdentity`, `RedComplexCollab`
+  (`ChatMessage.serverSeq`, `ChatSyncMessages`, `CollabDefaults`, `CollabRoomCore`,
+  `CollabE2ESession`), `RedComplexCollabNet` (`src/Libs/CollabNet` — non-UI
+  `CollabNetworkService` и `collab_options`; GNS-специфичные вызовы за
+  `#if defined(REDCOMPLEX_WITH_GNS)`), `RedComplexChatStore` (`IChatClientStore`,
+  `SqlCipherChatClientStore`, `InMemoryChatClientStore`), `RedComplexUserAuth`
+  (`src/Libs/UserAuth` — `UserAuthService` и перенесённые из `UsersModule` чистые
+  `crypto_extensions`/`auth_kdf`, формат `auth.enc` и KDF общие с desktop) и
+  `RedComplexChatClient` (`src/Libs/ChatClient` — `ChatClientSession` без
+  `QWidget`, интерфейс времени `IChatScheduler`/`QtChatScheduler`, шлюз
+  `IChatNetworkGateway` и продакшн `CollabNetworkGateway` над
+  `CollabNetworkService`). Цепочка зависимостей направлена вниз:
+  `RedComplexChatClient → RedComplexCollabNet → RedComplexCollab → RedComplexNet`,
+  ни одна общая библиотека не зависит от `DocumentsUI` или `Content`.
+- **`desktop-only`:** `RedComplexLauncher` (`src/Executable/RedComplexLauncher`,
+  цель `RedComplexLauncher`, exe `RedComplexLauncher.exe`), `RedComplexCollabModule`
+  (документы, `CollabHostService`, `CollabChatWidget`, адаптер `UsersService` в
+  `services/collab_network_service_users.cpp`), `RedComplexDocumentsUI`,
+  `RedComplexGraphics`, `RedComplexBoard`, `RedComplexInteraction`,
+  `RedComplexUsersModule` (UI и `DatabasesService` связанные сервисы),
+  `RedComplexDatabaseModule`, `RedComplexCrashHandler`, `Servers` и `src/Tools`
+  и host-тесты (`tests/`, `Qt6::Test`). На Android `src/CMakeLists.txt` не
+  подключает `Content` и `Servers`, `src/Libs/CMakeLists.txt` не подключает
+  `Interaction`, `Board`, `Graphics`, `DocumentsUI`, `DataFormat`, корневой
+  `CMakeLists.txt` не подключает `Tools` и `tests` (`if(NOT ANDROID)`), а
+  `src/Executable/CMakeLists.txt` подключает desktop `RedComplexLauncher` только
+  при `NOT ANDROID`. Профиль desktop launcher неизменен (`Hash2000` /
+  `red-complex`), поэтому переименование исполняемого файла не теряет профиль.
+- **`mobile-like` и shared UI:**
+  - `RedComplexChatWidgets` (`src/Libs/ChatWidgets`) — визуальный чат
+    (`ChatWidget`, `ChatInput`, `ChatFeedView`, `ChatTheme`) поверх `Feed::Model`
+    и `RedComplexBaseWidgets` (через `RedComplexFeed`) с кроссплатформенной
+    настройкой возможностей `ChatFeatures` (`textOnlyMvp()` отключает вложения,
+    стикеры, внешний редактор и правку/удаление без `#ifdef` по ОС). Вынесен из
+    прямой компиляции `RedComplexCollabModule` — модуль линкует эту цель публично.
+  - `RedComplexChatClientUi` (`src/Libs/ChatClientUi`) — переносимые экраны чата
+    на `QStackedWidget` и `ChatClientUiController` (view-model над `UserAuthService`
+    и `ChatClientSession`), тестируемые на Windows без эмулятора.
+  - `RedComplexChatAndroid` — тонкий `main.cpp` на `QApplication` с `.qrc`
+    стилем, иконкой и BIP39 словарём (`:/userauth/bip39/english.txt`) и Android
+    `AndroidManifest.xml` (`QT_ANDROID_PACKAGE_SOURCE_DIR`); OpenSSL для Qt
+    Network упаковывается через `QT_ANDROID_EXTRA_LIBS` (`libcrypto.so`,
+    `libssl.so` целевого ABI), Qt берётся из официального Qt for Android kit,
+    а не-Qt зависимости — из отдельного `android/vcpkg/vcpkg.json`. Никакого
+    desktop `Application::setupQt` (OpenGL 3.3, Segoe UI) или desktop
+    `bootstrap.yaml`/`BootstrapManager`. Повторяемая проверка графа —
+    `scripts/check-android-graph.ps1`.
+
+Инвариант «зависимости только вниз» сохранён: `Engine`, `Net`, `Collab` не
+знают ни о `DocumentsUI`, ни о новых UI-оболочках; сетевая сессия клиента и
+сервер разделяют кодеки, `PeerConnection` handshake и `CollabE2ESession`.
 
 ### Основной поток запуска
 
-1. `main()` (`src/Launcher/main.cpp`) создаёт `LauncherApplication` — наследника `Application` — и вызывает `run(argc, argv)`.
+1. `main()` (`src/Executable/RedComplexLauncher/main.cpp`) создаёт `LauncherApplication` — наследника `Application` — и вызывает `run(argc, argv)`.
 2. `Application::run()` (`src/Libs/DocumentsUI/application.cpp`) оборачивает запуск в try/catch: любое `std::exception` приводит к `qFatal()`.
 3. `Application::Private::tryRun()` выполняет инициализацию:
    - создаёт `Resources`, настраивает `QSurfaceFormat` (OpenGL 3.3 Core, depth 24, MSAA 4, double buffering), атрибуты Qt (HighDPI, `AA_ShareOpenGLContexts`, `QSettings::IniFormat`) и создаёт `QApplication`;
@@ -103,7 +168,7 @@ Launcher              точка входа и композиция: main.cpp, L
 ### Модули и сервисный реестр
 
 - Типовая структура модуля `src/Content/{Module}`: `commands/` (команды консоли), `services/` (логика, `QObject`), `data_providers/` (интерфейсы `I*` и реализации `*Impl`/`*Db`), `models/`, `widgets/`, при необходимости `migrations/`.
-- Сервисы не создаются напрямую: единственная точка сборки — `ServicesFactory` в `src/Launcher/services.cpp` (наследует `ServicesRegistry` и `IServicesFactory`). Регистрация — `registerFactory<T>(lambda)`, зависимости — `LazyPtr<T>` (`std::call_once`) и `get<T>()`. Доступ из команд и окон — `commandController->services()->get<T>()`. Владелец сервиса — `ServicesRegistry` (`unique_ptr`), поэтому сервисам-`QObject` не назначайте родителя: иначе родитель и реестр удалят объект дважды.
+- Сервисы не создаются напрямую: единственная точка сборки — `ServicesFactory` в `src/Executable/RedComplexLauncher/services.cpp` (наследует `ServicesRegistry` и `IServicesFactory`). Регистрация — `registerFactory<T>(lambda)`, зависимости — `LazyPtr<T>` (`std::call_once`) и `get<T>()`. Доступ из команд и окон — `commandController->services()->get<T>()`. Владелец сервиса — `ServicesRegistry` (`unique_ptr`), поэтому сервисам-`QObject` не назначайте родителя: иначе родитель и реестр удалят объект дважды.
 - `ServicesRegistry` (`Libs/Engine/services/services_registry.h`) — реестр «тип → экземпляр»: `get<T>()` создаёт сервис по фабрике при первом обращении и возвращает `nullptr`, если тип не зарегистрирован.
 - `IServicesFactory`/`LazyPtr` (`services/i_services_factory.h`) — ленивая инициализация зависимостей без ручного порядка объявления.
 - Зарегистрированы, в частности: `DatabasesService`, `DatabaseBackupService`, `DirectoryExplorerService`, `UsersService`, `UsersRegistryService`, `FetchApiService`, `FetchApiHeadersService`, `SystemRouterService`, `IDocumentStateClipboard` (реализация `SystemRouterDocumentStateClipboard`), `LanguageService`, `FormatterPluginManager`; провайдеры `UsersRegistryDataProviderDb`; `SystemRouterDataProviderDb` создаёт сам `SystemRouterService` для выбранной базы.
@@ -179,18 +244,18 @@ Launcher              точка входа и композиция: main.cpp, L
 ### Точки расширения
 
 1. Команда: наследник `ICommand` → регистрация в `ApplicationController::initContext()`.
-2. Сервис/провайдер: интерфейс `I*` в модуле → фабрика в `ServicesFactory` (`src/Launcher/services.cpp`).
+2. Сервис/провайдер: интерфейс `I*` в модуле → фабрика в `ServicesFactory` (`src/Executable/RedComplexLauncher/services.cpp`).
 3. Виджет в зоне: зарегистрировать тип в `WidgetsBuilder` (`registry->registerFactory({className, xtype, singletone[, title[, rule]]}, factory)`) → `documents`/`info-panels`/`side-panels action=create, target=<xtype>[, id=<id>]`; без `id` создаётся UUID, повторный `id` активирует существующий виджет; для `singletone` id всегда равен `xtype`. Стандартные глиф и цвет вкладки задаёт тема (`assets/themes/{theme}/documents.yaml`), а не регистрация.
 4. Панель: `MainWindow::registerSidePanel` / `MainWindow::registerBottomPanel`.
-5. Модуль: каталог `src/Content/{Module}` с целью `RedComplex<Module>` по образцу существующих → `add_subdirectory` в `src/Content/CMakeLists.txt` → линковка в `src/Launcher/CMakeLists.txt`.
+5. Модуль: каталог `src/Content/{Module}` с целью `RedComplex<Module>` по образцу существующих → `add_subdirectory` в `src/Content/CMakeLists.txt` → линковка в `src/Executable/RedComplexLauncher/CMakeLists.txt`.
 6. Тема: каталог `assets/themes/{name}` с `palette.yaml`, `stylesheets/index.yaml`, `documents.yaml` (оформление вкладок документов) и `highlighting.yaml` (только цвета и начертания подсветки), имя — в `bootstrap.yaml`.
 7. Подсветка/форматтер: цвета — в теме (`highlighting.yaml` + необязательные файлы `highlighting/*.yaml`), правила разбора — только в базе данных типа `text_chunks` (`data/text_chunks.db`, таблицы `languages` и `rules`; начальный набор создают миграции, YAML-файлов с правилами нет). Сложные языки (вложенные блоки, динамические участки) обслуживает встроенный обработчик (`handler: markdown|html` по id языка), собственный — наследник `IHighlightHandler`, подключается в `LanguageService`. Языки добавляет, изменяет и удаляет документ `text-chunks` — изменения сразу пишутся в базу. Язык ↔ файл (расширение, полное имя, mime-тип) и связь с форматтером ведёт `LanguageService`. Форматтер — наследник `FormatterPlugin`/`FormatterPluginAsync` в `FormatterPluginManager`.
-8. Класс виджета для yaml: `WidgetsBuilder` (`src/Launcher/widgets_builder.cpp`) → `registry->registerFactory({className, xtype, singletone[, title[, rule]]}, factory)`; фабрика получает `WidgetBuildHandler` (`name`, `title`, `parent`, `options`, `context`) и возвращает `QWidget*`.
+8. Класс виджета для yaml: `WidgetsBuilder` (`src/Executable/RedComplexLauncher/widgets_builder.cpp`) → `registry->registerFactory({className, xtype, singletone[, title[, rule]]}, factory)`; фабрика получает `WidgetBuildHandler` (`name`, `title`, `parent`, `options`, `context`) и возвращает `QWidget*`.
 
 ### Соглашения по слоям
 
 - `Libs/Base`, `Libs/Resources`, `Libs/Graphics` не зависят от `Engine` и `Content`.
-- `Engine` не знает о конкретных модулях и о UI: команды, сервисы и окна связываются в `Launcher`; весь пользовательский интерфейс живёт в `DocumentsUI`.
+- `Engine` не знает о конкретных модулях и о UI: команды, сервисы и окна связываются в `RedComplexLauncher`; весь пользовательский интерфейс живёт в `DocumentsUI`.
 - Модуль предоставляет команды и сервисы, но не строит главное окно и не создаёт чужие сервисы.
 - Межмодульное взаимодействие — через `ServicesRegistry` (типы) и `CommandContext` (параметры и состояние), а не прямыми включениями чужих реализаций.
 

@@ -1,11 +1,11 @@
 #include <QtTest/QtTest>
 
-#include "Content/CollabModule/chat/chat_theme.h"
-#include "Content/CollabModule/chat/chat_input.h"
-#include "Content/CollabModule/chat/chat_widget.h"
+#include "Libs/ChatWidgets/chat_theme.h"
+#include "Libs/ChatWidgets/chat_input.h"
+#include "Libs/ChatWidgets/chat_widget.h"
 #include "Content/CollabModule/widgets/collab_chat_widget.h"
-#include "Content/CollabModule/chat/collab_chat_message.h"
-#include "Content/CollabModule/chat/chat_feed_view.h"
+#include "Libs/ChatWidgets/collab_chat_message.h"
+#include "Libs/ChatWidgets/chat_feed_view.h"
 #include "Libs/DocumentsUI/ui/doc_area.h"
 #include "Libs/Feed/feed/feed_blocks/feed_attachment_group_widget.h"
 #include "Libs/Feed/feed/feed_blocks/feed_file_block_widget.h"
@@ -14,7 +14,7 @@
 #include "Libs/Feed/feed/feed_blocks/feed_sticker_block_widget.h"
 #include "Content/CollabModule/storage/collab_media_store.h"
 #include "Content/CollabModule/services/sticker_pack_service.h"
-#include "Content/CollabModule/services/collab_options.h"
+#include "Libs/CollabNet/collab_options.h"
 #include "Content/CollabModule/documents/sticker_pack_document.h"
 #include "Content/CollabModule/documents/sticker_pack_document/new_sticker_pack_dialog.h"
 #include "Content/CollabModule/documents/sticker_pack_document/rename_sticker_dialog.h"
@@ -26,7 +26,7 @@
 #include "Libs/Engine/services/services_registry.h"
 #include "Libs/BaseWidgets/editor/widgets/paged_text_editor.h"
 #include "Libs/Engine/scripting/parser/markdown/markdown.h"
-#include "Content/CollabModule/services/collab_network_service.h"
+#include "Libs/CollabNet/collab_network_service.h"
 #include "Content/CollabModule/commands/collab_network_command.h"
 #include "Content/CollabModule/commands/collab_authority_command.h"
 #include "Content/CollabModule/commands/collab_service_command.h"
@@ -7995,8 +7995,61 @@ public:
 		}
 		return true;
 	}
-	bool appendChatMessage(const ChatMessage& m, QString*) override {
-		chat.append(m);
+	bool appendChatMessage(const ChatMessage& m, QString* error = nullptr) override {
+		return appendChatMessageWithSeq(m, nullptr, nullptr, error);
+	}
+	bool appendChatMessageWithSeq(const ChatMessage& m, qint64* serverSeq,
+		bool* inserted, QString*) override {
+		qint64 maxSeq = 0;
+		for (const auto& item : chat) {
+			if (item.serviceId == m.serviceId) {
+				maxSeq = qMax(maxSeq, item.serverSeq);
+				if (item.id == m.id) {
+					if (serverSeq) *serverSeq = item.serverSeq;
+					if (inserted) *inserted = false;
+					return true;
+				}
+			}
+		}
+		ChatMessage copy = m;
+		copy.serverSeq = maxSeq + 1;
+		chat.append(copy);
+		if (serverSeq) *serverSeq = copy.serverSeq;
+		if (inserted) *inserted = true;
+		return true;
+	}
+	bool loadChatPage(const QString& serviceId, qint64 afterSeq, int limit,
+		ChatSyncStorePage* out, QString*) override {
+		if (!out) return false;
+		out->messages.clear();
+		out->nextCursor = afterSeq;
+		out->hasMore = false;
+		out->oldestAvailableSeq = 0;
+		const int pageLimit = qBound(1, limit, 500);
+		for (const auto& item : chat) {
+			if (item.serviceId != serviceId) continue;
+			if (out->oldestAvailableSeq == 0 || item.serverSeq < out->oldestAvailableSeq) {
+				out->oldestAvailableSeq = item.serverSeq;
+			}
+			if (item.serverSeq <= afterSeq) continue;
+			if (out->messages.size() < pageLimit) {
+				out->messages.append(item);
+				out->nextCursor = item.serverSeq;
+			} else {
+				out->hasMore = true;
+			}
+		}
+		return true;
+	}
+	bool loadChatSeqBounds(const QString& serviceId, qint64* oldestSeq,
+		qint64* latestSeq, QString*) override {
+		if (oldestSeq) *oldestSeq = 0;
+		if (latestSeq) *latestSeq = 0;
+		for (const auto& item : chat) {
+			if (item.serviceId != serviceId) continue;
+			if (oldestSeq && (*oldestSeq == 0 || item.serverSeq < *oldestSeq)) *oldestSeq = item.serverSeq;
+			if (latestSeq && item.serverSeq > *latestSeq) *latestSeq = item.serverSeq;
+		}
 		return true;
 	}
 	bool loadRecentChat(const QString& serviceId, int limit,

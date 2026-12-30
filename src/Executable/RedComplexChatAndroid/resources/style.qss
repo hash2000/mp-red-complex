@@ -1,0 +1,134 @@
+QWidget {
+    background-color: #1f2227;
+    color: #e8eaed;
+}
+
+QGroupBox {
+    background-color: #262a31;
+    border: 1px solid #3a3f4b;
+    border-radius: 8px;
+    margin-top: 14px;
+    padding-top: 10px;
+}
+
+QGroupBox::title {
+    subcontrol-origin: margin;
+    left: 10px;
+    padding: 0 4px;
+    color: #9ec1ff;
+}
+
+QPushButton {
+    background-color: #2f3540;
+    color: #e8eaed;
+    border: 1px solid #3a3f4b;
+    border-radius: 6px;
+    padding: 8px 14px;
+    min-height: 24px;
+}
+
+QPushButton:pressed {
+    background-color: #3d4654;
+}
+
+QPushButton:disabled {
+    background-color: #262a31;
+    color: #767c87;
+    border-color: #2c3038;
+}
+
+QLineEdit, QSpinBox, QComboBox, QPlainTextEdit, QTextEdit {
+    background-color: #17191d;
+    color: #e8eaed;
+    border: 1px solid #3a3f4b;
+    border-radius: 6px;
+    padding: 6px 8px;
+    selection-background-color: #4a90e2;
+    selection-color: #ffffff;
+}
+
+QLineEdit:focus, QSpinBox:focus, QComboBox:focus, QPlainTextEdit:focus {
+    border-color: #4a90e2;
+}
+
+QComboBox QAbstractItemView {
+    background-color: #262a31;
+    color: #e8eaed;
+    selection-background-color: #4a90e2;
+}
+
+QTabWidget::pane {
+    border: 1px solid #3a3f4b;
+    border-radius: 6px;
+    top: -1px;
+}
+
+QTabBar::tab {
+    background-color: #262a31;
+    color: #b9bec7;
+    border: 1px solid #3a3f4b;
+    padding: 10px 12px;
+    margin-right: 2px;
+    border-top-left-radius: 6px;
+    border-top-right-radius: 6px;
+}
+
+QTabBar::tab:selected {
+    background-color: #344052;
+    color: #ffffff;
+    border-bottom-color: #344052;
+}
+
+QListWidget {
+    background-color: #17191d;
+    border: 1px solid #3a3f4b;
+    border-radius: 6px;
+}
+
+QListWidget::item {
+    padding: 10px 12px;
+    border-bottom: 1px solid #262a31;
+}
+
+QListWidget::item:selected {
+    background-color: #2c4a70;
+    color: #ffffff;
+}
+
+QLabel#insecureBanner {
+    background-color: #4d2c14;
+    color: #ffd28a;
+    border: 1px solid #b36b24;
+    border-radius: 6px;
+    padding: 8px 10px;
+    font-weight: bold;
+}
+
+QLabel#errorStatusLabel {
+    color: #ff8a80;
+}
+
+QLabel#historyGapLabel {
+    color: #ffd54f;
+}
+
+QScrollArea {
+    border: none;
+    background-color: transparent;
+}
+
+QScrollBar:vertical {
+    background: #1f2227;
+    width: 8px;
+    margin: 0px;
+}
+
+QScrollBar::handle:vertical {
+    background: #4a505c;
+    min-height: 24px;
+    border-radius: 4px;
+}
+
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+    height: 0px;
+}

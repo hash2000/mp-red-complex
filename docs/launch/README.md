@@ -1,13 +1,13 @@
 # Параметры запуска
 
-`Launcher.exe` понимает параметры командной строки для выбора темы, yaml-приложения
+`RedComplexLauncher.exe` понимает параметры командной строки для выбора темы, yaml-приложения
 и обслуживания рабочей конфигурации. Длинные имена начинаются с `--`, короткие —
 с `-`; значение можно передать через пробел или знаком `=`:
 
 ```text
-Launcher.exe --theme dark
-Launcher.exe --theme=dark
-Launcher.exe -t dark
+RedComplexLauncher.exe --theme dark
+RedComplexLauncher.exe --theme=dark
+RedComplexLauncher.exe -t dark
 ```
 
 ## Параметры
@@ -27,11 +27,11 @@ Launcher.exe -t dark
 Примеры:
 
 ```text
-Launcher.exe --theme dark --application base
-Launcher.exe -t dark -a singletone
+RedComplexLauncher.exe --theme dark --application base
+RedComplexLauncher.exe -t dark -a singletone
 
-Launcher.exe --system-check-reset
-Launcher.exe --system-hard-reset
+RedComplexLauncher.exe --system-check-reset
+RedComplexLauncher.exe --system-hard-reset
 ```
 
 Прежний аргумент `RedComplex.cmd /update-config` сохранён как синоним
@@ -44,9 +44,9 @@ Launcher.exe --system-hard-reset
 параметр нужен для автоматизации и проверок в CI.
 
 ```text
-Launcher.exe --command "diag action=status"
-Launcher.exe --command="diag action=bundle, path=D:/tmp/diag.zip"
-Launcher.exe -c "diag action=crash-test"
+RedComplexLauncher.exe --command "diag action=status"
+RedComplexLauncher.exe --command="diag action=bundle, path=D:/tmp/diag.zip"
+RedComplexLauncher.exe -c "diag action=crash-test"
 ```
 
 `diag action=crash-test` намеренно роняет процесс: код завершения — `0xC0000005`,
@@ -77,7 +77,7 @@ Launcher.exe -c "diag action=crash-test"
 
 Обе операции работают с двумя каталогами:
 
-- **эталон** — `Configurations` рядом с `Launcher.exe` (при запуске из дерева
+- **эталон** — `Configurations` рядом с `RedComplexLauncher.exe` (при запуске из дерева
   исходников — `src/Configurations`);
 - **рабочая копия** — `path.profile`, то есть
   `%LOCALAPPDATA%\Hash2000\red-complex` в переносимой сборке.
@@ -101,9 +101,9 @@ databases.yaml   реестр дополнительных баз
 ### Check reset
 
 ```text
-Launcher.exe --system-check-reset
-Launcher.exe -C
-Launcher.exe --check-reset
+RedComplexLauncher.exe --system-check-reset
+RedComplexLauncher.exe -C
+RedComplexLauncher.exe --check-reset
 ```
 
 Копирует в рабочую копию **только те файлы, которые есть в эталоне**:
@@ -120,9 +120,9 @@ Launcher.exe --check-reset
 ### Hard reset
 
 ```text
-Launcher.exe --system-hard-reset
-Launcher.exe -H
-Launcher.exe --hard-reset
+RedComplexLauncher.exe --system-hard-reset
+RedComplexLauncher.exe -H
+RedComplexLauncher.exe --hard-reset
 ```
 
 Полное обновление:

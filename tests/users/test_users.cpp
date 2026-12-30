@@ -6,8 +6,8 @@
 #include "Content/UsersModule/widgets/login_widget.h"
 #include "Content/UsersModule/widgets/register_widget.h"
 #include "Content/UsersModule/widgets/user_widget.h"
-#include "Content/UsersModule/extensions/auth_kdf.h"
-#include "Content/UsersModule/extensions/crypto_extensions.h"
+#include "Libs/UserAuth/auth_kdf.h"
+#include "Libs/UserAuth/crypto_extensions.h"
 #include "Libs/Resources/resources.h"
 
 #include <QDir>

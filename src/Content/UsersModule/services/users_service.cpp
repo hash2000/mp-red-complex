@@ -3,7 +3,7 @@
 #include "Content/UsersModule/models/user_view.h"
 #include "Content/UsersModule/models/user.h"
 #include "Content/DatabaseModule/services/databases_service.h"
-#include "Content/UsersModule/extensions/crypto_extensions.h"
+#include "Libs/UserAuth/crypto_extensions.h"
 
 #include "Libs/Base/crypto/bip_39.h"
 #include "Libs/Resources/resources.h"

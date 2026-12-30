@@ -2,10 +2,10 @@
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "Launch Launcher (Debug)",
+      "name": "Launch RedComplexLauncher (Debug)",
       "type": "cppdbg",
       "request": "launch",
-      "program": "${workspaceFolder}/build/src/Launcher/Launcher",
+      "program": "${workspaceFolder}/build/x64-Clang-Debug/RedComplexLauncher.exe",
       "args": [],
       "stopAtEntry": false,
       "cwd": "${workspaceFolder}",

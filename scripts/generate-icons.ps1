@@ -15,7 +15,7 @@
 
 .PARAMETER Svg
 	Исходный SVG. По умолчанию —
-	src\Launcher\assets\icons\red-complex.svg.
+	src\Executable\RedComplexLauncher\assets\icons\red-complex.svg.
 
 .PARAMETER OutputDirectory
 	Каталог для PNG и ICO. По умолчанию — каталог исходного SVG.
@@ -57,7 +57,7 @@ $ErrorActionPreference = 'Stop'
 $root = Get-RedComplexRepositoryRoot
 
 if (-not $Svg) {
-	$Svg = Join-Path $root 'src\Launcher\assets\icons\red-complex.svg'
+	$Svg = Join-Path $root 'src\Executable\RedComplexLauncher\assets\icons\red-complex.svg'
 }
 elseif (-not [IO.Path]::IsPathRooted($Svg)) {
 	$Svg = Join-Path $root $Svg
@@ -128,5 +128,5 @@ if (-not (Test-Path -LiteralPath $ico) -or (Get-Item -LiteralPath $ico).Length -
 
 Write-Host ''
 Write-Host "Готово: $ico" -ForegroundColor Green
-Write-Host 'Пересоберите Launcher, чтобы значок попал в exe:'
-Write-Host "  cmake --build '$build' --target Launcher"
+Write-Host 'Пересоберите RedComplexLauncher, чтобы значок попал в exe:'
+Write-Host "  cmake --build '$build' --target RedComplexLauncher"

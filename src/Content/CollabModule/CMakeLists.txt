@@ -6,8 +6,11 @@ set(CollabModule-Sources
 	${RedComplex_SOURCE_DIR}/src/Content/CollabModule
 )
 
-file(GLOB_RECURSE SRCS ${CollabModule-Sources}/*.cpp)
+file(GLOB_RECURSE SRCS CONFIGURE_DEPENDS ${CollabModule-Sources}/*.cpp)
 list(FILTER SRCS EXCLUDE REGEX "/tests/")
+list(FILTER SRCS EXCLUDE REGEX "/chat/")
+list(FILTER SRCS EXCLUDE REGEX "services/collab_network_service\.cpp$")
+list(FILTER SRCS EXCLUDE REGEX "services/collab_options\.cpp$")
 
 qt_add_library(RedComplexCollabModule STATIC
 	${SRCS}
@@ -40,5 +43,7 @@ target_link_libraries(RedComplexCollabModule
 		unofficial-sodium::sodium
 		ZLIB::ZLIB
 )
+
+target_link_libraries(RedComplexCollabModule PUBLIC RedComplexCollabNet RedComplexChatWidgets)
 
 target_include_directories(RedComplexCollabModule PRIVATE ${SODIUM_INCLUDE_DIRS})

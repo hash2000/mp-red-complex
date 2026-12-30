@@ -48,7 +48,7 @@ RedComplex — переносимая сборка для Windows x64
 Состав архива
 -------------
 RedComplex.cmd      запускалка
-Launcher.exe        приложение (со встроенным значком)
+RedComplexLauncher.exe  приложение (со встроенным значком)
 RedComplex.ico      значок приложения
 RedComplex.lnk      ярлык с этим значком (создаётся при первом запуске)
 *.dll               Qt 6 и зависимости: OpenSSL, SQLCipher, libsodium, yaml-cpp, ICU

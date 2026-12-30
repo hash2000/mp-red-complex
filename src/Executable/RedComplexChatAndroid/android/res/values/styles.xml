@@ -1,0 +1,6 @@
+<?xml version="1.0"?>
+<resources>
+    <style name="QtAppTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@android:color/black</item>
+    </style>
+</resources>

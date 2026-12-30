@@ -79,7 +79,7 @@ bool SystemCommand::execute(std::shared_ptr<CommandContext> context) {
 	if (!reference) {
 		controller->printError(QStringLiteral(
 			"Каталог эталонной конфигурации Configurations не найден. "
-			"Он должен лежать рядом с Launcher.exe."));
+			"Он должен лежать рядом с исполняемым файлом."));
 		return false;
 	}
 

@@ -25,6 +25,12 @@ add_subdirectory(identity)
 add_subdirectory(net)
 add_subdirectory(replica)
 add_subdirectory(collab)
+add_subdirectory(tcp)
+add_subdirectory(chat)
+add_subdirectory(user_auth)
+add_subdirectory(chat_store)
+add_subdirectory(chat_client)
+add_subdirectory(chat_client_ui)
 add_subdirectory(users)
 
 # Включаем тесты в CTest
@@ -48,6 +54,6 @@ add_test(NAME TestDiagnostics COMMAND TestDiagnostics)
 # Цель для запуска всех тестов
 add_custom_target(run_tests
     COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure
-    DEPENDS TestInteraction TestBoard TestCollabWhiteboard TestItemsService TestInventoriesService TestEngine TestDatabasesService TestDatabaseBackup TestDatabaseQuery TestUiZones TestDocumentTabs TestReadingLayout TestPropertiesPanel TestClassManager TestHighlighters TestPagedTextEditor TestLazyTreeView TestLazyTreeWidget TestLazyNodesDataProviderDb TestSystemRouter TestSystemRouterDb TestFetchApi TestDocumentsModule TestDirectoryExplorer TestBufferCommands TestContextCommands TestDiag TestDiagnostics TestIdentity TestNet TestReplica TestCollab TestCollabNetwork TestUsers
+    DEPENDS TestInteraction TestBoard TestCollabWhiteboard TestItemsService TestInventoriesService TestEngine TestDatabasesService TestDatabaseBackup TestDatabaseQuery TestUiZones TestDocumentTabs TestReadingLayout TestPropertiesPanel TestClassManager TestHighlighters TestPagedTextEditor TestLazyTreeView TestLazyTreeWidget TestLazyNodesDataProviderDb TestSystemRouter TestSystemRouterDb TestFetchApi TestDocumentsModule TestDirectoryExplorer TestBufferCommands TestContextCommands TestDiag TestDiagnostics TestIdentity TestNet TestReplica TestCollab TestCollabNetwork TestTcpTransport TestChatRoomSync TestUserAuth TestChatClientStore TestUsers TestChatWidgets TestChatClient TestChatClientUi
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
 )

@@ -1,7 +1,9 @@
 #include "Content/CollabModule/widgets/collab_network_widget.h"
-#include "Content/CollabModule/services/collab_network_service.h"
+#include "Libs/CollabNet/collab_network_service.h"
 #include "Content/CollabModule/services/collab_host_service.h"
 #include "Content/CollabModule/widgets/guest_chat_dialog.h"
+#include "Libs/Engine/scripting/command_context.h"
+#include "Libs/Engine/scripting/system_options/system_option.h"
 
 #include <QCheckBox>
 #include <QClipboard>
@@ -23,6 +25,7 @@
 #include <QSet>
 #include <QSignalBlocker>
 #include <QSplitter>
+#include <QStandardItemModel>
 #include <QTabWidget>
 #include <QTimer>
 #include <QToolButton>
@@ -57,9 +60,16 @@ public:
 	CollabHostService* host = nullptr;
 	QCheckBox* enabledCheck = nullptr;
 	QCheckBox* discoveryCheck = nullptr;
+	QComboBox* transportCombo = nullptr;
+	QLabel* tcpModeInfoLabel = nullptr;
+	QLineEdit* addressEdit = nullptr;
+	QPushButton* connectAddressButton = nullptr;
 	QComboBox* natModeCombo = nullptr;
 	QLabel* natStatusValue = nullptr;
 	QPushButton* natCopyButton = nullptr;
+	QPushButton* natRefreshButton = nullptr;
+	QPushButton* manualExternalApplyButton = nullptr;
+	QPushButton* manualCodeButton = nullptr;
 	QLineEdit* manualExternalEdit = nullptr;
 	QLabel* statusValue = nullptr;
 	QLabel* peerIdValue = nullptr;
@@ -136,6 +146,34 @@ CollabNetworkWidget::CollabNetworkWidget(CollabNetworkService* service,
 	form->addRow(QStringLiteral("Состояние"), d->statusValue);
 	form->addRow(QStringLiteral("peerId"), d->peerIdValue);
 	form->addRow(QStringLiteral("Порт"), d->portValue);
+
+	d->transportCombo = new QComboBox(networkTab);
+	d->transportCombo->setObjectName(QStringLiteral("CollabNetworkTransport"));
+	d->transportCombo->addItem(QStringLiteral("GNS (P2P/ICE, по умолчанию)"),
+		QStringLiteral("gns"));
+	d->transportCombo->addItem(QStringLiteral("TCP/TLS комната (только подключение)"),
+		QStringLiteral("tcp"));
+	if (!CollabNetworkService::isGnsCompiledIn()) {
+		if (auto* itemModel = qobject_cast<QStandardItemModel*>(d->transportCombo->model())) {
+			if (auto* item = itemModel->item(0)) {
+				item->setEnabled(false);
+				item->setToolTip(QStringLiteral("Сборка без GNS"));
+			}
+		}
+		d->transportCombo->setToolTip(QStringLiteral(
+			"Сборка без GNS: доступен только транспорт TCP/TLS комнаты."));
+	}
+	form->addRow(QStringLiteral("Транспорт"), d->transportCombo);
+
+	auto* addressRow = new QHBoxLayout();
+	d->addressEdit = new QLineEdit(networkTab);
+	d->addressEdit->setObjectName(QStringLiteral("CollabNetworkAddressEdit"));
+	d->addressEdit->setPlaceholderText(QStringLiteral("host:port сервера комнаты (tcp://… или tls://…)"));
+	d->connectAddressButton = new QPushButton(QStringLiteral("Подключить"), networkTab);
+	d->connectAddressButton->setObjectName(QStringLiteral("CollabNetworkConnectAddress"));
+	addressRow->addWidget(d->addressEdit, 1);
+	addressRow->addWidget(d->connectAddressButton);
+	form->addRow(QStringLiteral("Адрес комнаты"), addressRow);
 	networkLayout->addLayout(form);
 	auto* actionColumn = new QVBoxLayout();
 	for (auto* button : { servicesButton, lobbyButton, guestButton, auditButton, invitesButton }) {
@@ -164,7 +202,7 @@ CollabNetworkWidget::CollabNetworkWidget(CollabNetworkService* service,
 	d->manualExternalEdit->setObjectName(QStringLiteral("CollabManualExternalAddress"));
 	d->manualExternalEdit->setPlaceholderText(QStringLiteral("Свой внешний host:port (если известен)"));
 	d->manualExternalEdit->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-	auto* manualExternalApply = new QPushButton(QStringLiteral("Задать"), natGroup);
+	auto* manualExternalApply = d->manualExternalApplyButton = new QPushButton(QStringLiteral("Задать"), natGroup);
 	manualExternalApply->setObjectName(QStringLiteral("CollabManualExternalApply"));
 	manualExternalApply->setFixedWidth(64);
 	manualExternalRow->addWidget(d->manualExternalEdit, 1);
@@ -176,7 +214,7 @@ CollabNetworkWidget::CollabNetworkWidget(CollabNetworkService* service,
 	d->natStatusValue->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
 	natLayout->addWidget(d->natStatusValue);
 	auto* natButtons = new QHBoxLayout();
-	auto* natRefresh = new QPushButton(QStringLiteral("↻"), natGroup);
+	auto* natRefresh = d->natRefreshButton = new QPushButton(QStringLiteral("↻"), natGroup);
 	natRefresh->setObjectName(QStringLiteral("CollabNetworkNatRefresh"));
 	natRefresh->setToolTip(QStringLiteral("Обновить маппинг NAT (UPnP / NAT-PMP) и повторить STUN-запрос"));
 	natRefresh->setFixedWidth(32);
@@ -184,7 +222,7 @@ CollabNetworkWidget::CollabNetworkWidget(CollabNetworkService* service,
 	d->natCopyButton->setObjectName(QStringLiteral("CollabNetworkNatCopyEndpoint"));
 	d->natCopyButton->setToolTip(QStringLiteral("Скопировать внешний адрес host:port"));
 	d->natCopyButton->setFixedWidth(32);
-	auto* manualCodeButton = new QPushButton(QStringLiteral("ICE-код"), natGroup);
+	auto* manualCodeButton = d->manualCodeButton = new QPushButton(QStringLiteral("ICE-код"), natGroup);
 	manualCodeButton->setObjectName(QStringLiteral("CollabNetworkManualCode"));
 	manualCodeButton->setToolTip(QStringLiteral(
 		"Ручной обмен кодами сигналинга RCSI1 без общего сервера"));
@@ -194,6 +232,13 @@ CollabNetworkWidget::CollabNetworkWidget(CollabNetworkService* service,
 	natButtons->addStretch(1);
 	natLayout->addLayout(natButtons);
 	networkLayout->addWidget(natGroup);
+	d->tcpModeInfoLabel = new QLabel(QStringLiteral(
+		"TCP-режим комнаты: используйте адрес сервера host:port. Настройки GNS P2P/ICE, "
+		"ручного сигналинга и NAT-маппинга в этом режиме не применяются."), networkTab);
+	d->tcpModeInfoLabel->setObjectName(QStringLiteral("CollabNetworkTcpModeInfo"));
+	d->tcpModeInfoLabel->setWordWrap(true);
+	d->tcpModeInfoLabel->setVisible(false);
+	networkLayout->addWidget(d->tcpModeInfoLabel);
 	auto* devToolsButton = new QToolButton(networkTab);
 	devToolsButton->setObjectName(QStringLiteral("CollabNetworkDevTools"));
 	devToolsButton->setText(QStringLiteral("🧪  DevTools"));
@@ -477,6 +522,40 @@ CollabNetworkWidget::CollabNetworkWidget(CollabNetworkService* service,
 		dialog.exec();
 		d->service->setManualSignalingEnabled(previousManual);
 	});
+	connect(d->transportCombo, &QComboBox::currentIndexChanged, this,
+		[this](int index) {
+			if (d->updating || !d->service || index < 0 || !d->service->globalContext()) {
+				return;
+			}
+			const QString kind = d->transportCombo->itemData(index).toString();
+			if (!CollabNetworkService::isGnsCompiledIn()
+				&& kind == QLatin1String("gns")) {
+				refresh();
+				return;
+			}
+			d->service->globalContext()->setVariable(
+				QString::fromLatin1(SystemOptions::kCollabTransport), kind);
+			emit statusMessage(kind == QLatin1String("tcp")
+				? QStringLiteral("Выбран транспорт TCP/TLS комнаты — укажите адрес host:port для подключения.")
+				: QStringLiteral("Выбран транспорт GNS (P2P/ICE)."), false);
+			refresh();
+		});
+	auto connectAddress = [this] {
+		if (!d->service || !d->addressEdit) {
+			return;
+		}
+		QString error;
+		const QString address = d->addressEdit->text().trimmed();
+		if (address.isEmpty() || !d->service->connectTo(address, QString(), &error)) {
+			emit statusMessage(error.isEmpty()
+				? QStringLiteral("Укажите адрес сервера комнаты в формате host:port.") : error, true);
+			return;
+		}
+		emit statusMessage(QStringLiteral("Подключение к %1 запущено.").arg(address), false);
+		refresh();
+	};
+	connect(d->connectAddressButton, &QPushButton::clicked, this, connectAddress);
+	connect(d->addressEdit, &QLineEdit::returnPressed, this, connectAddress);
 	connect(d->discoveryCheck, &QCheckBox::toggled, this, [this](bool checked) {
 		if (d->updating || !d->service) {
 			return;
@@ -644,19 +723,51 @@ CollabNetworkService* CollabNetworkWidget::service() const {
 void CollabNetworkWidget::refresh() {
 	if (!d->service) {
 		d->enabledCheck->setEnabled(false);
+		d->connectAddressButton->setEnabled(false);
+		d->addressEdit->setEnabled(false);
+		d->transportCombo->setEnabled(false);
 		d->statusValue->setText(QStringLiteral("недоступно"));
 		return;
 	}
 
+	const QString selectedKind = d->service->globalContext()
+		? d->service->globalContext()->variable(
+			QString::fromLatin1(SystemOptions::kCollabTransport),
+			CollabNetworkService::defaultTransportKind()).toString().trimmed().toLower()
+		: CollabNetworkService::defaultTransportKind();
+	const bool tcpMode = selectedKind == QLatin1String("tcp")
+		|| (!CollabNetworkService::isGnsCompiledIn()
+			&& d->service->transportKind() != QLatin1String("gns")
+			&& selectedKind != QLatin1String("loopback"));
+
 	d->updating = true;
 	d->enabledCheck->setChecked(d->service->isNetworkEnabled());
 	d->discoveryCheck->setChecked(d->service->isDiscoveryEnabled());
+	d->discoveryCheck->setEnabled(!tcpMode);
+	d->discoveryCheck->setToolTip(tcpMode
+		? QStringLiteral("LAN-обнаружение не применяется в TCP-режиме комнаты — подключайтесь по host:port сервера.")
+		: QStringLiteral("Автоматически искать узлы в локальной сети и объявлять себя маяком. "
+			"По умолчанию выключено и не зависит от сетевого режима; подключение по адресу работает всегда."));
+	const int transportIndex = d->transportCombo->findData(selectedKind);
+	if (transportIndex >= 0) {
+		d->transportCombo->setCurrentIndex(transportIndex);
+	}
+	d->natModeCombo->setEnabled(!tcpMode);
+	d->manualExternalEdit->setEnabled(!tcpMode);
+	d->manualExternalApplyButton->setEnabled(!tcpMode);
+	d->natRefreshButton->setEnabled(!tcpMode);
+	d->manualCodeButton->setEnabled(!tcpMode);
+	d->tcpModeInfoLabel->setVisible(tcpMode);
+	d->connectAddressButton->setEnabled(true);
+	d->addressEdit->setEnabled(true);
 	const int natIndex = d->natModeCombo->findData(d->service->natMode());
 	if (natIndex >= 0) {
 		d->natModeCombo->setCurrentIndex(natIndex);
 	}
-	d->natStatusValue->setText(d->service->natStatusText());
-	if (!d->manualExternalEdit->hasFocus()) {
+	d->natStatusValue->setText(tcpMode
+		? QStringLiteral("Режим TCP-комнаты: NAT/STUN и ICE не используются.")
+		: d->service->natStatusText());
+	if (!d->manualExternalEdit->hasFocus() && !tcpMode) {
 		d->manualExternalEdit->setText(d->service->manualExternalAddress());
 	}
 	d->natCopyButton->setEnabled(!d->service->externalEndpointText().isEmpty());

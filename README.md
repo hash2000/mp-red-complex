@@ -5,15 +5,15 @@
 Тема и yaml-приложение на один запуск (перекрывают профиль пользователя):
 
 ```text
-Launcher.exe --theme dark --application base
-Launcher.exe -t dark -a singletone
+RedComplexLauncher.exe --theme dark --application base
+RedComplexLauncher.exe -t dark -a singletone
 ```
 
 Обслуживание рабочей конфигурации:
 
 ```text
-Launcher.exe --system-check-reset   # только файлы из Configurations, без удаления
-Launcher.exe --system-hard-reset    # архив текущей конфигурации + полное обновление
+RedComplexLauncher.exe --system-check-reset   # только файлы из Configurations, без удаления
+RedComplexLauncher.exe --system-hard-reset    # архив текущей конфигурации + полное обновление
 ```
 
 В запущенном приложении те же действия доступны командами

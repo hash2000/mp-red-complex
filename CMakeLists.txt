@@ -3,8 +3,18 @@ cmake_policy(SET CMP0146 NEW)
 
 project(RedComplex LANGUAGES CXX)
 
+if(ANDROID)
+	set(RedComplex_ENABLE_GNS_DEFAULT OFF)
+else()
+	set(RedComplex_ENABLE_GNS_DEFAULT ON)
+endif()
+option(RedComplex_ENABLE_GNS "Поддержка GameNetworkingSockets (P2P/ICE) в сетевом слое" ${RedComplex_ENABLE_GNS_DEFAULT})
+if(ANDROID AND RedComplex_ENABLE_GNS)
+	message(FATAL_ERROR "RedComplex_ENABLE_GNS=ON не поддерживается для Android: GNS пакет не кросс-собран для Android ABI. Используйте RedComplex_ENABLE_GNS=OFF (по умолчанию).")
+endif()
+
 if(WIN32)
-	# Компилятор ресурсов нужен для значка Launcher.exe.
+	# Компилятор ресурсов нужен для значка RedComplexLauncher.exe.
 	enable_language(RC)
 endif()
 
@@ -44,9 +54,14 @@ include_directories(
 
 message(STATUS "RedComplex_SOURCE_DIR: ${RedComplex_SOURCE_DIR}")
 
-enable_testing()
+if(NOT ANDROID)
+	enable_testing()
+endif()
 add_subdirectory(src)
-# Служебные цели (IconGenerator) собираются только по требованию.
-add_subdirectory(src/Tools)
-add_subdirectory(tests)
+if(NOT ANDROID)
+	# Служебные цели (IconGenerator) собираются только по требованию.
+	add_subdirectory(src/Tools)
+	# Qt6::Test и host-тесты не подключаются в Android-конфигурации.
+	add_subdirectory(tests)
+endif()
 

@@ -5,7 +5,7 @@
 #include "Content/CollabModule/storage/board_database_storage.h"
 #include "Content/CollabModule/storage/collab_replica_storage.h"
 #include "Content/CollabModule/storage/collab_media_store.h"
-#include "Content/CollabModule/services/collab_network_service.h"
+#include "Libs/CollabNet/collab_network_service.h"
 #include "Content/CollabModule/services/collab_names_service.h"
 #include "Content/UsersModule/services/users_service.h"
 #include "Libs/Collab/access/access_messages.h"

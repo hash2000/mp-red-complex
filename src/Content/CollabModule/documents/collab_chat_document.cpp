@@ -1,5 +1,5 @@
 #include "Content/CollabModule/documents/collab_chat_document.h"
-#include "Content/CollabModule/chat/chat_theme.h"
+#include "Libs/ChatWidgets/chat_theme.h"
 #include "Content/CollabModule/services/collab_host_service.h"
 #include "Content/CollabModule/services/sticker_pack_service.h"
 #include "Content/CollabModule/storage/collab_chat_storage.h"

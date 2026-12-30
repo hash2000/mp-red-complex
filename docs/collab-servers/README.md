@@ -14,7 +14,8 @@
 - **Дата:** 2026-12-15, дополнение — 2026-12-16, ревизия UI/тегов — 2026-12-17,
   ревизия фактического состояния — 2026-12-30 (шаг 24).
 - **Область:** `Content/CollabModule`, `Libs/Collab`, `Libs/Net`,
-  точечные правки `Libs/Diag`, `Content/DiagnosticsModule`, `src/Launcher`
+  точечные правки `Libs/Diag`, `Content/DiagnosticsModule`,
+  `src/Executable/RedComplexLauncher` (бывший `src/Launcher`)
   и `src/Servers` (по плану шагов 16–24).
 - **Опирается на:** [ADR сетевого слоя](../networking/README.md),
   [Board](../board/README.md), [Документы](../documents/README.md),
@@ -87,7 +88,7 @@
 > входа из «Сети» и «Сервиса», теги без `collab-shared-doc`, `collab-invite
 > action=open`). Прогон на 2026-12-29: наборы `collab` (3 исполняемых теста, в
 > `TestCollabNetwork` 70 функций), `net`, `ui` (7 исполняемых тестов) и `engine`
-> — 100% зелёные; цель `Launcher` собирается. В коде также реализована серверная
+> — 100% зелёные; цель `RedComplexLauncher` (тогда `Launcher`) собирается. В коде также реализована серверная
 > и автотестовая часть **шага 19** (NAT/ICE: см. статус в строке 19 таблицы
 > раздела 20 и блок «Статус реализации» в разделе 24; ручной полевой стенд в
 > двух реальных сетях ещё не выполнялся). Ниже в этом разделе сохранён текст среза на
@@ -100,6 +101,13 @@
 CMake/manifest-файлам и тестовым слотам.
 
 ### Что осталось — проверка предположения
+
+> **Исторический срез на 2026-12-28.** Весь подраздел ниже (включая пункты про
+> отсутствие `CollabRoom` в `src/Servers`, отсутствие `standby` колонок, старые
+> `authority-*` и т. п.) сохранён как снимок проекта до шагов 20–24 и дополнения
+> TCP/TLS от 2026-12-30. Актуальное состояние см. в блоках статуса выше и в
+> разделах «Фактическое состояние на 2026-12-30», «Актуальное дополнение
+> (2026-12-30)» и статусных шапках разделов 25–29.
 
 Перечисленные в запросе остатки шагов 9–10 действительно не завершены, но
 предположение «остались только они» неполное:
@@ -348,6 +356,201 @@ UI-модель, фактически присутствующая в дерев
 - управление — «Сеть», «Сервисы», «Сервис», дополненные «Лобби», «Гостевая
   комната», «Аудит» и «Приглашениями» (`collab-invites`, шаг 18 реализован).
 
+## Актуальное дополнение (2026-12-30): TCP/TLS транспорт `CollabRoom` и надёжный sync чата
+
+Этот раздел описывает **текущее** поведение `CollabRoom`/`CollabRoomServer` и
+приоритетнее одноимённых пунктов ниже, где `CollabRoom` описан как работающий
+только на GNS или только с `syncHistory(500)`. Подробности мобильного клиента —
+в [документе мобильного чата](../mobile-chat/README.md).
+
+### Транспорт сервера: `gns` по умолчанию, `tcp` по выбору
+
+`CollabRoomServer` больше не создаёт `GnsPeerTransport` безусловно:
+
+- `--transport gns|tcp` (по умолчанию `gns` — текущее поведение не ломается).
+  На сервер можно передать внешний `CollabRoomServer::TransportFactory`
+  (`setTransportFactory` до `start()`), что используют интеграционные тесты и
+  специальная композиция.
+- `tcp` поднимает новый многоклиентский `TcpPeerTransport` (`src/Libs/Net/tcp/`)
+  в серверном режиме (`IPeerTransport`) на `QTcpServer`/`QSslSocket` поверх
+  стандартного `PeerConnection` handshake и `CollabE2ESession`. Старый парный
+  `RelayServer` (`paired`) здесь не используется. Прямого моста между GNS mesh и
+  TCP room нет: клиенты, желающие попасть в TCP-комнату, подключаются к ней в
+  TCP-режиме (desktop — явным выбором `collab.transport = tcp` + адрес `host:port`,
+  мобильный клиент — режимом TCP/TLS по умолчанию).
+- `CollabNetworkService` тоже выносится из монолитного UI-модуля в non-UI цель
+  `RedComplexCollabNet` (`src/Libs/CollabNet/`) и может работать без GNS: все
+  обращения к `GnsPeerTransport`/`dynamic_cast`/P2P custom signaling защищены
+  `#if defined(REDCOMPLEX_WITH_GNS)`. При выключенном `RedComplex_ENABLE_GNS`
+  GNS-only операции клиента возвращают понятный отказ, а `--transport gns` на
+  сервере — отказ старта с подсказкой переключиться на `--transport tcp`.
+  Общий набор каналов и features берётся из `CollabDefaults::defaultChannelSpecs()` /
+  `CollabDefaults::defaultCollabFeatures()` (`Libs/Collab/collab_channels.h`).
+
+### Параметры запуска `CollabRoom.exe`
+
+| Параметр | Значение по умолчанию | Назначение |
+|---|---|---|
+| `--transport gns\|tcp` | `gns` | Выбор транспорта сервера комнат |
+| `--port <порт>` | `0` (эфемерный) | TCP-порт `TcpPeerTransport` (или listen port GNS); фактический порт — в `COLLAB_ROOM_READY port=<p>` и `<data-dir>/port` |
+| `--bind <адрес>` | `0.0.0.0` / `Any` (все интерфейсы) | Адрес привязки TCP-слушателя (ранее парсился, но игнорировался; для эмулятора/других машин сервер должен слушать доступный интерфейс, а не только `127.0.0.1`) |
+| `--tls-cert <путь PEM>` | — | Сертификат сервера для `--transport tcp` (при включённом TLS) |
+| `--tls-key <путь PEM>` | — | Закрытый ключ сервера (PEM) |
+| `--insecure-dev` | выключен | Явный dev-only режим **открытого TCP без TLS** на LAN. По умолчанию выключен: без `--insecure-dev` TCP-сервер требует TLS и файлы `--tls-cert`/`--tls-key`, иначе отказывается стартовать. При включении печатает громкое `qWarning()` предупреждение и помечает `insecureTcp`/`transport` в статусе |
+| `--room-password-file <путь>` | — | Файл пароля комнаты, проверяемого handshake (`PeerConnection`) |
+| `--data-dir`, `--key-file`, `--db-key-file`, `--config`, `--import-room`, `--name`, `--max-participants`, `--max-peers` | прежние | Без изменений (`server.seed`, `db.key`, `room.db` — как раньше) |
+
+`--upnp` применяется только к GNS-режиму. В `status`/`status.json` добавлены поля
+транспорта; ключ TLS, `dbKeyHex`, пароли комнаты, seed-фразы и содержимое
+`server.seed` **никогда не пишутся в лог, stdout или `status.json`**. Параметра
+`--password` в argv по-прежнему нет (секрет не попадает в командную строку и
+список процессов).
+
+Пример dev-запуска для эмулятора Android (TLS отключён **только** для теста LAN):
+
+```powershell
+./build/x64-Clang-Debug/CollabRoom.exe --transport tcp --insecure-dev --bind 0.0.0.0 --port 49000 --data-dir D:/temp/chat-room --room-password-file D:/temp/room.pass --config D:/temp/chat-room.json
+```
+
+Из эмулятора Android хост машины разработчика доступен как `10.0.2.2` (не
+`127.0.0.1`); сервер при этом слушает `0.0.0.0`. На физическом телефоне указывается
+реальный сетевой адрес сервера. Пример production TLS:
+
+```powershell
+CollabRoom.exe --transport tcp --bind 0.0.0.0 --port 49000 --tls-cert server.pem --tls-key server.key --data-dir /srv/redcomplex-room --room-password-file /srv/room.pass --config rooms.json
+```
+
+### Протокол чата: старый и новый одновременно
+
+Сервер сохраняет прежний протокол (`catalog-request`, `sync-request` →
+`room->peers` + `access-effective` + снапшоты + `journal->syncHistory(500)` отдельными
+сообщениями `chat-message` с `sync=true`, `service-leave`, `chat-message` на
+канале 0). Старые desktop-клиенты (`CollabHostService` и прямой старый
+протокольный клиент) продолжают работать как раньше; новые поля JSON
+(`serverSeq`) игнорируются старым `ChatMessage::fromJson`, а неизвестные типы
+сообщений (`chat-joined`, `chat-ack`, `chat-error` и др.) старыми клиентами
+молча пропускаются.
+
+Новый протокол (кодеки `ChatSyncMessages` в `Libs/Collab/chat/chat_sync_messages.*`,
+конверт `"v": 1`, `"type"`, передача на канале 0 через E2E `network->send`):
+
+- **`chat-join`** (`service`) — вход в конкретную chat room по `serviceId` без
+  снимков доски/текста. Проверяет существование комнаты, её `enabled`,
+  trustMode/членство (`owner` или `roles` для `trustMode != open`, как в
+  `syncToMember`) и право `canView` через общие `RoomBoardRules`. Успешные
+  пиры добавляются в `room.chatSubscribers` (онлайн-подписка, отдельную от
+  `room->peers`).
+- **`chat-joined`** (`service`, `role`, `canSend`, `latestSeq`,
+  `oldestAvailableSeq`) — подтверждение входа, роль, право отправки и границы
+  серверной последовательности.
+- **`chat-sync-request`** (`service`, `afterSeq`, `limit`) — запрос страницы.
+  Каждый запрос **повторно проверяет** существование и включённость комнаты,
+  членство/роли и `canView`: однажды угаданный `serviceId` не даёт бесконечного
+  доступа к чужому чату. Сервер зажимает `limit` в `1..500` (по умолчанию 200).
+- **`chat-sync-page`** (`service`, `messages[]`, `nextCursor`, `hasMore`,
+  `oldestAvailableSeq`) — записи упорядочены по возрастанию `serverSeq`, каждая
+  несёт свой `serverSeq`. Помимо `limit` сервер ограничивает страницу байтовым
+  бюджетом (`kMaxChatSyncPageBytes` ≈ 48 КиБ, всегда хотя бы 1 запись), чтобы
+  JSON страницы никогда не превысил лимит кадра `ChannelData` (65532 байта).
+  `nextCursor` — `serverSeq` последней записи страницы (или входной `afterSeq`
+  для пустой страницы).
+- **`chat-ack`** (`service`, `messageId`, `serverSeq`, `duplicate`) — отправляется
+  автору **только после commit** в `room.db` (либо сразу при дубликате).
+- **`chat-error`** (`service`, `code`, `reason`, `retryable`, опциональный
+  `messageId`) — отказ входа/синхронизации или nack конкретного сообщения:
+  `room-not-found`, `room-disabled`, `access-denied`, `invalid-message` — с
+  `retryable: false`; `store-error` — с `retryable: true`. Поле `messageId`
+  позволяет клиенту связать ошибку с конкретной записью своего outbox и не
+  зациклить повторы постоянных ошибок.
+
+Правила рассылки и подписок:
+
+- live `chat-message` рассылается на канале 0 объединению `room->peers` и
+  `room->chatSubscribers` **без дублей получателю** (если пир входит в оба набора,
+  он получает ровно одну копию), с серверными `fromAuthor=true`, `sync=false` и
+  `serverSeq`. Это значит, что новый `ChatClientSession` и старый клиент,
+  подключённые к одной комнате, видят общие live text-сообщения в обе стороны.
+- `service-leave` удаляет пира из обоих наборов активных подписок;
+  `onPeerDisconnected` тоже очищает пира из обоих наборов. Членство в сервисе и
+  роли в `room_roles` (БД) **не удаляются**: офлайн-пользователь просто offline,
+  а не исключённый участник.
+- Потеря TCP-сокета/таймаут `PeerConnection` означает только конец текущей
+  транспортной сессии; при повторном подключении клиент проходит handshake и
+  догружает историю с последнего сохранённого локального курсора.
+
+### Персистентный `serverSeq`, транзакции и дедупликация в `room.db`
+
+`room.db` по-прежнему открывается только через прямой `sqlite3` C API SQLCipher
+(`SqlCipherRoomStore`), **без `QSqlDatabase`/`QSQLITE`**. Схема версионируется
+(`room_schema_version` и `PRAGMA user_version`): версия 1 → **2** миграцией в
+одной транзакции (`BEGIN IMMEDIATE` … `COMMIT`, при ошибке `ROLLBACK`):
+
+- в `room_chat` добавляется колонка `server_seq INTEGER NOT NULL DEFAULT 0`;
+  существующие строки получают монотонный `server_seq = id` (`id` —
+  AUTOINCREMENT rowid, поэтому старые сообщения получают строго возрастающие
+  `serverSeq` и не теряются); создаётся уникальный индекс
+  `(service_id, server_seq)` (плюс прежний `(service_id, message_id)`);
+- создаётся таблица счётчика `room_chat_seq(service_id PRIMARY KEY, last_seq)`
+  и инициализируется по `MAX(server_seq)` существующих записей.
+
+Приём `chat-message` на сервере (`CollabRoomCore`):
+
+1. Проверка `ChatMessage::fromJson` (непустые `id`/`service`/`author` в исходном
+   JSON, непустой текст ≤ `ChatMessages::kMaxTextLength` = 4096), членства в
+   активных наборах комнаты, `chat.send` и включённости комнаты.
+2. Сервер назначает окончательные `author` (subject сессии — клиентский `author`
+   подделать нельзя), `serviceId`, `timestampMs`, `storageId`, `color`,
+   `version = 1`, `deleted = false`, `fromAuthor = true`, `sync = false`.
+3. В одной транзакции SQLite (`appendChatMessageWithSeq`):
+   - если `(serviceId, messageId)` уже есть — строка не вставляется, читается
+     существующий `serverSeq`, транзакция завершается без новой записи;
+   - иначе инкрементируется `room_chat_seq` комнаты, запись вставляется с
+     `server_seq` и полным `payload_json`, `COMMIT`.
+4. При дубликате: клиенту возвращается `chat-ack` с **прежним** `serverSeq` и
+   `duplicate=true`, повторная рассылка live-сообщения **не выполняется**.
+5. При новой записи: только после `COMMIT` обновляется in-memory `ChatJournal`,
+   выполняется live-рассылка объединению подписчиков с `serverSeq` и автору
+   отправляется `chat-ack`.
+
+Так сценарий «запись закоммичена в БД, сервер упал или ACK потерян до клиента →
+клиент повторил тот же `messageId`» оставляет в `room.db` ровно одну запись с
+одним `serverSeq` и даёт клиенту подтверждение при повторе.
+
+`chat-sync-request` читает страницы **напрямую из `room.db`** через
+`SqlCipherRoomStore::loadChatPage` (`WHERE service_id=? AND server_seq > ? ORDER BY
+server_seq ASC LIMIT n+1` и проверка остатка), а **не** из `ChatJournal`. Поэтому
+история глубже 1000 последних записей (срез `loadRecentChat(..., 1000)` при
+старте) и глубже снимка `syncHistory(500)` полностью доступна новому клиенту.
+При отсутствии скрытой ретенции сообщения на сервере не удаляются; если когда-либо
+будет включена квота и `oldestAvailableSeq` окажется больше клиентского курсора
+(или возникнет дыра в `serverSeq`), клиент явно сообщает в UI, что часть старой
+истории недоступна на сервере, а не выдаёт синхронизацию за полную.
+
+### Реальная модель шифрования (важно для формулировок)
+
+Между клиентом и сервером комнаты действует `CollabE2ESession` поверх транспорта
+плюс TLS на `TcpPeerTransport`. Сервер расшифровывает сообщения для проверки ACL,
+валидации, назначения автора и `serverSeq` и хранит их в **своём** SQLCipher
+`room.db` (`--db-key-file` / `COLLAB_ROOM_DB_KEY`). Это **не** сквозной E2E
+«от клиента до клиента без доступа сервера»: сервер комнаты доверенный в
+пределах своей БД и процесса. Полная модель защиты клиентского кэша — в
+[мобильном чате](../mobile-chat/README.md).
+
+### Статус старых пунктов раздела 28
+
+- Упоминания ниже, что сервер «собирает только `GnsPeerTransport`» и что
+  `--bind` ничего не делает — исторические формулировки среза до 2026-12-30;
+  актуальный выбор транспорта, `--bind` и TLS описаны выше.
+- Пункт подэтапа 23.3 «страницы старой истории по запросу» закрыт для
+  text-сообщений протоколом `chat-sync-request`/`chat-sync-page` поверх
+  `room.db`. Для **старого** `sync-request` поведение `syncHistory(500)` при
+  входе намеренно сохранено для обратной совместимости (старый клиент может
+  дополнительно догрузить более старое от нового сервера только если сам
+  поддержит новый запрос — текущий старый `CollabHostService` использует
+  прежний входной срез 500 и ограниченную локальную ленту 1000). Медиа-вложения
+  на выделенном сервере по-прежнему вне MVP; text-only мобильный клиент их не
+  отправляет.
+
 ## 1. Что уже есть
 
 Актуальная таблица стартовых компонентов на 2026-12-28:
@@ -455,7 +658,7 @@ Libs/Collab
 | `src/Libs/Collab/locks/lock_registry.h/.cpp` | аренды блокировок, LWW, TTL |
 | `src/Libs/Collab/collab_presence.h/.cpp` (расширение) | курсор, выделение, область видимости, `seq`, TTL, latest-wins |
 | `src/Libs/Collab/presence/fanout_router.*` (этап 5) | суперпир-ретранслятор: привязка детей, пересылка, дедупликация |
-| `src/Content/CollabModule/services/collab_network_service.*` | режим сети, транспорт, обнаружение, каталоги пиров |
+| `src/Libs/CollabNet/collab_network_service.*` | режим сети, транспорт, обнаружение, каталоги пиров |
 | `src/Content/CollabModule/services/collab_host_service.*` | рантайм сервисов, маршрутизация, резерв, передача |
 | `src/Content/CollabModule/services/collab_access_service.*` | политики, проверки, аудит |
 | `src/Content/CollabModule/services/collab_names_service.*` | локальные псевдонимы, порядок отображения имени |
@@ -2233,14 +2436,14 @@ UI-проверки: документы и их контексты, редакт
    - рядом с `kCollabDiscovery` добавить
      `constexpr bool kCollabDiscoveryDefault = false;` (по образцу остальных
      `kCollab*Default` констант).
-2. `src/Content/CollabModule/services/collab_options.cpp`:
+2. `src/Libs/CollabNet/collab_options.cpp`:
    - в `registerCollabSystemOptions` зарегистрировать `kCollabDiscovery` с
      `defaultValue = SystemOptions::kCollabDiscoveryDefault` (сейчас `true`
      захардкожен строкой `SystemOptionType::Boolean, true`);
    - заголовок «Автообнаружение в локальной сети», описание — «Автоматически
      искать узлы рядом и отвечать на их маяки. По умолчанию выключено и не
      включается вместе с сервером».
-3. `src/Content/CollabModule/services/collab_network_service.h/.cpp`:
+3. `src/Libs/CollabNet/collab_network_service.h/.cpp`:
    - в `Private::startTransport` заменить `readBool(SystemOptions::kCollabDiscovery, true)`
      на `readBool(SystemOptions::kCollabDiscovery, SystemOptions::kCollabDiscoveryDefault)` —
      безопасный fallback даже в тестовом контексте без `applyDefaults`;
@@ -2696,7 +2899,7 @@ QString inviteStatusTitle(InviteStatus status);     // Активно|Исчер
      `printSuccess` (как в других документах модуля), открытие сервиса через
      `controller->execute("documents action=create, target=collab-service, id=...")`
      (id — hex/UUID без пробелов, либо безопасное экранирование кавычками).
-3. `src/Launcher/widgets_builder.cpp`:
+3. `src/Executable/RedComplexLauncher/widgets_builder.cpp`:
    - `registry->registerFactory({ "Content.Collab.CollabInvitesDocument",
      "collab-invites", /*singletone*/ true, QStringLiteral("Приглашения") }, ...)`
      с `requiredService<CollabHostService>`; конструктор принимает `(host, parent)`
@@ -4606,8 +4809,9 @@ STUN `host:port` через запятую; дефолт определяетс�
 >   в хранилище с дебаунсом 2 с в `tick()` и принудительно в `flushAll()` при
 >   остановке/`quit`; сообщения чата и роли пишутся синхронно.
 > - Цель `src/Servers/CollabRoom/` (`CollabRoomServerCore` статическая библиотека и
->   `CollabRoom.exe` на `QCoreApplication`, тонкий `main.cpp`): собирает
->   `GnsPeerTransport` напрямую, `CollabE2ESession` с `IdentityCollabCrypto`
+>   `CollabRoom.exe` на `QCoreApplication`, тонкий `main.cpp`): транспорт выбирается
+>   `--transport gns|tcp` (`GnsPeerTransport` по умолчанию или новый
+>   `TcpPeerTransport`; см. «Актуальное дополнение (2026-12-30)» выше), `CollabE2ESession` с `IdentityCollabCrypto`
 >   (сервер — `groupAuthority`, пиры без `collab.e2e.v1` отключаются) и `CollabRoomCore`.
 >   `LINK_LIBRARIES` цели проверен по `build.ninja`: нет ни `Qt6Widgets`, ни `Qt6Gui`,
 >   ни `DocumentsUI`, ни `Engine`, ни `Board`.
@@ -4629,7 +4833,9 @@ STUN `host:port` через запятую; дефолт определяетс�
 >   Пароль комнаты транспорта задаётся `--room-password-file` и проверяется самим
 >   `PeerConnection`. Флаги: `--port` (`0` — эфемерный; фактический пишется строкой
 >   `COLLAB_ROOM_READY port=<p> peerId=<hex> pid=<pid>` в stdout, в `<data-dir>/port` и
->   `status.json`), `--name`, `--bind`, `--data-dir`, `--config`, `--import-room`,
+>   `status.json`), `--name`, `--bind` (для TCP адрес привязки слушателя; с 2026-12-30
+>   действительно используется), `--transport gns|tcp` (по умолчанию `gns`),
+>   `--tls-cert`/`--tls-key` и dev-only `--insecure-dev` (см. актуальный раздел выше), `--data-dir`, `--config`, `--import-room`,
 >   `--discovery` (`false` по умолчанию), `--upnp` (`NatPortMapper` маппинг с
 >   повтором каждые 20 минут), `--max-participants`, `--max-peers` (2–256, без
 >   профильного зажима 64, с предупреждением в help про модель отдачи). Сервисы
@@ -5093,7 +5299,7 @@ STUN `host:port` через запятую; дефолт определяетс�
 >   (ошибка одного contributor пишется как `{ "error": ... }` в его ключ и не
 >   ломает архив; формат ZIP и `DiagnosticsBundle` не менялся). В манифесте секция
 >   лежит по пути `extra.collab` (`manifest["extra"]["collab"]`).
->   Регистрация — в `ServicesFactory` (`src/Launcher/services.cpp`) в фабрике
+>   Регистрация — в `ServicesFactory` (`src/Executable/RedComplexLauncher/services.cpp`) в фабрике
 >   `CollabHostService`: до первого создания `CollabHostService` contributor не
 >   регистрируется и сеть ради диагностики не создаётся; после создания
 >   регистрируется лямбда с `QPointer<CollabHostService>` (при разрушении хоста
@@ -5148,7 +5354,7 @@ STUN `host:port` через запятую; дефолт определяетс�
 >   `TestUiZones::documentContentDoesNotStretchWindow` — 3 passed, 0 failed),
 >   `engine` (1/1), `board` (1/1), `diag` (2/2: `TestDiag` и `TestDiagnostics`),
 >   `replica` (1/1), `identity` (1/1) — все **100% tests passed**. Сборка
->   `Launcher.exe` и `CollabRoom.exe` проходит. Полный прогон всех 37 тестовых
+>   `RedComplexLauncher.exe` и `CollabRoom.exe` проходит. Полный прогон всех 37 тестовых
 >   исполняемых файлов репозитория в одной команде дал 36/37 passed
 >   (`TestCollabNetwork` — 45 с, passed): единственное падение — внешний тест
 >   записи минидампа `TestDiag::testCrash_HelperProcessCrashProducesDump`
@@ -5235,7 +5441,7 @@ STUN `host:port` через запятую; дефолт определяетс�
   `DiagnosticsService` ничего не знает о `CollabHostService` (и знать не
   должно: не вводить зависимость `DiagnosticsModule` → `CollabModule`).
 - Связать их в **`Launcher`**, который уже знает оба сервиса и отвечает за
-  композицию (`src/Launcher/services.cpp` `ServicesFactory` / `app_controller.cpp`):
+  композицию (`src/Executable/RedComplexLauncher/services.cpp` `ServicesFactory` / `app_controller.cpp`):
   1. В `DiagnosticsService` (`diagnostics_service.h/.cpp`) добавить:
      - `using BundleContributor = std::function<QJsonObject()>;`
      - `void registerBundleContributor(const QString& key, const BundleContributor& contributor);`
@@ -5358,7 +5564,7 @@ STUN `host:port` через запятую; дефолт определяетс�
      реальный Qt event loop и сигналы без хрупких 50 процессов.
 3. **Ручной многопроцессный стенд (выполняется на приёмке шага, инструкция и
    ожидаемые числа фиксируются в отчёте шага):**
-   - два режима: (a) два процесса `Launcher.exe` на двух реальных машинах
+   - два режима: (a) два процесса `RedComplexLauncher.exe` на двух реальных машинах
      (или два процесса на одной машине с разными профилями и разными
      `userHash` — не одним аккаунтом, см. риск 2) для проверки failover
      и NAT, и (b) 50+ клиентских соединений к `CollabRoom` через тестовый

@@ -1,5 +1,5 @@
 #include "Content/CollabModule/storage/collab_chat_storage.h"
-#include "Content/CollabModule/chat/collab_chat_message.h"
+#include "Libs/ChatWidgets/collab_chat_message.h"
 #include "Content/CollabModule/services/collab_host_service.h"
 
 #include <QDebug>

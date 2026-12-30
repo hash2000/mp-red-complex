@@ -4,7 +4,7 @@
 	Проверяет весь путь отчёта о падении: SEH, fast-fail и переполнение стека.
 
 .DESCRIPTION
-	Сценарий 1 — приложение: Launcher запускается с `diag action=crash-test`,
+	Сценарий 1 — приложение: RedComplexLauncher запускается с `diag action=crash-test`,
 	падение обрабатывает внешний обработчик (RedComplexCrashHandler.exe).
 
 	Сценарии 2 и 3 — fast-fail и переполнение стека: их не ловит SEH-фильтр,
@@ -194,19 +194,19 @@ function Copy-CrashTestArtifacts {
 $root = Get-RedComplexRepositoryRoot
 $build = Resolve-RedComplexBuildDirectory -BuildDirectory $BuildDirectory
 
-$launcher = Join-Path $build 'Launcher.exe'
+$launcher = Join-Path $build 'RedComplexLauncher.exe'
 if (-not (Test-Path -LiteralPath $launcher)) {
-	$found = Get-ChildItem -LiteralPath $build -Filter 'Launcher.exe' -Recurse -File -ErrorAction SilentlyContinue |
+	$found = Get-ChildItem -LiteralPath $build -Filter 'RedComplexLauncher.exe' -Recurse -File -ErrorAction SilentlyContinue |
 		Select-Object -First 1
 	if (-not $found) {
-		throw "Не найден Launcher.exe в '$build'. Соберите цель Launcher."
+		throw "Не найден RedComplexLauncher.exe в '$build'. Соберите цель RedComplexLauncher."
 	}
 	$launcher = $found.FullName
 }
 
 $crashHandler = Join-Path (Split-Path -Parent $launcher) 'RedComplexCrashHandler.exe'
 if (-not (Test-Path -LiteralPath $crashHandler)) {
-	throw "Не найден RedComplexCrashHandler.exe рядом с Launcher.exe. Его собирает цель Launcher."
+	throw "Не найден RedComplexCrashHandler.exe рядом с RedComplexLauncher.exe. Его собирает цель RedComplexLauncher."
 }
 
 $helper = Join-Path $build 'TestCrashHelper.exe'
@@ -244,7 +244,7 @@ $scenarios = @()
 
 try {
 	# --- Сценарий 1: приложение, SEH через команду diag action=crash-test ------
-	Write-CrashTestStep 'Сценарий 1: Launcher + diag action=crash-test'
+	Write-CrashTestStep 'Сценарий 1: RedComplexLauncher + diag action=crash-test'
 
 	$profileDirectory = Join-Path $workDirectory 'profile'
 	New-Item -ItemType Directory -Path $profileDirectory -Force | Out-Null

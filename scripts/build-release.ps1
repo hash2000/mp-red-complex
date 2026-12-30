@@ -1,14 +1,14 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-	Собирает релизный пакет RedComplex: Release-сборку Launcher и zip-архив.
+	Собирает релизный пакет RedComplex: Release-сборку RedComplexLauncher и zip-архив.
 
 .DESCRIPTION
 	Один запуск выполняет весь путь выпуска версии на локальной машине:
 
 	  1. подготавливает окружение Visual Studio и компилятор clang-cl;
 	  2. конфигурирует каталог сборки в конфигурации Release (Ninja + vcpkg);
-	  3. собирает цель Launcher;
+	  3. собирает цель RedComplexLauncher;
 	  4. упаковывает переносимый архив скриптом package-release.ps1.
 
 	Релиз собирается локально, а не на GitHub Actions: сборка Qt через vcpkg
@@ -53,7 +53,7 @@
 	Заново выполнить конфигурацию CMake, даже если каталог уже настроен.
 
 .PARAMETER NoPackage
-	Только собрать Launcher, не упаковывать архив.
+	Только собрать RedComplexLauncher, не упаковывать архив.
 
 .PARAMETER RunTests
 	Собрать и прогнать тесты (цель run_tests) перед упаковкой.
@@ -245,7 +245,7 @@ else {
 
 # --- Сборка -----------------------------------------------------------------
 
-$buildArguments = @('--build', $build, '--target', 'Launcher')
+$buildArguments = @('--build', $build, '--target', 'RedComplexLauncher')
 if ($Parallel -gt 0) {
 	$buildArguments += @('--parallel', $Parallel)
 }
@@ -253,13 +253,13 @@ else {
 	$buildArguments += '--parallel'
 }
 
-Write-Host 'Сборка: Launcher (Release)' -ForegroundColor Cyan
+Write-Host 'Сборка: RedComplexLauncher (Release)' -ForegroundColor Cyan
 $exitCode = Invoke-RedComplexNativeCommand -FilePath 'cmake' -Arguments $buildArguments
 if ($exitCode -ne 0) {
-	throw "Сборка Launcher завершилась с кодом $exitCode."
+	throw "Сборка RedComplexLauncher завершилась с кодом $exitCode."
 }
 
-$exePath = Join-Path $build 'Launcher.exe'
+$exePath = Join-Path $build 'RedComplexLauncher.exe'
 if (-not (Test-Path -LiteralPath $exePath)) {
 	throw "После сборки не найден '$exePath'."
 }
@@ -285,7 +285,7 @@ if ($RunTests) {
 # --- Упаковка ---------------------------------------------------------------
 
 if ($NoPackage) {
-	Write-Host "Готово: Launcher.exe собран в '$build' (упаковка отключена)." -ForegroundColor Green
+	Write-Host "Готово: RedComplexLauncher.exe собран в '$build' (упаковка отключена)." -ForegroundColor Green
 	return
 }
 

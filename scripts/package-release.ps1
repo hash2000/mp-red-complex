@@ -4,12 +4,12 @@
 	Собирает переносимый архив релиза RedComplex.
 
 .DESCRIPTION
-	Готовит каталог развёртывания из уже собранного Launcher и упаковывает его
+	Готовит каталог развёртывания из уже собранного RedComplexLauncher и упаковывает его
 	в zip: исполняемый файл, библиотеки Qt и зависимости из vcpkg, плагины Qt,
 	эталонная конфигурация (src\Configurations), запускалка RedComplex.cmd,
 	LICENSE и README.txt.
 
-	Скрипт не собирает проект: перед запуском соберите цель Launcher.
+	Скрипт не собирает проект: перед запуском соберите цель RedComplexLauncher.
 	Обычно его вызывает build-release.ps1, который выполняет и Release-сборку;
 	запуск напрямую нужен, чтобы переупаковать уже собранный каталог.
 
@@ -17,7 +17,7 @@
 	Версия для имени архива, например 0.1.0. Ведущая «v» отбрасывается.
 
 .PARAMETER BuildDirectory
-	Каталог сборки с Launcher.exe. По умолчанию — штатный релизный
+	Каталог сборки с RedComplexLauncher.exe. По умолчанию — штатный релизный
 	build\x64-Clang-Release, иначе единственный сконфигурированный каталог в build.
 
 .PARAMETER OutputDirectory
@@ -34,7 +34,7 @@
 	.\scripts\package-release.ps1 -Version 0.1.0
 
 .EXAMPLE
-	cmake --build build\x64-Clang-Debug --target Launcher
+	cmake --build build\x64-Clang-Debug --target RedComplexLauncher
 	.\scripts\package-release.ps1 -Version 0.1.0-local -KeepStaging
 #>
 [CmdletBinding()]
@@ -101,9 +101,9 @@ if (-not (Test-Path -LiteralPath $BuildDirectory)) {
 }
 $build = (Resolve-Path -LiteralPath $BuildDirectory).Path
 
-$exePath = Join-Path $build 'Launcher.exe'
+$exePath = Join-Path $build 'RedComplexLauncher.exe'
 if (-not (Test-Path -LiteralPath $exePath)) {
-	throw "Не найден '$exePath'. Соберите цель Launcher: cmake --build '$build' --target Launcher"
+	throw "Не найден '$exePath'. Соберите цель RedComplexLauncher: cmake --build '$build' --target RedComplexLauncher"
 }
 
 # --- Параметры сборки: тип конфигурации и триплет vcpkg ---------------------
@@ -144,7 +144,7 @@ if (-not (Test-Path -LiteralPath $pluginsRoot)) {
 }
 
 # Часть рантайм-зависимостей Qt vcpkg держит не в bin, а в tools: например,
-# brotlidec.dll и bz2.dll лежат в tools\Qt6\bin. Без них Launcher.exe не
+# brotlidec.dll и bz2.dll лежат в tools\Qt6\bin. Без них RedComplexLauncher.exe не
 # запустится, поэтому эти каталоги тоже используются как источник DLL.
 $toolRoots = @()
 $toolsRoot = Join-Path $installedRoot 'tools'
@@ -197,19 +197,19 @@ Write-Host "Развёртывание: $staging"
 
 # --- 1. Исполняемый файл ----------------------------------------------------
 
-Copy-Item -LiteralPath $exePath -Destination (Join-Path $staging 'Launcher.exe')
+Copy-Item -LiteralPath $exePath -Destination (Join-Path $staging 'RedComplexLauncher.exe')
 
 # Внешний обработчик падений: без него fast-fail и переполнение стека
 # не дадут дампа.
 $crashHandler = Join-Path $build 'RedComplexCrashHandler.exe'
 if (-not (Test-Path -LiteralPath $crashHandler)) {
-	throw "Не найден '$crashHandler'. Обработчик собирается вместе с Launcher: cmake --build '$build' --target Launcher"
+	throw "Не найден '$crashHandler'. Обработчик собирается вместе с RedComplexLauncher: cmake --build '$build' --target RedComplexLauncher"
 }
 Copy-Item -LiteralPath $crashHandler -Destination (Join-Path $staging 'RedComplexCrashHandler.exe')
 
-# Значок для ярлыка RedComplex.lnk: Launcher.exe несёт значок в своих
+# Значок для ярлыка RedComplex.lnk: RedComplexLauncher.exe несёт значок в своих
 # ресурсах, а .cmd в Проводнике без отдельного .ico выглядит консольным.
-$iconSource = Join-Path $root 'src\Launcher\assets\icons\red-complex.ico'
+$iconSource = Join-Path $root 'src\Executable\RedComplexLauncher\assets\icons\red-complex.ico'
 if (-not (Test-Path -LiteralPath $iconSource)) {
 	throw "Не найден значок приложения '$iconSource'."
 }
@@ -333,7 +333,7 @@ Set-Content -LiteralPath (Join-Path $staging 'version.txt') -Value $versionInfo 
 # --- 6. Проверка комплектности ---------------------------------------------
 
 $qtCore = if ($isDebug) { 'Qt6Cored.dll' } else { 'Qt6Core.dll' }
-$required = @('Launcher.exe', 'RedComplex.ico', $qtCore, 'Configurations\bootstrap.yaml')
+$required = @('RedComplexLauncher.exe', 'RedComplex.ico', $qtCore, 'Configurations\bootstrap.yaml')
 $missing = @()
 foreach ($relative in $required) {
 	if (-not (Test-Path -LiteralPath (Join-Path $staging $relative))) {
@@ -379,7 +379,7 @@ if ($VerifyDependencies) {
 		# в пакете и в System32, означает, что сборка не запустится у пользователя.
 		$stagedLibraries = @{}
 		$binaries = New-Object 'System.Collections.Generic.List[System.IO.FileInfo]'
-		$binaries.Add((Get-Item -LiteralPath (Join-Path $staging 'Launcher.exe')))
+		$binaries.Add((Get-Item -LiteralPath (Join-Path $staging 'RedComplexLauncher.exe')))
 		foreach ($file in Get-ChildItem -LiteralPath $staging -Filter '*.dll' -File -Recurse) {
 			$stagedLibraries[$file.Name.ToLowerInvariant()] = $true
 			$binaries.Add($file)
@@ -403,7 +403,7 @@ if ($VerifyDependencies) {
 		}
 
 		if ($missingDependencies.Count -gt 0) {
-			throw ("В пакете нет DLL, от которых зависят Launcher.exe/Qt: " + ($missingDependencies -join ', ') +
+			throw ("В пакете нет DLL, от которых зависят RedComplexLauncher.exe/Qt: " + ($missingDependencies -join ', ') +
 				'. Добавьте каталог с ними в источник DLL в package-release.ps1.')
 		}
 		Write-Host "Проверка зависимостей: $($binaries.Count) файлов, все внешние DLL в пакете." -ForegroundColor Green
@@ -416,10 +416,21 @@ if (Test-Path -LiteralPath $archivePath) {
 	Remove-Item -LiteralPath $archivePath -Force
 }
 
-$tar = Get-Command -Name 'tar.exe' -ErrorAction SilentlyContinue
+$systemTar = Join-Path $env:SystemRoot 'System32\tar.exe'
+$tar = $null
+if (Test-Path -LiteralPath $systemTar) {
+	$tar = $systemTar
+}
+else {
+	$tarCommand = Get-Command -Name 'tar.exe' -ErrorAction SilentlyContinue
+	if ($tarCommand) {
+		$tar = $tarCommand.Source
+	}
+}
 if ($tar) {
 	# bsdtar из Windows 10/11: заметно быстрее Compress-Archive на тысячах файлов.
-	& $tar.Source -a -c -f $archivePath -C $outputRoot $packageName
+	# Явный System32\tar.exe: при запуске из Git Bash MSYS tar не понимает путь D:\...
+	& $tar -a -c -f $archivePath -C $outputRoot $packageName
 	if ($LASTEXITCODE -ne 0) {
 		throw "Не удалось создать архив '$archivePath' (tar, код $LASTEXITCODE)."
 	}

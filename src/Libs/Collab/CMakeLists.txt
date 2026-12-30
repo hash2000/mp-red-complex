@@ -4,7 +4,7 @@ set(Collab-Sources
 	${RedComplex_SOURCE_DIR}/src/Libs/Collab
 )
 
-file(GLOB_RECURSE SRCS ${Collab-Sources}/*.cpp)
+file(GLOB_RECURSE SRCS CONFIGURE_DEPENDS ${Collab-Sources}/*.cpp)
 
 qt_add_library(RedComplexCollab STATIC
 	${SRCS}

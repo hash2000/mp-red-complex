@@ -8,13 +8,195 @@
   `CollabWhiteboardDocument`. Чат, медиа, серверные приложения и суперпиры —
   следующие этапы.
 - **Дата:** 2026-12-10, дополнение — 2026-12-16.
-- **Контекст:** `Launcher` — набор инструментов (документы, чат, доска), отдельно
+- **Контекст:** desktop-приложение (`RedComplexLauncher.exe`, цель
+  `RedComplexLauncher`, исходники `src/Executable/RedComplexLauncher`) — набор
+  инструментов (документы, чат, доска), отдельно
   будет игра-лутер-шутер с серверами. Первый этап — локальная сеть, P2P без
   выделенного сервера. Нужны текстовый документ с картинками и видео, голосовой
   и видеочат, демонстрация экрана, многопользовательская доска, а также игровой
   обмен (снапшоты, ввод) и будущие серверы.
 
-## Решение
+## Дополнение (2026-12-30): TCP/TLS транспорт, выбор транспорта и реальные границы старого релея
+
+### Три разных транспорта, не взаимозаменяемых молча
+
+1. **GNS (`GnsPeerTransport`, `RedComplexNet`, каталог `src/Libs/Net/gns/`)** —
+   основной транспорт по умолчанию для текущего desktop/P2P и будущей
+   многопользовательской игры: P2P/ICE custom signaling, STUN, ненадёжные полосы
+   (`Unreliable` для presence) и UDP/DTLS-семантика GNS. Игровой трафик на простой
+   надёжный TCP-поток **не переводится**.
+2. **Новый TCP/TLS транспорт (`TcpPeerTransport`, `TcpPeerLink`, `src/Libs/Net/tcp/`,
+   входит в `RedComplexNet`)** — кроссплатформенный многоклиентский транспорт на
+   `QTcpSocket`/`QSslSocket` и `QTcpServer` без WinAPI и без старого протокола
+   `RelayFrame`. Используется `CollabRoom` (`--transport tcp`) и клиентами
+   комнаты, включая Android chat-only клиента. Все кадры идут как обычный поток
+   кадров `HandshakeFrameCodec` поверх `PeerConnection` (`PeerConnection::onLinkData`
+   сам накапливает байты потока и разбирает склеенные/частичные кадры).
+3. **Старый парный релей `RelayServer` + `RelayTransport` + `RelayPeerLink`
+   (`src/Libs/Net/relay/`) и `Rendezvous.exe` (`src/Servers/Rendezvous`)** —
+   **сохранены со своими прежними контрактами и тестами, для новой групповой
+   сети НЕ используются.** Их реальные ограничения (проверены по коду):
+   - **Только пары (`paired`).** В `relay_server.cpp` у клиента есть одно поле
+     `paired`; `Connect` отказывает, если `client->paired` или `target->paired`
+     уже занят. Более двух пиров в группу через него не собрать: это парный
+     релей, а не групповой сервер комнат.
+   - **Никакого хранения и догрузки.** Релей пересылает байты сразу и не
+     сохраняет сообщения. Отсутствующий адресат не получает сообщения позже.
+   - **Нет автоматического переподключения.** После разрыва общего TCP-сокета
+     `RelayTransport` ставит `started = false` и сам не переподключается;
+     восстановление требует явного перезапуска/подключения выше.
+   - **`Reliability` игнорируется линком.** `RelayPeerLink` передаёт всё через
+     один надёжный упорядоченный TCP-поток; ненадёжных каналов и независимых
+     полос там нет (надёжность соответствует `ReliableOrdered`, но с общей
+     очередью головы линии).
+   - **Нет TLS.** `Rendezvous.exe` принимает только `-p`/`--port` (по умолчанию
+     48620) и поднимает открытый TCP-релей без сертификатов и проверки TLS. В
+     недоверенной сети без защищённого туннеля его не использовать; верхний
+     app-level E2E (`CollabE2ESession`) обязателен, но сам релей метаданные
+     (`peerId`, `appId`, размеры и тайминги) видит.
+
+Новая многопользовательская серверная сеть строится на `TcpPeerTransport` в
+составе `CollabRoom`, а не на старом `paired`-релее. Прямого моста между
+существующими GNS mesh-сессиями и новой TCP-комнатой нет: участники одной
+TCP-комнаты выбирают TCP-режим и подключаются к серверу этой комнаты.
+
+### Контракт нового TCP/TLS транспорта
+
+- **`TcpPeerLink`** — `IPeerLink` над `QTcpSocket` (в том числе `QSslSocket`,
+  наследника `QTcpSocket`). `readyRead` читает все доступные байты и передаёт
+  их в `IPeerLinkReceiver::onLinkData` без попытки считать `readyRead` отдельным
+  сообщением. Параметр `Reliability` в `send` принимается для единообразия, но
+  доставка всегда надёжным потоком (поэтому транспорт не подходит для
+  ненадёжного игрового трафика).
+- **Ограничения очередей (backpressure):** размер одного кадра проверяется по
+  `HandshakeFrameCodec::kMaxBodySize` (64 КиБ тела кадра, максимум 65532 байта
+  полезной нагрузки канала); при превышении предела очереди записи
+  (`bytesToWrite()`/очереди линка) возвращается `SendStatus::Backpressure` и
+  проблемное соединение закрывается, а не копит память процесса. Чтение сокета
+  ограничено `setReadBufferSize`. `pendingBytes()` отражает реальную очередь
+  записи сокета. `close()`/разрыв сокета приводят к `onLinkClosed()` ровно один
+  раз; сигналы сокета отписываются, удаление `PeerConnection` откладывается через
+  event loop (`QTimer::singleShot(0, ...)`), чтобы не удалять объект внутри его
+  собственного стека вызовов.
+- **Клиентский режим (`TcpPeerTransport(false)`):** `start(config)` поднимает
+  конфигурацию и идентичность, но **не открывает слушающий порт**;
+  `localPort()` возвращает `0`. Подключение — `connectToHost(host, port, password)`
+  / `connectToUrl("tcp://..."/"tls://...", password)` (поддержаны числовой
+  IPv4/IPv6 и доменное имя; DNS разрешается заново при каждом новом подключении)
+  или `connectTo(const PeerInfo&, password)` для IP-адреса. Одна активная
+  клиентская сессия к серверу комнаты; `peers()` содержит только установленные
+  сессии, `channel(peerId, id)` — каналы этого `PeerConnection`. `stop()` синхронно
+  останавливает сокеты/таймеры и подавляет callbacks после остановки.
+  `setLanDiscoveryEnabled` и `discoveredPeers()` — безопасные no-op/пустой список.
+  На серверном режиме `connectTo` возвращает `false` (сервер исходящие клиентские
+  подключения не инициирует), на клиентском режиме `start` не слушает порт.
+- **Серверный режим (`TcpPeerTransport(true)`):** слушает заданный
+  `setBindAddress(...)` и `config.listenPort` (0 — эфемерный порт, фактический
+  `localPort()`), принимает много одновременных клиентов. Для каждого сокета
+  создаётся свой `TcpPeerLink` и `PeerConnection` responder (`PeerRole::Host`).
+  Сессия регистрируется в таблице **только после успешного handshake**
+  (`onPeerConnected`), то есть после проверки подписи карточки и `peerId`,
+  пароля комнаты, `appId` и согласования каналов. Закрытие одного клиента не
+  затрагивает остальные сессии.
+- **Безопасная замена дублирующейся сессии:** новый сокет, который лишь *заявил*
+  чужой `peerId`, но не прошёл проверку ключей/пароля, существующего клиента
+  **не отключает**. Только после успешного handshake сервер атомарно заменяет
+  запись в таблице `peerId` (сначала изымает старую из индекса), закрывает старый
+  сокет и подавляет позднее `onPeerDisconnected`/закрытие от старого сокета:
+  у старой сессии хранится признак замены/проверка указателя в таблице, поэтому
+  старое событие `disconnected` не удаляет новую запись и не рассылает ложный
+  disconnect слушателю. Это проверено автотестами на реальных сокетах.
+
+### TLS, проверка сертификата и fingerprint pinning
+
+- `TcpTlsOptions` (`Libs/Net/tcp/tcp_peer_transport.h`):
+  - `mode = TcpTlsMode::TlsRequired` — TLS обязателен (`QSslSocket`);
+    `PlainTcp` — открытый TCP, используется **только** для явного dev-режима.
+  - Сервер получает `serverCertificateFile` и `serverPrivateKeyFile` (PEM).
+    Без них и без `--insecure-dev` TCP-сервер в TLS-режиме не стартует.
+  - Клиент по умолчанию использует `QSslSocket::VerifyPeer` с системными CA плюс
+    дополнительными PEM CA из `caCertificateFiles`.
+  - **Fingerprint pinning:** `pinnedServerCertSha256` (SHA-256 от DER сертификата,
+    32 байта raw или 64 hex) проверяет отпечаток сертификата в момент
+    `encrypted`. При заданном pin и отсутствии доверенной цепочки CA проверка CA
+    не ослабляется «молча»: проверяется строго отпечаток публичного сертификата,
+    а при несовпадении сокет немедленно закрывается. `ignoreSslErrors()` вызывается
+    **только** при явном `allowInsecureDev = true` (dev/LAN) с громким
+    `qWarning()` и никогда не является скрытой нормой.
+- Поверх TCP/TLS сохраняется существующий `CollabE2ESession` и `CollabNetworkService`:
+  прикладные сообщения `Collab` отправляются через `network->send()` (E2E-конверт
+  для адресата / групповой `roomKey`), а не сырым `channel()->send`. Пиры без
+  feature `collab.e2e.v1` или 32-байтного `boxPublicKey` отключаются при
+  `onPeerConnected`. TLS защищает транспортный канал до сервера; сообщения
+  расшифровываются сервером и сохраняются в его SQLCipher `room.db` — **модель
+  безопасности сервера комнат — транспортный TLS + E2E до сервера + SQLCipher на
+  диске сервера, а не «сквозной E2E без доступа сервера»** (подробнее —
+  [мобильный чат](../mobile-chat/README.md) и [серверы](../collab-servers/README.md)).
+
+### Каналы и кадры
+
+Общий набор каналов и features для Collab и нового сервера/клиентов задаётся
+единым помощником `CollabDefaults::defaultChannelSpecs()` и
+`CollabDefaults::defaultCollabFeatures()` (`Libs/Collab/collab_channels.h`),
+чтобы стороны не разъезжались по `name`/`defaultReliability` (handshake проверяет
+совпадение имени и надёжности каждого пересекающегося канала по id, а пустое
+пересечение отклоняет). В `TcpPeerTransport` все каналы физически идут по
+надёжному TCP-потоку. Максимальная полезная нагрузка одного кадра `ChannelData`
+— `65532` байта; поэтому страницы истории чата дополнительно ограничены байтовым
+бюджетом (~48 КиБ), а не только числом элементов.
+
+### Выбор транспорта на desktop и сборка без GNS
+
+- **Desktop launcher (`RedComplexLauncher`)** по умолчанию остаётся на GNS:
+  `CollabNetworkService` с `UsersService` при включённом GNS создаёт
+  `GnsPeerTransport`. Явный выбор TCP-комнаты выполняется параметром системной
+  настройки `collab.transport = tcp` (или через фабрику в композиции) и
+  подключением к `host:port` сервера комнаты; при старте приложения само
+  TCP-подключение не устанавливается автоматически.
+- **GNS compile-time опционален выше `RedComplexNet`:** `RedComplexNet` включает
+  каталог `gns/` и `REDCOMPLEX_WITH_GNS=1` только при `RedComplex_ENABLE_GNS=ON`
+  и найденном пакете `GameNetworkingSockets`. `CollabNetworkService` и
+  `CollabRoomServer` обращаются к `GnsPeerTransport`, `dynamic_cast`,
+  custom signaling, `connectP2P*` и GNS-счётчикам только под
+  `#if defined(REDCOMPLEX_WITH_GNS)`. Без GNS GNS-only операции
+  (`connectP2P`, ручной P2P сигналинг, `takeManualSignalCode` и т. п.)
+  возвращают понятный отказ/неподдерживаемое состояние и никогда не разыменовывают
+  null. Для `--transport gns` в сборке без GNS сервер отказывается стартовать с
+  ясным сообщением использовать `--transport tcp`.
+- **UI настроек сети desktop:** при активном TCP-транспорте (или сборке без GNS)
+  настройки, относящиеся только к GNS P2P/ICE/NAT (P2P по peerId, ручной RCSI1
+  сигналинг, P2P/UPnP-маппинг и GNS-счётчик ретранслированных сессий), блокируются
+  с пояснением, а не вводят пользователя в заблуждение.
+
+### Смена IP, список endpoint одного сервера и отсутствие скрытого gossip
+
+- Клиент `TcpPeerTransport` и Android chat-клиент **не слушают входящие
+  подключения**. Поэтому смена собственного IP клиента (Wi-Fi → LTE) никак не
+  рассылается другим участникам: клиент просто закрывает старую сессию и открывает
+  новое исходящее TCP/TLS-подключение к серверу комнаты.
+- Клиент хранит **исходный логический адрес** сервера (доменное имя/host и порт),
+  а не только временно разрешённый IP. При каждом reconnect доменное имя
+  разрешается заново (DNS). Допускается список альтернативных endpoint
+  (`host:port`) **одного и того же логического сервера** (разные DNS-имена или
+  сетевые пути к одной машине с общей `room.db`). Клиент перебирает их при сбоях
+  соединения, но не переключается молча на независимый сервер с другой историей.
+- Против split-brain по истории работает опциональный pinning
+  `expectedServerPeerId` (`serverPeerId` сервера из его ключа `server.seed`):
+  после подключения и handshake клиент сверяет подтверждённый `PeerSessionInfo.id`
+  с ожидаемым. При несовпадении клиент разрывает сессию **до** `chat-join` и **до**
+  отправки любого outbox. Курсор синхронизации и локальная история также
+  привязаны к логической идентичности сервера (приоритетно — подтверждённому
+  `serverPeerId`), а не к текущему IP.
+- Общей gossip-рассылки новых IP участников и самовосстанавливающегося P2P overlay
+  для chat-only клиента нет и не требуется. Смена IP **сервера** в будущем
+  закрывается связкой: DNS `A`/`AAAA` (или SRV) с разумным TTL, несколько
+  endpoint одного логического сервера на разных адресах с общей реплицированной
+  или перенесённой `room.db` + перенесённым `server.seed` (либо единый внешний
+  балансировщик/TCP-proxy с TLS termination и той же комнатой), плюс
+  `expectedServerPeerId` pinning на клиентах, чтобы смена IP не подменяла
+  идентичность сервера. Полный P2P overlay для чата не нужен.
+
+
 
 1. **Транспорт — GameNetworkingSockets (GNS) 1.6.1 из vcpkg.** Он даёт
    шифрование, надёжную и ненадёжную доставку, фрагментацию сообщений до 512 КиБ,
@@ -452,10 +634,10 @@ headless-узел с хорошим каналом, ведущий или чис
 | `Card`/`Entry`/`CardStyle` (типы и оформление) | `Libs/Feed/feed/feed_types.h` | лента |
 | `Markdown::parse` (markdown в блоки) | `Libs/Engine/scripting/parser/markdown/` | движок |
 | `IFeedCardFormat` / `MarkdownCardFormat` (формат данных карточки наружу) | `Libs/Feed/formats/` (`feed_card_format.h`, `markdown/markdown_card_format.h`) | лента |
-| `ChatWidget` (лента + строка ввода) | `Content/CollabModule/chat/chat_widget.*` | модуль |
-| `ChatInput` (многострочная строка ввода) | `Content/CollabModule/chat/chat_input.*` | модуль |
-| `ChatFeedView` (лента сообщений) | `Content/CollabModule/chat/chat_feed_view.*` | модуль |
-| `buildEntry` (сообщение → шапка + тело) | `Content/CollabModule/chat/chat_entry_builder.*` | модуль |
+| `ChatWidget` (лента + строка ввода, `ChatFeatures`) | `Libs/ChatWidgets/chat_widget.*` (`RedComplexChatWidgets`) | pure UI |
+| `ChatInput` (многострочная строка ввода, `ChatFeatures`) | `Libs/ChatWidgets/chat_input.*` (`RedComplexChatWidgets`) | pure UI |
+| `ChatFeedView` (лента сообщений) | `Libs/ChatWidgets/chat_feed_view.*` (`RedComplexChatWidgets`) | pure UI |
+| `buildEntry` (сообщение → шапка + тело) | `Libs/ChatWidgets/chat_entry_builder.*` (`RedComplexChatWidgets`) | pure UI |
 | `CollabChatStorage` (журнал базы) | `Content/CollabModule/storage/collab_chat_storage.*` | модуль |
 | `CollabChatWidget` (сеть и тема) | `Content/CollabModule/widgets/collab_chat_widget.*` | модуль |
 | `CollabChatDocument` (документ `collab-chat`) | `Content/CollabModule/documents/collab_chat_document.*` | модуль |
@@ -559,7 +741,7 @@ headless-узел с хорошим каналом, ведущий или чис
   оставить карточке только нижнюю линию. Незаданная сторона берёт старое
   значение `bubbleBorder`/`headerBorder` и его толщину, поэтому прежние
   `chat.yaml` работают без правок. Чтение секции — `ChatTheme::ChatLine` и
-  `ChatTheme::ChatCard` в `src/Content/CollabModule/chat/chat_theme.h`,
+  `ChatTheme::ChatCard` в `src/Libs/ChatWidgets/chat_theme.h`,
   линии рисует `Feed::CardWidget` (`BorderLine::pen`).
 - **Раскладка ленты.** Высота записи зависит от ширины (заголовки h1–h6,
   перенос текста, блоки кода, кадры gif), поэтому `Feed::View` пересчитывает
@@ -580,13 +762,7 @@ headless-узел с хорошим каналом, ведущий или чис
   Если пак не установлен локально, `CollabChatWidget` берёт хеш медиа из поля
   `name` в `attachments` сообщения (и из `attachments` записей истории), а после
   сигнала `mediaAvailable` или сохранения в `downloads` лента перерисовывается.
-A1
-
-edit_file('docs/networking/README.md', <<'A1', <<'B1');
-  выводятся через `controller->print*`. Превью после перезапуска/входа подгружаются повторно
-  по `mediaAvailable`, `openDatabasesChanged`, `showEvent` и отложенным таймерам.
-A1
-  выводятся через `controller->print*`. Превью и видео-плейсхолдеры строятся прямо из
+  Превью и видео-плейсхолдеры строятся прямо из
   BLOB-байтов рабочей модели, загруженных из `stickers.data`, и не зависят от открытых
   медиа-баз профиля.
 - Документ `StickerPackDocument` (`xtype collab-sticker-pack`) работает через
@@ -1147,7 +1323,7 @@ Servers/*   ──► Libs/Net (+ Libs/Collab для комнат докумен
 `DocumentsUI` и `Content`, поэтому сервер запускается без экрана.
 
 Каталоги живут под `src/`, а не в корне репозитория: все include-пути проекта
-относительны `src`, и цели игр/серверов ведут себя как `Launcher` — отдельный
+относительны `src`, и цели игр/серверов ведут себя как `RedComplexLauncher` — отдельный
 исполняемый файл, собираемый из общего дерева.
 
 ### Серверы и идентичность
@@ -1286,12 +1462,17 @@ collab action=status
   STUN-списки задаются явно; `P2P_TURN_*` в `CollabNetworkService` пока не
   подключены, поэтому симметричный NAT/CGNAT без своего релея/проброса не гарантирует
   прямой ICE-путь.
-- **TCP-релей.** `RelayServer` + `RelayTransport` — резервный путь, когда
-  прямой адрес и ICE недоступны. Кадры `RCR1`: `Hello`, `Connect`,
-  `Incoming`, `Connected`, `Data`, `Close`, `Error`. Сервер хранит только
-  `peerId`, `appId` и пару соединений, полезную нагрузку пересылает сразу и не
-  сохраняет. Клиент подключается по `relayAddress:relayPort` и вызывает
-  `connectTo` только с `peerId`.
+- **Старый парный TCP-релей (только для двух пиров, не для групп).**
+  `RelayServer` + `RelayTransport` + `Rendezvous.exe` — исторический резервный
+  путь для **одной пары** `peerId`. Кадры `RCR1`: `Hello`, `Connect`,
+  `Incoming`, `Connected`, `Data`, `Close`, `Error`. Сервер связывает клиентов
+  взаимным полем `paired`, допускает **не более одного партнёра** на клиента,
+  хранит только `peerId`, `appId` и пару соединений, полезную нагрузку пересылает
+  сразу и **не сохраняет**. После разрыва общего сокета `RelayTransport` ставит
+  `started = false` и **не переподключается сам**; `RelayPeerLink` передаёт всё
+  через один надёжный TCP-поток и **игнорирует параметр `Reliability`**. TLS в
+  релее нет. Для групповых комнат используется `TcpPeerTransport` внутри
+  `CollabRoom` (см. «Дополнение 2026-12-30» выше), а не старый `paired`-релей.
 - **Безопасность релея.** Текущий TCP-релей не добавляет TLS и предназначен для
   доверенной сети/разработки; в недоверенном интернете разворачивайте релей за
   TLS/VPN. Верхний слой закрывает полезную
@@ -1379,10 +1560,15 @@ collab action=status
 теперь фактически идут через GNS как ненадёжные. `LoopbackLink` игнорирует
 надёжность (мгновенная доставка через event loop), `RelayPeerLink` поверх TCP
 остаётся надёжным потоком.
-- `relay/` — `RelayServer` (TCP, только `peerId`/`appId`, пересылка без
-  хранения) и `RelayTransport` (`IPeerTransport`/`IPeerLink` поверх TCP) —
-  резервный интернет-путь без ICE/SDR. `Servers/Rendezvous` — исполняемый файл
-  `Rendezvous.exe`, который поднимает `RelayServer`.
+- `tcp/` — новый многоклиентский TCP/TLS транспорт (`TcpPeerTransport`,
+  `TcpPeerLink`) на Qt `QTcpSocket`/`QSslSocket`/`QTcpServer` поверх `PeerConnection`:
+  клиент без входящего порта и сервер комнат с безопасной заменой подтверждённой
+  сессии и TLS/CA/pinning проверкой.
+- `relay/` — **старый парный** `RelayServer` (связка строго `1:1` через поле
+  `paired`, без хранения сообщений, без TLS и без автореконнекта) и `RelayTransport`
+  (`IPeerTransport`/`IPeerLink` поверх TCP). `Servers/Rendezvous` — исполняемый
+  файл `Rendezvous.exe`, который поднимает `RelayServer` с единственным
+  параметром `--port`. Для групповых серверов не используется.
 - `tests/net` (`TestNet`): кадры, подпись транскрипта, `peerId`, успешное
   соединение и обмен сообщениями (loopback, GNS на localhost, TCP-релей),
   пересечение фич, чужой `appId`, пароль комнаты, слишком большое сообщение,
@@ -1426,7 +1612,7 @@ GNS-рантайм один на процесс, для двух P2P-пиров 
 | **ENet** | Хорош для игр, но нет шифрования и готового P2P/ICE; пришлось бы писать криптографию и обход NAT. |
 | **Собственный UDP + reliability** | Дорого в разработке и сопровождении; GNS уже закрывает доставку, шифрование, фрагментацию и ICE. |
 | **WebRTC (libwebrtc)** | Лучший выбор для медиа в интернете, но огромная сборка и сложная интеграция с Qt/MSVC; для LAN и документов избыточен. Медиа на LAN закрывается Opus/VP8 напрямую. |
-| **Qt Network (TCP/UDP)** | TCP даёт head-of-line blocking, UDP — без надёжности и шифрования; годится только для обнаружения (мультикаст) и HTTP-выгрузок. |
+| **Чистый Qt Network UDP как замена GNS для игры** | UDP сам по себе без надёжности/шифрования, TCP даёт head-of-line blocking — поэтому игровой P2P/ICE и ненадёжные полосы остаются на GNS. При этом Qt Network `QTcpSocket`/`QSslSocket`/`QTcpServer` применяется в новом `TcpPeerTransport` для чата и серверных комнат (где надёжный поток и TLS — именно то, что нужно), а для UDP discovery используется `LanDiscovery` в `RedComplexNet`. |
 
 ## Последствия и риски
 

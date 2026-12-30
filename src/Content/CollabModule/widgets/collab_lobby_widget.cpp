@@ -1,6 +1,6 @@
 #include "Content/CollabModule/widgets/collab_lobby_widget.h"
 #include "Content/CollabModule/services/collab_host_service.h"
-#include "Content/CollabModule/services/collab_network_service.h"
+#include "Libs/CollabNet/collab_network_service.h"
 #include "Libs/DocumentsUI/themes/document_tab_theme.h"
 #include "Libs/Engine/scripting/command_context.h"
 

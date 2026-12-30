@@ -1,5 +1,5 @@
 #pragma once
-#include "Content/CollabModule/chat/chat_theme.h"
+#include "Libs/ChatWidgets/chat_theme.h"
 #include "Libs/Net/net_types.h"
 
 #include <QString>

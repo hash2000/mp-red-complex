@@ -20,7 +20,6 @@ target_link_libraries(RedComplexDocumentsUI
 		Qt6::Gui
 		Qt6::Widgets
 		Qt6::Xml
-		Qt6::OpenGLWidgets
 		Qt6::Core5Compat
 
 		yaml-cpp::yaml-cpp
@@ -30,6 +29,5 @@ target_link_libraries(RedComplexDocumentsUI
 		RedComplexBase
 		RedComplexBaseWidgets
 		RedComplexDataStream
-		RedComplexGraphics
 		RedComplexResources
 )

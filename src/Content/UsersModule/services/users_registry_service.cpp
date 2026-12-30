@@ -1,6 +1,6 @@
 #include "Content/UsersModule/services/users_registry_service.h"
 #include "Content/UsersModule/data_providers/users_registry/i_users_registry_data_provider.h"
-#include "Content/UsersModule/extensions/crypto_extensions.h"
+#include "Libs/UserAuth/crypto_extensions.h"
 
 #include "Libs/Base/crypto/bip_39.h"
 #include "Libs/Identity/identity.h"

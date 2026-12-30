@@ -1,6 +1,6 @@
 #pragma once
 #include "Content/UsersModule/data_providers/users_registry/i_users_registry_data_provider.h"
-#include "Content/UsersModule/extensions/auth_kdf.h"
+#include "Libs/UserAuth/auth_kdf.h"
 
 #include <QObject>
 #include <QVector>

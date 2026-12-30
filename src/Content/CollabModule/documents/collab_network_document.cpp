@@ -1,5 +1,5 @@
 #include "Content/CollabModule/documents/collab_network_document.h"
-#include "Content/CollabModule/services/collab_network_service.h"
+#include "Libs/CollabNet/collab_network_service.h"
 #include "Content/CollabModule/services/collab_host_service.h"
 #include "Content/CollabModule/widgets/collab_network_widget.h"
 #include "Libs/Engine/scripting/command_context.h"

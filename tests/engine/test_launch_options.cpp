@@ -3,7 +3,7 @@
 
 void TestEngine::testLaunchOptions_LongAndShortParameters() {
 	const auto longOptions = LaunchOptions::parse({
-		QStringLiteral("Launcher.exe"),
+		QStringLiteral("RedComplexLauncher.exe"),
 		QStringLiteral("--theme"), QStringLiteral("Dark"),
 		QStringLiteral("--application"), QStringLiteral("base"),
 	});
@@ -14,7 +14,7 @@ void TestEngine::testLaunchOptions_LongAndShortParameters() {
 	QVERIFY(!longOptions.helpRequested());
 
 	const auto shortOptions = LaunchOptions::parse({
-		QStringLiteral("Launcher.exe"),
+		QStringLiteral("RedComplexLauncher.exe"),
 		QStringLiteral("-t"), QStringLiteral("dark"),
 		QStringLiteral("-a"), QStringLiteral("singletone"),
 	});
@@ -25,7 +25,7 @@ void TestEngine::testLaunchOptions_LongAndShortParameters() {
 
 void TestEngine::testLaunchOptions_EqualsAndLegacyForms() {
 	const auto equalsOptions = LaunchOptions::parse({
-		QStringLiteral("Launcher.exe"),
+		QStringLiteral("RedComplexLauncher.exe"),
 		QStringLiteral("--theme=dark"),
 		QStringLiteral("--application=base"),
 	});
@@ -35,7 +35,7 @@ void TestEngine::testLaunchOptions_EqualsAndLegacyForms() {
 
 	// Прежний аргумент RedComplex.cmd означает check reset.
 	const auto legacyOptions = LaunchOptions::parse({
-		QStringLiteral("Launcher.exe"),
+		QStringLiteral("RedComplexLauncher.exe"),
 		QStringLiteral("/update-config"),
 	});
 	QVERIFY2(legacyOptions.isValid(), qPrintable(legacyOptions.error()));
@@ -44,37 +44,37 @@ void TestEngine::testLaunchOptions_EqualsAndLegacyForms() {
 
 void TestEngine::testLaunchOptions_ResetActions() {
 	const auto hardLong = LaunchOptions::parse({
-		QStringLiteral("Launcher.exe"), QStringLiteral("--system-hard-reset") });
+		QStringLiteral("RedComplexLauncher.exe"), QStringLiteral("--system-hard-reset") });
 	QVERIFY(hardLong.isValid());
 	QCOMPARE(hardLong.systemAction(), LaunchOptions::SystemAction::HardReset);
 
 	const auto hardShort = LaunchOptions::parse({
-		QStringLiteral("Launcher.exe"), QStringLiteral("-H") });
+		QStringLiteral("RedComplexLauncher.exe"), QStringLiteral("-H") });
 	QVERIFY(hardShort.isValid());
 	QCOMPARE(hardShort.systemAction(), LaunchOptions::SystemAction::HardReset);
 
 	const auto hardSimplified = LaunchOptions::parse({
-		QStringLiteral("Launcher.exe"), QStringLiteral("--hard-reset") });
+		QStringLiteral("RedComplexLauncher.exe"), QStringLiteral("--hard-reset") });
 	QVERIFY(hardSimplified.isValid());
 	QCOMPARE(hardSimplified.systemAction(), LaunchOptions::SystemAction::HardReset);
 
 	const auto checkLong = LaunchOptions::parse({
-		QStringLiteral("Launcher.exe"), QStringLiteral("--system-check-reset") });
+		QStringLiteral("RedComplexLauncher.exe"), QStringLiteral("--system-check-reset") });
 	QVERIFY(checkLong.isValid());
 	QCOMPARE(checkLong.systemAction(), LaunchOptions::SystemAction::CheckReset);
 
 	const auto checkShort = LaunchOptions::parse({
-		QStringLiteral("Launcher.exe"), QStringLiteral("-C") });
+		QStringLiteral("RedComplexLauncher.exe"), QStringLiteral("-C") });
 	QVERIFY(checkShort.isValid());
 	QCOMPARE(checkShort.systemAction(), LaunchOptions::SystemAction::CheckReset);
 
 	const auto checkSimplified = LaunchOptions::parse({
-		QStringLiteral("Launcher.exe"), QStringLiteral("--check-reset") });
+		QStringLiteral("RedComplexLauncher.exe"), QStringLiteral("--check-reset") });
 	QVERIFY(checkSimplified.isValid());
 	QCOMPARE(checkSimplified.systemAction(), LaunchOptions::SystemAction::CheckReset);
 
 	const auto both = LaunchOptions::parse({
-		QStringLiteral("Launcher.exe"),
+		QStringLiteral("RedComplexLauncher.exe"),
 		QStringLiteral("--system-hard-reset"),
 		QStringLiteral("--system-check-reset"),
 	});
@@ -84,7 +84,7 @@ void TestEngine::testLaunchOptions_ResetActions() {
 
 void TestEngine::testLaunchOptions_HelpAndInvalidArguments() {
 	const auto help = LaunchOptions::parse({
-		QStringLiteral("Launcher.exe"), QStringLiteral("--help") });
+		QStringLiteral("RedComplexLauncher.exe"), QStringLiteral("--help") });
 	QVERIFY(help.isValid());
 	QVERIFY(help.helpRequested());
 	QVERIFY(help.helpText().contains(QStringLiteral("--theme")));
@@ -93,36 +93,36 @@ void TestEngine::testLaunchOptions_HelpAndInvalidArguments() {
 	QVERIFY(help.helpText().contains(QStringLiteral("--system-check-reset")));
 
 	const auto unknown = LaunchOptions::parse({
-		QStringLiteral("Launcher.exe"), QStringLiteral("--unknown") });
+		QStringLiteral("RedComplexLauncher.exe"), QStringLiteral("--unknown") });
 	QVERIFY(!unknown.isValid());
 	QVERIFY(!unknown.error().isEmpty());
 
 	const auto positional = LaunchOptions::parse({
-		QStringLiteral("Launcher.exe"), QStringLiteral("extra") });
+		QStringLiteral("RedComplexLauncher.exe"), QStringLiteral("extra") });
 	QVERIFY(!positional.isValid());
 	QVERIFY(!positional.error().isEmpty());
 
 	const auto missingValue = LaunchOptions::parse({
-		QStringLiteral("Launcher.exe"), QStringLiteral("--theme") });
+		QStringLiteral("RedComplexLauncher.exe"), QStringLiteral("--theme") });
 	QVERIFY(!missingValue.isValid());
 	QVERIFY(!missingValue.error().isEmpty());
 }
 
 void TestEngine::testLaunchOptions_RejectsPathNames() {
 	const auto theme = LaunchOptions::parse({
-		QStringLiteral("Launcher.exe"),
+		QStringLiteral("RedComplexLauncher.exe"),
 		QStringLiteral("--theme"), QStringLiteral("../dark"),
 	});
 	QVERIFY(!theme.isValid());
 
 	const auto application = LaunchOptions::parse({
-		QStringLiteral("Launcher.exe"),
+		QStringLiteral("RedComplexLauncher.exe"),
 		QStringLiteral("--application"), QStringLiteral("base/../other"),
 	});
 	QVERIFY(!application.isValid());
 
 	const auto empty = LaunchOptions::parse({
-		QStringLiteral("Launcher.exe"),
+		QStringLiteral("RedComplexLauncher.exe"),
 		QStringLiteral("--theme"), QString(),
 	});
 	QVERIFY(!empty.isValid());
@@ -131,34 +131,34 @@ void TestEngine::testLaunchOptions_RejectsPathNames() {
 void TestEngine::testLaunchOptions_CommandOption() {
 	// Команда для CI и автоматизации: выполняется после построения оболочки.
 	const auto longForm = LaunchOptions::parse({
-		QStringLiteral("Launcher.exe"),
+		QStringLiteral("RedComplexLauncher.exe"),
 		QStringLiteral("--command"), QStringLiteral("diag action=crash-test"),
 	});
 	QVERIFY2(longForm.isValid(), qPrintable(longForm.error()));
 	QCOMPARE(longForm.command(), QStringLiteral("diag action=crash-test"));
 
 	const auto equalsForm = LaunchOptions::parse({
-		QStringLiteral("Launcher.exe"),
+		QStringLiteral("RedComplexLauncher.exe"),
 		QStringLiteral("--command=diag action=bundle, path=C:/tmp/diag.zip"),
 	});
 	QVERIFY2(equalsForm.isValid(), qPrintable(equalsForm.error()));
 	QCOMPARE(equalsForm.command(), QStringLiteral("diag action=bundle, path=C:/tmp/diag.zip"));
 
 	const auto shortForm = LaunchOptions::parse({
-		QStringLiteral("Launcher.exe"),
+		QStringLiteral("RedComplexLauncher.exe"),
 		QStringLiteral("-c"), QStringLiteral("diag action=logs"),
 	});
 	QVERIFY2(shortForm.isValid(), qPrintable(shortForm.error()));
 	QCOMPARE(shortForm.command(), QStringLiteral("diag action=logs"));
 
 	const auto emptyCommand = LaunchOptions::parse({
-		QStringLiteral("Launcher.exe"),
+		QStringLiteral("RedComplexLauncher.exe"),
 		QStringLiteral("--command"), QStringLiteral("   "),
 	});
 	QVERIFY(!emptyCommand.isValid());
 	QVERIFY(!emptyCommand.error().isEmpty());
 
-	const auto withoutCommand = LaunchOptions::parse({ QStringLiteral("Launcher.exe") });
+	const auto withoutCommand = LaunchOptions::parse({ QStringLiteral("RedComplexLauncher.exe") });
 	QVERIFY(withoutCommand.isValid());
 	QVERIFY(withoutCommand.command().isEmpty());
 }

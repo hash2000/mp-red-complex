@@ -272,7 +272,7 @@ ID документа должен быть стабильным: по нему 
 
 ## 5. Регистрация типа
 
-В `src/Launcher/widgets_builder.cpp`:
+В `src/Executable/RedComplexLauncher/widgets_builder.cpp`:
 
 ```cpp
 registry->registerFactory(

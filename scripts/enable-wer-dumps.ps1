@@ -24,7 +24,7 @@
 #>
 [CmdletBinding()]
 param(
-	[string]$ExecutableName = 'Launcher.exe',
+	[string]$ExecutableName = 'RedComplexLauncher.exe',
 	[string]$DumpFolder = (Join-Path $env:LOCALAPPDATA 'CrashDumps'),
 	[ValidateSet(0, 1, 2)]
 	[int]$DumpType = 2,

@@ -427,11 +427,11 @@ documents action=create, target=fetch-api, id=api,
 
 ## 12. Интеграция
 
-- `ServicesFactory` (`src/Launcher/services.cpp`):
+- `ServicesFactory` (`src/Executable/RedComplexLauncher/services.cpp`):
   `registerFactory<FetchApiService>([]{ return std::make_unique<FetchApiService>(resources); })`
   и `registerFactory<FetchApiHeadersService>(…)` (справочник заголовков из базы
   `fetch_api`);
-- `WidgetsBuilder` (`src/Launcher/widgets_builder.cpp`) регистрирует
+- `WidgetsBuilder` (`src/Executable/RedComplexLauncher/widgets_builder.cpp`) регистрирует
   `Content.FetchApi.FetchApi` / `fetch-api` и метаданные документа;
 - команда регистрируется в `ApplicationController::initContext()`
   как `FetchApiCommand`;

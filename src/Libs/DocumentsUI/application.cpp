@@ -390,7 +390,7 @@ int Application::Private::runConfigurationUpdate(LaunchOptions::SystemAction act
 	if (!reference) {
 		showCliMessage(QStringLiteral("RedComplex"), QStringLiteral(
 			"Каталог эталонной конфигурации Configurations не найден. "
-			"Он должен лежать рядом с Launcher.exe."), true);
+			"Он должен лежать рядом с исполняемым файлом."), true);
 		return 1;
 	}
 

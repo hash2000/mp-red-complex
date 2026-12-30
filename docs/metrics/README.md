@@ -10,7 +10,7 @@
 
 ```powershell
 # По умолчанию: http://127.0.0.1:4318, период 15 с
-.\build\x64-Clang-Debug\Launcher.exe
+.\build\x64-Clang-Debug\RedComplexLauncher.exe
 ```
 
 | Переменная | По умолчанию | Назначение |

@@ -128,10 +128,10 @@ documents action=create, target=database-backup
 
 ## 6. Регистрация
 
-- Сервис: `ServicesFactory::registerServices` (`src/Launcher/services.cpp`)
+- Сервис: `ServicesFactory::registerServices` (`src/Executable/RedComplexLauncher/services.cpp`)
   — `registerFactory<DatabaseBackupService>`, зависимости `Resources`,
   глобальный контекст и `DatabasesService`.
-- Тип документа: `WidgetsBuilder` (`src/Launcher/widgets_builder.cpp`),
+- Тип документа: `WidgetsBuilder` (`src/Executable/RedComplexLauncher/widgets_builder.cpp`),
   метаданные — `registerDocumentMetadata`.
 - Оформление вкладки: `assets/themes/dark/documents.yaml`; стили —
   `assets/themes/dark/stylesheets/database-backup.qss`

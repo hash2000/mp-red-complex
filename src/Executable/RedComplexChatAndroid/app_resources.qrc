@@ -1,0 +1,9 @@
+<RCC>
+    <qresource prefix="/userauth/bip39">
+        <file alias="english.txt">../../Configurations/data/recovery/english.txt</file>
+    </qresource>
+    <qresource prefix="/chat">
+        <file alias="style.qss">resources/style.qss</file>
+        <file alias="icon.png">resources/icon.png</file>
+    </qresource>
+</RCC>

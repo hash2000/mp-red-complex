@@ -81,7 +81,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-release.ps1
 1. инициализирует окружение Visual Studio и ищет clang-cl;
 2. конфигурирует отдельный каталог `build\x64-Clang-Release` (Ninja + vcpkg,
    конфигурация Release);
-3. собирает цель `Launcher`;
+3. собирает цель `RedComplexLauncher`;
 4. вызывает `package-release.ps1`, который готовит каталог развёртывания и zip.
 
 Штатная Debug-сборка `build\x64-Clang-Debug` не переиспользуется: у неё другая
@@ -114,7 +114,7 @@ CMake пересобирает только изменившиеся файлы.
 | `-ClangClPath` | поиск в Visual Studio, PATH и LLVM | Компилятор; без него сборка идёт MSVC. |
 | `-Clean` | выключен | Удалить каталог сборки перед конфигурацией. |
 | `-Reconfigure` | выключен | Заново выполнить конфигурацию CMake. |
-| `-NoPackage` | выключен | Только собрать `Launcher`. |
+| `-NoPackage` | выключен | Только собрать `RedComplexLauncher`. |
 | `-RunTests` | выключен | Собрать и прогнать тесты до упаковки. |
 | `-NoVerify` | выключен | Не проверять через `dumpbin`, что все внешние DLL в архиве. |
 | `-KeepStaging` | выключен | Оставить каталог развёртывания для проверки. |
@@ -127,14 +127,14 @@ CMake пересобирает только изменившиеся файлы.
 
 ## package-release.ps1
 
-Собирает каталог развёртывания из уже собранного `Launcher.exe` и упаковывает
+Собирает каталог развёртывания из уже собранного `RedComplexLauncher.exe` и упаковывает
 его в zip. Обычно вызывается из `build-release.ps1`; отдельный запуск нужен,
 чтобы переупаковать готовую сборку (например, с другим `-Version`).
 
 | Параметр | По умолчанию | Назначение |
 |----------|--------------|------------|
 | `-Version` | обязателен | Версия для имени архива. |
-| `-BuildDirectory` | `build\x64-Clang-Release` | Каталог с `Launcher.exe`; если релизного нет — единственный сконфигурированный каталог в `build`. |
+| `-BuildDirectory` | `build\x64-Clang-Release` | Каталог с `RedComplexLauncher.exe`; если релизного нет — единственный сконфигурированный каталог в `build`. |
 | `-OutputDirectory` | `artifacts` | Каталог для архива. |
 | `-NoQtDeploy` | выключен | Не вызывать `windeployqt`: Qt копируется из vcpkg вручную. |
 | `-VerifyDependencies` | выключен | Проверить через `dumpbin`, что каждая импортируемая DLL есть в пакете или в System32. |
@@ -147,14 +147,14 @@ CMake пересобирает только изменившиеся файлы.
 
 ## generate-icons.ps1
 
-Пересобирает PNG и ICO значка из `src\Launcher\assets\icons\red-complex.svg`.
-Обычная сборка `Launcher` растровые файлы не генерирует: они лежат в
+Пересобирает PNG и ICO значка из `src\Executable\RedComplexLauncher\assets\icons\red-complex.svg`.
+Обычная сборка `RedComplexLauncher` растровые файлы не генерирует: они лежат в
 репозитории готовыми, а SVG — их источник. Скрипт собирает служебную цель
 `IconGenerator` (консольный инструмент на Qt Svg) и рендерит SVG во все размеры.
 
 | Параметр | По умолчанию | Назначение |
 |----------|--------------|------------|
-| `-Svg` | `src\Launcher\assets\icons\red-complex.svg` | Исходный SVG. |
+| `-Svg` | `src\Executable\RedComplexLauncher\assets\icons\red-complex.svg` | Исходный SVG. |
 | `-OutputDirectory` | каталог SVG | Куда писать PNG и ICO. |
 | `-BuildDirectory` | `build\x64-Clang-Debug` | Где собрать `IconGenerator`. |
 | `-Sizes` | `16,20,24,32,40,48,64,128,256,512,1024` | Размеры PNG; ICO получает кадры до 256 px. |
@@ -168,10 +168,10 @@ CMake пересобирает только изменившиеся файлы.
 .\scripts\generate-icons.ps1 -Svg D:\art\icon.svg -OutputDirectory D:\art\out
 ```
 
-После генерации пересоберите `Launcher`, чтобы ICO попал в exe:
+После генерации пересоберите `RedComplexLauncher`, чтобы ICO попал в exe:
 
 ```powershell
-cmake --build build\x64-Clang-Debug --target Launcher
+cmake --build build\x64-Clang-Debug --target RedComplexLauncher
 ```
 
 ## Наборы тестов
@@ -235,7 +235,7 @@ cmake --build build\x64-Clang-Debug --target Launcher
 
 | Сценарий | Что запускается | Ожидаемый тип отчёта |
 |---|---|---|
-| `seh` | `Launcher --command "diag action=crash-test"` | `unhandled-exception`, `0xC0000005` |
+| `seh` | `RedComplexLauncher --command "diag action=crash-test"` | `unhandled-exception`, `0xC0000005` |
 | `fast-fail` | `TestCrashHelper <dir> fast-fail` | `fast-fail`, `0xC0000602` |
 | `stack-overflow` | `TestCrashHelper <dir> stack-overflow` | `stack-overflow`, `0xC00000FD` |
 
@@ -255,7 +255,7 @@ cmake --build build\x64-Clang-Debug --target Launcher
 
 | Параметр | По умолчанию | Назначение |
 |----------|--------------|------------|
-| `-BuildDirectory` | `build\x64-Clang-Debug` | Каталог сборки с `Launcher.exe`. |
+| `-BuildDirectory` | `build\x64-Clang-Debug` | Каталог сборки с `RedComplexLauncher.exe`. |
 | `-TimeoutSeconds` | `180` | Сколько ждать завершения процесса. |
 | `-Platform` | не задан | `QT_QPA_PLATFORM`, например `offscreen` для headless-агента. |
 | `-NoHelperScenarios` | выключен | Только сценарий приложения, без fast-fail и stack-overflow. |
@@ -274,14 +274,14 @@ cmake --build build\x64-Clang-Debug --target Launcher
 ```
 
 Скрипт не собирает приложение: в CI сначала выполните
-`cmake --build <build> --target Launcher` (обработчик падений собирается вместе
+`cmake --build <build> --target RedComplexLauncher` (обработчик падений собирается вместе
 с ним) и `cmake --build <build> --target TestCrashHelper`, затем запускайте
 проверку. Код возврата `0` — пайплайн исправен, `1` — отчёт или дамп не
 соответствуют ожиданиям (сообщение указывает, какая проверка не прошла).
 
 ## enable-wer-dumps.ps1
 
-Включает локальные дампы Windows Error Reporting для `Launcher.exe` — вторую
+Включает локальные дампы Windows Error Reporting для `RedComplexLauncher.exe` — вторую
 линию после внешнего обработчика. Нужны права администратора: настройка
 хранится в `HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps`.
 

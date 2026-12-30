@@ -2,7 +2,7 @@
 #include "Libs/Collab/board/board_crdt_state.h"
 #include "Content/CollabModule/services/board_recent_files_service.h"
 #include "Content/CollabModule/services/collab_host_service.h"
-#include "Content/CollabModule/services/collab_network_service.h"
+#include "Libs/CollabNet/collab_network_service.h"
 #include "Content/CollabModule/storage/board_buffer_storage.h"
 #include "Content/CollabModule/storage/board_database_storage.h"
 #include "Content/CollabModule/widgets/board_card_dialog.h"

@@ -15,7 +15,7 @@
 ###     closable (true по умолчанию, только bottombar) — можно ли скрыть панель:
 ###       false убирает пункт «Нижняя панель» (Ctrl+J) из меню «Вид»;
 ###     delete: true — панель не создаётся, а добавление в неё пишет предупреждение.
-### xtype панели ищется в WidgetRegistry (нативные классы из Launcher)
+### xtype панели ищется в WidgetRegistry (нативные классы из RedComplexLauncher)
 ### или в yaml-описаниях, подключённых через requires.
 
 define:

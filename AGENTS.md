@@ -14,7 +14,7 @@ RedComplex — не игра, а C++20/Qt6 multiapp с модульной арх
 ```powershell
 cmake -B build -S . -DCMAKE_TOOLCHAIN_FILE=[vcpkg-root]/scripts/buildsystems/vcpkg.cmake
 cmake --build build --parallel
-cmake --build build --target Launcher
+cmake --build build --target RedComplexLauncher
 ```
 
 Штатная конфигурация `x64-Clang-Debug` собирается `clang-cl`. Локальный VS-профиль (`CMakeSettings.json`, не коммитится) и `build/reconfigure-build.ps1` задают компилятор для C и C++. После смены компилятора кэш CMake переиспользовать нельзя — каталог конфигурируется заново:
@@ -23,7 +23,7 @@ cmake --build build --target Launcher
 cmake -B build/x64-Clang-Debug -S . -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_COMPILER="<VS>/VC/Tools/Llvm/x64/bin/clang-cl.exe" -DCMAKE_CXX_COMPILER="<VS>/VC/Tools/Llvm/x64/bin/clang-cl.exe" -DVCPKG_TARGET_TRIPLET=x64-windows -DCMAKE_TOOLCHAIN_FILE=[vcpkg-root]/scripts/buildsystems/vcpkg.cmake
 ```
 
-Запуск: `./build/{Configuration}/Launcher`, например `./build/x64-Clang-Debug/Launcher`.
+Запуск: `./build/{Configuration}/RedComplexLauncher`, например `./build/x64-Clang-Debug/RedComplexLauncher`.
 
 ### `QT_PLUGIN_PATH` обязателен
 
@@ -103,7 +103,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\run-test.ps1 TestI
 ### Зависимости и границы
 
 ```text
-Launcher → Content/{Module} → Libs/DocumentsUI → Libs/Engine
+RedComplexLauncher → Content/{Module} → Libs/DocumentsUI → Libs/Engine
                                                    ├─ Libs/Resources
                                                    ├─ Libs/Graphics
                                                    ├─ Libs/BaseWidgets
@@ -111,9 +111,9 @@ Launcher → Content/{Module} → Libs/DocumentsUI → Libs/Engine
 ```
 
 - Зависимости направлены только вниз. `Base`, `Resources` и `Graphics` не зависят от `Engine` и `Content`.
-- `Engine` не знает о конкретных модулях и о UI: команды, сервисы и окна связываются в `Launcher`; весь пользовательский интерфейс живёт в `DocumentsUI`. `Engine` не зависит от `DocumentsUI`, `BaseWidgets` и Qt Widgets — его можно использовать в консольном приложении.
+- `Engine` не знает о конкретных модулях и о UI: команды, сервисы и окна связываются в `RedComplexLauncher`; документный UI живёт в `DocumentsUI`. `Engine` не зависит от `DocumentsUI`, `BaseWidgets` и Qt Widgets — его можно использовать в консольном приложении.
 - Модуль предоставляет команды и сервисы, но не строит главное окно и не создаёт чужие сервисы. Не лезьте в чужой UI/сервисы напрямую: межмодульное взаимодействие — через `ServicesRegistry` (типы) и `CommandContext` (параметры и состояние), а не включения чужих реализаций.
-- `Launcher` — композиция и точка входа (`src/Launcher`: `main.cpp`, `ApplicationController`, `ServicesFactory`). `Application` в `Libs/DocumentsUI` ведёт GUI-цикл и bootstrap. Отдельного виртуального `createMainFrame()` в текущем коде нет.
+- `RedComplexLauncher` — композиция и точка входа (`src/Executable/RedComplexLauncher`: `main.cpp`, `ApplicationController`, `ServicesFactory`). `Application` в `Libs/DocumentsUI` ведёт GUI-цикл и bootstrap. Отдельного `createMainFrame()` нет. Вторая точка входа — `RedComplexChatAndroid` (`src/Executable/RedComplexChatAndroid/`, Android APK/AAB): chat-only клиент без `MainWindow`/`DocumentsUI`/`Graphics`/`Board`/GNS (граф и правила — в [мобильном чате](docs/mobile-chat/README.md)).
 - `DataFlow` — только спецификация: графы обработки ещё не исполняются. `ClassManager` применяет `content` только к `MainWindow` (`documents`/`bottombar`/`sidebar`); вложенный `content` произвольных виджетов пока не разбирается.
 
 ### Команды и контексты
@@ -131,13 +131,13 @@ Launcher → Content/{Module} → Libs/DocumentsUI → Libs/Engine
 - Документ хранит состояние в переменных своего контекста и доступен через `MainWindow::document(id)`/`documentContext(id)`. Новый документ получает `{creator}.documents.{id}`; источник задаёт `MainWindow::createWidget`. Контекст документа доступен только через контракт `DocumentWidget`/`CommandContext`, а не через обход `MainWindow`. Стандартные переменные — `location` (адрес, подсказка вкладки), `title`, `glyph`, `modified`, `color`, `xtype`, `class.name`; конкретные документы добавляют свои (`path`, `store`, `headers`, …). Метаданные типа (`IDocumentMetadata`) задают обязательные переменные; `documentVariables()`/`applyDocumentVariable()` обеспечивают синхронизацию контекста с UI.
 - Активный документ центральной области публикуется в глобальной переменной `documents.active.context`; панели справа и снизу её не подменяют. Документы и панели связываются сигналами контекста (`variableChanged`, `eventFired`, `documentAttached`, `documentActivated` и др.) и пакетными изменениями (`beginVariablesBatch`/`endVariablesBatch` → событие `variables.batch.complete`).
 - Документ-синглтон один на приложение, его id равен `xtype`; `WidgetRegistry::documentId(type, id)` возвращает `xtype` для синглтона, а повторное создание активирует уже открытый документ. Обычный документ можно создавать в любом количестве и любой зоне.
-- Новая UI-оболочка строится только через `MainWindow` и `WidgetRegistry`; старые MDI-окна и `main_frame` не развивайте. Точки расширения UI: `ICommand`, сервисы через `ServicesRegistry`/`IServicesFactory`, типы виджетов и панелей через `WidgetRegistry`, модули и CMake-цели, темы, языки/правила подсветки, formatter-плагины.
+- Новая документная UI-оболочка строится только через `MainWindow` и `WidgetRegistry` (мобильный chat-only UI — отдельно, см. выше); старые MDI-окна и `main_frame` не развивайте. Точки расширения UI: `ICommand`, сервисы через `ServicesRegistry`/`IServicesFactory`, типы виджетов и панелей через `WidgetRegistry`, модули и CMake-цели, темы, языки/правила подсветки, formatter-плагины.
 - **Критический инвариант:** контент документа не растягивает и не перемещает окно. Изменение виджета/панели не должно ломать это; тест — `TestUiZones::documentContentDoesNotStretchWindow`.
 - `WidgetsBuilder` заполняет `WidgetRegistry`; `WidgetTypeHandler` задаёт `className`, `xtype`, признак `singletone`, при необходимости `title` и `DocumentRule`; `MainWindow::createWidget` создаёт документ, беря роль из реестра. Не регистрируйте фабрику в обход `WidgetRegistry`.
 
 ### Сервисы, ресурсы, базы и деревья
 
-- Сервисы не создаются напрямую. Единственная точка сборки — `ServicesFactory` в `src/Launcher/services.cpp`, наследник `ServicesRegistry` и `IServicesFactory`. Регистрация — `registerFactory<T>(lambda)`, зависимости — `LazyPtr<T>`, получение — `get<T>()`; сервис — `commandController->services()->get<T>()`. Владелец сервисов — `ServicesRegistry` (`unique_ptr`), поэтому сервисам-`QObject` не назначайте родителя. `ServicesRegistry::get<T>()` создаёт сервис при первом обращении и возвращает `nullptr`, если тип не зарегистрирован.
+- Сервисы не создаются напрямую. Единственная точка сборки — `ServicesFactory` в `src/Executable/RedComplexLauncher/services.cpp`, наследник `ServicesRegistry` и `IServicesFactory`. Регистрация — `registerFactory<T>(lambda)`, зависимости — `LazyPtr<T>`, получение — `get<T>()`; сервис — `commandController->services()->get<T>()`. Владелец сервисов — `ServicesRegistry` (`unique_ptr`), поэтому сервисам-`QObject` не назначайте родителя. `ServicesRegistry::get<T>()` создаёт сервис при первом обращении и возвращает `nullptr`, если тип не зарегистрирован.
 - Разделяйте хранение и предметную логику: `*DataProviderDb` отвечает за хранение и ленивую загрузку узлов, `*Service` принимает `ILazyNodesDataProvider*` и операции предметной области; сервис не наследует поставщика.
 - `Resources` — глобальное состояние путей, переменных и `DataStreamContainer`; профиль настроек — `<path.profile>/profiles/<имя>` (`appearance.yaml` и `options.yaml`). `default` закреплён за неавторизованным пользователем; `Resources::allowsEncryptedStores()` для него ложно, поэтому зашифрованные базы недоступны до входа. Подробности профилей — [docs/profiles](docs/profiles/README.md).
 - Схемы и изменения БД — только миграциями в `src/Configurations/database_types/migrations/<тип>/`; тип описан в `src/Configurations/database_types/<тип>.yaml` и включён в `src/Configurations/bootstrap.yaml` (`database-types.items`). Новый тип/миграция добавляются по правилам [типов БД](docs/database-types/README.md). Доступ к базе — через `DatabasesService::connection(...)`/`verifyDatabaseFile`, а не ручным открытием соединения.
@@ -181,6 +181,7 @@ Launcher → Content/{Module} → Libs/DocumentsUI → Libs/Engine
 | Доска: карточки, связи, панорама, undo/redo | [Board](docs/board/README.md) |
 | Лента из карточек, блоки markdown, история и глубина | [Лента](docs/feed/README.md) |
 | Сеть, совместная работа, серверы | [Сеть](docs/networking/README.md), [серверы](docs/collab-servers/README.md) |
+| TCP/TLS комнаты, мобильный chat-only клиент, outbox/sync | [Мобильный чат](docs/mobile-chat/README.md), [серверы](docs/collab-servers/README.md), [сеть](docs/networking/README.md) |
 | Идентичность и шифрование | [Идентичность](docs/identity/README.md) |
 | Метрики и диагностика | [Метрики](docs/metrics/README.md) |
 | Релизы | [Релизы](docs/releases/README.md) |

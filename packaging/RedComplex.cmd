@@ -13,7 +13,7 @@ rem   RedComplex.cmd /update-config           legacy alias of --system-check-res
 rem
 rem On the first run the reference configuration (bootstrap.yaml, applications,
 rem assets, stores) is copied to %LOCALAPPDATA%\Hash2000\red-complex.
-rem All arguments are passed through to Launcher.exe.
+rem All arguments are passed through to RedComplexLauncher.exe.
 setlocal EnableExtensions
 
 set "ROOT=%~dp0"
@@ -33,7 +33,7 @@ rem launcher, so the portable package gets a proper icon without shipping a
 rem prebuilt .lnk whose absolute path would break after unpacking.
 call :ensure_shortcut
 
-start "" "%ROOT%Launcher.exe" %*
+start "" "%ROOT%RedComplexLauncher.exe" %*
 exit /b 0
 
 :update
@@ -45,7 +45,7 @@ exit /b 0
 
 :copy_config
 if not exist "%ROOT%Configurations\bootstrap.yaml" (
-	echo [RedComplex] The Configurations folder is missing next to Launcher.exe.
+	echo [RedComplex] The Configurations folder is missing next to RedComplexLauncher.exe.
 	exit /b 1
 )
 xcopy "%ROOT%Configurations" "%PROFILE%" /E /I /Y >nul

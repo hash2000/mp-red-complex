@@ -95,13 +95,13 @@ git push origin :refs/tags/v0.2.0 # удалить на GitHub
 2. **Конфигурация.** Готовит отдельный каталог `build\x64-Clang-Release`:
    генератор Ninja, `CMAKE_BUILD_TYPE=Release`, триплет `x64-windows`. Штатная
    Debug-сборка `build\x64-Clang-Debug` не затрагивается.
-3. **Сборка.** `cmake --build build\x64-Clang-Release --target Launcher`.
-   Цель `Launcher` собирается как GUI-приложение Windows (`WIN32_EXECUTABLE`),
+3. **Сборка.** `cmake --build build\x64-Clang-Release --target RedComplexLauncher`.
+   Цель `RedComplexLauncher` собирается как GUI-приложение Windows (`WIN32_EXECUTABLE`),
    поэтому окно консоли при запуске не появляется. В Debug подсистема остаётся
    консольной — `qDebug()` и `stdout` видны при отладке. В Release сообщения Qt
    попадают в отладчик (OutputDebugString): консольного вывода у приложения нет.
 4. **Упаковка.** Вызывает `scripts/package-release.ps1`: копирует
-   `Launcher.exe`, библиотеки Qt и зависимости из vcpkg, вызывает
+   `RedComplexLauncher.exe`, библиотеки Qt и зависимости из vcpkg, вызывает
    `windeployqt`, добавляет плагины Qt, `Configurations`, `README.txt`,
    `RedComplex.cmd`, `RedComplex.ico`, `LICENSE` и `version.txt`, проверяет
    комплектность через `dumpbin` и упаковывает каталог в zip.
@@ -129,7 +129,7 @@ git push origin :refs/tags/v0.2.0 # удалить на GitHub
 - **Живой запуск.** Соберите с `-KeepStaging` и запустите `RedComplex.cmd` из
   каталога `artifacts\RedComplex-<версия>-win64`: приложение должно открыть
   главное окно, консоль и панели, тема — примениться.
-- **Значок.** `Launcher.exe` в Проводнике и созданный при первом запуске
+- **Значок.** `RedComplexLauncher.exe` в Проводнике и созданный при первом запуске
   `RedComplex.lnk` должны показывать фирменный значок; он же — в заголовке окна
   и на панели задач.
 - **Состав архива.** В `artifacts\RedComplex-<версия>-win64` должны быть
@@ -146,7 +146,7 @@ RedComplex-0.2.0-win64/
   RedComplex.cmd        запускалка: копирует конфигурацию в профиль при первом запуске
   RedComplex.ico        значок приложения для ярлыка
   RedComplex.lnk        ярлык с этим значком (создаётся при первом запуске)
-  Launcher.exe          приложение со встроенным значком
+  RedComplexLauncher.exe          приложение со встроенным значком
   Qt6*.dll, *.dll       Qt 6, OpenSSL, SQLCipher, libsodium, yaml-cpp, ICU
   platforms\, tls\,     плагины Qt: платформа Windows, стили, HTTPS,
   styles\, ...          форматы изображений и т. д.
@@ -170,14 +170,14 @@ Studio на машине пользователя.
 %LOCALAPPDATA%\Hash2000\red-complex
 ```
 
-Поэтому архив нельзя просто распаковать и запустить `Launcher.exe` на чистой
+Поэтому архив нельзя просто распаковать и запустить `RedComplexLauncher.exe` на чистой
 машине: сначала нужна эталонная конфигурация в профиле. Это делает
 `RedComplex.cmd`:
 
 - если `%LOCALAPPDATA%\Hash2000\red-complex\bootstrap.yaml` нет — копирует туда
   папку `Configurations`;
 - создаёт рядом `RedComplex.lnk` с фирменным значком, если его ещё нет;
-- затем запускает `Launcher.exe`.
+- затем запускает `RedComplexLauncher.exe`.
 
 Каталог `profiles` (настройки пользователей) создаётся приложением при первом
 запуске и не входит в эталонную конфигурацию, поэтому обновление конфигурации

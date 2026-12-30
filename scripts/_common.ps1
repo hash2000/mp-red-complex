@@ -65,7 +65,9 @@ function Get-RedComplexTestSuites {
 				'TestPropertiesPanel',
 				'TestClassManager',
 				'TestHighlighters',
-				'TestPagedTextEditor'
+				'TestPagedTextEditor',
+				'TestChatWidgets',
+				'TestChatClientUi'
 			)
 		},
 		[pscustomobject]@{
@@ -80,8 +82,8 @@ function Get-RedComplexTestSuites {
 		},
 		[pscustomobject]@{
 			Name        = 'net'
-			Description = 'Сеть: контракт транспорта, рукопожатие, loopback-каналы'
-			Tests       = @('TestNet')
+			Description = 'Сеть: контракт транспорта, рукопожатие, loopback, TCP/TLS'
+			Tests       = @('TestNet', 'TestTcpTransport')
 		},
 		[pscustomobject]@{
 			Name        = 'replica'
@@ -90,8 +92,8 @@ function Get-RedComplexTestSuites {
 		},
 		[pscustomobject]@{
 			Name        = 'collab'
-			Description = 'Совместная работа: CRDT, доска, сетевой режим'
-			Tests       = @('TestCollab', 'TestCollabNetwork', 'TestCollabWhiteboard')
+			Description = 'Совместная работа: CRDT, доска, сетевой режим, chat sync и хранилище клиента'
+			Tests       = @('TestCollab', 'TestCollabNetwork', 'TestCollabWhiteboard', 'TestChatRoomSync', 'TestChatClientStore', 'TestChatClient')
 		},
 		[pscustomobject]@{
 			Name        = 'feed'
@@ -100,8 +102,8 @@ function Get-RedComplexTestSuites {
 		},
 		[pscustomobject]@{
 			Name        = 'users'
-			Description = 'Пользователи: формы входа/регистрации и карточка профиля'
-			Tests       = @('TestUsers')
+			Description = 'Пользователи: формы входа/регистрации, карточка профиля и non-UI вход'
+			Tests       = @('TestUsers', 'TestUserAuth')
 		},
 		[pscustomobject]@{
 			Name        = 'interaction'

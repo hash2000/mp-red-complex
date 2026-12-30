@@ -1,6 +1,6 @@
 #include "Content/CollabModule/widgets/collab_devtools_widget.h"
 #include "Content/CollabModule/services/collab_host_service.h"
-#include "Content/CollabModule/services/collab_network_service.h"
+#include "Libs/CollabNet/collab_network_service.h"
 #include "Libs/BaseWidgets/editor/formatters/formatter_plugin_manager.h"
 #include "Libs/BaseWidgets/editor/highlights/highlight_language.h"
 #include "Libs/BaseWidgets/editor/languages/language_service.h"

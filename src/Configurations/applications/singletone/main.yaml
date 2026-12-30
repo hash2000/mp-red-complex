@@ -17,7 +17,7 @@
 ###   false убирает пункт «Нижняя панель» (Ctrl+J) из меню «Вид».
 ###   delete: true у bottombar/sidebar — панель не создаётся, а добавление
 ###   в неё виджета (из yaml, команды или кода) пишет предупреждение в консоль.
-### xtype ищется в WidgetRegistry (нативные классы из Launcher)
+### xtype ищется в WidgetRegistry (нативные классы из RedComplexLauncher)
 ### или в yaml-описаниях, подключённых через requires.
 
 define:

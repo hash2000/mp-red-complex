@@ -1,6 +1,10 @@
-add_subdirectory(Launcher)
-add_subdirectory(Content)
+add_subdirectory(Executable)
+if(NOT ANDROID)
+	add_subdirectory(Content)
+endif()
 add_subdirectory(Libs)
-add_subdirectory(Servers)
+if(NOT ANDROID)
+	add_subdirectory(Servers)
+endif()
 
 

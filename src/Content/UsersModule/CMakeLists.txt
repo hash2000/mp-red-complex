@@ -4,7 +4,7 @@ set(UsersModule-Sources
 	${RedComplex_SOURCE_DIR}/src/Content/UsersModule
 )
 
-file(GLOB_RECURSE SRCS ${UsersModule-Sources}/*.cpp)
+file(GLOB_RECURSE SRCS CONFIGURE_DEPENDS ${UsersModule-Sources}/*.cpp)
 
 qt_add_library(RedComplexUsersModule STATIC
 	${SRCS}
@@ -33,4 +33,5 @@ target_link_libraries(RedComplexUsersModule
 		RedComplexDataStream
 		RedComplexResources
 		RedComplexIdentity
+		RedComplexUserAuth
 )

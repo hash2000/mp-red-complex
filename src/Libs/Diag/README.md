@@ -1,7 +1,7 @@
 # Libs/Diag — журнал и диагностика
 
 Инфраструктурная библиотека без зависимостей от GUI, `Engine` и модулей:
-подключается и к `Launcher`, и к консольному серверу, и к игровому клиенту.
+подключается и к `RedComplexLauncher`, и к консольному серверу, и к игровому клиенту.
 Зависимости — `Qt6::Core`, `Qt6::Network` и `ZLIB` (ZIP-архив отчёта);
 на Windows дополнительно `dbghelp` (minidump).
 
@@ -113,7 +113,7 @@ WER — вторая линия на случай, когда обработчи
 .\scripts\enable-wer-dumps.ps1
 ```
 
-Скрипт создаёт `HKLM\...\LocalDumps\Launcher.exe` с `DumpFolder`, `DumpType=2`
+Скрипт создаёт `HKLM\...\LocalDumps\RedComplexLauncher.exe` с `DumpFolder`, `DumpType=2`
 и `DumpCount`. WER пишет дамп сам, в том числе при fast-fail и переполнении
 стека. При следующем запуске `CrashReporter::install()` импортирует дампы
 (`WerSupport::importDumps`) в каталог отчётов как `wer-*.dmp` с JSON того же
