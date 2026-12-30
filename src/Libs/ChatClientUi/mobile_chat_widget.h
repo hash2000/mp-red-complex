@@ -50,6 +50,7 @@ public:
   QComboBox* tlsModeCombo() const;
   QLineEdit* roomPasswordEdit() const;
   QPushButton* connectButton() const;
+  QPushButton* serverBackToRoomsButton() const;
   QPlainTextEdit* connectionLogView() const;
   QLabel* logFilePathLabel() const;
   QPushButton* openLogButton() const;

@@ -103,6 +103,10 @@ public:
   QString activeRoom;
   QString notice;
   QString lastErrorText;
+  bool lobbyStateKnown = false;
+  bool lobbyApproved = true;
+  QString guestRoomId = QStringLiteral("guest-lobby");
+  bool guestAutoOpenTried = false;
 
   bool handshakeDone = false;
   PeerId connectedServerPeer;
@@ -187,6 +191,47 @@ public:
     syncCatchUpRounds = 0;
     outboxSentInFlight.clear();
     autoOpenedOutboxForConnection = false;
+    lobbyStateKnown = false;
+    lobbyApproved = true;
+    guestAutoOpenTried = false;
+  }
+
+  void maybeAutoOpenGuestRoom() {
+    if (!lobbyStateKnown || lobbyApproved || guestAutoOpenTried) {
+      return;
+    }
+    if (currentState != ChatSessionState::Online || !activeRoom.isEmpty()
+      || !handshakeDone || !gateway || !isStoreHealthy()) {
+      return;
+    }
+    guestAutoOpenTried = true;
+    logLine(QStringLiteral("Лобби требует одобрения — автоматический вход в гостевую комнату (%1).").arg(guestRoomId));
+    openRoomForSession(guestRoomId);
+  }
+
+  void applyLobbyState(bool approved, const QString& guestId) {
+    const bool wasApproved = lobbyApproved;
+    lobbyStateKnown = true;
+    lobbyApproved = approved;
+    if (!guestId.trimmed().isEmpty()) {
+      guestRoomId = guestId.trimmed();
+    }
+    emit q->lobbyAccessChanged();
+    if (lobbyApproved) {
+      if (activeRoom == guestRoomId) {
+        q->closeRoomToList();
+      }
+      rooms.removeIf([this](const ChatRoomInfo& info) {
+        return info.serviceId == guestRoomId;
+      });
+      emit q->roomsChanged();
+      if (!wasApproved) {
+        q->requestCatalogRefresh();
+      }
+    }
+    else {
+      maybeAutoOpenGuestRoom();
+    }
   }
 
   QString ownAuthorSubject() const {
@@ -792,6 +837,11 @@ public:
       if (catalog) {
         QVector<ChatRoomInfo> nextRooms;
         for (const ServiceDescriptor& descriptor : catalog->services()) {
+          // Чат-клиент (в т.ч. Android) показывает только чат-сервисы, не доски.
+          if (!descriptor.document.documentClass.toLower().contains(
+            QLatin1String("chat"))) {
+            continue;
+          }
           ChatRoomInfo info;
           info.serviceId = descriptor.id;
           info.title = descriptor.name.isEmpty()
@@ -804,6 +854,7 @@ public:
         }
         rooms = nextRooms;
         emit q->roomsChanged();
+        maybeAutoOpenGuestRoom();
       }
       return;
     }
@@ -818,6 +869,27 @@ public:
 
     if (!handshakeDone || connectedServerPeer.isEmpty()
         || peer != connectedServerPeer) {
+      return;
+    }
+
+    if (type == QLatin1String("lobby-state")) {
+      applyLobbyState(body.value(QStringLiteral("approved")).toBool(true),
+        body.value(QStringLiteral("guestRoom")).toString());
+      return;
+    }
+
+    if (type == QLatin1String("lobby-approved")) {
+      applyLobbyState(true, QString());
+      logLine(QStringLiteral("Допуск в лобби подтверждён сервером — список доступных чатов обновлён."));
+      return;
+    }
+
+    if (type == QLatin1String("lobby-denied")) {
+      const QString reason = body.value(QStringLiteral("reason")).toString(
+        QStringLiteral("Одобрение входа в лобби отклонено модератором или администратором сервера."));
+      lastErrorText = reason;
+      logLine(QStringLiteral("Отказ допуска в лобби: %1").arg(reason));
+      emit q->errorOccurred(reason);
       return;
     }
 
@@ -1013,6 +1085,7 @@ public:
           emit q->roomOpenFailed(failedRoom, chatError.reason);
           if (handshakeDone && gateway && gateway->isRunning()) {
             setState(ChatSessionState::Online);
+            maybeAutoOpenGuestRoom();
           }
           else {
             handleAttemptFailed(chatError.reason);
@@ -1447,6 +1520,10 @@ QString ChatClientSession::historyNotice() const {
 
 void ChatClientSession::clearHistoryNotice() {
   d->notice.clear();
+}
+
+bool ChatClientSession::isLobbyApproved() const {
+  return d->lobbyApproved;
 }
 
 void ChatClientSession::suspend() {

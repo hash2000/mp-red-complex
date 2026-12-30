@@ -55,13 +55,8 @@ CollabNetworkDocument::CollabNetworkDocument(CollabNetworkService* service,
 				"documents action=create, target=collab-lobby"));
 		}
 	});
-	connect(d->widget, &CollabNetworkWidget::openGuestRoomRequested, this, [this] {
-		auto* controller = context() ? context()->commandController() : nullptr;
-		if (controller) {
-			controller->execute(QStringLiteral(
-				"documents action=create, target=collab-guest-room"));
-		}
-	});
+	// Документ collab-guest-room удалён: кнопка «Гостевая комната» внутри виджета
+	// переключает на вложенную вкладку «GNS Node» со списком гостей.
 	connect(d->widget, &CollabNetworkWidget::openAuditRequested, this, [this] {
 		auto* controller = context() ? context()->commandController() : nullptr;
 		if (controller) {

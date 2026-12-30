@@ -570,3 +570,16 @@ bool SqlCipherRoomStore::loadRoles(const QString& serviceId,
   Q_UNUSED(error);
   return true;
 }
+
+bool SqlCipherRoomStore::removeRole(const QString& serviceId,
+  const QString& subject, QString* error) {
+  Statement stmt(db, "DELETE FROM room_roles WHERE service_id=?1 AND subject=?2");
+  stmt.bindText(1, serviceId).bindText(2, subject);
+  if (!stmt.stepDone()) {
+    if (error) {
+      *error = QString::fromUtf8(sqlite3_errmsg(db));
+    }
+    return false;
+  }
+  return true;
+}

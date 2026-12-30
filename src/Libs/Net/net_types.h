@@ -113,6 +113,7 @@ struct TransportConfig {
 	QString displayName;
 	PeerRole role = PeerRole::Host;
 	quint16 listenPort = 0;         ///< 0 — выбрать свободный
+	/// В GNS задаёт начальное объявление себя в LAN (см. setLanDiscoveryEnabled).
 	bool lanDiscovery = true;
 	/// Объявлять себя в multicast-обнаружении. Клиенты без сервисов
 	/// прослушивают сеть, но не обязаны быть видимыми.

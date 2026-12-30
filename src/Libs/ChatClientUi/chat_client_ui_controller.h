@@ -91,6 +91,7 @@ public:
   void openRoom(const QString& serviceId);
   void backToRoomList();
   void showServerSettings();
+  bool hasActiveConnection() const;
   bool sendCurrentText(const QString& text, QString* error = nullptr);
   void logout();
 

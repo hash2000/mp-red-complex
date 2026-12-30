@@ -38,6 +38,7 @@ private:
 	void connectSelectedPeer();
 	void updateLobbyButton();
 	void refreshRoomHost();
+	void refreshGnsGuests();
 
 	class Private;
 	std::unique_ptr<Private> d;

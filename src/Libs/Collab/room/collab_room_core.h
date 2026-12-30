@@ -7,6 +7,7 @@
 #include <QHash>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSet>
 #include <QString>
 #include <QVector>
 
@@ -18,6 +19,10 @@ struct CollabRoomCoreConfig {
 	QString serverName = QStringLiteral("CollabRoom");
 	int maxPeers = 64;
 	int maxParticipants = 128;
+	/// Режим гостевая комната → лобби → сервисы (по умолчанию выключен для
+	/// совместимости headless CollabRoom и старых клиентов).
+	bool lobbyRequired = false;
+	QString guestRoomId = QStringLiteral("guest-lobby");
 };
 
 struct CollabRoomCallbacks {
@@ -55,6 +60,16 @@ public:
 	void broadcastCatalog();
 
 	ServiceCatalog catalog() const;
+	/// Каталог для конкретного пира: гость лобби-режима видит только гостевую
+	/// комнату, участник лобби — сервисы с его canView (без гостевой).
+	ServiceCatalog catalogForPeer(const PeerId& peer) const;
+	void setLobbyApprovedSubjects(const QSet<QString>& subjects);
+	bool isPeerLobbyApproved(const PeerId& peer) const;
+	void notifyPeerLobbyApproved(const PeerId& peer);
+	void notifyPeerLobbyDenied(const PeerId& peer, const QString& reason);
+	AccessPolicy policyForService(const QString& serviceId) const;
+	QHash<QString, QString> rolesForService(const QString& serviceId) const;
+	bool removeService(const QString& serviceId, QString* error = nullptr);
 	QJsonObject statusSummary() const;
 
 private:

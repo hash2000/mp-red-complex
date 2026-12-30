@@ -135,6 +135,7 @@ public:
   QLineEdit* roomPasswordEdit = nullptr;
   QLabel* connectErrorLabel = nullptr;
   QPushButton* connectButton = nullptr;
+  QPushButton* serverBackToRoomsButton = nullptr;
   QPushButton* serverLogoutButton = nullptr;
 
   QListWidget* roomListWidget = nullptr;
@@ -146,6 +147,7 @@ public:
   QString lastShownRoomId;
 
   QLabel* insecureBanner = nullptr;
+  QLabel* lobbyStatusLabel = nullptr;
   QLabel* historyGapLabel = nullptr;
   QLabel* errorStatusLabel = nullptr;
   QDialog* logDialog = nullptr;
@@ -248,6 +250,19 @@ public:
       ? QStringLiteral("Неотправлено: %1").arg(pending) : QString());
 
     insecureBanner->setVisible(controller->isInsecureConnectionConfig());
+    const bool guestWaiting = !controller->session()->isLobbyApproved();
+    if (lobbyStatusLabel) {
+      lobbyStatusLabel->setVisible(guestWaiting);
+    }
+    const bool activeConn = controller->hasActiveConnection();
+    if (serverBackToRoomsButton) {
+      serverBackToRoomsButton->setVisible(activeConn);
+    }
+    if (connectButton) {
+      connectButton->setText(activeConn
+        ? QStringLiteral("К списку чатов (уже подключено)")
+        : QStringLiteral("Подключиться"));
+    }
     const QString notice = controller->historyNotice();
     historyGapLabel->setText(notice);
     historyGapLabel->setVisible(!notice.isEmpty());
@@ -483,6 +498,12 @@ public:
     connectErrorLabel->setObjectName(QStringLiteral("connectErrorLabel"));
     outer->addWidget(connectErrorLabel);
 
+    serverBackToRoomsButton = new QPushButton(QStringLiteral("← К чатам"), formPage);
+    serverBackToRoomsButton->setObjectName(QStringLiteral("serverBackToRoomsButton"));
+    serverBackToRoomsButton->setToolTip(
+      QStringLiteral("Вернуться к списку чатов без отключения от сервера"));
+    serverBackToRoomsButton->setVisible(false);
+    outer->addWidget(serverBackToRoomsButton);
     connectButton = new QPushButton(QStringLiteral("Подключиться"), formPage);
     connectButton->setObjectName(QStringLiteral("connectButton"));
     serverLogoutButton = new QPushButton(QStringLiteral("Выйти из учётной записи"), formPage);
@@ -510,6 +531,9 @@ public:
       } else {
         showInlineError(connectErrorLabel, QString());
       }
+    });
+    QObject::connect(serverBackToRoomsButton, &QPushButton::clicked, formPage, [this] {
+      controller->backToRoomList();
     });
     QObject::connect(serverLogoutButton, &QPushButton::clicked, formPage, [this] {
       controller->logout();
@@ -690,6 +714,16 @@ MobileChatWidget::MobileChatWidget(ChatClientUiController* controller,
   d->insecureBanner->setVisible(false);
   rootLayout->addWidget(d->insecureBanner);
 
+  d->lobbyStatusLabel = new QLabel(this);
+  d->lobbyStatusLabel->setObjectName(QStringLiteral("lobbyStatusLabel"));
+  d->lobbyStatusLabel->setWordWrap(true);
+  d->lobbyStatusLabel->setStyleSheet(QStringLiteral(
+    "color: #8a5a00; font-weight: bold;"));
+  d->lobbyStatusLabel->setText(QStringLiteral(
+    "Вы в гостевой комнате: доступ к сервисным чатам откроется после одобрения администратором или модератором сервера."));
+  d->lobbyStatusLabel->setVisible(false);
+  rootLayout->addWidget(d->lobbyStatusLabel);
+
   d->historyGapLabel = new QLabel(this);
   d->historyGapLabel->setObjectName(QStringLiteral("historyGapLabel"));
   d->historyGapLabel->setWordWrap(true);
@@ -852,6 +886,10 @@ QLineEdit* MobileChatWidget::roomPasswordEdit() const {
 
 QPushButton* MobileChatWidget::connectButton() const {
   return d->connectButton;
+}
+
+QPushButton* MobileChatWidget::serverBackToRoomsButton() const {
+  return d->serverBackToRoomsButton;
 }
 
 QPlainTextEdit* MobileChatWidget::connectionLogView() const {

@@ -21,9 +21,14 @@ struct CollabRoomHostConfig {
 	bool insecurePlainTcp = false;   ///< true — открытый TCP только для dev-теста LAN; false — TLS
 	QString tlsCertFile;             ///< Пусто — встроенный dev-сертификат из ресурсов
 	QString tlsKeyFile;              ///< Пусто — встроенный dev-ключ из ресурсов
-	QString roomPassword;            ///< Только память процесса, на диск в настройки не пишется
-	QString defaultRoomId = QStringLiteral("chat-main");
+	QString roomPassword;            ///< Сетевой ключ (пароль комнаты): только память, не пишется на диск
+	/// Необязательная дополнительная комната, создаваемая на старте. По умолчанию
+	/// пусто — сервер не подкладывает свой «Общий чат», а отдаёт чат-сервисы узла.
+	QString defaultRoomId;
 	QString defaultRoomName = QStringLiteral("Общий чат");
+	/// Модель гостевая комната → одобрение лобби → сервисные чаты по ACL.
+	bool lobbyApprovalRequired = true;
+	QString guestRoomId = QStringLiteral("guest-lobby");
 };
 
 struct CollabRoomHostRoomSummary {
@@ -32,6 +37,12 @@ struct CollabRoomHostRoomSummary {
 	int peers = 0;
 	int chatSubscribers = 0;
 	qint64 chatMessages = 0;
+};
+
+struct CollabRoomLobbyGuest {
+	QString peerIdHex;
+	QString subject;
+	QString displayName;
 };
 
 /// Встроенный сервер комнат (тот же стек, что CollabRoom: TcpPeerTransport(true),
@@ -66,12 +77,27 @@ public:
 
 	bool addOrUpdateChatRoom(const QString& serviceId, const QString& title,
 		bool openAccess = true, QString* error = nullptr);
+	bool removeChatRoom(const QString& serviceId, QString* error = nullptr);
 	QVector<CollabRoomHostRoomSummary> roomsSummary() const;
+
+	/// Синхронизировать чат-сервисы пользователя из CollabHostService (дескрипторы,
+	/// AccessPolicy и роли) в сервер комнат. Доски и нечатовые сервисы не попадают.
+	void syncHostChatServices();
+
+	/// Очередь гостей сервера комнат и одобрение в лобби (админ/модератор сервера).
+	QVector<CollabRoomLobbyGuest> pendingLobbyGuests() const;
+	bool isLobbyApprovedSubject(const QString& subject) const;
+	bool approveLobbyGuest(const QString& peerIdHex,
+		const QString& approverSubject = QString(), QString* error = nullptr);
+	bool denyLobbyGuest(const QString& peerIdHex,
+		const QString& reason = QString(),
+		const QString& approverSubject = QString(), QString* error = nullptr);
 
 signals:
 	void statusChanged();
 	void clientsChanged();
 	void roomsChanged();
+	void lobbyGuestsChanged();
 	void auditAppended();
 	void debugEvent(const CollabDebugEvent& event);
 	void logMessage(const QString& message);

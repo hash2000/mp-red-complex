@@ -313,6 +313,8 @@ private slots:
   void applicationLifecycleMappingThroughController();
   void connectionFailureReasonShownInErrorLabelAndLog();
   void logDialogOpensSeparatelyFromMainWindow();
+  void serverSettingsReturnsToChatsAndSkipsRedundantReconnect();
+  void desktopWindowFocusLossDoesNotSuspendSession();
 
 private:
   std::unique_ptr<QTemporaryDir> tempDir;
@@ -893,6 +895,109 @@ void TestChatClientUi::logDialogOpensSeparatelyFromMainWindow() {
   dialog->close();
   QTRY_VERIFY_WITH_TIMEOUT(!dialog->isVisible(), 3000);
   QVERIFY(w.isVisible());
+}
+
+void TestChatClientUi::serverSettingsReturnsToChatsAndSkipsRedundantReconnect() {
+  UiFakeHolder holder;
+  holder.customize = [](UiFakeGateway* g) {
+    fillCatalog(&g->catalog, QStringLiteral("Альфа"));
+  };
+  ChatClientUiDeps deps;
+  deps.authRootDir = tempDir->filePath(QStringLiteral("auth-nav"));
+  deps.storeDir = tempDir->filePath(QStringLiteral("store-nav"));
+  deps.wordlistPath = QStringLiteral(RED_TEST_BIP39_WORDLIST);
+  deps.settingsFilePath = tempDir->filePath(QStringLiteral("settings-nav.ini"));
+  deps.gatewayFactory = [&holder](const ChatClientIdentity&, const ChatClientConfig&) {
+    return holder.create();
+  };
+
+  ChatClientUiController controller(deps);
+  MobileChatWidget w(&controller);
+  w.resize(360, 740);
+  w.show();
+
+  QString err;
+  QVERIFY(controller.registerUser(QStringLiteral("alice"),
+    QStringLiteral("pass12345"), QStringLiteral("Alice"), nullptr, &err));
+  controller.confirmSeedBackup();
+  QVERIFY(controller.connectWithParams(QStringLiteral("127.0.0.1"), 49000, {},
+    QString(), QStringLiteral("tls-ca"), QString(), QString(), QString(), &err));
+  QTRY_COMPARE_WITH_TIMEOUT(controller.currentPageIndex(),
+    static_cast<int>(ChatUiPage::RoomList), 10000);
+
+  controller.openRoom(QStringLiteral("room-alpha"));
+  QTRY_COMPARE_WITH_TIMEOUT(controller.currentPageIndex(),
+    static_cast<int>(ChatUiPage::Room), 5000);
+  QTRY_COMPARE_WITH_TIMEOUT(controller.session()->state(), ChatSessionState::Online, 5000);
+
+  controller.showServerSettings();
+  QCOMPARE(controller.currentPageIndex(), static_cast<int>(ChatUiPage::ServerConnect));
+  QCOMPARE(controller.session()->state(), ChatSessionState::Online);
+  QVERIFY(w.serverBackToRoomsButton()->isVisibleTo(&w));
+  QVERIFY(controller.hasActiveConnection());
+
+  UiFakeGateway* gw = holder.last;
+  QVERIFY(gw != nullptr);
+  const int connectsBefore = gw->connectCalls;
+
+  // Повторный «Подключиться» с теми же параметрами — без задумывания/переподключения.
+  QVERIFY(controller.connectWithParams(QStringLiteral("127.0.0.1"), 49000, {},
+    QString(), QStringLiteral("tls-ca"), QString(), QString(), QString(), &err));
+  QCOMPARE(controller.currentPageIndex(), static_cast<int>(ChatUiPage::RoomList));
+  QCOMPARE(gw->connectCalls, connectsBefore);
+  QCOMPARE(controller.session()->state(), ChatSessionState::Online);
+
+  // Прямая кнопка «← К чатам» с экрана сервера тоже возвращает к чатам без разрыва.
+  controller.showServerSettings();
+  QVERIFY(w.serverBackToRoomsButton()->isVisibleTo(&w));
+  w.serverBackToRoomsButton()->click();
+  QCOMPARE(controller.currentPageIndex(), static_cast<int>(ChatUiPage::RoomList));
+  QCOMPARE(controller.session()->state(), ChatSessionState::Online);
+  QVERIFY(!w.serverBackToRoomsButton()->isVisibleTo(&w));
+
+  // Смена параметров подключения на активной сессии запускает настоящий reconnect.
+  QVERIFY(controller.connectWithParams(QStringLiteral("127.0.0.1"), 49111, {},
+    QString(), QStringLiteral("tls-ca"), QString(), QString(), QString(), &err));
+  QTRY_COMPARE_WITH_TIMEOUT(holder.last->lastPort, quint16(49111), 5000);
+  QTRY_COMPARE_WITH_TIMEOUT(controller.session()->state(), ChatSessionState::Online, 5000);
+}
+
+void TestChatClientUi::desktopWindowFocusLossDoesNotSuspendSession() {
+  UiFakeHolder holder;
+  ChatClientUiDeps deps;
+  deps.authRootDir = tempDir->filePath(QStringLiteral("auth-focus"));
+  deps.storeDir = tempDir->filePath(QStringLiteral("store-focus"));
+  deps.wordlistPath = QStringLiteral(RED_TEST_BIP39_WORDLIST);
+  deps.settingsFilePath = tempDir->filePath(QStringLiteral("settings-focus.ini"));
+  deps.gatewayFactory = [&holder](const ChatClientIdentity&, const ChatClientConfig&) {
+    return holder.create();
+  };
+
+  ChatClientUiController controller(deps);
+  MobileChatWidget w(&controller);
+  w.resize(360, 740);
+  w.show();
+
+  QString err;
+  QVERIFY(controller.registerUser(QStringLiteral("focususer"),
+    QStringLiteral("pass12345"), QStringLiteral("Focus"), nullptr, &err));
+  controller.confirmSeedBackup();
+  QVERIFY(controller.connectWithParams(QStringLiteral("127.0.0.1"), 49000, {},
+    QString(), QStringLiteral("tls-ca"), QString(), QString(), QString(), &err));
+  QTRY_COMPARE_WITH_TIMEOUT(controller.session()->state(), ChatSessionState::Online, 10000);
+
+#ifndef Q_OS_ANDROID
+  // Симулируем сигнал ОС о потере фокуса главным окном (клик по другому окну на ПК).
+  Qt::ApplicationState inactive = Qt::ApplicationInactive;
+  QVERIFY(QMetaObject::invokeMethod(qApp, "applicationStateChanged",
+    Qt::DirectConnection, QGenericArgument("Qt::ApplicationState", &inactive)));
+  QCOMPARE(controller.session()->state(), ChatSessionState::Online);
+  QVERIFY(holder.last && holder.last->isRunning());
+#endif
+
+  // Явный программный lifecycle остаётся строгим (используется мобильным lifecycle).
+  controller.handleApplicationState(Qt::ApplicationInactive);
+  QCOMPARE(controller.session()->state(), ChatSessionState::Suspended);
 }
 
 QTEST_MAIN(TestChatClientUi)

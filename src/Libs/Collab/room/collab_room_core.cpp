@@ -87,6 +87,7 @@ struct CollabRoomCore::Private {
   QHash<QString, std::shared_ptr<ChatJournal>> journals;
   QHash<PeerId, QString> sessionDisplayNames;
   QSet<PeerId> connectedPeers;
+  QSet<QString> lobbyApprovedSubjects;
   LockRegistry locks;
   QElapsedTimer clock;
   qint64 lastFlushMs = 0;
@@ -227,6 +228,48 @@ struct CollabRoomCore::Private {
     return result;
   }
 
+  void sendLobbyState(const PeerId& peer) const {
+    if (!config.lobbyRequired) {
+      return;
+    }
+    const QJsonObject obj{
+      { QStringLiteral("v"), 1 },
+      { QStringLiteral("type"), QStringLiteral("lobby-state") },
+      { QStringLiteral("approved"), lobbyApprovedSubjects.contains(subjectFor(peer)) },
+      { QStringLiteral("guestRoom"), config.guestRoomId },
+    };
+    sendTo(peer, kChannelControl, QJsonDocument(obj).toJson(QJsonDocument::Compact));
+  }
+
+  ServiceCatalog catalogForPeer(const PeerId& peer) const {
+    if (!config.lobbyRequired) {
+      return advertisedCatalog();
+    }
+    ServiceCatalog result;
+    const bool approved = lobbyApprovedSubjects.contains(subjectFor(peer));
+    for (auto it = rooms.constBegin(); it != rooms.constEnd(); ++it) {
+      const Room& room = it.value();
+      if (!room.descriptor.enabled) {
+        continue;
+      }
+      if (!approved && room.descriptor.id != config.guestRoomId) {
+        continue;
+      }
+      if (approved && room.descriptor.id == config.guestRoomId) {
+        continue;
+      }
+      if (approved && !RoomBoardRules::canView(room.descriptor, room.policy,
+        subjectFor(peer), room.descriptor.document.id)) {
+        continue;
+      }
+      ServiceDescriptor descriptor = room.descriptor;
+      descriptor.authority.leader = serverHex();
+      descriptor.authority.endpoint.clear();
+      result.addOrUpdate(descriptor);
+    }
+    return result;
+  }
+
   int participantLimit(const Room& room) const {
     int limit = config.maxParticipants > 0 ? config.maxParticipants : 128;
     if (room.descriptor.maxParticipants > 0) {
@@ -280,6 +323,28 @@ struct CollabRoomCore::Private {
   bool checkMembershipAccess(Room* room, const PeerId& peer,
     const QString& docId, QString* deniedKey, QString* deniedReason) const {
     const QString subject = subjectFor(peer);
+    if (config.lobbyRequired) {
+      if (room->descriptor.id != config.guestRoomId
+        && !lobbyApprovedSubjects.contains(subject)) {
+        if (deniedKey) {
+          *deniedKey = QStringLiteral("service.join");
+        }
+        if (deniedReason) {
+          *deniedReason = QStringLiteral("Вы в гостевой комнате: вход в сервисные чаты будет доступен после одобрения администратором или модератором сервера.");
+        }
+        return false;
+      }
+      if (!RoomBoardRules::canView(room->descriptor, room->policy, subject, docId)) {
+        if (deniedKey) {
+          *deniedKey = DocumentRights::viewKey(room->descriptor.document.documentClass);
+        }
+        if (deniedReason) {
+          *deniedReason = QStringLiteral("Нет права на просмотр документа.");
+        }
+        return false;
+      }
+      return true;
+    }
     const bool isOwner = RoomBoardRules::isOwnerSubject(room->descriptor, subject);
     const auto& roles = room->roles;
     const bool knownRole = roles.contains(subject)
@@ -368,8 +433,10 @@ struct CollabRoomCore::Private {
     }
     QString deniedKey, deniedReason;
     if (!checkRoomAccess(room, peer, &deniedKey, &deniedReason)) {
-      sendChatError(peer, serviceId, QStringLiteral("access-denied"),
-        deniedReason, false);
+      const QString code = (config.lobbyRequired
+        && deniedKey == QLatin1String("service.join"))
+        ? QStringLiteral("approval-pending") : QStringLiteral("access-denied");
+      sendChatError(peer, serviceId, code, deniedReason, false);
       return;
     }
     room->chatSubscribers.insert(peer);
@@ -786,6 +853,10 @@ struct CollabRoomCore::Private {
     QVector<PeerId> targets = recipients.values();
     std::sort(targets.begin(), targets.end());
     for (const PeerId& target : targets) {
+      if (!RoomBoardRules::canView(room->descriptor, room->policy,
+        subjectFor(target), room->descriptor.document.id)) {
+        continue;
+      }
       sendTo(target, kChannelControl, encoded);
     }
     sendTo(peer, kChannelControl, ChatSyncMessages::encodeChatAck(
@@ -1173,6 +1244,7 @@ void CollabRoomCore::onPeerConnected(const PeerSessionInfo& session) {
     ? (d->cb.userHashForPeer ? d->cb.userHashForPeer(session.id) : QString())
     : session.identity.userHash;
   Q_UNUSED(hash);
+  d->sendLobbyState(session.id);
 }
 
 void CollabRoomCore::onPeerDisconnected(const PeerId& peer) {
@@ -1210,7 +1282,7 @@ void CollabRoomCore::handleMessage(const PeerId& peer, ChannelId channel,
   const QString serviceId = body.value(QStringLiteral("service")).toString();
 
   if (type == QLatin1String("catalog-request")) {
-    d->sendTo(peer, kChannelControl, CatalogMessages::encodeCatalogResponse(d->advertisedCatalog()));
+    d->sendTo(peer, kChannelControl, CatalogMessages::encodeCatalogResponse(d->catalogForPeer(peer)));
     return;
   }
   if (type == QLatin1String("sync-request")) {
@@ -1302,14 +1374,86 @@ bool CollabRoomCore::flushAll(QString* error) {
 }
 
 void CollabRoomCore::broadcastCatalog() {
-  const QByteArray payload = CatalogMessages::encodeCatalogResponse(d->advertisedCatalog());
-  for (const PeerId& peer : d->connectedPeers) {
+  QVector<PeerId> targets = d->connectedPeers.values();
+  std::sort(targets.begin(), targets.end());
+  for (const PeerId& peer : targets) {
+    const QByteArray payload = CatalogMessages::encodeCatalogResponse(
+      d->catalogForPeer(peer));
     d->sendTo(peer, kChannelControl, payload);
   }
 }
 
 ServiceCatalog CollabRoomCore::catalog() const {
   return d->advertisedCatalog();
+}
+
+ServiceCatalog CollabRoomCore::catalogForPeer(const PeerId& peer) const {
+  return d->catalogForPeer(peer);
+}
+
+void CollabRoomCore::setLobbyApprovedSubjects(const QSet<QString>& subjects) {
+  d->lobbyApprovedSubjects = subjects;
+}
+
+bool CollabRoomCore::isPeerLobbyApproved(const PeerId& peer) const {
+  return !d->config.lobbyRequired
+    || d->lobbyApprovedSubjects.contains(d->subjectFor(peer));
+}
+
+void CollabRoomCore::notifyPeerLobbyApproved(const PeerId& peer) {
+  if (d->rooms.contains(d->config.guestRoomId)) {
+    d->rooms[d->config.guestRoomId].peers.remove(peer);
+    d->rooms[d->config.guestRoomId].chatSubscribers.remove(peer);
+  }
+  const QJsonObject obj{
+    { QStringLiteral("v"), 1 },
+    { QStringLiteral("type"), QStringLiteral("lobby-approved") },
+  };
+  d->sendTo(peer, kChannelControl, QJsonDocument(obj).toJson(QJsonDocument::Compact));
+  d->sendLobbyState(peer);
+  d->sendTo(peer, kChannelControl, CatalogMessages::encodeCatalogResponse(
+    d->catalogForPeer(peer)));
+}
+
+void CollabRoomCore::notifyPeerLobbyDenied(const PeerId& peer,
+  const QString& reason) {
+  const QJsonObject obj{
+    { QStringLiteral("v"), 1 },
+    { QStringLiteral("type"), QStringLiteral("lobby-denied") },
+    { QStringLiteral("reason"), reason },
+  };
+  d->sendTo(peer, kChannelControl, QJsonDocument(obj).toJson(QJsonDocument::Compact));
+  d->sendLobbyState(peer);
+}
+
+AccessPolicy CollabRoomCore::policyForService(const QString& serviceId) const {
+  const auto it = d->rooms.constFind(serviceId);
+  return it == d->rooms.constEnd() ? AccessPolicy() : it->policy;
+}
+
+QHash<QString, QString> CollabRoomCore::rolesForService(
+  const QString& serviceId) const {
+  const auto it = d->rooms.constFind(serviceId);
+  return it == d->rooms.constEnd() ? QHash<QString, QString>() : it->roles;
+}
+
+bool CollabRoomCore::removeService(const QString& serviceId, QString* error) {
+  const auto it = d->rooms.constFind(serviceId);
+  if (it == d->rooms.constEnd()) {
+    return true;
+  }
+  const QHash<QString, QString> roles = it->roles;
+  d->rooms.erase(it);
+  if (d->store) {
+    for (auto rit = roles.constBegin(); rit != roles.constEnd(); ++rit) {
+      d->store->removeRole(serviceId, rit.key(), nullptr);
+    }
+    if (!d->store->removeService(serviceId, error)) {
+      return false;
+    }
+  }
+  d->journals.remove(serviceId);
+  return true;
 }
 
 QJsonObject CollabRoomCore::statusSummary() const {

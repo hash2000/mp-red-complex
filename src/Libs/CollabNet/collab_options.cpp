@@ -59,8 +59,9 @@ void registerCollabSystemOptions(SystemOptionsRegistry& registry) {
 
 	registerCollabOption(registry, SystemOptions::kCollabDiscovery,
 		QStringLiteral("Автообнаружение в локальной сети"),
-		QStringLiteral("Автоматически искать узлы рядом и объявлять себя маяком в LAN. "
-			"По умолчанию выключено и не включается вместе с сервером."),
+		QStringLiteral("Объявлять этот узел маяком в LAN, чтобы его видели другие. "
+			"Сам клиент с включённой GNS-сетью прослушивает чужие маяки и видит "
+			"объявляющие себя узлы и при выключенном флаге."),
 		SystemOptionType::Boolean, SystemOptions::kCollabDiscoveryDefault);
 
 	registerCollabIntOption(registry, SystemOptions::kCollabMaxPeers,

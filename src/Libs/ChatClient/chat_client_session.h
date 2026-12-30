@@ -85,6 +85,9 @@ public:
 
   QString historyNotice() const;
   void clearHistoryNotice();
+  /// false, если сервер сообщил о лобби-режиме и пир ещё не одобрен в лобби.
+  /// Для серверов без лобби-режима (старые/headless) возвращает true.
+  bool isLobbyApproved() const;
 
   void suspend();
   void resume();
@@ -103,6 +106,7 @@ signals:
     const QString& reason, bool retryable);
   /// Строка журнала диагностики подключения (без секретов) для UI и stderr/logcat.
   void logMessage(const QString& message);
+  void lobbyAccessChanged();
   void loggedOut();
 
 private:

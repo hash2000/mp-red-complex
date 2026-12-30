@@ -47,7 +47,7 @@ CollabServiceDocument::CollabServiceDocument(CollabHostService* host,
 				return;
 			}
 			controller->execute(QStringLiteral(
-				"documents action=create, target=collab-guest-room"));
+				"documents action=create, target=collab-network"));
 		});
 	connect(d->widget, &CollabServiceWidget::openAuditRequested, this,
 		[this](const QString& serviceId) {

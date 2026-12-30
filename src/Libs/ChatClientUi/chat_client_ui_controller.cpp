@@ -315,6 +315,16 @@ ChatClientUiController::ChatClientUiController(const ChatClientUiDeps& deps,
     d->cachedRooms = d->session->availableRooms();
     emit roomsChanged();
   });
+  connect(d->session, &ChatClientSession::lobbyAccessChanged, this, [this] {
+    d->cachedRooms = d->session->availableRooms();
+    emit roomsChanged();
+    if (d->session->isLobbyApproved()
+        && d->session->activeServiceId().isEmpty()
+        && d->auth->isAuthenticated()) {
+      d->setPage(ChatUiPage::RoomList);
+    }
+    emit statusChanged();
+  });
   connect(d->session, &ChatClientSession::activeRoomChanged, this,
     [this](const QString& serviceId) {
       if (d->storageRaw) {
@@ -374,7 +384,15 @@ ChatClientUiController::ChatClientUiController(const ChatClientUiDeps& deps,
         QCoreApplication::instance())) {
     connect(guiApp, &QGuiApplication::applicationStateChanged, this,
       [this](Qt::ApplicationState state) {
+#ifdef Q_OS_ANDROID
         handleApplicationState(state);
+#else
+        // На desktop переключение фокуса между окнами (ApplicationInactive)
+        // не является сном устройства и не должно разрывать сессию чата.
+        if (state != Qt::ApplicationInactive) {
+          handleApplicationState(state);
+        }
+#endif
       });
   }
 }
@@ -590,15 +608,50 @@ bool ChatClientUiController::connectWithParams(const QString& host,
     }
   }
 
+  ChatClientConfig nextConfig = d->config;
+  nextConfig.serverHost = cleanHost;
+  nextConfig.serverPort = port;
+  nextConfig.endpoints = endpoints;
+  nextConfig.roomPassword = roomPassword;
+  nextConfig.tlsOptions = tls;
+  nextConfig.expectedServerPeerIdHex = expectedServerPeerIdHex.trimmed();
+  nextConfig.storeDir = d->storeDir;
+  nextConfig.initialServiceId.clear();
+
+  const ChatClientConfig prev = d->session->config();
+  const auto sameTls = [](const TcpTlsOptions& a, const TcpTlsOptions& b) {
+    return a.mode == b.mode
+      && a.caCertificateFiles == b.caCertificateFiles
+      && a.pinnedServerCertSha256 == b.pinnedServerCertSha256
+      && a.allowInsecureDev == b.allowInsecureDev;
+  };
+  const bool settingsDirty = prev.serverHost != nextConfig.serverHost
+    || prev.serverPort != nextConfig.serverPort
+    || prev.endpoints != nextConfig.endpoints
+    || prev.roomPassword != nextConfig.roomPassword
+    || prev.expectedServerPeerIdHex != nextConfig.expectedServerPeerIdHex
+    || !sameTls(prev.tlsOptions, nextConfig.tlsOptions);
+
+  const ChatSessionState st = d->session->state();
+  const bool active = st == ChatSessionState::Online
+    || st == ChatSessionState::Connecting
+    || st == ChatSessionState::Synchronizing;
+
+  // Уже подключены с теми же параметрами — сокет/рукопожатие не трогаем,
+  // сразу переходим к списку чатов и только обновляем каталог.
+  if (active && !settingsDirty) {
+    d->roomPasswordMemory = roomPassword;
+    d->lastError.clear();
+    emit logAppended(QStringLiteral(
+      "Уже подключены к %1:%2 — повторное подключение не нужно, открываю список чатов.")
+      .arg(cleanHost).arg(port));
+    d->session->requestCatalogRefresh();
+    backToRoomList();
+    return true;
+  }
+
   d->roomPasswordMemory = roomPassword;
-  d->config.serverHost = cleanHost;
-  d->config.serverPort = port;
-  d->config.endpoints = endpoints;
-  d->config.roomPassword = roomPassword;
-  d->config.tlsOptions = tls;
-  d->config.expectedServerPeerIdHex = expectedServerPeerIdHex.trimmed();
-  d->config.storeDir = d->storeDir;
-  d->config.initialServiceId.clear();
+  d->config = nextConfig;
   d->saveNonSecretConfig(tlsMode, caClean, pinClean);
   d->session->configure(d->config);
 
@@ -614,10 +667,28 @@ bool ChatClientUiController::connectWithParams(const QString& host,
   emit statusChanged();
 
   QString connectError;
+  if (active) {
+    // Сменились сетевые параметры на активной сессии: connectToServer() для неё
+    // no-op, поэтому закрываем текущую комнату и явно делаем reconnect.
+    d->session->closeRoomToList();
+    if (!d->session->reconnect(&connectError)) {
+      d->fail(connectError.isEmpty()
+        ? QStringLiteral("Не удалось переподключиться.") : connectError, error);
+      return false;
+    }
+    emit statusChanged();
+    return true;
+  }
+
   if (!d->session->connectToServer(&connectError)) {
     d->fail(connectError.isEmpty()
       ? QStringLiteral("Не удалось начать подключение к серверу.") : connectError, error);
     return false;
+  }
+  if (d->session->state() == ChatSessionState::Online
+      && d->session->activeServiceId().isEmpty()) {
+    backToRoomList();
+    return true;
   }
   emit statusChanged();
   return true;
@@ -669,6 +740,13 @@ void ChatClientUiController::backToRoomList() {
 void ChatClientUiController::showServerSettings() {
   d->setPage(ChatUiPage::ServerConnect);
   emit statusChanged();
+}
+
+bool ChatClientUiController::hasActiveConnection() const {
+  const ChatSessionState st = d->session->state();
+  return st == ChatSessionState::Online
+    || st == ChatSessionState::Connecting
+    || st == ChatSessionState::Synchronizing;
 }
 
 bool ChatClientUiController::sendCurrentText(const QString& text,

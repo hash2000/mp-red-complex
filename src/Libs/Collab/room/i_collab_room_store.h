@@ -61,4 +61,9 @@ public:
     const QString& role, QString* error = nullptr) = 0;
   virtual bool loadRoles(const QString& serviceId, QHash<QString, QString>* out,
     QString* error = nullptr) = 0;
+  /// Удаление роли субъекта; базовая реализация для простых тестовых сторов.
+  virtual bool removeRole(const QString& /*serviceId*/,
+    const QString& /*subject*/, QString* /*error*/ = nullptr) {
+    return true;
+  }
 };

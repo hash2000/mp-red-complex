@@ -62,7 +62,7 @@ public:
 	CollabNetworkWidget* q = nullptr;
 	CollabNetworkService* service = nullptr;
 	CollabHostService* host = nullptr;
-	QCheckBox* enabledCheck = nullptr;
+	QToolButton* enabledCheck = nullptr;
 	QCheckBox* discoveryCheck = nullptr;
 	QComboBox* transportCombo = nullptr;
 	QLabel* tcpModeInfoLabel = nullptr;
@@ -99,7 +99,7 @@ public:
 
 	std::unique_ptr<CollabRoomHostService> ownedRoomHost;
 	CollabRoomHostService* roomHost = nullptr;
-	QPushButton* roomHostToggleButton = nullptr;
+	QToolButton* roomHostToggleButton = nullptr;
 	QLabel* roomHostStatusLabel = nullptr;
 	QSpinBox* roomHostPortSpin = nullptr;
 	QLineEdit* roomHostBindEdit = nullptr;
@@ -117,8 +117,19 @@ public:
 	QLineEdit* roomHostNewRoomNameEdit = nullptr;
 	QCheckBox* roomHostOpenAccessCheck = nullptr;
 	QPushButton* roomHostAddRoomButton = nullptr;
+	QPushButton* roomHostRemoveRoomButton = nullptr;
+	QListWidget* roomHostGuestsList = nullptr;
+	QPushButton* roomHostApproveGuestButton = nullptr;
+	QPushButton* roomHostDenyGuestButton = nullptr;
+	QString guestListSignature;
 	QPlainTextEdit* roomHostLogView = nullptr;
 	QString roomListSignature;
+	QTabWidget* modeTabs = nullptr;
+	QListWidget* gnsGuestsList = nullptr;
+	QPushButton* gnsGuestChatButton = nullptr;
+	QPushButton* gnsGuestApproveButton = nullptr;
+	QPushButton* gnsGuestDenyButton = nullptr;
+	QString gnsGuestSignature;
 
 	~Private() {
 		if (ownedRoomHost) {
@@ -149,24 +160,51 @@ CollabNetworkWidget::CollabNetworkWidget(CollabNetworkService* service,
 	networkLayout->setContentsMargins(10, 10, 10, 10);
 	networkLayout->setSpacing(8);
 
-	auto* modeGroup = new QGroupBox(QStringLiteral("Режим узла"), networkTab);
+	d->modeTabs = new QTabWidget(networkTab);
+	auto* modeTabs = d->modeTabs;
+	modeTabs->setObjectName(QStringLiteral("CollabNetworkModeTabs"));
+	auto* gnsScroll = new QScrollArea(modeTabs);
+	gnsScroll->setObjectName(QStringLiteral("CollabGnsScrollArea"));
+	gnsScroll->setWidgetResizable(true);
+	gnsScroll->setFrameShape(QFrame::NoFrame);
+	gnsScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+	gnsScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+	auto* gnsTabContent = new QWidget(gnsScroll);
+	gnsTabContent->setMinimumWidth(360);
+	auto* gnsLayout = new QVBoxLayout(gnsTabContent);
+	gnsLayout->setContentsMargins(6, 8, 6, 8);
+	gnsLayout->setSpacing(8);
+
+	auto* modeGroup = new QGroupBox(QStringLiteral("Режим узла"), gnsTabContent);
 	auto* networkHeader = new QHBoxLayout(modeGroup);
-	d->enabledCheck = new QCheckBox(QStringLiteral("Сетевой режим (узел Collab)"), modeGroup);
+	const QString toggleButtonStyle = QStringLiteral(
+		"QToolButton { padding: 6px 14px; font-weight: bold; }"
+		"QToolButton:checked { background-color: palette(highlight); color: palette(highlighted-text); }");
+	d->enabledCheck = new QToolButton(modeGroup);
+	d->enabledCheck->setObjectName(QStringLiteral("CollabNetworkEnabledToggle"));
+	d->enabledCheck->setCheckable(true);
+	d->enabledCheck->setAutoRaise(false);
+	d->enabledCheck->setText(QStringLiteral("🌐 Сеть узла"));
+	d->enabledCheck->setAccessibleName(QStringLiteral("Сетевой режим"));
+	d->enabledCheck->setStyleSheet(toggleButtonStyle);
+	d->enabledCheck->setMinimumHeight(34);
+	d->enabledCheck->setToolTip(QStringLiteral(
+		"Включить/выключить сетевой режим узла (глиф-кнопка с состоянием)"));
 	networkHeader->addWidget(d->enabledCheck);
 	d->discoveryCheck = new QCheckBox(
 		QStringLiteral("Автообнаружение (LAN)"), modeGroup);
 	d->discoveryCheck->setObjectName(
 		QStringLiteral("CollabNetworkDiscoveryCheck"));
 	d->discoveryCheck->setToolTip(QStringLiteral(
-		"Автоматически искать узлы в локальной сети и объявлять себя маяком. "
-		"По умолчанию выключено и не зависит от сетевого режима; "
-		"подключение по адресу работает всегда."));
+		"Объявлять этот узел маяком в LAN, чтобы его видели другие. "
+		"При включённой GNS-сети чужие маяки прослушиваются всегда — "
+		"узлы, включившие объявление о себе, видны и при выключенном флаге."));
 	networkHeader->addWidget(d->discoveryCheck);
 	networkHeader->addStretch(1);
-	networkLayout->addWidget(modeGroup);
+	gnsLayout->addWidget(modeGroup);
 
 	auto* transportGroup = new QGroupBox(
-		QStringLiteral("Транспорт и подключение"), networkTab);
+		QStringLiteral("Транспорт и подключение"), gnsTabContent);
 	auto* form = new QFormLayout(transportGroup);
 	form->setContentsMargins(10, 10, 10, 10);
 	d->statusValue = new QLabel(transportGroup);
@@ -215,9 +253,9 @@ CollabNetworkWidget::CollabNetworkWidget(CollabNetworkService* service,
 	d->tcpModeInfoLabel->setWordWrap(true);
 	d->tcpModeInfoLabel->setVisible(false);
 	form->addRow(d->tcpModeInfoLabel);
-	networkLayout->addWidget(transportGroup);
+	gnsLayout->addWidget(transportGroup);
 
-	auto* natGroup = new QGroupBox(QStringLiteral("Доступ из интернета (NAT / ICE)"), networkTab);
+	auto* natGroup = new QGroupBox(QStringLiteral("Доступ из интернета (NAT / ICE)"), gnsTabContent);
 	natGroup->setObjectName(QStringLiteral("CollabNetworkNatGroup"));
 	auto* natLayout = new QVBoxLayout(natGroup);
 	auto* natModeRow = new QHBoxLayout();
@@ -263,10 +301,38 @@ CollabNetworkWidget::CollabNetworkWidget(CollabNetworkService* service,
 	natButtons->addWidget(manualCodeButton);
 	natButtons->addStretch(1);
 	natLayout->addLayout(natButtons);
-	networkLayout->addWidget(natGroup);
+	gnsLayout->addWidget(natGroup);
+
+	// Гостевая комната GNS Node — простым списком на самой вкладке, без отдельного документа.
+	auto* gnsGuestsGroup = new QGroupBox(
+		QStringLiteral("Гостевая комната GNS Node — ожидают допуска в лобби"), gnsTabContent);
+	auto* gnsGuestsLayout = new QVBoxLayout(gnsGuestsGroup);
+	d->gnsGuestsList = new QListWidget(gnsGuestsGroup);
+	d->gnsGuestsList->setObjectName(QStringLiteral("CollabGnsGuestsList"));
+	d->gnsGuestsList->setMinimumHeight(56);
+	d->gnsGuestsList->setMaximumHeight(170);
+	gnsGuestsLayout->addWidget(d->gnsGuestsList);
+	auto* gnsGuestButtonsRow = new QHBoxLayout();
+	d->gnsGuestChatButton = new QPushButton(QStringLiteral("💬 Чат"), gnsGuestsGroup);
+	d->gnsGuestChatButton->setObjectName(QStringLiteral("CollabGnsGuestChatButton"));
+	d->gnsGuestApproveButton = new QPushButton(QStringLiteral("✓ Одобрить"), gnsGuestsGroup);
+	d->gnsGuestApproveButton->setObjectName(QStringLiteral("CollabGnsGuestApproveButton"));
+	d->gnsGuestDenyButton = new QPushButton(QStringLiteral("✕ Отклонить"), gnsGuestsGroup);
+	d->gnsGuestDenyButton->setObjectName(QStringLiteral("CollabGnsGuestDenyButton"));
+	gnsGuestButtonsRow->addWidget(d->gnsGuestChatButton);
+	gnsGuestButtonsRow->addWidget(d->gnsGuestApproveButton);
+	gnsGuestButtonsRow->addWidget(d->gnsGuestDenyButton);
+	gnsGuestButtonsRow->addStretch(1);
+	gnsGuestsLayout->addLayout(gnsGuestButtonsRow);
+	gnsLayout->addWidget(gnsGuestsGroup);
+	gnsLayout->addStretch(1);
+	gnsScroll->setWidget(gnsTabContent);
+	modeTabs->addTab(gnsScroll, QStringLiteral("GNS Node"));
+	networkLayout->addWidget(modeTabs, 1);
 
 	auto* sectionsGroup = new QGroupBox(
 		QStringLiteral("Разделы и отладка"), networkTab);
+	sectionsGroup->setObjectName(QStringLiteral("CollabNetworkSectionsGroup"));
 	auto* sectionsGrid = new QGridLayout(sectionsGroup);
 	auto makeNavButton = [sectionsGroup](const QString& text, const QString& tip) {
 		auto* button = new QPushButton(text, sectionsGroup);
@@ -284,7 +350,8 @@ CollabNetworkWidget::CollabNetworkWidget(CollabNetworkService* service,
 	lobbyButton->setToolTip(QStringLiteral("Открыть лобби"));
 	auto* guestButton = makeNavButton(
 		QStringLiteral("Гостевая комната"), QStringLiteral("Гостевая комната"));
-	guestButton->setToolTip(QStringLiteral("Открыть гостевую комнату"));
+	guestButton->setToolTip(
+		QStringLiteral("Перейти к списку гостей на вкладке «GNS Node»"));
 	auto* auditButton = makeNavButton(
 		QStringLiteral("Аудит"), QStringLiteral("Аудит"));
 	auditButton->setToolTip(QStringLiteral("Аудит сервера и встроенного сервера комнат"));
@@ -305,8 +372,6 @@ CollabNetworkWidget::CollabNetworkWidget(CollabNetworkService* service,
 	sectionsGrid->addWidget(auditButton, 1, 0);
 	sectionsGrid->addWidget(invitesButton, 1, 1);
 	sectionsGrid->addWidget(devToolsButton, 1, 2);
-	networkLayout->addWidget(sectionsGroup);
-	networkLayout->addStretch(1);
 	tabs->addTab(networkTab, QStringLiteral("Сеть"));
 
 	auto* peersTab = new QWidget(tabs);
@@ -348,10 +413,9 @@ CollabNetworkWidget::CollabNetworkWidget(CollabNetworkService* service,
 	peersLayout->addLayout(peerActions);
 	tabs->addTab(peersTab, QStringLiteral("Рядом"));
 
-	// Вкладка встроенного сервера комнат в отдельном порту TCP/TLS: стек CollabRoom,
-	// независимый от GNS-сети узла выше. Внутри QScrollArea, чтобы форма не
-	// растягивала главное окно.
-	auto* roomHostPage = new QWidget(tabs);
+	// Вторая вложенная вкладка внутри «Сеть»: встроенный TCP/TLS сервер комнат
+	// на отдельном порту. Внутри QScrollArea, чтобы форма не растягивала окно.
+	auto* roomHostPage = new QWidget(modeTabs);
 	auto* roomHostOuterLayout = new QVBoxLayout(roomHostPage);
 	roomHostOuterLayout->setContentsMargins(0, 0, 0, 0);
 	auto* roomHostScroll = new QScrollArea(roomHostPage);
@@ -366,23 +430,16 @@ CollabNetworkWidget::CollabNetworkWidget(CollabNetworkService* service,
 		QStringLiteral("Встроенный сервер комнат (CollabRoom поверх TCP/TLS)"), roomHostContent);
 	auto* roomHostTopLayout = new QVBoxLayout(roomHostTopGroup);
 	auto* roomHostTopRow = new QHBoxLayout();
-	d->roomHostToggleButton = new QPushButton(
-		QStringLiteral("Запустить сервер комнат"), roomHostTopGroup);
+	d->roomHostToggleButton = new QToolButton(roomHostTopGroup);
 	d->roomHostToggleButton->setObjectName(QStringLiteral("CollabRoomHostToggleButton"));
-	d->roomHostToggleButton->setMinimumHeight(32);
+	d->roomHostToggleButton->setCheckable(true);
+	d->roomHostToggleButton->setAutoRaise(false);
+	d->roomHostToggleButton->setText(QStringLiteral("🗄 Сервер комнат"));
+	d->roomHostToggleButton->setAccessibleName(QStringLiteral("Сервер комнат TCP/TLS"));
+	d->roomHostToggleButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+	d->roomHostToggleButton->setStyleSheet(toggleButtonStyle);
+	d->roomHostToggleButton->setMinimumHeight(34);
 	roomHostTopRow->addWidget(d->roomHostToggleButton);
-	auto* roomHostOpenAuditButton = new QPushButton(
-		QStringLiteral("Аудит сервера"), roomHostTopGroup);
-	roomHostOpenAuditButton->setObjectName(QStringLiteral("CollabRoomHostOpenAuditButton"));
-	roomHostOpenAuditButton->setToolTip(
-		QStringLiteral("Открыть документ «Аудит» с записями roomhost.* этого сервера"));
-	roomHostTopRow->addWidget(roomHostOpenAuditButton);
-	auto* roomHostOpenDevToolsButton = new QPushButton(
-		QStringLiteral("DevTools"), roomHostTopGroup);
-	roomHostOpenDevToolsButton->setObjectName(QStringLiteral("CollabRoomHostOpenDevToolsButton"));
-	roomHostOpenDevToolsButton->setToolTip(
-		QStringLiteral("Открыть «Отладка Collab» с расшифрованными пакетами этой комнаты"));
-	roomHostTopRow->addWidget(roomHostOpenDevToolsButton);
 	roomHostTopRow->addStretch(1);
 	roomHostTopLayout->addLayout(roomHostTopRow);
 	d->roomHostStatusLabel = new QLabel(roomHostTopGroup);
@@ -392,12 +449,39 @@ CollabNetworkWidget::CollabNetworkWidget(CollabNetworkService* service,
 	d->roomHostStatusLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
 	roomHostTopLayout->addWidget(d->roomHostStatusLabel);
 	auto* roomHostExplain = new QLabel(QStringLiteral(
-		"Сервер работает на отдельном порту параллельно с сетью узла (GNS и др.) и не "
-		"занимает её транспорт. Вкладку можно закрыть — сервер продолжит работу."), roomHostTopGroup);
+		"Сервер работает на отдельном порту параллельно с сетью узла. Новые пользователи "
+		"попадают в «Гостевую комнату» ниже — их в лобби одобряют администратор или "
+		"модератор. В лобби видны чат-сервисы из ваших «Сервисов» с их правами ACL "
+		"(доски чат-клиенту не показываются)."), roomHostTopGroup);
 	roomHostExplain->setWordWrap(true);
 	roomHostExplain->setMinimumWidth(0);
 	roomHostTopLayout->addWidget(roomHostExplain);
 	roomHostLayout->addWidget(roomHostTopGroup);
+
+	auto* guestsGroup = new QGroupBox(
+		QStringLiteral("Гости сервера комнат — ожидают одобрения в лобби"), roomHostContent);
+	auto* guestsLayout = new QVBoxLayout(guestsGroup);
+	d->roomHostGuestsList = new QListWidget(guestsGroup);
+	d->roomHostGuestsList->setObjectName(QStringLiteral("CollabRoomHostGuestsList"));
+	d->roomHostGuestsList->setMinimumHeight(56);
+	d->roomHostGuestsList->setMaximumHeight(150);
+	guestsLayout->addWidget(d->roomHostGuestsList);
+	auto* guestButtonsRow = new QHBoxLayout();
+	d->roomHostApproveGuestButton = new QPushButton(
+		QStringLiteral("✓ Одобрить в лобби"), guestsGroup);
+	d->roomHostApproveGuestButton->setObjectName(
+		QStringLiteral("CollabRoomHostApproveGuestButton"));
+	d->roomHostApproveGuestButton->setEnabled(false);
+	d->roomHostDenyGuestButton = new QPushButton(
+		QStringLiteral("✕ Отклонить"), guestsGroup);
+	d->roomHostDenyGuestButton->setObjectName(
+		QStringLiteral("CollabRoomHostDenyGuestButton"));
+	d->roomHostDenyGuestButton->setEnabled(false);
+	guestButtonsRow->addWidget(d->roomHostApproveGuestButton);
+	guestButtonsRow->addWidget(d->roomHostDenyGuestButton);
+	guestButtonsRow->addStretch(1);
+	guestsLayout->addLayout(guestButtonsRow);
+	roomHostLayout->addWidget(guestsGroup);
 
 	auto* roomHostParamsGroup = new QGroupBox(
 		QStringLiteral("Параметры сервера (применяются при запуске)"), roomHostContent);
@@ -435,8 +519,8 @@ CollabNetworkWidget::CollabNetworkWidget(CollabNetworkService* service,
 	d->roomHostPasswordEdit->setObjectName(QStringLiteral("CollabRoomHostPasswordEdit"));
 	d->roomHostPasswordEdit->setEchoMode(QLineEdit::Password);
 	d->roomHostPasswordEdit->setPlaceholderText(
-		QStringLiteral("Пароль комнаты (необязательно, хранится только в памяти)"));
-	roomHostForm->addRow(QStringLiteral("Пароль комнаты:"), d->roomHostPasswordEdit);
+		QStringLiteral("Ключ сети (необязательно, хранится только в памяти)"));
+	roomHostForm->addRow(QStringLiteral("Ключ сети:"), d->roomHostPasswordEdit);
 	d->roomHostInsecureLabel = new QLabel(QStringLiteral(
 		"⚠ Открытый TCP без TLS: трафик не защищён на транспорте. Только для теста в LAN. "
 		"В клиенте чата выберите «Plain TCP без шифрования (тест в LAN)»."), roomHostParamsGroup);
@@ -492,10 +576,10 @@ CollabNetworkWidget::CollabNetworkWidget(CollabNetworkService* service,
 	addCopyRow(QStringLiteral("ID сервера (peerId):"), d->roomHostPeerIdLabel);
 	addCopyRow(QStringLiteral("Pin сертификата (SHA-256):"), d->roomHostCertPinLabel);
 	auto* clientHintLabel = new QLabel(QStringLiteral(
-		"В клиенте чата выберите «TLS: pin отпечатка сертификата» и вставьте pin из строки "
-		"выше (либо «TLS: проверка CA сертификата» со своим CA PEM), укажите «ID сервера» "
-		"и пароль комнаты, если он задан. Эмулятор Android обращается к ПК по 10.0.2.2, "
-		"физический телефон — по реальному LAN-IP этого компьютера."), clientParamsGroup);
+		"Для входа достаточно адреса, порта и ключа сети (если задан). Встроенный "
+		"dev-сертификат проходит через «TLS: pin отпечатка сертификата» с pin выше — "
+		"ID сервера можно оставить пустым. Для теста без копирования pin есть режимы "
+		"«TLS без проверки сертификата» или Plain TCP."), clientParamsGroup);
 	clientHintLabel->setWordWrap(true);
 	clientHintLabel->setMinimumWidth(0);
 	clientParamsForm->addRow(clientHintLabel);
@@ -529,6 +613,11 @@ CollabNetworkWidget::CollabNetworkWidget(CollabNetworkService* service,
 		QStringLiteral("Добавить / обновить"), roomsGroup);
 	d->roomHostAddRoomButton->setObjectName(QStringLiteral("CollabRoomHostAddRoomButton"));
 	roomsBottomRow->addWidget(d->roomHostAddRoomButton);
+	d->roomHostRemoveRoomButton = new QPushButton(
+		QStringLiteral("Удалить выбранную"), roomsGroup);
+	d->roomHostRemoveRoomButton->setObjectName(QStringLiteral("CollabRoomHostRemoveRoomButton"));
+	d->roomHostRemoveRoomButton->setEnabled(false);
+	roomsBottomRow->addWidget(d->roomHostRemoveRoomButton);
 	roomsBottomRow->addStretch(1);
 	roomsGroupLayout->addLayout(roomsBottomRow);
 	roomHostLayout->addWidget(roomsGroup);
@@ -547,13 +636,16 @@ CollabNetworkWidget::CollabNetworkWidget(CollabNetworkService* service,
 
 	roomHostScroll->setWidget(roomHostContent);
 	roomHostOuterLayout->addWidget(roomHostScroll);
-	tabs->addTab(roomHostPage, QStringLiteral("Сервер комнат"));
+	modeTabs->addTab(roomHostPage, QStringLiteral("TCP/TLS Room"));
+	// Общая группа кнопок перехода стоит под вложенными вкладками по нижнему краю
+	// и доступна в обоих режимах («GNS Node» и «TCP/TLS Room»).
+	networkLayout->addWidget(sectionsGroup, 0);
 
 	auto* layout = new QVBoxLayout(this);
 	layout->setContentsMargins(0, 0, 0, 0);
 	layout->addWidget(tabs);
 
-	connect(d->enabledCheck, &QCheckBox::toggled, this, [this](bool checked) {
+	connect(d->enabledCheck, &QToolButton::toggled, this, [this](bool checked) {
 		if (d->updating) {
 			return;
 		}
@@ -909,22 +1001,84 @@ CollabNetworkWidget::CollabNetworkWidget(CollabNetworkService* service,
 		&CollabNetworkWidget::openServicesRequested);
 	connect(lobbyButton, &QPushButton::clicked, this,
 		&CollabNetworkWidget::openLobbyRequested);
-	connect(guestButton, &QPushButton::clicked, this,
-		&CollabNetworkWidget::openGuestRoomRequested);
+	connect(guestButton, &QPushButton::clicked, this, [this] {
+		if (d->modeTabs) {
+			d->modeTabs->setCurrentIndex(0);
+		}
+		emit openGuestRoomRequested();
+	});
+
+	if (d->host) {
+		connect(d->host, &CollabHostService::serverGuestsChanged, this,
+			&CollabNetworkWidget::refreshGnsGuests);
+		connect(d->host, &CollabHostService::lobbyAccessGranted, this,
+			[this](const PeerId&) { refreshGnsGuests(); });
+	}
+	connect(d->gnsGuestsList, &QListWidget::currentItemChanged, this,
+		[this](QListWidgetItem* current, QListWidgetItem*) {
+			const bool has = current != nullptr && current->data(Qt::UserRole).isValid();
+			d->gnsGuestApproveButton->setEnabled(has);
+			d->gnsGuestDenyButton->setEnabled(has);
+			d->gnsGuestChatButton->setEnabled(has);
+		});
+	connect(d->gnsGuestApproveButton, &QPushButton::clicked, this, [this] {
+		auto* item = d->gnsGuestsList ? d->gnsGuestsList->currentItem() : nullptr;
+		if (!d->host || !item || !item->data(Qt::UserRole).isValid()) {
+			return;
+		}
+		const QByteArray peer = QByteArray::fromHex(
+			item->data(Qt::UserRole).toString().toLatin1());
+		QString error;
+		if (!d->host->approveServerGuest(peer, &error)) {
+			emit statusMessage(QStringLiteral("Гость не принят: %1").arg(error), true);
+			return;
+		}
+		emit statusMessage(QStringLiteral("Гость GNS принят в лобби."), false);
+		refreshGnsGuests();
+	});
+	connect(d->gnsGuestDenyButton, &QPushButton::clicked, this, [this] {
+		auto* item = d->gnsGuestsList ? d->gnsGuestsList->currentItem() : nullptr;
+		if (!d->host || !item || !item->data(Qt::UserRole).isValid()) {
+			return;
+		}
+		const QByteArray peer = QByteArray::fromHex(
+			item->data(Qt::UserRole).toString().toLatin1());
+		QString error;
+		if (!d->host->denyServerGuest(peer,
+			QStringLiteral("Отклонено владельцем сервера."), &error)) {
+			emit statusMessage(QStringLiteral("Гость не отклонён: %1").arg(error), true);
+			return;
+		}
+		emit statusMessage(QStringLiteral("Гость GNS отклонён."), false);
+		refreshGnsGuests();
+	});
+	connect(d->gnsGuestChatButton, &QPushButton::clicked, this, [this] {
+		auto* item = d->gnsGuestsList ? d->gnsGuestsList->currentItem() : nullptr;
+		if (!d->host || !item || !item->data(Qt::UserRole).isValid()) {
+			return;
+		}
+		auto* dialog = new GuestChatDialog(d->host,
+			QByteArray::fromHex(item->data(Qt::UserRole).toString().toLatin1()),
+			QStringLiteral("Чат с гостем (%1)").arg(item->data(Qt::UserRole + 1).toString()), this);
+		dialog->setAttribute(Qt::WA_DeleteOnClose);
+		dialog->show();
+	});
 	connect(auditButton, &QPushButton::clicked, this,
 		&CollabNetworkWidget::openAuditRequested);
 	connect(invitesButton, &QPushButton::clicked, this,
 		&CollabNetworkWidget::openInvitesRequested);
 
-	connect(d->roomHostToggleButton, &QPushButton::clicked, this, [this] {
-		if (!d->roomHost) {
+	connect(d->roomHostToggleButton, &QToolButton::toggled, this, [this](bool checked) {
+		if (!d->roomHost || checked == d->roomHost->isRunning()) {
 			return;
 		}
-		if (d->roomHost->isRunning()) {
-			d->roomHost->stop();
-			emit statusMessage(QStringLiteral("Встроенный сервер комнат остановлен."), false);
+		if (!checked) {
+			if (d->roomHost->isRunning()) {
+				d->roomHost->stop();
+				emit statusMessage(QStringLiteral("Встроенный сервер комнат остановлен."), false);
+			}
 		}
-		else {
+		else if (!d->roomHost->isRunning()) {
 			CollabRoomHostConfig cfg;
 			cfg.bindAddress = d->roomHostBindEdit->text().trimmed();
 			cfg.port = static_cast<quint16>(d->roomHostPortSpin->value());
@@ -948,10 +1102,6 @@ CollabNetworkWidget::CollabNetworkWidget(CollabNetworkService* service,
 		}
 		refreshRoomHost();
 	});
-	connect(roomHostOpenAuditButton, &QPushButton::clicked, this,
-		&CollabNetworkWidget::openAuditRequested);
-	connect(roomHostOpenDevToolsButton, &QPushButton::clicked, this,
-		&CollabNetworkWidget::openDevToolsRequested);
 	connect(d->roomHostTlsModeCombo, &QComboBox::currentIndexChanged, this,
 		[this](int) { refreshRoomHost(); });
 	connect(d->roomHostAddRoomButton, &QPushButton::clicked, this, [this] {
@@ -970,12 +1120,72 @@ CollabNetworkWidget::CollabNetworkWidget(CollabNetworkService* service,
 			.arg(d->roomHostNewRoomIdEdit->text().trimmed()), false);
 		refreshRoomHost();
 	});
+	connect(d->roomHostApproveGuestButton, &QPushButton::clicked, this, [this] {
+		auto* item = d->roomHostGuestsList ? d->roomHostGuestsList->currentItem() : nullptr;
+		if (!d->roomHost || !item) {
+			return;
+		}
+		QString error;
+		if (!d->roomHost->approveLobbyGuest(
+			item->data(Qt::UserRole).toString(), QString(), &error)) {
+			emit statusMessage(error, true);
+			return;
+		}
+		emit statusMessage(QStringLiteral("Гость одобрен в лобби — он получит список доступных чатов."), false);
+		refreshRoomHost();
+	});
+	connect(d->roomHostDenyGuestButton, &QPushButton::clicked, this, [this] {
+		auto* item = d->roomHostGuestsList ? d->roomHostGuestsList->currentItem() : nullptr;
+		if (!d->roomHost || !item) {
+			return;
+		}
+		QString error;
+		if (!d->roomHost->denyLobbyGuest(item->data(Qt::UserRole).toString(),
+			QStringLiteral("Вход в лобби отклонён модератором или администратором сервера."),
+			QString(), &error)) {
+			emit statusMessage(error, true);
+			return;
+		}
+		emit statusMessage(QStringLiteral("Запрос гостя отклонён."), false);
+		refreshRoomHost();
+	});
+	connect(d->roomHostGuestsList, &QListWidget::currentItemChanged, this,
+		[this](QListWidgetItem* current, QListWidgetItem*) {
+			const bool has = current != nullptr && current->data(Qt::UserRole).isValid();
+			d->roomHostApproveGuestButton->setEnabled(has);
+			d->roomHostDenyGuestButton->setEnabled(has);
+		});
+	connect(d->roomHostRemoveRoomButton, &QPushButton::clicked, this, [this] {
+		auto* item = d->roomHostRoomsList ? d->roomHostRoomsList->currentItem() : nullptr;
+		if (!d->roomHost || !item) {
+			return;
+		}
+		const QString roomId = item->data(Qt::UserRole).toString();
+		QString error;
+		if (roomId.isEmpty() || !d->roomHost->removeChatRoom(roomId, &error)) {
+			emit statusMessage(error.isEmpty()
+				? QStringLiteral("Выберите комнату для удаления.") : error, true);
+			return;
+		}
+		emit statusMessage(QStringLiteral("Комната %1 удалена с сервера комнат.").arg(roomId), false);
+		refreshRoomHost();
+	});
+	connect(d->roomHostRoomsList, &QListWidget::currentItemChanged, this,
+		[this](QListWidgetItem*, QListWidgetItem*) {
+			auto* item = d->roomHostRoomsList->currentItem();
+			const QString roomId = item ? item->data(Qt::UserRole).toString() : QString();
+			d->roomHostRemoveRoomButton->setEnabled(d->roomHost
+				&& d->roomHost->isRunning() && !roomId.isEmpty()
+				&& roomId != QLatin1String("guest-lobby"));
+		});
 	if (d->roomHost) {
 		connect(d->roomHost, &CollabRoomHostService::statusChanged, this,
 			&CollabNetworkWidget::refreshRoomHost);
 		connect(d->roomHost, &CollabRoomHostService::clientsChanged, this,
 			&CollabNetworkWidget::refreshRoomHost);
 		connect(d->roomHost, &CollabRoomHostService::roomsChanged, this,
+			&CollabNetworkWidget::refreshRoomHost);
+		connect(d->roomHost, &CollabRoomHostService::lobbyGuestsChanged, this,
 			&CollabNetworkWidget::refreshRoomHost);
 		connect(d->roomHost, &CollabRoomHostService::logMessage, this,
 			[this](const QString& message) {
@@ -1054,6 +1264,7 @@ CollabNetworkService* CollabNetworkWidget::service() const {
 
 void CollabNetworkWidget::refresh() {
 	refreshRoomHost();
+	refreshGnsGuests();
 	if (!d->service) {
 		d->enabledCheck->setEnabled(false);
 		d->connectAddressButton->setEnabled(false);
@@ -1078,9 +1289,9 @@ void CollabNetworkWidget::refresh() {
 	d->discoveryCheck->setChecked(d->service->isDiscoveryEnabled());
 	d->discoveryCheck->setEnabled(!tcpMode);
 	d->discoveryCheck->setToolTip(tcpMode
-		? QStringLiteral("LAN-обнаружение не применяется в TCP-режиме комнаты — подключайтесь по host:port сервера.")
-		: QStringLiteral("Автоматически искать узлы в локальной сети и объявлять себя маяком. "
-			"По умолчанию выключено и не зависит от сетевого режима; подключение по адресу работает всегда."));
+		? QStringLiteral("Объявление в LAN не применяется в TCP-режиме комнаты — подключайтесь по host:port сервера.")
+		: QStringLiteral("Объявлять этот узел маяком в LAN, чтобы его видели другие. "
+			"Прослушивание чужих маяков при включённой GNS-сети работает всегда."));
 	const int transportIndex = d->transportCombo->findData(selectedKind);
 	if (transportIndex >= 0) {
 		d->transportCombo->setCurrentIndex(transportIndex);
@@ -1243,6 +1454,46 @@ void CollabNetworkWidget::updateLobbyButton() {
 	}
 }
 
+void CollabNetworkWidget::refreshGnsGuests() {
+	if (!d->gnsGuestsList || !d->gnsGuestApproveButton) {
+		return;
+	}
+	QVector<ServerGuest> guests = d->host ? d->host->serverGuests() : QVector<ServerGuest>();
+	QString signature;
+	for (const auto& guest : guests) {
+		signature += QString::fromLatin1(guest.peer.toHex()) + QLatin1Char('|')
+			+ guest.subject + QLatin1Char('|') + guest.displayName + QLatin1Char(';');
+	}
+	if (signature != d->gnsGuestSignature) {
+		d->gnsGuestSignature = signature;
+		const QString selected = d->gnsGuestsList->currentItem()
+			? d->gnsGuestsList->currentItem()->data(Qt::UserRole).toString() : QString();
+		const QSignalBlocker blocker(d->gnsGuestsList);
+		d->gnsGuestsList->clear();
+		for (const auto& guest : guests) {
+			auto* item = new QListWidgetItem(QStringLiteral("%1 — %2")
+				.arg(guest.displayName.isEmpty() ? QStringLiteral("гость") : guest.displayName,
+					guest.subject), d->gnsGuestsList);
+			item->setData(Qt::UserRole, QString::fromLatin1(guest.peer.toHex()));
+			item->setData(Qt::UserRole + 1, guest.displayName);
+			if (item->data(Qt::UserRole).toString() == selected) {
+				d->gnsGuestsList->setCurrentItem(item);
+			}
+		}
+		if (guests.isEmpty()) {
+			d->gnsGuestsList->addItem(d->host
+				? QStringLiteral("Нет гостей, ожидающих решения.")
+				: QStringLiteral("Сервис гостей недоступен."));
+		}
+	}
+	auto* current = d->gnsGuestsList->currentItem();
+	const bool hasGuest = d->host && current != nullptr
+		&& current->data(Qt::UserRole).isValid();
+	d->gnsGuestApproveButton->setEnabled(hasGuest);
+	d->gnsGuestDenyButton->setEnabled(hasGuest);
+	d->gnsGuestChatButton->setEnabled(hasGuest);
+}
+
 void CollabNetworkWidget::refreshRoomHost() {
 	if (!d->roomHost || !d->roomHostToggleButton) {
 		return;
@@ -1251,9 +1502,14 @@ void CollabNetworkWidget::refreshRoomHost() {
 	const bool plainTcp = d->roomHostTlsModeCombo->currentData().toString()
 		== QLatin1String("plain");
 
-	d->roomHostToggleButton->setText(running
-		? QStringLiteral("Остановить сервер комнат")
-		: QStringLiteral("Запустить сервер комнат"));
+	{
+		const QSignalBlocker blocker(d->roomHostToggleButton);
+		d->roomHostToggleButton->setChecked(running);
+	}
+	d->roomHostToggleButton->setToolTip(running
+		? QStringLiteral("Сервер комнат запущен на порту %1 — нажмите, чтобы остановить")
+			.arg(d->roomHost->localPort())
+		: QStringLiteral("Запустить встроенный сервер комнат TCP/TLS"));
 	if (running) {
 		d->roomHostStatusLabel->setText(QStringLiteral(
 			"Работает на порту %1 · подключено клиентов: %2 · защита: %3")
@@ -1264,9 +1520,6 @@ void CollabNetworkWidget::refreshRoomHost() {
 	}
 	else if (!d->roomHostStatusLabel->text().startsWith(QStringLiteral("Ошибка"))) {
 		d->roomHostStatusLabel->setText(QStringLiteral("Сервер остановлен."));
-	}
-	else if (d->roomHostStatusLabel->text().startsWith(QStringLiteral("Ошибка"))) {
-		// Сохраняем текст последней ошибки до следующей попытки запуска.
 	}
 
 	d->roomHostPortSpin->setEnabled(!running);
@@ -1360,4 +1613,43 @@ void CollabNetworkWidget::refreshRoomHost() {
 				: QStringLiteral("Сервер остановлен."));
 		}
 	}
+	const auto* selectedRoomItem = d->roomHostRoomsList->currentItem();
+	const QString selectedRoomId = selectedRoomItem
+		? selectedRoomItem->data(Qt::UserRole).toString() : QString();
+	d->roomHostRemoveRoomButton->setEnabled(running && !selectedRoomId.isEmpty()
+		&& selectedRoomId != QLatin1String("guest-lobby"));
+
+	QString guestSignature;
+	const auto guests = d->roomHost->pendingLobbyGuests();
+	for (const auto& guest : guests) {
+		guestSignature += guest.peerIdHex + QLatin1Char('|') + guest.displayName
+			+ QLatin1Char('|') + guest.subject + QLatin1Char(';');
+	}
+	if (guestSignature != d->guestListSignature) {
+		d->guestListSignature = guestSignature;
+		const QString selectedPeer = d->roomHostGuestsList->currentItem()
+			? d->roomHostGuestsList->currentItem()->data(Qt::UserRole).toString()
+			: QString();
+		const QSignalBlocker blocker(d->roomHostGuestsList);
+		d->roomHostGuestsList->clear();
+		for (const auto& guest : guests) {
+			auto* item = new QListWidgetItem(QStringLiteral("%1 — %2")
+				.arg(guest.displayName, guest.subject), d->roomHostGuestsList);
+			item->setData(Qt::UserRole, guest.peerIdHex);
+			if (guest.peerIdHex == selectedPeer) {
+				d->roomHostGuestsList->setCurrentItem(item);
+			}
+		}
+		if (guests.isEmpty()) {
+			d->roomHostGuestsList->addItem(running
+				? QStringLiteral("Гостей в очереди нет.")
+				: QStringLiteral("Сервер остановлен."));
+		}
+	}
+	auto* currentGuestItem = d->roomHostGuestsList->currentItem();
+	const bool hasPendingGuest = currentGuestItem != nullptr
+		&& currentGuestItem->data(Qt::UserRole).isValid()
+		&& !currentGuestItem->data(Qt::UserRole).toString().isEmpty();
+	d->roomHostApproveGuestButton->setEnabled(running && hasPendingGuest);
+	d->roomHostDenyGuestButton->setEnabled(running && hasPendingGuest);
 }

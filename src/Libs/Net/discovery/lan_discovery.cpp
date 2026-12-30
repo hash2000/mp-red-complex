@@ -1,6 +1,7 @@
 #include "Libs/Net/discovery/lan_discovery.h"
 
 #include <QDateTime>
+#include <QNetworkInterface>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkDatagram>
@@ -123,6 +124,20 @@ void LanDiscovery::announceNow() {
 	}
 }
 
+void LanDiscovery::setAnnounceEnabled(bool enabled) {
+	if (config.announce == enabled) {
+		return;
+	}
+	config.announce = enabled;
+	if (running && enabled) {
+		announceNow();
+	}
+}
+
+bool LanDiscovery::isAnnounceEnabled() const {
+	return config.announce;
+}
+
 void LanDiscovery::readPendingDatagrams() {
 	while (socket.hasPendingDatagrams()) {
 		const auto datagram = socket.receiveDatagram(kMaxBeaconSize);
@@ -138,11 +153,14 @@ void LanDiscovery::announce() {
 	}
 
 	const auto beacon = buildBeacon();
-	if (socket.writeDatagram(beacon, config.group, config.port) < 0) {
-		if (config.onError) {
-			config.onError(QStringLiteral("Не удалось отправить маяк: %1")
-				.arg(socket.errorString()));
-		}
+	// Шлём и multicast (масштабируется между сегментами с мультикастом), и широковещательный
+	// UDP-пакет (проходит там, где multicast маршрутизируется в чужой/неактивный интерфейс).
+	const qint64 mcSent = socket.writeDatagram(beacon, config.group, config.port);
+	const qint64 bcSent = socket.writeDatagram(beacon,
+		QHostAddress::Broadcast, config.port);
+	if (mcSent < 0 && bcSent < 0 && config.onError) {
+		config.onError(QStringLiteral("Не удалось отправить маяк: %1")
+			.arg(socket.errorString()));
 	}
 }
 
@@ -200,6 +218,11 @@ void LanDiscovery::handleDatagram(const QNetworkDatagram& datagram) {
 	if (!ipv4Ok) {
 		return;
 	}
+	// APIPA/link-local (169.254.*) с неактивных виртуальных интерфейсов не даёт рабочего пира.
+	if (datagram.senderAddress().isInSubnet(
+		QHostAddress(QStringLiteral("169.254.0.0")), 16)) {
+		return;
+	}
 
 	PeerInfo info;
 	info.id = peerId;
@@ -245,14 +268,50 @@ QByteArray LanDiscovery::buildBeacon() const {
 }
 
 bool LanDiscovery::joinMulticastGroup(QString* error) {
-	if (socket.joinMulticastGroup(config.group)) {
-		return true;
+	// На машине с несколькими виртуальными интерфейсами (VPN/Wi-Fi Direct/APIPA)
+	// дефолтная группа вступает и отправляется в неправильный интерфейс. Вступаем
+	// на всех поднятых интерфейсах с рабочим IPv4 и выбираем интерфейс с настоящим
+	// приватным/сетевым адресом для исходящего multicast.
+	QVector<QNetworkInterface> candidates;
+	for (const QNetworkInterface& iface : QNetworkInterface::allInterfaces()) {
+		const auto flags = iface.flags();
+		if (!(flags & QNetworkInterface::IsUp) || !(flags & QNetworkInterface::IsRunning)
+			|| (flags & QNetworkInterface::IsLoopBack)) {
+			continue;
+		}
+		bool hasGoodIpv4 = false;
+		for (const auto& entry : iface.addressEntries()) {
+			const QHostAddress addr = entry.ip();
+			if (addr.protocol() == QAbstractSocket::IPv4Protocol && !addr.isLoopback()
+				&& !addr.isInSubnet(QHostAddress(QStringLiteral("169.254.0.0")), 16)) {
+				hasGoodIpv4 = true;
+				break;
+			}
+		}
+		if (hasGoodIpv4) {
+			candidates.append(iface);
+		}
 	}
 
-	if (error) {
-		*error = QStringLiteral("Не удалось войти в группу %1: %2")
-			.arg(config.group.toString())
-			.arg(socket.errorString());
+	bool joinedAny = false;
+	for (const QNetworkInterface& iface : candidates) {
+		if (socket.joinMulticastGroup(config.group, iface)) {
+			joinedAny = true;
+		}
 	}
-	return false;
+	if (!joinedAny && !candidates.isEmpty()) {
+		// Fallback: хотя бы один явный интерфейс, если иной способ не сработал.
+		if (!socket.joinMulticastGroup(config.group)) {
+			if (error) {
+				*error = QStringLiteral("Не удалось войти в группу %1: %2")
+					.arg(config.group.toString(), socket.errorString());
+			}
+			return false;
+		}
+		joinedAny = true;
+	}
+	if (!candidates.isEmpty()) {
+		socket.setMulticastInterface(candidates.first());
+	}
+	return true;
 }

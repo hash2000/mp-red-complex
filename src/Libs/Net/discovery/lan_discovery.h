@@ -47,6 +47,9 @@ public:
 
 	QVector<PeerInfo> peers() const;
 	void announceNow();
+	/// Включить/выключить только отправку своих маяков; приём чужих продолжается.
+	void setAnnounceEnabled(bool enabled);
+	bool isAnnounceEnabled() const;
 
 private:
 	void readPendingDatagrams();

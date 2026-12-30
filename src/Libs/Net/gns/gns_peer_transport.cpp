@@ -263,22 +263,22 @@ PeerId GnsPeerTransport::localPeerId() const {
 void GnsPeerTransport::setLanDiscoveryEnabled(bool enabled) {
 	discoveryEnabled = enabled;
 	config.lanDiscovery = enabled;
+	config.discoveryAnnounce = enabled;
 	if (!running) {
 		return;
 	}
 
-	if (!enabled) {
-		if (discovery) {
-			discovery->stop();
-			discovery.reset();
-		}
+	// Прослушивание маяков в LAN продолжает работать, пока включён сам GNS-транспорт:
+	// флаг управляет только объявлением собственного узла другим.
+	if (!discovery) {
+		startDiscovery();
 		return;
 	}
-	startDiscovery();
+	discovery->setAnnounceEnabled(enabled && config.discoveryAnnounce);
 }
 
 QVector<PeerInfo> GnsPeerTransport::discoveredPeers() const {
-	if (!running || !discoveryEnabled || !discovery) {
+	if (!running || !discovery) {
 		return {};
 	}
 
@@ -292,7 +292,7 @@ QVector<PeerInfo> GnsPeerTransport::discoveredPeers() const {
 }
 
 void GnsPeerTransport::startDiscovery() {
-	if (!running || discovery || !discoveryEnabled || !config.lanDiscovery) {
+	if (!running || discovery) {
 		return;
 	}
 
@@ -302,7 +302,7 @@ void GnsPeerTransport::startDiscovery() {
 	discoveryConfig.displayName = config.displayName;
 	discoveryConfig.appVersion = config.appVersion;
 	discoveryConfig.listenPort = port;
-	discoveryConfig.announce = config.discoveryAnnounce;
+	discoveryConfig.announce = discoveryEnabled && config.discoveryAnnounce;
 	discoveryConfig.group = config.discoveryGroup;
 	discoveryConfig.port = config.discoveryPort;
 	discoveryConfig.announceIntervalMs = config.discoveryIntervalMs;

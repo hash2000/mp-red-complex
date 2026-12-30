@@ -50,7 +50,7 @@ CollabServicesDocument::CollabServicesDocument(CollabHostService* host, QWidget*
 		auto* controller = context() ? context()->commandController() : nullptr;
 		if (controller) {
 			controller->execute(QStringLiteral(
-				"documents action=create, target=collab-guest-room"));
+				"documents action=create, target=collab-network"));
 		}
 	});
 

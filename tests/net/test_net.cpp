@@ -494,6 +494,8 @@ private slots:
 	void testGns_ConnectsByAddressWithoutPeerId();
 	void testGns_ReliabilityFlagsAndUnreliableChannel();
 	void testGns_LanDiscoveryLiveToggle();
+	void testGns_TwoTransportsDefaultLanDiscoveryAndConnect();
+	void testGns_LanDiscoveryAcrossSeparateProcesses();
 	void testGns_P2PCustomSignalingOverStreamRelay();
 #endif
 };
@@ -1237,65 +1239,60 @@ void TestNet::testGns_ReliabilityFlagsAndUnreliableChannel() {
 }
 
 void TestNet::testGns_LanDiscoveryLiveToggle() {
-	const auto senderKeys = Identity::fromMasterSeed(makeSeed(71));
-	const auto receiverKeys = Identity::fromMasterSeed(makeSeed(72));
-	QVERIFY(senderKeys.has_value());
-	QVERIFY(receiverKeys.has_value());
-	const QByteArray senderId = Identity::peerId(senderKeys->signPublicKey).toLatin1();
+#ifdef REDCOMPLEX_WITH_GNS
+	const auto aKeys = Identity::fromMasterSeed(makeSeed(71));
+	const auto bKeys = Identity::fromMasterSeed(makeSeed(72));
+	QVERIFY(aKeys.has_value() && bKeys.has_value());
 	const quint16 discoveryPort = randomDiscoveryPort();
 
-	LanDiscovery sender;
-	LanDiscoveryConfig senderConfig;
-	senderConfig.appId = QByteArrayLiteral("redcomplex.tools");
-	senderConfig.peerId = senderId;
-	senderConfig.displayName = QStringLiteral("Sender");
-	senderConfig.appVersion = QStringLiteral("test");
-	senderConfig.listenPort = 41999;
-	senderConfig.port = discoveryPort;
-	senderConfig.announceIntervalMs = 100;
-	senderConfig.peerTimeoutMs = 800;
-	QString error;
-	QVERIFY2(sender.start(senderConfig, &error), qPrintable(error));
-
-	auto receiverConfig = makeConfig(*receiverKeys, QStringLiteral("Receiver"),
+	// A объявляет себя в LAN, B стартует с выключенным флажком discovery (по умолчанию
+	// пользователь только включает GNS-сеть) — B всё равно обязан увидеть A.
+	GnsPeerTransport a;
+	GnsPeerTransport b;
+	auto aCfg = makeConfig(*aKeys, QStringLiteral("Announcer"),
 		QByteArrayLiteral("redcomplex.tools"), QStringList{});
-	receiverConfig.listenPort = 0;
-	receiverConfig.lanDiscovery = false;
-	receiverConfig.discoveryAnnounce = false;
-	receiverConfig.discoveryPort = discoveryPort;
-	receiverConfig.discoveryIntervalMs = 100;
-	receiverConfig.discoveryTimeoutMs = 800;
+	aCfg.listenPort = 0;
+	aCfg.lanDiscovery = true;
+	aCfg.discoveryAnnounce = true;
+	aCfg.discoveryPort = discoveryPort;
+	aCfg.discoveryIntervalMs = 100;
+	aCfg.discoveryTimeoutMs = 1500;
+	auto bCfg = aCfg;
+	bCfg.identity = Identity::createCard(*bKeys, QStringLiteral("PassiveClient"));
+	bCfg.displayName = QStringLiteral("PassiveClient");
+	auto bSignKeys = *bKeys;
+	bCfg.signTranscript = [bSignKeys](const QByteArray& t) { return Identity::sign(bSignKeys, t); };
+	bCfg.lanDiscovery = false;
+	bCfg.discoveryAnnounce = false;
 
-	GnsPeerTransport transport;
-	QVERIFY2(transport.start(receiverConfig), "GNS transport did not start");
+	QVERIFY2(a.start(aCfg), "GNS A failed to start");
+	QVERIFY2(b.start(bCfg), "GNS B failed to start");
 
-	const auto seesSender = [&]() {
-		for (const auto& peer : transport.discoveredPeers()) {
-			if (peer.id == senderId) {
-				return true;
-			}
+	auto hasPeer = [](GnsPeerTransport& t, const PeerId& id) {
+		for (const auto& p : t.discoveredPeers()) {
+			if (p.id == id) return true;
 		}
 		return false;
 	};
 
-	QVERIFY(transport.discoveredPeers().isEmpty());
-	QTest::qWait(300);
-	QVERIFY(!seesSender());
+	QTRY_VERIFY_WITH_TIMEOUT(hasPeer(b, a.localPeerId()), 5000);
+	QTest::qWait(400);
+	QVERIFY2(!hasPeer(a, b.localPeerId()), "Passive client must not announce itself before enabling discovery");
 
-	transport.setLanDiscoveryEnabled(true);
-	QTRY_VERIFY_WITH_TIMEOUT(seesSender(), 5000);
+	b.setLanDiscoveryEnabled(true);
+	QTRY_VERIFY_WITH_TIMEOUT(hasPeer(a, b.localPeerId()), 5000);
 
-	transport.setLanDiscoveryEnabled(false);
-	QVERIFY(transport.discoveredPeers().isEmpty());
-	QTest::qWait(200);
-	QVERIFY(!seesSender());
+	// При выключении флажка B прекращает объявлять себя, но продолжает видеть A.
+	b.setLanDiscoveryEnabled(false);
+	QVERIFY(hasPeer(b, a.localPeerId()));
+	QTRY_VERIFY_WITH_TIMEOUT(!hasPeer(a, b.localPeerId()), 5000);
+	QVERIFY(hasPeer(b, a.localPeerId()));
 
-	transport.setLanDiscoveryEnabled(true);
-	QTRY_VERIFY_WITH_TIMEOUT(seesSender(), 5000);
-
-	transport.stop();
-	sender.stop();
+	b.stop();
+	a.stop();
+#endif
 }
+
 #endif
 
 void TestNet::testNat_ProtocolCodecs() {
@@ -1663,11 +1660,164 @@ void TestNet::testGns_P2PCustomSignalingOverStreamRelay() {
 }
 #endif
 
+void TestNet::testGns_TwoTransportsDefaultLanDiscoveryAndConnect() {
+#ifdef REDCOMPLEX_WITH_GNS
+	const auto aKeys = Identity::fromMasterSeed(makeSeed(181));
+	const auto bKeys = Identity::fromMasterSeed(makeSeed(182));
+	QVERIFY(aKeys && bKeys);
+	GnsPeerTransport a;
+	GnsPeerTransport b;
+	auto aCfg = makeConfig(*aKeys, QStringLiteral("NodeA"),
+		QByteArrayLiteral("redcomplex.tools"), QStringList{});
+	aCfg.listenPort = 0;
+	aCfg.lanDiscovery = true;
+	aCfg.discoveryAnnounce = true;
+	aCfg.discoveryIntervalMs = 200;
+	aCfg.discoveryTimeoutMs = 3000;
+	auto bCfg = aCfg;
+	bCfg.identity = Identity::createCard(*bKeys, QStringLiteral("NodeB"));
+	bCfg.displayName = QStringLiteral("NodeB");
+	auto bSignKeys = *bKeys;
+	bCfg.signTranscript = [bSignKeys](const QByteArray& t) { return Identity::sign(bSignKeys, t); };
+
+	RecordingListener aListener;
+	RecordingListener bListener;
+	a.setListener(&aListener);
+	b.setListener(&bListener);
+	QVERIFY2(a.start(aCfg), "GNS A failed to start");
+	QVERIFY2(b.start(bCfg), "GNS B failed to start");
+	qInfo() << "GNS A port=" << a.localPort() << "B port=" << b.localPort();
+	const bool foundEachOther = QTest::qWaitFor([&] {
+		bool aSeesB = false, bSeesA = false;
+		for (const auto& p : a.discoveredPeers()) if (p.id == b.localPeerId()) aSeesB = true;
+		for (const auto& p : b.discoveredPeers()) if (p.id == a.localPeerId()) bSeesA = true;
+		return aSeesB && bSeesA;
+	}, 6000);
+	for (const auto& p : b.discoveredPeers()) {
+		qInfo() << "B discovered id=" << QString::fromLatin1(p.id) << "addr=" << p.address.toString() << "port=" << p.port;
+	}
+	QVERIFY2(foundEachOther, "GNS A and B did not discover each other on default multicast group/port");
+
+	const PeerInfo* targetB = nullptr;
+	PeerInfo targetCopy;
+	for (const auto& p : b.discoveredPeers()) {
+		if (p.id == a.localPeerId()) { targetCopy = p; targetB = &targetCopy; }
+	}
+	QVERIFY(targetB != nullptr);
+	if (!targetB) return;
+	QVERIFY2(b.connectTo(*targetB), "connectTo discovered A failed");
+	QVERIFY2(QTest::qWaitFor([&] { return !b.peers().isEmpty() && !a.peers().isEmpty(); }, 10000),
+		"Connected peers did not establish after discovery");
+	b.stop();
+	a.stop();
+#endif
+}
+
+#ifdef REDCOMPLEX_WITH_GNS
+int runLanDiscChild(const QStringList& args) {
+	const QString mode = args.at(2);
+	const int tag = args.at(3).toInt();
+	const int discoveryPort = args.at(4).toInt();
+	const QByteArray expectedPeer = args.at(5).toLatin1(); // 32 hex ASCII, не fromHex
+
+	const auto keys = Identity::fromMasterSeed(makeSeed(tag));
+	if (!keys) return 3;
+	GnsPeerTransport transport;
+	auto cfg = makeConfig(*keys, mode == QLatin1String("announce")
+		? QStringLiteral("ChildAnnouncer") : QStringLiteral("ChildPassive"),
+		QByteArrayLiteral("redcomplex.tools"), QStringList{});
+	cfg.listenPort = 0;
+	cfg.lanDiscovery = (mode == QLatin1String("announce"));
+	cfg.discoveryAnnounce = cfg.lanDiscovery;
+	cfg.discoveryPort = static_cast<quint16>(discoveryPort);
+	cfg.discoveryIntervalMs = 150;
+	cfg.discoveryTimeoutMs = 4000;
+
+	QTimer timer;
+	timer.setInterval(50);
+	QTimer timeoutTimer;
+	timeoutTimer.setSingleShot(true);
+	if (!expectedPeer.isEmpty()) {
+		QObject::connect(&timeoutTimer, &QTimer::timeout, [&]() {
+			printf("LAN_DISC_TIMEOUT role=%s seen=%d\n", mode.toUtf8().constData(),
+				int(transport.discoveredPeers().size()));
+			fflush(stdout);
+			transport.stop();
+			QCoreApplication::exit(2);
+		});
+	}
+	QObject::connect(&timer, &QTimer::timeout, [&]() {
+		if (expectedPeer.isEmpty()) return;
+		for (const auto& p : transport.discoveredPeers()) {
+			if (p.id == expectedPeer) {
+				printf("LAN_DISC_FOUND role=%s addr=%s port=%u\n",
+					mode.toUtf8().constData(), p.address.toString().toUtf8().constData(),
+					unsigned(p.port));
+				fflush(stdout);
+				transport.stop();
+				QCoreApplication::exit(0);
+				return;
+			}
+		}
+	});
+	if (!transport.start(cfg)) {
+		printf("LAN_DISC_START_FAIL\n");
+		fflush(stdout);
+		return 4;
+	}
+	timer.start();
+	if (!expectedPeer.isEmpty()) timeoutTimer.start(10000);
+	return QCoreApplication::exec();
+}
+#endif
+
+void TestNet::testGns_LanDiscoveryAcrossSeparateProcesses() {
+#ifdef REDCOMPLEX_WITH_GNS
+	const auto aKeys = Identity::fromMasterSeed(makeSeed(251));
+	QVERIFY(aKeys.has_value());
+	const QByteArray aId = Identity::peerId(aKeys->signPublicKey).toLatin1();
+	const int port = randomDiscoveryPort();
+
+	// Два отдельных процесса ОС: A объявляет себя в LAN, B — пассивный клиент GNS
+	// (объявление выключено) — B обязан найти A через маяки/широковещательные пакеты.
+	QProcess announcer;
+	announcer.setProgram(QCoreApplication::applicationFilePath());
+	announcer.setArguments({ QStringLiteral("--lan-disc-child"),
+		QStringLiteral("announce"), QStringLiteral("251"), QString::number(port), QString() });
+	announcer.start();
+	QVERIFY(announcer.waitForStarted(5000));
+
+	QProcess passive;
+	passive.setProgram(QCoreApplication::applicationFilePath());
+	passive.setArguments({ QStringLiteral("--lan-disc-child"),
+		QStringLiteral("passive"), QStringLiteral("252"), QString::number(port),
+		QString::fromLatin1(aId) });
+	passive.start();
+	QVERIFY(passive.waitForStarted(5000));
+
+	const bool bFinished = passive.waitForFinished(15000);
+	const QByteArray bOut = passive.readAllStandardOutput() + passive.readAllStandardError();
+
+	announcer.terminate();
+	if (!announcer.waitForFinished(3000)) {
+		announcer.kill();
+		announcer.waitForFinished(3000);
+	}
+
+	QVERIFY2(bFinished, qPrintable(QString::fromUtf8(bOut)));
+	QVERIFY2(passive.exitCode() == 0 && bOut.contains("LAN_DISC_FOUND"),
+		qPrintable(QStringLiteral("B out: %1").arg(QString::fromUtf8(bOut))));
+#endif
+}
+
 int main(int argc, char* argv[]) {
 	QCoreApplication app(argc, argv);
 #ifdef REDCOMPLEX_WITH_GNS
 	if (app.arguments().contains(QStringLiteral("--gns-p2p-child"))) {
 		return runGnsP2PChild(app, app.arguments());
+	}
+	if (app.arguments().contains(QStringLiteral("--lan-disc-child"))) {
+		return runLanDiscChild(app.arguments());
 	}
 #endif
 	TestNet testObject;

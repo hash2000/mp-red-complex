@@ -3,6 +3,8 @@
 #include "Content/CollabModule/services/collab_host_service.h"
 #include "Libs/Collab/access/access_policy.h"
 #include "Libs/Collab/access/document_rights.h"
+#include "Libs/Collab/access/room_board_rules.h"
+#include "Libs/Collab/access/service_role.h"
 #include "Libs/Collab/catalog/service_descriptor.h"
 #include "Libs/Collab/chat/chat_sync_messages.h"
 #include "Libs/Collab/collab_channels.h"
@@ -33,6 +35,7 @@
 #include <QResource>
 #include <QSaveFile>
 #include <QSet>
+#include <QJsonParseError>
 #include <QSslCertificate>
 #include <QStandardPaths>
 #include <QTimer>
@@ -151,6 +154,12 @@ bool writeIfChanged(const QString& path, const QByteArray& content,
 	return true;
 }
 
+bool isChatServiceClass(const QString& documentClass) {
+	const QString lower = documentClass.toLower();
+	return lower.contains(QStringLiteral("chat"))
+		&& !lower.contains(QStringLiteral("board"));
+}
+
 QJsonObject redactForDebug(const QJsonObject& source) {
 	QJsonObject result;
 	for (auto it = source.constBegin(); it != source.constEnd(); ++it) {
@@ -188,6 +197,8 @@ struct CollabRoomHostService::Private : public IPeerTransportListener {
 	QSet<PeerId> connectedPeers;
 	QHash<PeerId, IdentityCard> sessionCards;
 	QHash<QString, QHash<QString, QString>> roomRoles;
+	QSet<QString> lobbyApprovedSubjects;
+	QSet<QString> syncedHostServiceIds;
 	bool running = false;
 
 	explicit Private(CollabRoomHostService* owner, Resources* resourcesPtr,
@@ -216,6 +227,88 @@ struct CollabRoomHostService::Private : public IPeerTransportListener {
 
 	QString serverSubject() const {
 		return QStringLiteral("room-server:") + QString::fromLatin1(serverPeerId);
+	}
+
+	QString lobbyAccessFilePath() const {
+		return QDir(config.dataDir).filePath(QStringLiteral("lobby-access.json"));
+	}
+
+	void loadLobbyAccess() {
+		lobbyApprovedSubjects.clear();
+		QFile file(lobbyAccessFilePath());
+		if (!file.open(QIODevice::ReadOnly)) {
+			return;
+		}
+		const auto doc = QJsonDocument::fromJson(file.readAll());
+		for (const auto& value : doc.object().value(QStringLiteral("approvedSubjects")).toArray()) {
+			const QString subject = value.toString();
+			if (!subject.isEmpty()) {
+				lobbyApprovedSubjects.insert(subject);
+			}
+		}
+	}
+
+	bool saveLobbyAccess(QString* error) {
+		QJsonArray array;
+		QStringList sorted = lobbyApprovedSubjects.values();
+		std::sort(sorted.begin(), sorted.end());
+		for (const QString& subject : sorted) {
+			array.append(subject);
+		}
+		const QJsonObject root{
+			{ QStringLiteral("approvedSubjects"), array },
+		};
+		QSaveFile file(lobbyAccessFilePath());
+		if (!file.open(QIODevice::WriteOnly)
+			|| file.write(QJsonDocument(root).toJson(QJsonDocument::Compact)) < 0
+			|| !file.commit()) {
+			if (error) {
+				*error = QStringLiteral("Не удалось сохранить список одобренных в лобби (lobby-access.json).");
+			}
+			return false;
+		}
+		return true;
+	}
+
+	bool applyRoomConfig(const ServiceDescriptor& desc, const AccessPolicy& policy,
+		const QHash<QString, QString>& roles, QString* error) {
+		if (!core || !store) {
+			if (error) {
+				*error = QStringLiteral("Сервер комнат не запущен.");
+			}
+			return false;
+		}
+		const auto prevRoles = core->rolesForService(desc.id);
+		for (auto it = prevRoles.constBegin(); it != prevRoles.constEnd(); ++it) {
+			if (!roles.contains(it.key())) {
+				store->removeRole(desc.id, it.key(), nullptr);
+			}
+		}
+		roomRoles.insert(desc.id, roles);
+		return core->addOrUpdateService(desc, policy, roles, error);
+	}
+
+	bool canModerateSubject(const QString& subject) const {
+		if (subject.isEmpty()) {
+			return false;
+		}
+		if (subject == serverSubject() || !core) {
+			return subject == serverSubject();
+		}
+		for (const auto& desc : core->catalog().services()) {
+			if (RoomBoardRules::isOwnerSubject(desc, subject)) {
+				return true;
+			}
+			const auto roles = core->rolesForService(desc.id);
+			const QString roleName = roles.value(subject).isEmpty()
+				? roles.value(RoomBoardRules::bareSubject(subject)) : roles.value(subject);
+			if (const auto role = serviceRoleFromName(roleName)) {
+				if (roleCanModerate(*role)) {
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	void emitLog(const QString& line) {
@@ -367,6 +460,7 @@ struct CollabRoomHostService::Private : public IPeerTransportListener {
 			subjectForPeer(session.id));
 		emitLog(QStringLiteral("Клиент подключён: %1").arg(subjectForPeer(session.id)));
 		emit q->clientsChanged();
+		emit q->lobbyGuestsChanged();
 	}
 
 	void onPeerDisconnected(const PeerId& peer, DisconnectReason reason) override {
@@ -381,6 +475,7 @@ struct CollabRoomHostService::Private : public IPeerTransportListener {
 		appendAudit(QStringLiteral("roomhost.client.disconnect"), QString::fromLatin1(peer),
 			QStringLiteral("Причина разрыва: %1").arg(static_cast<int>(reason)), serverSubject());
 		emit q->clientsChanged();
+		emit q->lobbyGuestsChanged();
 	}
 
 	void onMessage(const PeerId& peer, ChannelId channel, const QByteArray& payload) override {
@@ -410,6 +505,14 @@ CollabRoomHostService::CollabRoomHostService(Resources* resources,
 	CollabHostService* auditHost, QObject* parent)
 	: QObject(parent)
 	, d(std::make_unique<Private>(this, resources, auditHost)) {
+	if (auditHost) {
+		connect(auditHost, &CollabHostService::servicesChanged, this,
+			&CollabRoomHostService::syncHostChatServices);
+		connect(auditHost, &CollabHostService::accessChanged, this,
+			[this](const QString&) { syncHostChatServices(); });
+		connect(auditHost, &CollabHostService::rolesChanged, this,
+			[this](const QString&) { syncHostChatServices(); });
+	}
 }
 
 CollabRoomHostService::~CollabRoomHostService() {
@@ -565,6 +668,10 @@ bool CollabRoomHostService::start(const CollabRoomHostConfig& requested,
 	coreConfig.serverName = QStringLiteral("Launcher Room");
 	coreConfig.maxPeers = 64;
 	coreConfig.maxParticipants = 128;
+	coreConfig.lobbyRequired = cfg.lobbyApprovalRequired;
+	if (!cfg.guestRoomId.trimmed().isEmpty()) {
+		coreConfig.guestRoomId = cfg.guestRoomId.trimmed();
+	}
 
 	CollabRoomCallbacks callbacks;
 	callbacks.sendToPeer = [this](const PeerId& peer, ChannelId channel,
@@ -592,8 +699,21 @@ bool CollabRoomHostService::start(const CollabRoomHostConfig& requested,
 		return false;
 	}
 
+	d->loadLobbyAccess();
+	d->core->setLobbyApprovedSubjects(d->lobbyApprovedSubjects);
 	d->running = true;
 	d->tickTimer->start();
+
+	if (coreConfig.lobbyRequired) {
+		QString guestRoomError;
+		if (!addOrUpdateChatRoom(coreConfig.guestRoomId,
+			QStringLiteral("Гостевая комната"), true, &guestRoomError)) {
+			qWarning() << "CollabRoomHost: гостевая комната не создана:" << guestRoomError;
+			*error = guestRoomError;
+			stop();
+			return false;
+		}
+	}
 
 	if (!cfg.defaultRoomId.trimmed().isEmpty()
 		&& !d->core->catalog().service(cfg.defaultRoomId.trimmed()).has_value()) {
@@ -605,6 +725,7 @@ bool CollabRoomHostService::start(const CollabRoomHostConfig& requested,
 			d->emitLog(QStringLiteral("Комната по умолчанию не создана: %1").arg(roomError));
 		}
 	}
+	syncHostChatServices();
 
 	d->appendAudit(QStringLiteral("roomhost.start"), QString::fromLatin1(d->serverPeerId),
 		QStringLiteral("Сервер комнат запущен на %1:%2; защита: %3")
@@ -644,6 +765,8 @@ void CollabRoomHostService::stop() {
 	d->connectedPeers.clear();
 	d->sessionCards.clear();
 	d->roomRoles.clear();
+	d->lobbyApprovedSubjects.clear();
+	d->syncedHostServiceIds.clear();
 	d->keys.wipe();
 
 	if (wasRunning) {
@@ -766,7 +889,9 @@ bool CollabRoomHostService::addOrUpdateChatRoom(const QString& serviceId,
 	descriptor.document.storageKind = QStringLiteral("buffer");
 	descriptor.document.storageRef = QStringLiteral("room:") + id;
 
-	AccessPolicy policy;
+	const bool existed = d->core->catalog().service(id).has_value();
+	AccessPolicy policy = existed && !openAccess
+		? d->core->policyForService(id) : AccessPolicy();
 	const auto declarations = DocumentRights::declarationsFor(QStringLiteral("collab-chat"));
 	if (openAccess) {
 		for (const QString& key : { QStringLiteral("chat.read"), QStringLiteral("chat.send") }) {
@@ -781,11 +906,11 @@ bool CollabRoomHostService::addOrUpdateChatRoom(const QString& serviceId,
 		}
 	}
 
-	const QHash<QString, QString> roles = d->roomRoles.value(id);
-	if (!d->core->addOrUpdateService(descriptor, policy, roles, error)) {
+	const QHash<QString, QString> roles = existed
+		? d->core->rolesForService(id) : QHash<QString, QString>();
+	if (!d->applyRoomConfig(descriptor, policy, roles, error)) {
 		return false;
 	}
-	d->roomRoles.insert(id, roles);
 	d->core->broadcastCatalog();
 	d->core->flushDirty(nullptr);
 	d->appendAudit(QStringLiteral("roomhost.room.save"), id,
@@ -793,6 +918,191 @@ bool CollabRoomHostService::addOrUpdateChatRoom(const QString& serviceId,
 			.arg(name, openAccess ? QStringLiteral("true") : QStringLiteral("false")),
 		d->serverSubject());
 	emit roomsChanged();
+	return true;
+}
+
+bool CollabRoomHostService::removeChatRoom(const QString& serviceId,
+	QString* error) {
+	QString localError;
+	if (!error) {
+		error = &localError;
+	}
+	if (!d->running || !d->core) {
+		*error = QStringLiteral("Сервер комнат не запущен.");
+		return false;
+	}
+	const QString id = serviceId.trimmed();
+	if (id.isEmpty() || (d->config.lobbyApprovalRequired && id == d->config.guestRoomId)) {
+		*error = QStringLiteral("Эту комнату нельзя удалить.");
+		return false;
+	}
+	if (!d->core->removeService(id, error)) {
+		return false;
+	}
+	d->roomRoles.remove(id);
+	d->core->broadcastCatalog();
+	d->appendAudit(QStringLiteral("roomhost.room.remove"), id,
+		QStringLiteral("Комната удалена с сервера комнат"), d->serverSubject());
+	emit roomsChanged();
+	return true;
+}
+
+void CollabRoomHostService::syncHostChatServices() {
+	if (!d->running || !d->core || !d->auditHost) {
+		return;
+	}
+	QSet<QString> currentIds;
+	for (const ServiceDescriptor& source : d->auditHost->services()) {
+		if (source.id.trimmed().isEmpty() || source.id == d->config.guestRoomId) {
+			continue;
+		}
+		if (!isChatServiceClass(source.document.documentClass)) {
+			continue;
+		}
+		currentIds.insert(source.id);
+		if (!source.enabled) {
+			continue;
+		}
+		QHash<QString, QString> roles;
+		const auto hostRoles = d->auditHost->serviceRoles(source.id);
+		for (auto it = hostRoles.constBegin(); it != hostRoles.constEnd(); ++it) {
+			QString subject = it.key();
+			if (!subject.startsWith(QStringLiteral("user:"))
+				&& !subject.startsWith(QStringLiteral("peer:"))) {
+				subject = QStringLiteral("user:") + subject;
+			}
+			roles.insert(subject, serviceRoleName(it.value()));
+		}
+		QString err;
+		if (!d->applyRoomConfig(source, d->auditHost->accessPolicy(source.id),
+			roles, &err)) {
+			qWarning() << "CollabRoomHost: не удалось синхронизировать чат-сервис"
+				<< source.id << err;
+		}
+	}
+
+	// Раньше синхронизированные, но уже удалённые/выключенные на хосте сервисы скрываем.
+	for (const QString& oldId : d->syncedHostServiceIds) {
+		if (currentIds.contains(oldId)) {
+			continue;
+		}
+		if (const auto existing = d->core->catalog().service(oldId)) {
+			ServiceDescriptor desc = *existing;
+			desc.enabled = false;
+			d->applyRoomConfig(desc, d->core->policyForService(oldId),
+				d->core->rolesForService(oldId), nullptr);
+		}
+	}
+	d->syncedHostServiceIds = currentIds;
+	d->core->broadcastCatalog();
+	emit roomsChanged();
+}
+
+QVector<CollabRoomLobbyGuest> CollabRoomHostService::pendingLobbyGuests() const {
+	QVector<CollabRoomLobbyGuest> result;
+	if (!d->running || !d->core || !d->config.lobbyApprovalRequired) {
+		return result;
+	}
+	QVector<PeerId> peers = d->connectedPeers.values();
+	std::sort(peers.begin(), peers.end());
+	for (const PeerId& peer : peers) {
+		if (d->core->isPeerLobbyApproved(peer)) {
+			continue;
+		}
+		CollabRoomLobbyGuest guest;
+		guest.peerIdHex = QString::fromLatin1(peer);
+		guest.subject = d->subjectForPeer(peer);
+		const IdentityCard card = d->sessionCards.value(peer);
+		guest.displayName = card.displayName.isEmpty()
+			? guest.subject : card.displayName;
+		result.append(guest);
+	}
+	return result;
+}
+
+bool CollabRoomHostService::isLobbyApprovedSubject(const QString& subject) const {
+	return d->lobbyApprovedSubjects.contains(subject.trimmed());
+}
+
+bool CollabRoomHostService::approveLobbyGuest(const QString& peerIdHex,
+	const QString& approverSubject, QString* error) {
+	QString localError;
+	if (!error) {
+		error = &localError;
+	}
+	if (!d->running || !d->core || !d->config.lobbyApprovalRequired) {
+		*error = QStringLiteral("Лобби-режим сервера комнат не запущен.");
+		return false;
+	}
+	if (!approverSubject.trimmed().isEmpty()
+		&& !d->canModerateSubject(approverSubject.trimmed())) {
+		*error = QStringLiteral("Одобрение в лобби разрешено только владельцу сервера или модератору/администратору сервиса.");
+		return false;
+	}
+	const QString wantedHex = peerIdHex.trimmed().toLower();
+	PeerId foundPeer;
+	for (const PeerId& candidate : d->connectedPeers) {
+		if (QString::fromLatin1(candidate).toLower() == wantedHex) {
+			foundPeer = candidate;
+			break;
+		}
+	}
+	if (foundPeer.isEmpty()) {
+		*error = QStringLiteral("Гость с таким подключением не найден (он мог отключиться).");
+		return false;
+	}
+
+	const QString subject = d->subjectForPeer(foundPeer);
+	d->lobbyApprovedSubjects.insert(subject);
+	if (!d->saveLobbyAccess(error)) {
+		d->lobbyApprovedSubjects.remove(subject);
+		return false;
+	}
+	d->core->setLobbyApprovedSubjects(d->lobbyApprovedSubjects);
+	d->core->notifyPeerLobbyApproved(foundPeer);
+	d->appendAudit(QStringLiteral("roomhost.lobby.approve"), wantedHex,
+		QStringLiteral("Гость %1 допущен в лобби сервера комнат").arg(subject),
+		approverSubject.trimmed().isEmpty() ? d->serverSubject() : approverSubject.trimmed());
+	d->emitLog(QStringLiteral("Гость %1 одобрен в лобби.").arg(subject));
+	emit lobbyGuestsChanged();
+	emit clientsChanged();
+	return true;
+}
+
+bool CollabRoomHostService::denyLobbyGuest(const QString& peerIdHex,
+	const QString& reason, const QString& approverSubject, QString* error) {
+	QString localError;
+	if (!error) {
+		error = &localError;
+	}
+	if (!d->running || !d->core || !d->config.lobbyApprovalRequired) {
+		*error = QStringLiteral("Лобби-режим сервера комнат не запущен.");
+		return false;
+	}
+	if (!approverSubject.trimmed().isEmpty()
+		&& !d->canModerateSubject(approverSubject.trimmed())) {
+		*error = QStringLiteral("Отклонять гостей может только владелец сервера или модератор/администратор.");
+		return false;
+	}
+	const QString wantedHex = peerIdHex.trimmed().toLower();
+	PeerId foundPeer;
+	for (const PeerId& candidate : d->connectedPeers) {
+		if (QString::fromLatin1(candidate).toLower() == wantedHex) {
+			foundPeer = candidate;
+			break;
+		}
+	}
+	if (foundPeer.isEmpty()) {
+		*error = QStringLiteral("Гость с таким подключением не найден.");
+		return false;
+	}
+	const QString text = reason.trimmed().isEmpty()
+		? QStringLiteral("Модератор или администратор отклонил вход в лобби.") : reason.trimmed();
+	d->core->notifyPeerLobbyDenied(foundPeer, text);
+	d->appendAudit(QStringLiteral("roomhost.lobby.deny"), wantedHex,
+		QStringLiteral("Гостю отказано во входе в лобби: %1").arg(text),
+		approverSubject.trimmed().isEmpty() ? d->serverSubject() : approverSubject.trimmed());
+	emit lobbyGuestsChanged();
 	return true;
 }
 

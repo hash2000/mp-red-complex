@@ -19,6 +19,8 @@ public:
 	/// Отпечаток ключа подписи локального пользователя.
 	virtual PeerId localPeerId() const = 0;
 
+	/// GNS: включает/выключает объявление себя маяком в LAN; приём чужих маяков
+	/// при запущенном транспорте продолжается. Loopback/TCP — прежний смысл.
 	virtual void setLanDiscoveryEnabled(bool enabled) = 0;
 	virtual QVector<PeerInfo> discoveredPeers() const = 0;
 

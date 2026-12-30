@@ -42,6 +42,8 @@ public:
     const QString& role, QString* error = nullptr) override;
   bool loadRoles(const QString& serviceId, QHash<QString, QString>* out,
     QString* error = nullptr) override;
+  bool removeRole(const QString& serviceId, const QString& subject,
+    QString* error = nullptr) override;
 
 private:
   bool migrate(QString* error);

@@ -316,8 +316,9 @@ UI-модель, фактически присутствующая в дерев
   обнаружение», полями состояния/`peerId`/порта и кнопками «Сервисы», «Лобби»,
   «Гостевая комната», «Аудит», DevTools; «Рядом» со списком узлов, журналом
   подключений и кнопками лобби/чата с гостем до входа.
-- **`collab-lobby`**, **`collab-guest-room`**, **`collab-audit`** — лобби всех
-  комнат, серверное подтверждение гостей (`✓`/`✕`) и серверный/сервисный аудит
+- **`collab-lobby`**, список гостей на вкладке «GNS Node»/`TCP/TLS Room` документа
+  `collab-network` и **`collab-audit`** — лобби всех комнат, подтверждение гостей
+  (`✓`/`✕`; отдельный документ `collab-guest-room` удалён) и серверный/сервисный аудит
   с копированием JSON (`collab-audit` не-синглтон, открывается и с параметром
   `collab.service`, и без него).
 - **`collab-chat`** — чат v1 (отдельный `collab_chat` файл на историю/сервис),
@@ -1580,7 +1581,7 @@ P2P не уменьшает суммарный broadcast: всё равно ка
 | `collab-services` | `Content.Collab.CollabServicesDocument` | да | свои сервисы: таблица, создание, включение/удаление, открытие `collab-service` |
 | `collab-service` | `Content.Collab.CollabServiceDocument` | нет | параметры, доступ, участники, гостевая/аудит, «Выгнать всех»; id = `serviceId`, `title` = имя сервиса |
 | `collab-lobby` | `Content.Collab.CollabLobbyDocument` | да | все комнаты (локальные и из каталогов пиров), видимость, участники, вход в комнату |
-| `collab-guest-room` | `Content.Collab.CollabGuestRoomDocument` | да | ожидающие подключения сервера и решения approve/deny |
+| ~~`collab-guest-room`~~ (удалён) | — | — | перенесено списком во вкладку «GNS Node» (GNS-гости) и «TCP/TLS Room» (TCP-гости) документа `collab-network` |
 | `collab-audit` | `Content.Collab.CollabAuditDocument` | нет | аудит сервера (`collab.service` пуст) или сервиса; копирование JSON |
 | `collab-chat` | `Content.Collab.CollabChatDocument` | нет | чат (личный или сервисный по `collab.service`/`chat.id`), история, вложения и стикеры |
 | `collab-whiteboard` | `Content.Collab.CollabWhiteboardDocument` | нет | локальная/файловая/буферная доска или сервисная (`collab.service` + `collab.document`) |
