@@ -188,7 +188,7 @@ cmake --build build\x64-Clang-Debug --target RedComplexLauncher
 | `identity` | `TestIdentity` |
 | `net` | `TestNet` |
 | `replica` | `TestReplica` |
-| `collab` | `TestCollab`, `TestCollabNetwork`, `TestCollabWhiteboard` |
+| `collab` | `TestCollab`, `TestCollabNetwork`, `TestCollabBridge`, `TestCollabWhiteboard`, `TestChatRoomSync`, `TestChatClientStore`, `TestChatClient` |
 | `users` | `TestUsers` |
 | `interaction` | `TestInteraction` |
 | `board` | `TestBoard` |

@@ -1952,6 +1952,69 @@ public:
 			if (message->sync || message->deleted) {
 				return;
 			}
+			const QJsonObject bridgeMeta = body.value(QStringLiteral("bridge")).toObject();
+			if (!bridgeMeta.isEmpty()) {
+				// Сообщение телефона через мост гостевого узла: доверенный пир-мост
+				// указывает субъект автора, а право chat.send проверяется для этого
+				// субъекта по политике сервиса на ведущем. Дедупликация по messageId.
+				if (!runtime->peers.contains(peer) && !lobbyApproved.contains(peer)
+					&& !isTrustedSubject(message->serviceId, q->subjectForPeer(peer))) {
+					return;
+				}
+				const QString originSubject = RoomBoardRules::canonicalSubject(
+					bridgeMeta.value(QStringLiteral("subject")).toString());
+				if (originSubject == QLatin1String("all")
+					|| (!originSubject.startsWith(QLatin1String("user:"))
+						&& !originSubject.startsWith(QLatin1String("peer:")))) {
+					return;
+				}
+				const auto desc = localCatalog.service(message->serviceId);
+				const QString docId = desc ? desc->document.id : QString();
+				const auto rights = rightsForSubject(message->serviceId,
+					originSubject, docId);
+				if (rights && !rights->allowed(QStringLiteral("chat.send"), true)) {
+					sendAccessDenied(peer, message->serviceId,
+						QStringLiteral("chat.send"), docId,
+						QStringLiteral("Нет права писать в чат."));
+					return;
+				}
+				if (journal->message(message->id).has_value()) {
+					return;
+				}
+				message->author = originSubject;
+				const QString bridgeName = bridgeMeta.value(QStringLiteral("authorName")).toString();
+				if (!bridgeName.isEmpty()) {
+					message->authorName = bridgeName;
+				}
+				else if (names) {
+					message->authorName = names->canonicalName(message->author,
+						message->authorName);
+				}
+				if (message->timestampMs <= 0) {
+					message->timestampMs = QDateTime::currentMSecsSinceEpoch();
+				}
+				message->storageId = chatStorageId(message->serviceId);
+				message->color = participantColor(message->author);
+				message->version = 1;
+				message->deleted = false;
+				message->fromAuthor = true;
+				message->sync = false;
+				message->serverSeq = 0;
+				bool bridgeChanged = false;
+				if (!journal->receiveState(*message, true, false, &bridgeChanged, &error)
+					|| !bridgeChanged) {
+					return;
+				}
+				const QByteArray encoded = ChatMessages::encode(*message);
+				for (const auto& target : runtime->peers) {
+					sendToChannel(target, kControlChannel, encoded);
+				}
+				const auto storedOpt = journal->message(message->id);
+				ChatMessage stored = storedOpt ? *storedOpt : *message;
+				stored.fromAuthor = false;
+				emit q->chatMessageReceived(message->serviceId, stored);
+				return;
+			}
 			const auto descriptor = localCatalog.service(message->serviceId);
 			const auto rights = rightsForSubject(message->serviceId,
 				peerUsers.value(peer), descriptor ? descriptor->document.id : QString());
@@ -2019,6 +2082,47 @@ public:
 		ChatMessage current = *stored;
 		requestChatMediaForMessage(current);
 		emitChatStateSignals(current);
+	}
+
+	void handleBridgeAccessRequest(const PeerId& sender, const QJsonObject& body) {
+		const QString requestId = body.value(QStringLiteral("requestId")).toString();
+		const QString serviceId = body.value(QStringLiteral("service")).toString();
+		const QString subject = RoomBoardRules::canonicalSubject(
+			body.value(QStringLiteral("subject")).toString());
+		if (requestId.isEmpty() || serviceId.isEmpty()) {
+			return;
+		}
+		bool canView = false;
+		bool canSend = false;
+		EffectiveRights effective;
+		QString roleName = QStringLiteral("guest");
+		const auto descriptor = localCatalog.service(serviceId);
+		if (descriptor && descriptor->enabled && subject != QLatin1String("all")
+			&& (subject.startsWith(QLatin1String("user:"))
+				|| subject.startsWith(QLatin1String("peer:")))) {
+			const AccessPolicy policy = policies.value(serviceId);
+			const QString docId = descriptor->document.id;
+			const auto rights = RoomBoardRules::rightsForSubject(*descriptor, policy,
+				subject, docId);
+			if (rights) {
+				effective = *rights;
+			}
+			canView = RoomBoardRules::canView(*descriptor, policy, subject, docId);
+			canSend = rights && rights->allowed(QStringLiteral("chat.send"), true);
+			roleName = serviceRoleName(q->serviceRole(serviceId, subject));
+		}
+		QJsonObject reply;
+		reply.insert(QStringLiteral("v"), 1);
+		reply.insert(QStringLiteral("type"), QStringLiteral("chat-bridge-access-response"));
+		reply.insert(QStringLiteral("requestId"), requestId);
+		reply.insert(QStringLiteral("service"), serviceId);
+		reply.insert(QStringLiteral("subject"), subject);
+		reply.insert(QStringLiteral("canView"), canView);
+		reply.insert(QStringLiteral("canSend"), canSend);
+		reply.insert(QStringLiteral("role"), roleName);
+		reply.insert(QStringLiteral("rights"), effective.toJson());
+		sendToChannel(sender, kControlChannel,
+			QJsonDocument(reply).toJson(QJsonDocument::Compact));
 	}
 
 	void handleChatUpdate(const PeerId& peer, const QJsonObject& body) {
@@ -6188,6 +6292,25 @@ bool CollabHostService::setPeerAccessDecision(const QString& subject,
 	if (d->storage && !d->storage->savePeerAccess(record, error)) {
 		return false;
 	}
+	if (decision == QStringLiteral("approved") && d->network) {
+		// Общий допуск в лобби для этого субъекта на GNS-узле сразу же, не только
+		// при следующем подключении (синхронизировано с TCP-сервером комнат).
+		for (const auto& session : d->network->peers()) {
+			if (subjectForPeer(session.id) != subject) {
+				continue;
+			}
+			const bool wasApproved = d->lobbyApproved.contains(session.id);
+			d->lobbyApproved.insert(session.id);
+			d->serverGuestList.remove(session.id);
+			if (!wasApproved) {
+				QJsonObject approved;
+				approved.insert(QStringLiteral("v"), 1);
+				approved.insert(QStringLiteral("type"), QStringLiteral("lobby-approved"));
+				d->network->send(session.id, kControlChannel,
+					QJsonDocument(approved).toJson(QJsonDocument::Compact), nullptr);
+			}
+		}
+	}
 	if (decision == QStringLiteral("revoked")
 		|| decision == QStringLiteral("banned")) {
 		for (const auto& session : d->network ? d->network->peers()
@@ -7594,6 +7717,138 @@ bool CollabHostService::sendChat(const QString& serviceId, const QString& text,
 		d->pushSmallImagesForMessage(runtime->hostPeer, message);
 	}
 	return sent;
+}
+
+bool CollabHostService::ingestLocalBridgedChat(const QString& serviceId,
+	const ChatMessage& message, bool broadcastLive, QString* error) {
+	if (error) {
+		error->clear();
+	}
+	const auto runtime = d->runtimeFor(serviceId);
+	if (!runtime || !d->isLocalActiveLeader(serviceId) || message.id.isEmpty()
+		|| message.deleted || message.text.trimmed().isEmpty()
+		|| message.text.size() > ChatMessages::kMaxTextLength) {
+		if (error) {
+			*error = QStringLiteral("Сервис не является активным локальным ведущим чата или сообщение некорректно.");
+		}
+		return false;
+	}
+	ChatJournal* journal = d->chatJournalFor(serviceId);
+	if (!journal) {
+		if (error) {
+			*error = QStringLiteral("Журнал чата недоступен.");
+		}
+		return false;
+	}
+	if (journal->message(message.id).has_value()) {
+		return true;
+	}
+	const QString authorSubject = RoomBoardRules::canonicalSubject(message.author);
+	if (authorSubject == QLatin1String("all")) {
+		if (error) {
+			*error = QStringLiteral("Не указан субъект автора сообщения моста.");
+		}
+		return false;
+	}
+	if (broadcastLive) {
+		const auto descriptor = d->localCatalog.service(serviceId);
+		const QString docId = descriptor ? descriptor->document.id : QString();
+		const auto rights = d->rightsForSubject(serviceId, authorSubject, docId);
+		if (rights && !rights->allowed(QStringLiteral("chat.send"), true)) {
+			if (error) {
+				*error = QStringLiteral("Нет права писать в чат этой комнаты.");
+			}
+			return false;
+		}
+	}
+	ChatMessage normalized = message;
+	normalized.serviceId = serviceId;
+	normalized.storageId = d->chatStorageId(serviceId);
+	normalized.author = authorSubject;
+	if (normalized.authorName.trimmed().isEmpty()) {
+		normalized.authorName = d->names
+			? d->names->canonicalName(authorSubject, authorSubject) : authorSubject;
+	}
+	if (normalized.timestampMs <= 0) {
+		normalized.timestampMs = QDateTime::currentMSecsSinceEpoch();
+	}
+	normalized.color = d->participantColor(authorSubject);
+	normalized.version = 1;
+	normalized.fromAuthor = true;
+	normalized.sync = false;
+	normalized.deleted = false;
+	normalized.serverSeq = 0;
+	bool changed = false;
+	if (!journal->receiveState(normalized, true, false, &changed, error)) {
+		return false;
+	}
+	if (!changed || !broadcastLive) {
+		return true;
+	}
+	const QByteArray encoded = ChatMessages::encode(normalized);
+	for (const auto& target : runtime->peers) {
+		d->sendToChannel(target, kControlChannel, encoded);
+	}
+	const auto storedOpt = journal->message(message.id);
+	ChatMessage stored = storedOpt ? *storedOpt : normalized;
+	stored.fromAuthor = false;
+	emit chatMessageReceived(serviceId, stored);
+	return true;
+}
+
+bool CollabHostService::sendBridgedChatToLeader(const QString& serviceId,
+	const ChatMessage& message, const QString& originPeerHex, QString* error) {
+	if (error) {
+		error->clear();
+	}
+	const auto runtime = d->runtimeFor(serviceId);
+	if (!runtime || runtime->hosting || runtime->hostPeer.isEmpty()
+		|| !d->network || !d->network->isRunning()) {
+		if (error) {
+			*error = QStringLiteral("Узел не подключён к ведущему удалённого сервиса (сеть узла выключена или сервис не открыт).");
+		}
+		return false;
+	}
+	ChatMessage normalized = message;
+	normalized.serviceId = serviceId;
+	normalized.author = RoomBoardRules::canonicalSubject(message.author);
+	normalized.fromAuthor = true;
+	normalized.sync = false;
+	normalized.deleted = false;
+	normalized.version = 1;
+	normalized.serverSeq = 0;
+	QJsonObject object = QJsonDocument::fromJson(
+		ChatMessages::encode(normalized)).object();
+	QJsonObject bridgeMeta;
+	bridgeMeta.insert(QStringLiteral("subject"), normalized.author);
+	bridgeMeta.insert(QStringLiteral("authorName"), normalized.authorName);
+	bridgeMeta.insert(QStringLiteral("peer"), originPeerHex);
+	object.insert(QStringLiteral("bridge"), bridgeMeta);
+	return d->network->send(runtime->hostPeer, kControlChannel,
+		QJsonDocument(object).toJson(QJsonDocument::Compact), error);
+}
+
+bool CollabHostService::sendBridgeMessage(const PeerId& target,
+	const QJsonObject& body, QString* error) {
+	if (error) {
+		error->clear();
+	}
+	if (!d->network || !d->network->isRunning()) {
+		if (error) {
+			*error = QStringLiteral("Сеть узла выключена.");
+		}
+		return false;
+	}
+	QJsonObject object = body;
+	object.insert(QStringLiteral("v"), 1);
+	if (object.value(QStringLiteral("type")).toString().isEmpty()) {
+		if (error) {
+			*error = QStringLiteral("Сообщение моста без типа.");
+		}
+		return false;
+	}
+	return d->network->send(target, kControlChannel,
+		QJsonDocument(object).toJson(QJsonDocument::Compact), error);
 }
 
 bool CollabHostService::sendGuestChat(const PeerId& peer, const QString& text,
@@ -9143,6 +9398,14 @@ return;
 	if (message->type == QStringLiteral("lobby-approved")) {
 		d->lobbyApproved.insert(peer);
 		emit lobbyAccessGranted(peer);
+		return;
+	}
+	if (message->type == QStringLiteral("chat-bridge-access-request")) {
+		d->handleBridgeAccessRequest(peer, message->body);
+		return;
+	}
+	if (message->type.startsWith(QLatin1String("chat-bridge-"))) {
+		emit bridgeMessageReceived(peer, message->type, message->body);
 		return;
 	}
 

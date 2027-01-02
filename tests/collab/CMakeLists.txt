@@ -62,3 +62,33 @@ target_compile_definitions(TestCollabNetwork PRIVATE
 )
 
 add_test(NAME TestCollabNetwork COMMAND TestCollabNetwork)
+
+add_executable(TestCollabBridge
+	test_collab_bridge.cpp
+)
+
+set_target_properties(TestCollabBridge PROPERTIES CMAKE_AUTOMOC ON)
+
+target_include_directories(TestCollabBridge PRIVATE
+	${CMAKE_SOURCE_DIR}/src
+	${CMAKE_SOURCE_DIR}/tests
+)
+
+target_link_libraries(TestCollabBridge PRIVATE
+	Qt6::Core
+	Qt6::Gui
+	Qt6::Widgets
+	Qt6::Network
+	Qt6::Test
+	RedComplexCollabModule
+	RedComplexChatClientModule
+	RedComplexCollabRoomStore
+	RedComplexCollabNet
+	RedComplexCollab
+	RedComplexNet
+	RedComplexIdentity
+	RedComplexEngine
+	RedComplexResources
+)
+
+add_test(NAME TestCollabBridge COMMAND TestCollabBridge)

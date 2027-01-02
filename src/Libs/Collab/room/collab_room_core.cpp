@@ -88,6 +88,9 @@ struct CollabRoomCore::Private {
   QHash<PeerId, QString> sessionDisplayNames;
   QSet<PeerId> connectedPeers;
   QSet<QString> lobbyApprovedSubjects;
+  QSet<QString> bridgeIds;
+  QSet<QString> bridgeRemoteIds;
+  QHash<QString, QHash<PeerId, EffectiveRights>> bridgeRights;
   LockRegistry locks;
   QElapsedTimer clock;
   qint64 lastFlushMs = 0;
@@ -258,9 +261,21 @@ struct CollabRoomCore::Private {
       if (approved && room.descriptor.id == config.guestRoomId) {
         continue;
       }
-      if (approved && !RoomBoardRules::canView(room.descriptor, room.policy,
-        subjectFor(peer), room.descriptor.document.id)) {
-        continue;
+      if (approved) {
+        bool canView = false;
+        if (bridgeIds.contains(room.descriptor.id)) {
+          canView = bridgeRightsFor(peer, room.descriptor.id).has_value()
+            ? viewAllowed(room, peer)
+            : (bridgeRemoteIds.contains(room.descriptor.id)
+              ? true : viewAllowed(room, peer));
+        }
+        else {
+          canView = RoomBoardRules::canView(room.descriptor, room.policy,
+            subjectFor(peer), room.descriptor.document.id);
+        }
+        if (!canView) {
+          continue;
+        }
       }
       ServiceDescriptor descriptor = room.descriptor;
       descriptor.authority.leader = serverHex();
@@ -320,6 +335,42 @@ struct CollabRoomCore::Private {
     }
   }
 
+  std::optional<EffectiveRights> bridgeRightsFor(const PeerId& peer,
+    const QString& serviceId) const {
+    const auto roomIt = bridgeRights.constFind(serviceId);
+    if (roomIt == bridgeRights.constEnd()) {
+      return std::nullopt;
+    }
+    const auto peerIt = roomIt->constFind(peer);
+    return peerIt == roomIt->constEnd()
+      ? std::nullopt : std::optional<EffectiveRights>(peerIt.value());
+  }
+
+  bool viewAllowed(const Room& room, const PeerId& peer) const {
+    const auto overrideRights = bridgeRightsFor(peer, room.descriptor.id);
+    if (overrideRights) {
+      const QString key = DocumentRights::viewKey(
+        room.descriptor.document.documentClass);
+      return RoomBoardRules::allowedByRights(*overrideRights, key);
+    }
+    return RoomBoardRules::canView(room.descriptor, room.policy,
+      subjectFor(peer), room.descriptor.document.id);
+  }
+
+  void broadcastLiveChat(Room& room, const ChatMessage& message) const {
+    const QByteArray encoded = ChatMessages::encode(message);
+    QSet<PeerId> recipients = room.peers;
+    recipients.unite(room.chatSubscribers);
+    QVector<PeerId> targets = recipients.values();
+    std::sort(targets.begin(), targets.end());
+    for (const PeerId& target : targets) {
+      if (!viewAllowed(room, target)) {
+        continue;
+      }
+      sendTo(target, kChannelControl, encoded);
+    }
+  }
+
   bool checkMembershipAccess(Room* room, const PeerId& peer,
     const QString& docId, QString* deniedKey, QString* deniedReason) const {
     const QString subject = subjectFor(peer);
@@ -334,7 +385,33 @@ struct CollabRoomCore::Private {
         }
         return false;
       }
+      if (bridgeIds.contains(room->descriptor.id)
+        && bridgeRightsFor(peer, room->descriptor.id).has_value()) {
+        if (!viewAllowed(*room, peer)) {
+          if (deniedKey) {
+            *deniedKey = DocumentRights::viewKey(room->descriptor.document.documentClass);
+          }
+          if (deniedReason) {
+            *deniedReason = QStringLiteral("Нет права на просмотр документа.");
+          }
+          return false;
+        }
+        return true;
+      }
       if (!RoomBoardRules::canView(room->descriptor, room->policy, subject, docId)) {
+        if (deniedKey) {
+          *deniedKey = DocumentRights::viewKey(room->descriptor.document.documentClass);
+        }
+        if (deniedReason) {
+          *deniedReason = QStringLiteral("Нет права на просмотр документа.");
+        }
+        return false;
+      }
+      return true;
+    }
+    if (bridgeIds.contains(room->descriptor.id)
+      && bridgeRightsFor(peer, room->descriptor.id).has_value()) {
+      if (!viewAllowed(*room, peer)) {
         if (deniedKey) {
           *deniedKey = DocumentRights::viewKey(room->descriptor.document.documentClass);
         }
@@ -397,6 +474,13 @@ struct CollabRoomCore::Private {
 
   bool peerCanSendChat(Room* room, const PeerId& peer,
     EffectiveRights* rightsOut = nullptr) const {
+    const auto overrideRights = bridgeRightsFor(peer, room->descriptor.id);
+    if (overrideRights) {
+      if (rightsOut) {
+        *rightsOut = *overrideRights;
+      }
+      return overrideRights->allowed(QStringLiteral("chat.send"), true);
+    }
     const auto rights = RoomBoardRules::rightsForSubject(room->descriptor,
       room->policy, subjectFor(peer));
     if (rightsOut && rights) {
@@ -839,6 +923,9 @@ struct CollabRoomCore::Private {
       }
       message->serverSeq = seq;
       if (!inserted) {
+        if (cb.onLocalChat) {
+          cb.onLocalChat(peer, *message);
+        }
         sendTo(peer, kChannelControl, ChatSyncMessages::encodeChatAck(
           room->descriptor.id, message->id, seq, true));
         return;
@@ -847,20 +934,12 @@ struct CollabRoomCore::Private {
 
     bool changed = false;
     journal->receiveState(*message, true, false, &changed, &error);
-    const QByteArray encoded = ChatMessages::encode(*message);
-    QSet<PeerId> recipients = room->peers;
-    recipients.unite(room->chatSubscribers);
-    QVector<PeerId> targets = recipients.values();
-    std::sort(targets.begin(), targets.end());
-    for (const PeerId& target : targets) {
-      if (!RoomBoardRules::canView(room->descriptor, room->policy,
-        subjectFor(target), room->descriptor.document.id)) {
-        continue;
-      }
-      sendTo(target, kChannelControl, encoded);
-    }
+    broadcastLiveChat(*room, *message);
     sendTo(peer, kChannelControl, ChatSyncMessages::encodeChatAck(
       room->descriptor.id, message->id, seq, false));
+    if (cb.onLocalChat) {
+      cb.onLocalChat(peer, *message);
+    }
   }
 
   void handleLock(const PeerId& peer, const QString& type, const QJsonObject& body) {
@@ -1248,6 +1327,7 @@ void CollabRoomCore::onPeerConnected(const PeerSessionInfo& session) {
 }
 
 void CollabRoomCore::onPeerDisconnected(const PeerId& peer) {
+  clearBridgePeerRights(peer);
   d->connectedPeers.remove(peer);
   d->sessionDisplayNames.remove(peer);
   for (auto it = d->rooms.begin(); it != d->rooms.end(); ++it) {
@@ -1435,6 +1515,89 @@ QHash<QString, QString> CollabRoomCore::rolesForService(
   const QString& serviceId) const {
   const auto it = d->rooms.constFind(serviceId);
   return it == d->rooms.constEnd() ? QHash<QString, QString>() : it->roles;
+}
+
+void CollabRoomCore::setBridgeServiceIds(const QSet<QString>& serviceIds,
+  const QSet<QString>& remoteServiceIds) {
+  d->bridgeIds = serviceIds;
+  d->bridgeRemoteIds = remoteServiceIds;
+  for (auto it = d->bridgeRights.begin(); it != d->bridgeRights.end();) {
+    if (!serviceIds.contains(it.key())) {
+      it = d->bridgeRights.erase(it);
+    }
+    else {
+      ++it;
+    }
+  }
+}
+
+QSet<QString> CollabRoomCore::bridgeServiceIds() const {
+  return d->bridgeIds;
+}
+
+void CollabRoomCore::setBridgePeerRights(const PeerId& peer,
+  const QString& serviceId, const EffectiveRights& rights) {
+  if (peer.isEmpty() || serviceId.isEmpty()) {
+    return;
+  }
+  d->bridgeRights[serviceId].insert(peer, rights);
+}
+
+bool CollabRoomCore::hasBridgePeerRights(const PeerId& peer,
+  const QString& serviceId) const {
+  return d->bridgeRightsFor(peer, serviceId).has_value();
+}
+
+void CollabRoomCore::clearBridgePeerRights(const PeerId& peer) {
+  for (auto it = d->bridgeRights.begin(); it != d->bridgeRights.end(); ++it) {
+    it.value().remove(peer);
+  }
+}
+
+bool CollabRoomCore::ingestBridgedChatMessage(const QString& serviceId,
+  const ChatMessage& message) {
+  if (!d->cb.sendToPeer || !d->bridgeIds.contains(serviceId)
+    || message.id.isEmpty() || message.deleted || message.text.isEmpty()) {
+    return false;
+  }
+  Private::Room* room = d->findRoom(serviceId);
+  if (!room || !room->descriptor.enabled || !d->store) {
+    return false;
+  }
+  ChatMessage storedMsg = message;
+  storedMsg.serviceId = serviceId;
+  storedMsg.sync = false;
+  storedMsg.deleted = false;
+  storedMsg.fromAuthor = true;
+  storedMsg.version = qMax<qint64>(1, storedMsg.version);
+  storedMsg.serverSeq = 0;
+
+  QString error;
+  qint64 seq = 0;
+  bool inserted = false;
+  if (!d->store->appendChatMessageWithSeq(storedMsg, &seq, &inserted, &error)) {
+    qWarning() << "CollabRoomCore: bridge message persist failed:" << error;
+    return false;
+  }
+  if (!inserted) {
+    return false;
+  }
+  storedMsg.serverSeq = seq;
+  ChatJournal* journal = d->journalFor(*room);
+  bool journalChanged = false;
+  if (journal) {
+    journal->receiveState(storedMsg, true, false, &journalChanged, &error);
+  }
+  d->broadcastLiveChat(*room, storedMsg);
+  return true;
+}
+
+bool CollabRoomCore::loadStoredChatPage(const QString& serviceId,
+  qint64 afterSeq, int limit, ChatSyncStorePage* out) const {
+  if (!d->store || !out || serviceId.isEmpty()) {
+    return false;
+  }
+  return d->store->loadChatPage(serviceId, afterSeq, limit, out, nullptr);
 }
 
 bool CollabRoomCore::removeService(const QString& serviceId, QString* error) {

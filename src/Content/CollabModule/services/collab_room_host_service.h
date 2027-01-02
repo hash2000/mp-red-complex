@@ -80,8 +80,12 @@ public:
 	bool removeChatRoom(const QString& serviceId, QString* error = nullptr);
 	QVector<CollabRoomHostRoomSummary> roomsSummary() const;
 
-	/// Синхронизировать чат-сервисы пользователя из CollabHostService (дескрипторы,
-	/// AccessPolicy и роли) в сервер комнат. Доски и нечатовые сервисы не попадают.
+	/// Синхронизировать чат-сервисы общего пространства из CollabHostService:
+	/// локальные чат-сервисы узла и чат-сервисы каталога/подключённых сервисов сети
+	/// (дескрипторы, AccessPolicy и роли). Доски и нечатовые сервисы не попадают.
+	/// Эти комнаты обслуживаются мостом CollabRoomChatBridge: общие сообщения,
+	/// история и исходный автор телефона.
+
 	void syncHostChatServices();
 
 	/// Очередь гостей сервера комнат и одобрение в лобби (админ/модератор сервера).

@@ -93,7 +93,7 @@ function Get-RedComplexTestSuites {
 		[pscustomobject]@{
 			Name        = 'collab'
 			Description = 'Совместная работа: CRDT, доска, сетевой режим, chat sync и хранилище клиента'
-			Tests       = @('TestCollab', 'TestCollabNetwork', 'TestCollabWhiteboard', 'TestChatRoomSync', 'TestChatClientStore', 'TestChatClient')
+			Tests       = @('TestCollab', 'TestCollabNetwork', 'TestCollabBridge', 'TestCollabWhiteboard', 'TestChatRoomSync', 'TestChatClientStore', 'TestChatClient')
 		},
 		[pscustomobject]@{
 			Name        = 'feed'

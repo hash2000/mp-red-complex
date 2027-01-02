@@ -211,6 +211,22 @@ public:
 		QString* error = nullptr);
 	bool sendChat(const QString& serviceId, const QString& text,
 		QString* error = nullptr);
+	/// Мост общего пространства TCP/TLS Room ↔ узел GNS: записать сообщение
+	/// локального телефона в журнал чата ведущего (дедупликация по id) и при
+	/// broadcastLive разослать GNS-участникам сервиса и локальному UI.
+	/// Право chat.send проверяется для субъекта message.author.
+	bool ingestLocalBridgedChat(const QString& serviceId,
+		const ChatMessage& message, bool broadcastLive = true,
+		QString* error = nullptr);
+	/// Передать на гостевом узле сообщение локального TCP-клиента ведущему
+	/// сервиса по GNS с исходным субъектом автора в поле bridge.
+	bool sendBridgedChatToLeader(const QString& serviceId,
+		const ChatMessage& message, const QString& originPeerHex,
+		QString* error = nullptr);
+	/// Служебное JSON-сообщение моста общего пространства пиру сети узла
+	/// (канал control, app-level E2E через CollabNetworkService).
+	bool sendBridgeMessage(const PeerId& target, const QJsonObject& body,
+		QString* error = nullptr);
 	QVector<ChatMessage> chatHistory(const QString& serviceId,
 		int limit = 200) const;
 	QVector<ChatMessage> localChatHistory(const QString& chatId,
@@ -353,6 +369,10 @@ signals:
 	void guestChanged(const QString& serviceId);
 	/// Новое или отредактированное сообщение (при редактировании id уже известен).
 	void chatMessageReceived(const QString& serviceId, const ChatMessage& message);
+	/// Сообщение моста общего пространства типа chat-bridge-* от пира сети узла
+	/// (кроме chat-bridge-access-request, который обрабатывает сама служба).
+	void bridgeMessageReceived(const PeerId& peer, const QString& type,
+		const QJsonObject& body);
 	void chatMessageRemoved(const QString& serviceId, const QString& messageId);
 	void serverGuestsChanged();
 	void lobbyAccessGranted(const PeerId& peer);

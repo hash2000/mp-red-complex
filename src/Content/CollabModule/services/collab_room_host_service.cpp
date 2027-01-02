@@ -1,6 +1,7 @@
 #include "Content/CollabModule/services/collab_room_host_service.h"
 
 #include "Content/CollabModule/services/collab_host_service.h"
+#include "Content/CollabModule/services/collab_room_chat_bridge.h"
 #include "Libs/Collab/access/access_policy.h"
 #include "Libs/Collab/access/document_rights.h"
 #include "Libs/Collab/access/room_board_rules.h"
@@ -192,6 +193,7 @@ struct CollabRoomHostService::Private : public IPeerTransportListener {
 	std::unique_ptr<IPeerTransport> transport;
 	std::unique_ptr<CollabE2ESession> e2eSession;
 	std::unique_ptr<CollabRoomCore> core;
+	std::unique_ptr<CollabRoomChatBridge> bridge;
 	std::unique_ptr<QTimer> tickTimer;
 
 	QSet<PeerId> connectedPeers;
@@ -199,6 +201,9 @@ struct CollabRoomHostService::Private : public IPeerTransportListener {
 	QHash<QString, QHash<QString, QString>> roomRoles;
 	QSet<QString> lobbyApprovedSubjects;
 	QSet<QString> syncedHostServiceIds;
+	QSet<QString> combinedLobbySubjects;
+	QSet<PeerId> knownLobbyApprovedPeers;
+	QSet<PeerId> seenLobbyPeers;
 	bool running = false;
 
 	explicit Private(CollabRoomHostService* owner, Resources* resourcesPtr,
@@ -209,6 +214,9 @@ struct CollabRoomHostService::Private : public IPeerTransportListener {
 		QObject::connect(tickTimer.get(), &QTimer::timeout, q, [this] {
 			if (core) {
 				core->tick();
+			}
+			if (bridge) {
+				bridge->tick();
 			}
 		});
 	}
@@ -246,6 +254,47 @@ struct CollabRoomHostService::Private : public IPeerTransportListener {
 				lobbyApprovedSubjects.insert(subject);
 			}
 		}
+	}
+
+	/// Единый лобби-допуск узла по субъекту: объединение peerAccess CollabHostService
+	/// (одобрения на вкладке GNS Node) и списка лобби TCP (lobby-access.json) за
+	/// вычетом отозванных/забаненных. Сессия с таким субъектом одобрена в обеих сетях.
+	void applyUnifiedLobbyAccess() {
+		if (!core) {
+			return;
+		}
+		QSet<QString> combined = lobbyApprovedSubjects;
+		QSet<QString> restricted;
+		if (auditHost) {
+			for (const PeerAccessRecord& record : auditHost->peerAccessRecords()) {
+				if (record.decision == QLatin1String("approved")) {
+					combined.insert(record.subject);
+				}
+				else if (record.decision == QLatin1String("revoked")
+					|| record.decision == QLatin1String("banned")) {
+					restricted.insert(record.subject);
+				}
+			}
+		}
+		for (const QString& subject : restricted) {
+			combined.remove(subject);
+		}
+		combinedLobbySubjects = combined;
+		core->setLobbyApprovedSubjects(combined);
+		for (const PeerId& peer : connectedPeers) {
+			const bool approved = combined.contains(subjectForPeer(peer));
+			const bool known = knownLobbyApprovedPeers.contains(peer);
+			if (approved && !known) {
+				knownLobbyApprovedPeers.insert(peer);
+				if (seenLobbyPeers.contains(peer)) {
+					core->notifyPeerLobbyApproved(peer);
+				}
+			}
+			else if (!approved && known) {
+				knownLobbyApprovedPeers.remove(peer);
+			}
+		}
+		emit q->lobbyGuestsChanged();
 	}
 
 	bool saveLobbyAccess(QString* error) {
@@ -455,6 +504,10 @@ struct CollabRoomHostService::Private : public IPeerTransportListener {
 		if (core) {
 			core->onPeerConnected(session);
 		}
+		seenLobbyPeers.insert(session.id);
+		if (core && core->isPeerLobbyApproved(session.id)) {
+			knownLobbyApprovedPeers.insert(session.id);
+		}
 		appendAudit(QStringLiteral("roomhost.client.connect"), QString::fromLatin1(session.id),
 			QStringLiteral("Клиент подключён к серверу комнат (E2E); порт %1").arg(localPortSafe()),
 			subjectForPeer(session.id));
@@ -465,6 +518,8 @@ struct CollabRoomHostService::Private : public IPeerTransportListener {
 
 	void onPeerDisconnected(const PeerId& peer, DisconnectReason reason) override {
 		connectedPeers.remove(peer);
+		knownLobbyApprovedPeers.remove(peer);
+		seenLobbyPeers.remove(peer);
 		sessionCards.remove(peer);
 		if (e2eSession) {
 			e2eSession->removePeer(peer);
@@ -487,6 +542,9 @@ struct CollabRoomHostService::Private : public IPeerTransportListener {
 			return;
 		}
 		emitDebugEvent(peer, QStringLiteral("in"), subjectForPeer(peer), *plain);
+		if (bridge && bridge->interceptTcpMessage(peer, channel, *plain)) {
+			return;
+		}
 		core->handleMessage(peer, channel, *plain);
 	}
 
@@ -512,6 +570,14 @@ CollabRoomHostService::CollabRoomHostService(Resources* resources,
 			[this](const QString&) { syncHostChatServices(); });
 		connect(auditHost, &CollabHostService::rolesChanged, this,
 			[this](const QString&) { syncHostChatServices(); });
+		connect(auditHost, &CollabHostService::joinedServicesChanged, this,
+			[this]() { syncHostChatServices(); });
+		connect(auditHost, &CollabHostService::remoteCatalogChanged, this,
+			[this](const PeerId&) { syncHostChatServices(); });
+		connect(auditHost, &CollabHostService::authorityChanged, this,
+			[this](const QString&) { syncHostChatServices(); });
+		connect(auditHost, &CollabHostService::peerAccessChanged, this,
+			[this]() { if (d->running) { d->applyUnifiedLobbyAccess(); } });
 	}
 }
 
@@ -692,6 +758,11 @@ bool CollabRoomHostService::start(const CollabRoomHostConfig& requested,
 	callbacks.subjectForPeer = [this](const PeerId& peer) {
 		return d->subjectForPeer(peer);
 	};
+	callbacks.onLocalChat = [this](const PeerId& peer, const ChatMessage& message) {
+		if (d->bridge) {
+			d->bridge->onLocalChat(peer, message);
+		}
+	};
 
 	d->core = std::make_unique<CollabRoomCore>(coreConfig, d->store.get(), callbacks);
 	if (!d->core->initialize(error)) {
@@ -727,6 +798,32 @@ bool CollabRoomHostService::start(const CollabRoomHostConfig& requested,
 	}
 	syncHostChatServices();
 
+	if (d->auditHost) {
+		CollabRoomChatBridgeDeps bridgeDeps;
+		bridgeDeps.host = d->auditHost;
+		bridgeDeps.core = d->core.get();
+		bridgeDeps.sendTcpControl = [this](const PeerId& peer, const QByteArray& payload) {
+			if (d->e2eSession) {
+				d->e2eSession->send(peer, kControlChannel, payload, nullptr);
+			}
+		};
+		bridgeDeps.subjectForTcpPeer = [this](const PeerId& peer) {
+			return d->subjectForPeer(peer);
+		};
+		bridgeDeps.syncRooms = [this]() {
+			if (d->running) {
+				syncHostChatServices();
+			}
+		};
+		d->bridge = std::make_unique<CollabRoomChatBridge>(bridgeDeps);
+		d->applyUnifiedLobbyAccess();
+		syncHostChatServices();
+		d->bridge->start();
+	}
+	else {
+		d->applyUnifiedLobbyAccess();
+	}
+
 	d->appendAudit(QStringLiteral("roomhost.start"), QString::fromLatin1(d->serverPeerId),
 		QStringLiteral("Сервер комнат запущен на %1:%2; защита: %3")
 			.arg(d->config.bindAddress)
@@ -748,6 +845,7 @@ void CollabRoomHostService::stop() {
 	const bool wasRunning = d->running;
 	d->running = false;
 	d->tickTimer->stop();
+	d->bridge.reset();
 	if (d->core) {
 		d->core->flushAll(nullptr);
 	}
@@ -766,6 +864,9 @@ void CollabRoomHostService::stop() {
 	d->sessionCards.clear();
 	d->roomRoles.clear();
 	d->lobbyApprovedSubjects.clear();
+	d->combinedLobbySubjects.clear();
+	d->knownLobbyApprovedPeers.clear();
+	d->seenLobbyPeers.clear();
 	d->syncedHostServiceIds.clear();
 	d->keys.wipe();
 
@@ -952,6 +1053,7 @@ void CollabRoomHostService::syncHostChatServices() {
 		return;
 	}
 	QSet<QString> currentIds;
+	QSet<QString> remoteBridgeIds;
 	for (const ServiceDescriptor& source : d->auditHost->services()) {
 		if (source.id.trimmed().isEmpty() || source.id == d->config.guestRoomId) {
 			continue;
@@ -980,6 +1082,39 @@ void CollabRoomHostService::syncHostChatServices() {
 				<< source.id << err;
 		}
 	}
+
+	// Чаты из каталога узла (сети GNS, включая удалённые сервисы соседних ноутбуков):
+	// мост допускает в них телефоны из лобби и обеспечивает общий чат между всеми.
+	for (const LobbyService& entry : d->auditHost->lobby()) {
+		if (entry.local || !entry.descriptor.enabled) {
+			continue;
+		}
+		const ServiceDescriptor& source = entry.descriptor;
+		if (source.id.trimmed().isEmpty() || currentIds.contains(source.id)
+			|| source.id == d->config.guestRoomId
+			|| !isChatServiceClass(source.document.documentClass)) {
+			continue;
+		}
+		currentIds.insert(source.id);
+		remoteBridgeIds.insert(source.id);
+		QHash<QString, QString> roles;
+		const auto hostRoles = d->auditHost->serviceRoles(source.id);
+		for (auto it = hostRoles.constBegin(); it != hostRoles.constEnd(); ++it) {
+			QString subject = it.key();
+			if (!subject.startsWith(QStringLiteral("user:"))
+				&& !subject.startsWith(QStringLiteral("peer:"))) {
+				subject = QStringLiteral("user:") + subject;
+			}
+			roles.insert(subject, serviceRoleName(it.value()));
+		}
+		QString err;
+		if (!d->applyRoomConfig(source, d->auditHost->accessPolicy(source.id),
+			roles, &err)) {
+			qWarning() << "CollabRoomHost: не удалось синхронизировать удалённый чат-сервис"
+				<< source.id << err;
+		}
+	}
+	d->core->setBridgeServiceIds(currentIds, remoteBridgeIds);
 
 	// Раньше синхронизированные, но уже удалённые/выключенные на хосте сервисы скрываем.
 	for (const QString& oldId : d->syncedHostServiceIds) {
@@ -1021,6 +1156,9 @@ QVector<CollabRoomLobbyGuest> CollabRoomHostService::pendingLobbyGuests() const 
 }
 
 bool CollabRoomHostService::isLobbyApprovedSubject(const QString& subject) const {
+	if (d->core) {
+		return d->combinedLobbySubjects.contains(subject.trimmed());
+	}
 	return d->lobbyApprovedSubjects.contains(subject.trimmed());
 }
 
@@ -1058,8 +1196,12 @@ bool CollabRoomHostService::approveLobbyGuest(const QString& peerIdHex,
 		d->lobbyApprovedSubjects.remove(subject);
 		return false;
 	}
-	d->core->setLobbyApprovedSubjects(d->lobbyApprovedSubjects);
-	d->core->notifyPeerLobbyApproved(foundPeer);
+	if (d->auditHost) {
+		// Общий допуск по субъекту: одобренный на TCP-сервере пользователь
+		// одобряется и для GNS-узла (и наоборот — через peerAccessChanged).
+		d->auditHost->setPeerAccessDecision(subject, QStringLiteral("approved"), nullptr);
+	}
+	d->applyUnifiedLobbyAccess();
 	d->appendAudit(QStringLiteral("roomhost.lobby.approve"), wantedHex,
 		QStringLiteral("Гость %1 допущен в лобби сервера комнат").arg(subject),
 		approverSubject.trimmed().isEmpty() ? d->serverSubject() : approverSubject.trimmed());

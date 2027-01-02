@@ -375,10 +375,13 @@ UI-модель, фактически присутствующая в дерев
 - `tcp` поднимает новый многоклиентский `TcpPeerTransport` (`src/Libs/Net/tcp/`)
   в серверном режиме (`IPeerTransport`) на `QTcpServer`/`QSslSocket` поверх
   стандартного `PeerConnection` handshake и `CollabE2ESession`. Старый парный
-  `RelayServer` (`paired`) здесь не используется. Прямого моста между GNS mesh и
-  TCP room нет: клиенты, желающие попасть в TCP-комнату, подключаются к ней в
-  TCP-режиме (desktop — явным выбором `collab.transport = tcp` + адрес `host:port`,
-  мобильный клиент — режимом TCP/TLS по умолчанию).
+  `RelayServer` (`paired`) здесь не используется. У **headless** `CollabRoom.exe`
+  моста в GNS mesh нет: клиенты, желающие попасть в эту отдельную TCP-комнату,
+  подключаются к ней в TCP-режиме (desktop — явным выбором `collab.transport = tcp`
+  + адрес `host:port`, мобильный клиент — режимом TCP/TLS по умолчанию).
+  У **встроенного в Launcher** `CollabRoomHostService` поверх той же `CollabRoomCore`
+  работает мост `CollabRoomChatBridge` в общее пространство сервисов узла
+  `CollabHostService` — см. ниже раздел «Мост общего пространства чатов узла».
 - `CollabNetworkService` тоже выносится из монолитного UI-модуля в non-UI цель
   `RedComplexCollabNet` (`src/Libs/CollabNet/`) и может работать без GNS: все
   обращения к `GnsPeerTransport`/`dynamic_cast`/P2P custom signaling защищены
@@ -478,6 +481,66 @@ CollabRoom.exe --transport tcp --bind 0.0.0.0 --port 49000 --tls-cert server.pem
 - Потеря TCP-сокета/таймаут `PeerConnection` означает только конец текущей
   транспортной сессии; при повторном подключении клиент проходит handshake и
   догружает историю с последнего сохранённого локального курсора.
+
+### Мост общего пространства чатов узла (встроенный в Launcher TCP/TLS Room + GNS)
+
+Относится только к desktop `CollabRoomHostService` в составе `RedComplexCollabModule`
+(не к headless `CollabRoom.exe`, где `CollabHostService` нет и `lobbyRequired`
+по-прежнему выключен по умолчанию).
+
+- **Состав комнат и общий журнал.** `syncHostChatServices()` синхронизирует в
+  `CollabRoomCore` локальные чат-сервисы узла и чат-сервисы из `lobby()` узла
+  (включая удалённые чаты соседних GNS-узлов в их каталогах); все эти комнаты
+  помечаются через `CollabRoomCore::setBridgeServiceIds(ids, remoteIds)`.
+  Локальные комнаты обслуживаются через `CollabRoomChatBridge`: сообщения
+  телефонов из `CollabRoomCore` (`onLocalChat`) передаются в
+  `CollabHostService::ingestLocalBridgedChat` (запись в общий `ChatJournal`,
+  GNS-рассылка `runtime->peers`, сигнал `chatMessageReceived`), а сообщения из
+  `CollabHostService` — через `CollabRoomCore::ingestBridgedChatMessage` (вставка
+  в `room.db` с локальным монотонным `serverSeq` и live-рассылка подписчикам TCP с
+  локальным `serverSeq` в кадре). На старте моста история `ChatJournal` и `room.db`
+  взаимно дозаливается с дедупликацией по `messageId`.
+- **Межузловой протокол моста (desktop ↔ desktop поверх `CollabNetworkService`,
+  канал `0` control, E2E `network->send`):**
+  - Пересылка сообщения телефона ведущему — обычный `chat-message` с полем
+    `"bridge": {"subject": "user:<hash>", "authorName": ..., "peer": "<hex>"}`.
+    Ведущий принимает такой `bridge` только от пира, который входит в
+    `runtime->peers` комнаты (или `lobbyApproved`/доверен по `trustMode`), и
+    проверяет `chat.send` для `bridge.subject` по своей `AccessPolicy`.
+    `author` ставится равным субъекту телефона, затем обычная GNS-рассылка ведущего
+    возвращает кадр всем участникам, включая узел-мост. Дедупликация по
+    `messageId` в `ChatJournal` (`journal->message(id)`) и в `room.db`
+    (`(service_id, message_id)`) исключает повторы и петли.
+  - `chat-bridge-access-request` `{requestId, service, subject, peer, authorName}`
+    → ответ ведущего `chat-bridge-access-response` `{requestId, service, subject,
+    canView, canSend, role, rights}` (`rights` — `EffectiveRights::toJson()` по
+    `AccessPolicy` владельца для субъекта телефона). Мост посредника кэширует
+    права 30 с (`CollabRoomCore::setBridgePeerRights` override), а до получения
+    свежих прав ставит `chat-join`/`chat-sync-request`/`chat-message` телефона в
+    очередь (таймаут 6.5 с → `chat-error` `bridge-timeout`; повторные сообщения в
+    ожидании схлопываются в один запрос на `(peer, service)` с FIFO-очередью
+    кадров для сохранения порядка). Ответ принимается только от того
+    `PeerId` ведущего, которому уходил запрос.
+  - `chat-bridge-history-request` `{requestId, service, afterSeq}` →
+    `chat-bridge-history-page` `{requestId, service, messages, nextCursor,
+    hasMore}` из `room.db` ведущего (`loadStoredChatPage`, бюджет пакета ~45 КиБ).
+    Первичная выгрузка истории удалённого сервиса идёт последовательными
+    запросами (таймаут 8 с); `chat-sync-request` телефонов на время первичной
+    выгрузки удерживается в очереди моста, чтобы телефон сразу синхронизировал
+    уже полный локальный `room.db`.
+- **Топология и пределы моста.** Пересылка строится звездой вокруг ведущего
+  сервиса (`hostPeer` гостевого `ServiceRuntime` в `CollabHostService`); общего
+  gossip между мостами нет, мульти-хоп через цепочку чужих посредников при смене
+  ведущего не строится — мост пересылает напрямую узлу-ведущему. Мост переносит
+  только текстовые сообщения чата (`ChatMessage` с непустым текстом); доски,
+  whiteboard, реплики CRDT и стикеры/медиа между `CollabRoomCore` и
+  `CollabHostService` мостом не переносятся (на телефоне их и нет). Редактирование/
+  удаление сообщений из моста не разворачивается (MVP телефона текстовый).
+- **Отказ при недоступном ведущем.** При выключенной сети узла или отсутствии
+  ведущего в подключённых пирах мост не пропускает сообщение телефона в локальную
+  запись `room.db` без пересылки: шлёт `chat-error` `bridge-unavailable` (для
+  `chat-message` `retryable=true` с `messageId` — outbox сохраняется; для
+  `chat-join` `retryable=false` — клиент остаётся в лобби сервера Online).
 
 ### Персистентный `serverSeq`, транзакции и дедупликация в `room.db`
 

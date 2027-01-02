@@ -31,6 +31,11 @@ struct CollabRoomCallbacks {
 	std::function<bool(const PeerId& peer)> isPeerConnected;
 	std::function<QString(const PeerId& peer)> userHashForPeer;
 	std::function<QString(const PeerId& peer)> subjectForPeer;
+	/// Локальное сообщение пира из handleChat после записи в store (и идемпотентный
+	/// повтор): вызывается после ack и live-рассылки, чтобы мост общего
+	/// пространства переслал его в CollabHostService. Для сообщений, вставленных
+	/// через ingestBridgedChatMessage, не вызывается.
+	std::function<void(const PeerId& peer, const ChatMessage& message)> onLocalChat;
 };
 
 /// QtCore-only серверное ядро комнат: каталог, вход, права и проекции
@@ -69,6 +74,23 @@ public:
 	void notifyPeerLobbyDenied(const PeerId& peer, const QString& reason);
 	AccessPolicy policyForService(const QString& serviceId) const;
 	QHash<QString, QString> rolesForService(const QString& serviceId) const;
+
+	/// Комнаты моста общего пространства (для них права пира могут приходить
+	/// извне через setBridgePeerRights, а иначе используются policy комнаты).
+	void setBridgeServiceIds(const QSet<QString>& serviceIds,
+		const QSet<QString>& remoteServiceIds = {});
+	QSet<QString> bridgeServiceIds() const;
+	void setBridgePeerRights(const PeerId& peer, const QString& serviceId,
+		const EffectiveRights& rights);
+	bool hasBridgePeerRights(const PeerId& peer, const QString& serviceId) const;
+	void clearBridgePeerRights(const PeerId& peer);
+	/// Вставить сообщение общего журнала/удалённого моста в локальный store с
+	/// новым монотонным serverSeq и разослать live-подписчикам комнаты с фильтром
+	/// canView пира. Дедупликация по (serviceId, id); ack и onLocalChat не вызываются.
+	bool ingestBridgedChatMessage(const QString& serviceId,
+		const ChatMessage& message);
+	bool loadStoredChatPage(const QString& serviceId, qint64 afterSeq, int limit,
+		ChatSyncStorePage* out) const;
 	bool removeService(const QString& serviceId, QString* error = nullptr);
 	QJsonObject statusSummary() const;
 
