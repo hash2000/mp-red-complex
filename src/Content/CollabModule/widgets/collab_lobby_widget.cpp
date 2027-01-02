@@ -2,7 +2,7 @@
 #include "Content/CollabModule/services/collab_host_service.h"
 #include "Libs/CollabNet/collab_network_service.h"
 #include "Libs/DocumentsUI/themes/document_tab_theme.h"
-#include "Libs/Engine/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
 
 #include <QFrame>
 #include <QHBoxLayout>

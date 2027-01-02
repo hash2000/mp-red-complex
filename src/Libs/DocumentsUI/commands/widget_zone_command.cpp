@@ -1,7 +1,8 @@
 #include "Libs/DocumentsUI/commands/widget_zone_command.h"
 #include "Libs/DocumentsUI/documents_ui_controller.h"
-#include "Libs/Engine/console/console_table.h"
-#include "Libs/Engine/scripting/command_context.h"
+#include "Content/ConsoleModule/widgets/console/console_table.h"
+#include "Content/ConsoleModule/widgets/console/console_print.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
 #include "Libs/DocumentsUI/scripting/widgets/i_document_metadata.h"
 #include "Libs/DocumentsUI/scripting/widgets/widget_registry.h"
 #include "Libs/DocumentsUI/ui/doc_widget.h"
@@ -257,7 +258,7 @@ bool WidgetZoneCommand::executeList(const std::shared_ptr<CommandContext>& conte
 		controller->print(QString("%1: пусто").arg(_name));
 	}
 	else {
-		controller->print(table);
+		printConsole(controller, table);
 	}
 	return true;
 }

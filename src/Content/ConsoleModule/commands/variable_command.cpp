@@ -1,9 +1,10 @@
 #include "Content/ConsoleModule/commands/variable_command.h"
 #include "Content/ConsoleModule/commands/context_console_support.h"
 #include "Libs/BaseWidgets/properties/property_mime.h"
-#include "Libs/Engine/console/console_table.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/command_controller.h"
+#include "Content/ConsoleModule/widgets/console/console_table.h"
+#include "Content/ConsoleModule/widgets/console/console_print.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_controller.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -222,7 +223,7 @@ bool VariableCommand::getVariable(const std::shared_ptr<CommandContext>& context
 	ConsoleTable table({ QStringLiteral("имя"), QStringLiteral("значение"),
 		QStringLiteral("mime") });
 	table.addRow({ name, valueText(value, mimeTypes), mimeTypeText(mimeTypes) });
-	context->commandController()->print(table);
+	printConsole(context->commandController(), table);
 	return true;
 }
 

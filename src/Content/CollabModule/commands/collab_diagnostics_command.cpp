@@ -2,10 +2,11 @@
 #include "Content/CollabModule/services/collab_host_service.h"
 #include "Libs/CollabNet/collab_network_service.h"
 #include "Libs/Diag/metrics/metrics_service.h"
-#include "Libs/Engine/console/console_table.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/command_controller.h"
-#include "Libs/Engine/services/services_registry.h"
+#include "Content/ConsoleModule/widgets/console/console_table.h"
+#include "Content/ConsoleModule/widgets/console/console_print.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_controller.h"
+#include "Libs/EngineAbstractions/services/services_registry.h"
 
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -86,7 +87,7 @@ bool CollabDiagnosticsCommand::execute(std::shared_ptr<CommandContext> context) 
 		QString::number(host->locks().size()) });
 	summary.addRow({ QStringLiteral("Подключённых сервисов"),
 		QString::number(host->joinedServices().size()) });
-	controller->print(summary);
+	printConsole(controller, summary);
 
 	for (const auto& descriptor : host->services()) {
 		ConsoleTable service({ QStringLiteral("Сервис"), QStringLiteral("Значение") });
@@ -117,7 +118,7 @@ bool CollabDiagnosticsCommand::execute(std::shared_ptr<CommandContext> context) 
 			QStringLiteral("%1, relays=%2").arg(host->isFanoutTreeActive(descriptor.id)
 				? QStringLiteral("relay-tree") : QStringLiteral("star"))
 				.arg(host->fanoutActiveRelayCount(descriptor.id)) });
-		controller->print(service);
+		printConsole(controller, service);
 	}
 
 	if (auto* metrics = MetricsService::active()) {
@@ -131,7 +132,7 @@ bool CollabDiagnosticsCommand::execute(std::shared_ptr<CommandContext> context) 
 				? QString::number(point.doubleValue) : QString::number(point.intValue);
 			table.addRow({ point.name, value });
 		}
-		controller->print(table);
+		printConsole(controller, table);
 	}
 	return true;
 }

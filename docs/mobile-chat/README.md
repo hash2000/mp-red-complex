@@ -50,12 +50,11 @@
 |---|---|---|---|
 | `RedComplexNet` (+ `TcpPeerTransport`, `TcpPeerLink` в `src/Libs/Net/tcp/`) | `cross-platform` | Windows, Android (без GNS), Linux | Контракт `IPeerTransport`/`IPeerChannel`/`IPeerLink`, `PeerConnection` и кадровый поток TCP/TLS. GNS включается только при `RedComplex_ENABLE_GNS=ON` и наличии пакета; на Android принудительно `OFF` |
 | `RedComplexIdentity`, `RedComplexCollab`, `RedComplexReplica` | `cross-platform` | Windows, Android | Ключи/карточка Ed25519/X25519, `CollabE2ESession`, `IdentityCollabCrypto`, `ChatMessage`, кодеки `ChatSyncMessages`, `CollabDefaults` (общий список каналов/features), `CollabRoomCore` |
-| `RedComplexCollabNet` (`src/Libs/CollabNet/`) | `cross-platform` | Windows, Android | Non-UI `CollabNetworkService` и `collab_options` (без `UsersModule` и `DocumentsUI`): внешний `TransportFactory`/`ConfigFactory` + явный `ICollabCrypto`. Конструктор с `UsersService` оставлен в `RedComplexCollabModule` отдельным `.cpp` для desktop |
-| `RedComplexChatStore` (`src/Libs/ChatStore/`) | `cross-platform` | Windows, Android | `IChatClientStore`, `SqlCipherChatClientStore` (прямой SQLCipher `sqlite3` C API) и `InMemoryChatClientStore` для тестов: сообщения, транзакционный курсор, outbox |
+| `RedComplexCollabNet` (`src/Libs/CollabNet/`) | `cross-platform` | Windows, Android | Non-UI `CollabNetworkService` и `collab_options` (без `UsersModule` и `DocumentsUI`): единственный конструктор с внешними `TransportFactory`/`ConfigFactory` + явный `ICollabCrypto` (линкует `RedComplexEngineAbstractions`, не desktop `Engine`). Связывание с `UsersService` для desktop находится в `ServicesFactory` |
+| `RedComplexEngineAbstractions` (`src/Libs/EngineAbstractions/`) | `cross-platform` | Windows, Android | Базовое кроссплатформенное ядро команд/контекстов/парсера (`CommandContext`, абстрактный `CommandController`, `CommandProcessor`, `ICommand`, `ServicesRegistry`, `SystemOptionsRegistry`, интерфейс `ISystemOptionsPersistence`). Desktop-реализации профиля/системных команд — в `RedComplexEngine` (`desktop-only`), Android работает на `EngineAbstractions` (отдельная цель `EngineAndroid` не нужна) |
 | `RedComplexUserAuth` (`src/Libs/UserAuth/`) | `cross-platform` | Windows, Android | Non-UI регистрация/вход/импорт seed (`UserAuthService`), перенесённые из `UsersModule` чистые `crypto_extensions`/`auth_kdf` (Argon2id + XChaCha20-Poly1305 `auth.enc`). Без `DatabasesService`, `QSqlDatabase` и UI |
-| `RedComplexChatClient` (`src/Libs/ChatClient/`) | `cross-platform` | Windows, Android | `ChatClientSession` (Qt Core, без `QWidget`): состояния, догрузка, outbox, lifecycle, backoff с jitter, список endpoint и `serverPeerId` pinning; интерфейс шлюза `IChatNetworkGateway` и продакшн `CollabNetworkGateway` поверх `CollabNetworkService` |
+| `RedComplexChatClientModule` (`src/Content/ChatClientModule/`, цель `RedComplexChatClientModule`) | Тематический модуль `Content`: `store/` и `session/` — `cross-platform`, `widgets/` — `mobile-like` | Windows (host-тесты и host GUI чата), Android | **Одна библиотека вместо трёх мелких** `ChatStore`/`ChatClient`/`ChatClientUi` (они использовались только вместе в чат-клиенте и засоряли `Libs`). Внутри: `store/` (`IChatClientStore` SQLCipher/in-memory), `session/` (`ChatClientSession`, шлюзы, планировщик), `widgets/` (`ChatClientUiController`, `MobileChatWidget` экраны на `QStackedWidget`, `ChatRoomFeedStorage`). Модуль не знает, где будет использован; подключается напрямую на Android и через `Content` на desktop |
 | `RedComplexChatWidgets` (`src/Libs/ChatWidgets/`) | `mobile-like` / shared UI (Qt Widgets) | Windows, Android | Чисто визуальный чат: `ChatWidget`, `ChatInput`, `ChatFeedView`, `ChatTheme`, `chat_entry_builder`, `collab_chat_message.h` и `ChatFeatures`. Не знает о сети, БД и `DocumentsUI` — принимает `Feed::Model`. Вынесены из исходников `RedComplexCollabModule` (модуль линкует цель, дублей символов нет) |
-| `RedComplexChatClientUi` (`src/Libs/ChatClientUi/`) | `mobile-like` / shared UI | Windows (host-тесты и проверка UI), Android | Экраны входа/регистрации/импорта seed, подключения к серверу, списка чатов и открытого чата на `QStackedWidget`, строка состояния/outbox, адаптер `QGuiApplication::applicationStateChanged` → lifecycle сессии |
 | `RedComplexLauncher` (`src/Executable/RedComplexLauncher/`) | `desktop-only` | Windows desktop | Полный desktop launcher: `DocumentsUI`, `MainWindow`, `WidgetsBuilder`, `RedComplexGraphics`, `RedComplexBoard`, все модули и GNS по умолчанию. Профиль пользователя сохранён (`organizationName = "Hash2000"`, `applicationName = "red-complex"`) |
 | `RedComplexCollabModule`, `CollabHostService`, `RedComplexDocumentsUI`, `RedComplexGraphics`, `RedComplexBoard`, `RedComplexInteraction`, `RedComplexUsersModule`, `RedComplexDatabaseModule` | `desktop-only` | Только desktop | Документы, доски, desktop хостинг/композиция и хранилища профиля. В Android-сборке не подключаются через `add_subdirectory` и не попадают в транзитивный граф |
 | `CollabRoom`, `CollabRoomServerCore`, `CollabRoomCore`, `SqlCipherRoomStore` | `cross-platform` серверное ядро (`CollabRoomCore`/кодеки — в `RedComplexCollab`), исполняемый файл `CollabRoom.exe` собирается для host/серверов | Windows/серверы | Многоклиентская комната на GNS (`gns` по умолчанию) или TCP/TLS (`--transport tcp`). На Android в default build не входит |
@@ -158,8 +157,14 @@ Android не добавляются (`Qt6::Test` подключается тол
 
 ## 5. Локальный store, курсор, outbox и многостраничная догрузка
 
-`IChatClientStore` (C API `sqlite3` SQLCipher, схема `PRAGMA user_version = 1`,
-миграция в транзакции `BEGIN IMMEDIATE`…`COMMIT`):
+`IChatClientStore` (SQLCipher через `SQLiteConnection` и `SQLiteReader` из
+`Libs/Resources/db/sqlite/` — те же классы проекта, что использует `Resources`,
+без плагина `QSQLITE` и без прямых вызовов `sqlite3_*` в коде store; серверный
+`SqlCipherRoomStore` намеренно остаётся на C API, чтобы headless `CollabRoom`
+не линковал библиотеку `Resources` с `Qt6::Widgets`. Особенность `SQLiteReader`:
+`exec()` делает `reset()` только внутри себя, поэтому при повторной серии
+`bindValue()`…`exec()` перед новой серией биндингов вызывается `stmt->reset()`).
+Схема `PRAGMA user_version = 1`, миграция в транзакции `BEGIN IMMEDIATE`…`COMMIT`:
 
 - `chat_messages`: первичный ключ `(service_id, message_id)` — идемпотентность
   по `messageId`; колонка `server_seq` и индекс `(service_id, server_seq)` для
@@ -315,7 +320,7 @@ desktop `CollabNetworkService`/`CollabRoomServer`. Сервер поддержи
 
 ## 7. UI и переносимость mobile-like
 
-- Интерфейс строится напрямую на Qt Widgets в библиотеке `RedComplexChatClientUi`,
+- Интерфейс строится напрямую на Qt Widgets в библиотеке `RedComplexChatClientModule`,
   без `DocumentsUiController`, `MainWindow`, `WidgetRegistry` и дерева
   документов. Для `CollabNetworkService` создаётся обычный
   `std::shared_ptr<CommandContext>(nullptr, nullptr, "chat.client", ...)` без
@@ -669,7 +674,7 @@ NDK версии, указанной для этого Qt kit в докумен�
     перезапуск сервера с `room.db` и обмен между новым `ChatClientSession` и
     старым протокольным клиентом через `CollabNetworkService` на одной комнате).
   - Сборка **без GNS** (`build/x64-Clang-GNSOff`, `RedComplex_ENABLE_GNS=OFF`):
-    собраны `RedComplexNet`, `RedComplexCollabNet`, `RedComplexChatClient`,
+    собраны `RedComplexNet`, `RedComplexCollabNet`, `RedComplexChatClientModule`,
     `CollabRoom` и `CollabRoomServerCore`; 5 целей `TestNet`, `TestTcpTransport`,
     `TestCollab`, `TestChatRoomSync`, `TestChatClient` — **100% pass** (5/5).
     CLI `CollabRoom.exe` в сборке без GNS: `--transport gns` и TCP без сертификата

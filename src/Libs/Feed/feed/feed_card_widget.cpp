@@ -1,6 +1,6 @@
 #include "Libs/Feed/feed/feed_card_widget.h"
 
-#include "Libs/Engine/scripting/parser/markdown/markdown.h"
+#include "Libs/EngineAbstractions/scripting/parser/markdown/markdown.h"
 #include "Libs/Feed/feed/feed_blocks/feed_attachment_group_widget.h"
 #include "Libs/Feed/formats/feed_card_format.h"
 

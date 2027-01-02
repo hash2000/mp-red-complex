@@ -1,6 +1,6 @@
 #include "Libs/DocumentsUI/ui/doc_tab_panel/document_tabs_order.h"
-#include "Libs/Engine/scripting/system_options/system_option.h"
-#include "Libs/Engine/scripting/system_options/system_options_registry.h"
+#include "Libs/EngineAbstractions/scripting/system_options/system_option.h"
+#include "Libs/EngineAbstractions/scripting/system_options/system_options_registry.h"
 #include "Libs/DocumentsUI/ui/doc_widget.h"
 
 #include <QDebug>

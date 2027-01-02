@@ -22,7 +22,6 @@ target_link_libraries(RedComplexDataStream
 	PRIVATE
 		Qt6::Core
 		Qt6::Gui
-		Qt6::Widgets
 		Qt6::Core5Compat
 
 		ZLIB::ZLIB

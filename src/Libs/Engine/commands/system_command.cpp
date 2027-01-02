@@ -1,8 +1,8 @@
 #include "Libs/Engine/commands/system_command.h"
 
 #include "Libs/Engine/configuration/configuration_updater.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_controller.h"
 #include "Libs/Resources/resources.h"
 
 namespace {

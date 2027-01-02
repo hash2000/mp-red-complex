@@ -1,6 +1,6 @@
 #include "Libs/Engine/scripting/system_options/system_options_store.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/system_options/system_options_registry.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/system_options/system_options_registry.h"
 #include "Libs/Resources/resources.h"
 
 #include <yaml-cpp/yaml.h>

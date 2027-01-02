@@ -1,6 +1,6 @@
 #pragma once
 #include "Libs/Feed/formats/feed_card_format.h"
-#include "Libs/Engine/scripting/parser/markdown/markdown_blocks.h"
+#include "Libs/EngineAbstractions/scripting/parser/markdown/markdown_blocks.h"
 #include "Libs/Feed/feed/feed_theme.h"
 
 #include <QByteArray>

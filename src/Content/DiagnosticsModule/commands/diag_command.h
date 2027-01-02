@@ -1,5 +1,5 @@
 #pragma once
-#include "Libs/Engine/scripting/i_command.h"
+#include "Libs/EngineAbstractions/scripting/i_command.h"
 
 /// Команда диагностики: состояние, журнал, архив, отправка, проверка отчёта
 /// о падении, открытие документа «Диагностика».

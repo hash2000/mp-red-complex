@@ -3,8 +3,8 @@
 #include "Content/CollabModule/services/collab_host_service.h"
 #include "Content/CollabModule/services/collab_room_host_service.h"
 #include "Content/CollabModule/widgets/guest_chat_dialog.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/system_options/system_option.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/system_options/system_option.h"
 
 #include <QCheckBox>
 #include <QClipboard>

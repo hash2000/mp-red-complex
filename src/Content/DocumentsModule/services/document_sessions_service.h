@@ -1,5 +1,5 @@
 #pragma once
-#include "Libs/Engine/scripting/documents/i_document_sessions.h"
+#include "Libs/EngineAbstractions/scripting/documents/i_document_sessions.h"
 
 #include <QObject>
 

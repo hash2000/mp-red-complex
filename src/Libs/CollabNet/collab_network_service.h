@@ -14,7 +14,6 @@
 
 class CommandContext;
 class ICollabCrypto;
-class UsersService;
 
 struct P2PSignalMessage {
 	PeerId from;
@@ -43,9 +42,9 @@ public:
 	using TransportFactory = std::function<std::unique_ptr<IPeerTransport>()>;
 	using ConfigFactory = std::function<bool(TransportConfig&, QString* error)>;
 
-	explicit CollabNetworkService(UsersService* users,
-		std::shared_ptr<CommandContext> globalContext, QObject* parent = nullptr);
-	/// Тестовый/сервисный вход: свои транспорт и способ собрать конфигурацию.
+	/// Единственный путь создания: транспорт, конфигурация и E2E передаются извне
+	/// (композиция задаётся в ServicesFactory — класс ничего не знает о UsersModule).
+	/// Свой транспорт и способ собрать конфигурацию.
 	CollabNetworkService(std::shared_ptr<CommandContext> globalContext,
 		TransportFactory transportFactory, ConfigFactory configFactory,
 		std::shared_ptr<ICollabCrypto> crypto = nullptr,

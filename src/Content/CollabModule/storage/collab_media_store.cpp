@@ -1,9 +1,9 @@
 #include "Content/CollabModule/storage/collab_media_store.h"
 
 #include "Content/DatabaseModule/services/databases_service.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/command_controller.h"
-#include "Libs/Engine/scripting/system_options/system_option.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_controller.h"
+#include "Libs/EngineAbstractions/scripting/system_options/system_option.h"
 #include "Libs/Resources/db/sqlite/sqlite_connection.h"
 #include "Libs/Resources/db/sqlite/sqlite_reader.h"
 

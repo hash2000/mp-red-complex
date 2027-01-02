@@ -1,9 +1,10 @@
 #include "Content/CollabModule/commands/collab_invite_command.h"
 #include "Content/CollabModule/services/collab_host_service.h"
-#include "Libs/Engine/console/console_table.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/command_controller.h"
-#include "Libs/Engine/services/services_registry.h"
+#include "Content/ConsoleModule/widgets/console/console_table.h"
+#include "Content/ConsoleModule/widgets/console/console_print.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_controller.h"
+#include "Libs/EngineAbstractions/services/services_registry.h"
 
 #include <QDateTime>
 
@@ -80,7 +81,7 @@ bool CollabInviteCommand::execute(std::shared_ptr<CommandContext> context) {
 				QDateTime::fromMSecsSinceEpoch(invite.expiresAtMs)
 					.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")) });
 		}
-		controller->print(table);
+		printConsole(controller, table);
 		return true;
 	}
 
@@ -121,7 +122,7 @@ bool CollabInviteCommand::execute(std::shared_ptr<CommandContext> context) {
 		table.addRow({ QStringLiteral("Роль"), payload.role });
 		table.addRow({ QStringLiteral("JTI"), payload.jti });
 		table.addRow({ QStringLiteral("Использований"), QString::number(payload.maxUses) });
-		controller->print(table);
+		printConsole(controller, table);
 		return true;
 	}
 

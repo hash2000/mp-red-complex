@@ -13,9 +13,9 @@
 #include "Libs/BaseWidgets/properties/properties_list_widget.h"
 #include "Libs/BaseWidgets/tree_view/drill_down/drill_down_tree.h"
 #include "Libs/BaseWidgets/tree_view/drill_down/i_drill_down_tree_data_provider.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/command_controller.h"
-#include "Libs/Engine/scripting/system_options/system_option.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_controller.h"
+#include "Libs/EngineAbstractions/scripting/system_options/system_option.h"
 #include "Libs/DocumentsUI/documents_ui_controller.h"
 #include "Libs/DocumentsUI/ui/main_window.h"
 

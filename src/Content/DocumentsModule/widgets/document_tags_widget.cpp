@@ -1,5 +1,5 @@
 #include "Content/DocumentsModule/widgets/document_tags_widget.h"
-#include "Libs/Engine/scripting/documents/i_document_tags.h"
+#include "Libs/EngineAbstractions/scripting/documents/i_document_tags.h"
 
 #include <QComboBox>
 #include <QFormLayout>

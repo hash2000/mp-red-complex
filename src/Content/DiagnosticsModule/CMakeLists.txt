@@ -18,6 +18,7 @@ set_target_properties(RedComplexDiagnosticsModule PROPERTIES CMAKE_AUTOUIC ON)
 
 target_link_libraries(RedComplexDiagnosticsModule
 	PRIVATE
+		RedComplexConsoleModule
 		Qt6::Core
 		Qt6::Gui
 		Qt6::Widgets

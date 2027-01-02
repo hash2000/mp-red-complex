@@ -1,7 +1,8 @@
 #include "Content/ConsoleModule/commands/echo_cmd.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/command_controller.h"
-#include "Libs/Engine/console/console_table.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_controller.h"
+#include "Content/ConsoleModule/widgets/console/console_table.h"
+#include "Content/ConsoleModule/widgets/console/console_print.h"
 
 #include <QDomDocument>
 #include <QJsonDocument>
@@ -46,6 +47,6 @@ bool EchoCommand::execute(std::shared_ptr<CommandContext> context) {
 			});
 	}
 
-	controller->print(table);
+	printConsole(controller, table);
 	return true;
 }

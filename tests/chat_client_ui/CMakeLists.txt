@@ -28,10 +28,9 @@ target_link_libraries(TestChatClientUi PRIVATE
 	Qt6::Gui
 	Qt6::Widgets
 	Qt6::Test
-	RedComplexChatClientUi
-	RedComplexChatClient
+	RedComplexChatClientModule
 	RedComplexChatWidgets
-	RedComplexChatStore
+	RedComplexChatClientModule
 	RedComplexUserAuth
 	RedComplexIdentity
 )

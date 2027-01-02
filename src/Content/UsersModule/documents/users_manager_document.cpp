@@ -5,8 +5,8 @@
 #include "Content/UsersModule/widgets/users_manager_widget.h"
 #include "Content/CollabModule/services/collab_names_service.h"
 #include "Content/CollabModule/services/collab_host_service.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_controller.h"
 
 #include <QVBoxLayout>
 

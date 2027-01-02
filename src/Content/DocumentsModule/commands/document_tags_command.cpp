@@ -1,11 +1,12 @@
 #include "Content/DocumentsModule/commands/document_tags_command.h"
 #include "Libs/DocumentsUI/documents_ui_controller.h"
 #include "Libs/DocumentsUI/scripting/widgets/widget_registry.h"
-#include "Libs/Engine/console/console_table.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/command_controller.h"
-#include "Libs/Engine/scripting/documents/i_document_tags.h"
-#include "Libs/Engine/services/services_registry.h"
+#include "Content/ConsoleModule/widgets/console/console_table.h"
+#include "Content/ConsoleModule/widgets/console/console_print.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_controller.h"
+#include "Libs/EngineAbstractions/scripting/documents/i_document_tags.h"
+#include "Libs/EngineAbstractions/services/services_registry.h"
 
 #include <QRegularExpression>
 #include <QUuid>
@@ -158,7 +159,7 @@ bool DocumentTagsCommand::execute(std::shared_ptr<CommandContext> context) {
 		controller->print(QStringLiteral("document-tags: нет классов"));
 	}
 	else {
-		controller->print(table);
+		printConsole(controller, table);
 	}
 
 	return true;

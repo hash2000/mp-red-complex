@@ -1,10 +1,11 @@
 #include "Content/CollabModule/commands/collab_access_command.h"
 #include "Content/CollabModule/services/collab_host_service.h"
 #include "Libs/Collab/access/document_rights.h"
-#include "Libs/Engine/console/console_table.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/command_controller.h"
-#include "Libs/Engine/services/services_registry.h"
+#include "Content/ConsoleModule/widgets/console/console_table.h"
+#include "Content/ConsoleModule/widgets/console/console_print.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_controller.h"
+#include "Libs/EngineAbstractions/services/services_registry.h"
 
 #include <QJsonArray>
 #include <QJsonValue>
@@ -146,7 +147,7 @@ bool CollabAccessCommand::execute(std::shared_ptr<CommandContext> context) {
 		for (const auto& rule : policy.rules()) {
 			table.addRow({ rule.subject, rule.scope, rule.key, valueText(rule.value) });
 		}
-		controller->print(table);
+		printConsole(controller, table);
 		controller->print(QStringLiteral("Ревизия политики: %1, ключей объявлено: %2")
 			.arg(policy.revision())
 			.arg(host->accessDeclarations(serviceId).size()));
@@ -194,7 +195,7 @@ bool CollabAccessCommand::execute(std::shared_ptr<CommandContext> context) {
 		for (auto it = roles.cbegin(); it != roles.cend(); ++it) {
 			table.addRow({ it.key(), serviceRoleName(it.value()) });
 		}
-		controller->print(table);
+		printConsole(controller, table);
 		return true;
 	}
 
@@ -230,7 +231,7 @@ bool CollabAccessCommand::execute(std::shared_ptr<CommandContext> context) {
 				.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")),
 				entry.actor, entry.action, entry.target, entry.details });
 		}
-		controller->print(table);
+		printConsole(controller, table);
 		return true;
 	}
 
@@ -260,7 +261,7 @@ bool CollabAccessCommand::execute(std::shared_ptr<CommandContext> context) {
 				QDateTime::fromMSecsSinceEpoch(guest.requestedAtMs)
 					.toString(QStringLiteral("HH:mm:ss")) });
 		}
-		controller->print(table);
+		printConsole(controller, table);
 		return true;
 	}
 
@@ -323,7 +324,7 @@ bool CollabAccessCommand::execute(std::shared_ptr<CommandContext> context) {
 					value.value().toString() });
 			}
 		}
-		controller->print(table);
+		printConsole(controller, table);
 		controller->print(QStringLiteral("Ревизия: %1, эпоха: %2")
 			.arg(rights->revision).arg(rights->epoch));
 		return true;

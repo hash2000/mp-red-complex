@@ -1,5 +1,5 @@
 #pragma once
-#include "Libs/Engine/scripting/i_command.h"
+#include "Libs/EngineAbstractions/scripting/i_command.h"
 
 /// Команда `collab-access`: политика доступа сервиса и эффективные права.
 class CollabAccessCommand final : public ICommand {

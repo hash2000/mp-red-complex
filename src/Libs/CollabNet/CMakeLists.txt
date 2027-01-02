@@ -21,7 +21,7 @@ target_link_libraries(RedComplexCollabNet
 		RedComplexNet
 		RedComplexCollab
 		RedComplexIdentity
-		RedComplexEngine
+		RedComplexEngineAbstractions
 	PRIVATE
 		RedComplexDiag
 		unofficial-sodium::sodium

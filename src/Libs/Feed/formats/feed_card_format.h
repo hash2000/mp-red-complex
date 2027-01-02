@@ -1,5 +1,5 @@
 #pragma once
-#include "Libs/Engine/scripting/parser/markdown/markdown_blocks.h"
+#include "Libs/EngineAbstractions/scripting/parser/markdown/markdown_blocks.h"
 
 #include <QString>
 

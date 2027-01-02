@@ -2,8 +2,8 @@
 #include "Content/DatabaseModule/services/databases_service.h"
 #include "Content/TextEditorModule/data_providers/language_db_provider.h"
 #include "Libs/BaseWidgets/editor/languages/language_service.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_controller.h"
 #include "Libs/Resources/resources.h"
 
 #include <QDir>

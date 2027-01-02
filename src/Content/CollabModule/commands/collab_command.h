@@ -1,5 +1,5 @@
 #pragma once
-#include "Libs/Engine/scripting/i_command.h"
+#include "Libs/EngineAbstractions/scripting/i_command.h"
 
 /// Команда `collab`: host/join/leave/status для совместных документов.
 class CollabCommand final : public ICommand {

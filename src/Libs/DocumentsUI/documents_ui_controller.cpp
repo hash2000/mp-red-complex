@@ -1,10 +1,11 @@
 #include "Libs/DocumentsUI/documents_ui_controller.h"
+#include "Libs/Engine/scripting/system_options/resources_system_options_persistence.h"
 #include "Libs/DocumentsUI/scripting/widgets/widget_registry.h"
 #include "Libs/DocumentsUI/ui/doc_tab_panel/document_tabs_order.h"
 #include "Libs/DocumentsUI/ui/main_window.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/system_options/system_option.h"
-#include "Libs/Engine/scripting/system_options/system_options_registry.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/system_options/system_option.h"
+#include "Libs/EngineAbstractions/scripting/system_options/system_options_registry.h"
 #include "Libs/BaseWidgets/editor/navigation/text_navigation.h"
 #include "Libs/BaseWidgets/extensions/text_edit_extensions.h"
 
@@ -160,6 +161,10 @@ public:
 DocumentsUiController::DocumentsUiController(Resources* resources, QObject* parent)
 	: CommandController(resources, parent)
 	, d(std::make_unique<Private>()) {
+	if (resources) {
+		setSystemOptionsPersistence(
+			std::make_shared<ResourcesSystemOptionsPersistence>(resources));
+	}
 
 	d->widgetRegistry = std::make_unique<WidgetRegistry>();
 	if (auto* registry = systemOptions()) {

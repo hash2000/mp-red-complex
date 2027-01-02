@@ -1,7 +1,7 @@
 #include "Content/TextEditorModule/services/text_cache_service.h"
 #include "Content/DatabaseModule/services/databases_service.h"
 #include "Libs/DataStream/paged_text/paged_state_io.h"
-#include "Libs/Engine/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
 #include "Libs/Resources/db/sqlite/sqlite_connection.h"
 #include "Libs/Resources/db/sqlite/sqlite_reader.h"
 

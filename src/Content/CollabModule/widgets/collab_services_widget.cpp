@@ -3,7 +3,7 @@
 #include "Libs/CollabNet/collab_network_service.h"
 #include "Content/CollabModule/widgets/service_create_dialog.h"
 #include "Libs/DocumentsUI/themes/document_tab_theme.h"
-#include "Libs/Engine/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
 
 #include <QColor>
 #include <QHBoxLayout>

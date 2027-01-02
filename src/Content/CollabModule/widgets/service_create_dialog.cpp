@@ -1,8 +1,8 @@
 #include "Content/CollabModule/widgets/service_create_dialog.h"
 #include "Content/DocumentsModule/services/document_tags_service.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/command_controller.h"
-#include "Libs/Engine/services/services_registry.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_controller.h"
+#include "Libs/EngineAbstractions/services/services_registry.h"
 
 #include <QComboBox>
 #include <QDialogButtonBox>

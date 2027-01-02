@@ -1,8 +1,8 @@
 #include "Content/DiagnosticsModule/documents/diagnostics_document.h"
 #include "Content/DiagnosticsModule/services/diagnostics_service.h"
 #include "Content/DiagnosticsModule/widgets/diagnostics_widget.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_controller.h"
 
 #include <QVBoxLayout>
 

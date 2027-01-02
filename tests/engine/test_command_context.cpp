@@ -2,16 +2,17 @@
 #include "test_command.h"
 #include "Libs/Engine/scripting/bootstrap/bootstrap_config.h"
 #include "Libs/Engine/scripting/bootstrap/bootstrap_context_builder.h"
-#include "Libs/Engine/scripting/command_context/context_interceptor.h"
-#include "Libs/Engine/scripting/command_context/document_rule.h"
-#include "Libs/Engine/scripting/command_context/i_context_interceptor.h"
-#include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/EngineAbstractions/scripting/command_context/context_interceptor.h"
+#include "Libs/EngineAbstractions/scripting/command_context/document_rule.h"
+#include "Libs/EngineAbstractions/scripting/command_context/i_context_interceptor.h"
+#include "Libs/EngineAbstractions/scripting/command_controller.h"
 #include "Libs/Base/background_task_registry.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/command_context/context_buffer.h"
-#include "Libs/Engine/scripting/system_options/system_option.h"
-#include "Libs/Engine/scripting/system_options/system_options_registry.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_context/context_buffer.h"
+#include "Libs/EngineAbstractions/scripting/system_options/system_option.h"
+#include "Libs/EngineAbstractions/scripting/system_options/system_options_registry.h"
 #include "Libs/Engine/scripting/system_options/system_options_store.h"
+#include "Libs/Engine/scripting/system_options/resources_system_options_persistence.h"
 #include "Libs/Resources/resources.h"
 
 #include <QDir>
@@ -27,6 +28,10 @@ public:
 	TestCommandController() : TestCommandController(nullptr) {
 	}
 	explicit TestCommandController(Resources* resources) : CommandController(resources, nullptr) {
+		if (resources) {
+			setSystemOptionsPersistence(
+				std::make_shared<ResourcesSystemOptionsPersistence>(resources));
+		}
 		registerDocumentsTabsOrderOption();
 	}
 	~TestCommandController() override = default;

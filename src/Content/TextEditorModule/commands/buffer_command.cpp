@@ -1,9 +1,10 @@
 #include "Content/TextEditorModule/commands/buffer_command.h"
 #include "Content/TextEditorModule/commands/context_buffer_command_support.h"
-#include "Libs/Engine/console/console_table.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/command_context/context_buffer.h"
-#include "Libs/Engine/scripting/command_controller.h"
+#include "Content/ConsoleModule/widgets/console/console_table.h"
+#include "Content/ConsoleModule/widgets/console/console_print.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_context/context_buffer.h"
+#include "Libs/EngineAbstractions/scripting/command_controller.h"
 
 #include <QStringList>
 
@@ -471,7 +472,7 @@ bool BufferCommand::listBuffers(const std::shared_ptr<CommandContext>& context) 
 			});
 	}
 
-	context->commandController()->print(table);
+	printConsole(context->commandController(), table);
 	return true;
 }
 
@@ -511,7 +512,7 @@ bool BufferCommand::showBuffer(const std::shared_ptr<CommandContext>& context) {
 	table.addRow({ QStringLiteral("изменённые страницы"),
 		QString::number(buffer->changedPageCount()) });
 
-	context->commandController()->print(table);
+	printConsole(context->commandController(), table);
 	return true;
 }
 

@@ -1,6 +1,6 @@
 #include "Content/CollabModule/storage/board_buffer_storage.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/command_context/context_buffer.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_context/context_buffer.h"
 
 #include <QDebug>
 

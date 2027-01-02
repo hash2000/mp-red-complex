@@ -12,9 +12,9 @@
 #include "Libs/BaseWidgets/ribbon/ribbon_button.h"
 #include "Libs/DocumentsUI/documents_ui_controller.h"
 #include "Libs/DocumentsUI/ui/main_window.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/command_context/context_buffer.h"
-#include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_context/context_buffer.h"
+#include "Libs/EngineAbstractions/scripting/command_controller.h"
 
 #include <QAction>
 #include <QCheckBox>

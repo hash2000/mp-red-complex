@@ -8,9 +8,14 @@
 
 - `CollabNetworkService` вынесен в cross-platform non-UI библиотеку
   `RedComplexCollabNet` (`src/Libs/CollabNet/collab_network_service.*`, без
-  зависимости от `UsersModule` и `DocumentsUI`). В модуле остался только файл
-  `services/collab_network_service_users.cpp` с конструктором от `UsersService`
-  (и `users_collab_crypto.*`). Транспорт по умолчанию на desktop — `GnsPeerTransport`
+  зависимости от `UsersModule` и `DocumentsUI`). Конструктора от `UsersService`
+  в классе больше нет: связывание с `UsersService` (`TransportFactory`,
+  `ConfigFactory` с карточкой пользователя, `UsersCollabCrypto`) выполняется в
+  точке композиции — `registerFactory<CollabNetworkService>` в
+  `src/Executable/RedComplexLauncher/services.cpp` (`ServicesFactory`). Файл
+  `services/collab_network_service_users.cpp` (определявший часть класса вне
+  библиотеки) удалён, лишние `list(FILTER ...)` исключения несуществующих
+  `collab_network_service.cpp`/`collab_options.cpp` убраны из CMake. Транспорт по умолчанию на desktop — `GnsPeerTransport`
   (`collab.transport = gns`); явный выбор `collab.transport = tcp` (комбо
   «Транспорт сети» в документе «Сеть») создаёт клиентский `TcpPeerTransport`
   для подключения к серверу комнаты по `host:port`. В TCP-режиме GNS-only

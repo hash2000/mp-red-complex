@@ -1,10 +1,11 @@
 #include "Content/DiagnosticsModule/commands/diag_command.h"
 #include "Content/DiagnosticsModule/services/diagnostics_service.h"
 #include "Libs/Diag/log/log_service.h"
-#include "Libs/Engine/console/console_table.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/command_controller.h"
-#include "Libs/Engine/services/services_registry.h"
+#include "Content/ConsoleModule/widgets/console/console_table.h"
+#include "Content/ConsoleModule/widgets/console/console_print.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_controller.h"
+#include "Libs/EngineAbstractions/services/services_registry.h"
 
 #include <cstdlib>
 
@@ -66,7 +67,7 @@ void printStatus(CommandController* controller, const DiagnosticsService& servic
 			? status.uploaderEndpoint
 			: QStringLiteral("выключена") });
 
-	controller->print(table);
+	printConsole(controller, table);
 }
 
 } // namespace

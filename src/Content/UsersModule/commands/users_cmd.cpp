@@ -1,10 +1,11 @@
 #include "Content/UsersModule/commands/users_cmd.h"
-#include "Libs/Engine/scripting/command_processor.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/command_controller.h"
-#include "Libs/Engine/console/console_table.h"
-#include "Libs/Engine/console/console_image.h"
-#include "Libs/Engine/services/services_registry.h"
+#include "Libs/EngineAbstractions/scripting/command_processor.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_controller.h"
+#include "Content/ConsoleModule/widgets/console/console_table.h"
+#include "Content/ConsoleModule/widgets/console/console_print.h"
+#include "Content/ConsoleModule/widgets/console/console_image.h"
+#include "Libs/EngineAbstractions/services/services_registry.h"
 
 #include "Content/UsersModule/services/users_service.h"
 #include "Content/UsersModule/services/users_registry_service.h"
@@ -70,7 +71,7 @@ void UsersCommand::Private::printUsersFullInfo(std::shared_ptr<CommandContext> c
 		printUser(table, user);
 	}
 
-	controller->print(table);
+	printConsole(controller, table);
 }
 
 bool UsersCommand::Private::login(std::shared_ptr<CommandContext> context, const QString& username, const QString& password) {
@@ -170,7 +171,7 @@ bool UsersCommand::Private::showIdentity(std::shared_ptr<CommandContext> context
 	table.addRow({ "Box key", QString::fromLatin1(card->boxPublicKey.toBase64()) });
 	table.addRow({ "Identity JSON", usersService->publicIdentityJson() });
 
-	controller->print(table);
+	printConsole(controller, table);
 	return true;
 }
 

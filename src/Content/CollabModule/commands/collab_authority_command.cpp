@@ -1,9 +1,10 @@
 #include "Content/CollabModule/commands/collab_authority_command.h"
 #include "Content/CollabModule/services/collab_host_service.h"
-#include "Libs/Engine/console/console_table.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/command_controller.h"
-#include "Libs/Engine/services/services_registry.h"
+#include "Content/ConsoleModule/widgets/console/console_table.h"
+#include "Content/ConsoleModule/widgets/console/console_print.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_controller.h"
+#include "Libs/EngineAbstractions/services/services_registry.h"
 
 namespace {
 
@@ -82,7 +83,7 @@ bool CollabAuthorityCommand::execute(std::shared_ptr<CommandContext> context) {
 			state->members().join(QStringLiteral(", ")) });
 		table.addRow({ QStringLiteral("Кворум"),
 			QString::number(state->quorumSize()) });
-		controller->print(table);
+		printConsole(controller, table);
 		return true;
 	}
 

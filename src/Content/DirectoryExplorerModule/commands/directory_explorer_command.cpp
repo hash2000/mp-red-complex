@@ -2,10 +2,11 @@
 #include "Content/DirectoryExplorerModule/models/directory_entry.h"
 #include "Content/DirectoryExplorerModule/services/directory_explorer_service.h"
 
-#include "Libs/Engine/console/console_table.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/command_controller.h"
-#include "Libs/Engine/services/services_registry.h"
+#include "Content/ConsoleModule/widgets/console/console_table.h"
+#include "Content/ConsoleModule/widgets/console/console_print.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_controller.h"
+#include "Libs/EngineAbstractions/services/services_registry.h"
 #include "Libs/DocumentsUI/documents_ui_controller.h"
 #include "Libs/DocumentsUI/ui/main_window.h"
 
@@ -308,7 +309,7 @@ bool DirectoryExplorerCommand::Private::list(
 		.arg(nodeNarrative(*address))
 		.arg(entries.size()));
 	if (!table.isEmpty()) {
-		controller->print(table);
+		printConsole(controller, table);
 	}
 	return true;
 }
@@ -344,7 +345,7 @@ bool DirectoryExplorerCommand::Private::resolveAddress(
 		table.addRow({ QStringLiteral("Parent"), parent->toString() });
 	}
 
-	controller->print(table);
+	printConsole(controller, table);
 	return true;
 }
 
@@ -620,7 +621,7 @@ bool DirectoryExplorerCommand::Private::columns(
 	}
 
 	controller->print(QStringLiteral("directory-explorer: колонки [%1]").arg(id));
-	controller->print(table);
+	printConsole(controller, table);
 	return true;
 }
 
@@ -652,7 +653,7 @@ bool DirectoryExplorerCommand::Private::schemes(
 		QStringLiteral("То же по HTTPS"),
 		QStringLiteral("https://host/dir/") });
 
-	controller->print(table);
+	printConsole(controller, table);
 	controller->print(QStringLiteral("directory-explorer: схемы: %1")
 		.arg(explorer->schemes().join(QStringLiteral(", "))));
 	return true;

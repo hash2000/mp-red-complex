@@ -1,9 +1,9 @@
 #include "test_command.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/command_controller.h"
-#include "Libs/Engine/scripting/command_processor.h"
-#include "Libs/Engine/scripting/i_command.h"
-#include "Libs/Engine/scripting/parser/commands/parser_command.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_controller.h"
+#include "Libs/EngineAbstractions/scripting/command_processor.h"
+#include "Libs/EngineAbstractions/scripting/i_command.h"
+#include "Libs/EngineAbstractions/scripting/parser/commands/parser_command.h"
 
 #include <QCoreApplication>
 #include <QJsonArray>

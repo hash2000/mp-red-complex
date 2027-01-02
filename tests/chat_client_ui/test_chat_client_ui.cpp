@@ -1,6 +1,6 @@
-#include "Libs/ChatClientUi/chat_client_ui_controller.h"
-#include "Libs/ChatClientUi/chat_room_feed_storage.h"
-#include "Libs/ChatClientUi/mobile_chat_widget.h"
+#include "Content/ChatClientModule/widgets/chat_client_ui_controller.h"
+#include "Content/ChatClientModule/widgets/chat_room_feed_storage.h"
+#include "Content/ChatClientModule/widgets/mobile_chat_widget.h"
 
 #include "Libs/ChatWidgets/chat_features.h"
 #include "Libs/ChatWidgets/chat_input.h"

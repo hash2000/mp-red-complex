@@ -1,9 +1,9 @@
 #include "Libs/DocumentsUI/ui/main_window/system_options_document.h"
 #include "Libs/BaseWidgets/properties/properties_list_widget.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/command_controller.h"
-#include "Libs/Engine/scripting/system_options/system_option.h"
-#include "Libs/Engine/scripting/system_options/system_options_registry.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_controller.h"
+#include "Libs/EngineAbstractions/scripting/system_options/system_option.h"
+#include "Libs/EngineAbstractions/scripting/system_options/system_options_registry.h"
 
 #include <QColor>
 #include <QDebug>

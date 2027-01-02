@@ -1,5 +1,5 @@
-#include "Libs/ChatClientUi/chat_client_ui_controller.h"
-#include "Libs/ChatClientUi/mobile_chat_widget.h"
+#include "Content/ChatClientModule/widgets/chat_client_ui_controller.h"
+#include "Content/ChatClientModule/widgets/mobile_chat_widget.h"
 #include "Libs/UserAuth/user_auth_service.h"
 
 #include <QApplication>

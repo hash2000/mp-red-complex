@@ -1,6 +1,6 @@
 #include "Content/TextEditorModule/documents/text_document_options.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/system_options/system_option.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/system_options/system_option.h"
 
 namespace {
 

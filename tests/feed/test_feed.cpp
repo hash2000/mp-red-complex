@@ -1,6 +1,6 @@
 #include <QtTest/QtTest>
 #include "Libs/BaseWidgets/editor/widgets/paged_text_editor.h"
-#include "Libs/Engine/scripting/parser/markdown/markdown.h"
+#include "Libs/EngineAbstractions/scripting/parser/markdown/markdown.h"
 #include "Libs/Feed/formats/feed_card_format.h"
 #include "Libs/Feed/formats/markdown/markdown_card_format.h"
 #include "Libs/Feed/feed/feed_card_widget.h"

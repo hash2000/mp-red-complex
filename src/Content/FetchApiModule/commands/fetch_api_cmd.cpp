@@ -3,10 +3,11 @@
 #include "Content/FetchApiModule/services/fetch_service.h"
 
 #include "Libs/Base/background_task_registry.h"
-#include "Libs/Engine/console/console_table.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/command_controller.h"
-#include "Libs/Engine/services/services_registry.h"
+#include "Content/ConsoleModule/widgets/console/console_table.h"
+#include "Content/ConsoleModule/widgets/console/console_print.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_controller.h"
+#include "Libs/EngineAbstractions/services/services_registry.h"
 #include "Libs/DocumentsUI/documents_ui_controller.h"
 #include "Libs/DocumentsUI/ui/main_window.h"
 
@@ -227,7 +228,7 @@ bool FetchApiCommand::Private::sendRequest(const std::shared_ptr<CommandContext>
 				guard->printSuccess(QStringLiteral("fetch-api: %1").arg(description));
 			}
 
-			guard->print(Private::resultTable(result));
+			printConsole(guard, Private::resultTable(result));
 
 			if (!showEditor) {
 				return;
@@ -282,7 +283,7 @@ bool FetchApiCommand::Private::showSsl(const std::shared_ptr<CommandContext>& co
 	table.addRow({ QStringLiteral("Policies"),
 		QStringLiteral("strict, trust-custom-ca, ignore-errors") });
 
-	controller->print(table);
+	printConsole(controller, table);
 	return true;
 }
 

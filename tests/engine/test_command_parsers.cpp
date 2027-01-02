@@ -1,9 +1,9 @@
 #include "test_command.h"
-#include "Libs/Engine/scripting/parser/base/parser_include.h"
-#include "Libs/Engine/scripting/parser/base/parser_value.h"
-#include "Libs/Engine/scripting/parser/base/parser_variable.h"
-#include "Libs/Engine/scripting/parser/base/parser_attributes_collection.h"
-#include "Libs/Engine/scripting/parser/base/parser_identifiers_space.h"
+#include "Libs/EngineAbstractions/scripting/parser/base/parser_include.h"
+#include "Libs/EngineAbstractions/scripting/parser/base/parser_value.h"
+#include "Libs/EngineAbstractions/scripting/parser/base/parser_variable.h"
+#include "Libs/EngineAbstractions/scripting/parser/base/parser_attributes_collection.h"
+#include "Libs/EngineAbstractions/scripting/parser/base/parser_identifiers_space.h"
 
 void TestEngine::testParser_ParseNamespace_ShouldReturnNamespacePath() {
 	// Given

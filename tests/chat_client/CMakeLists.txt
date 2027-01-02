@@ -19,13 +19,12 @@ target_link_libraries(TestChatClient PRIVATE
 	Qt6::Core
 	Qt6::Network
 	Qt6::Test
-	RedComplexChatClient
-	RedComplexChatStore
+	RedComplexChatClientModule
 	RedComplexUserAuth
 	RedComplexCollab
 	RedComplexNet
 	RedComplexIdentity
-	RedComplexEngine
+	RedComplexEngineAbstractions
 	CollabRoomServerCore
 	sqlcipher::sqlcipher
 )

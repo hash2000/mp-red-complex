@@ -1,7 +1,7 @@
 #include "Content/TextEditorModule/documents/highlighting_rules_document.h"
 #include "Content/TextEditorModule/widgets/highlighting_rules_widget.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_controller.h"
 #include "Libs/BaseWidgets/editor/languages/language_service.h"
 
 #include <QVBoxLayout>

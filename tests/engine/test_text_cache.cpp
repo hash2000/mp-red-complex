@@ -7,11 +7,11 @@
 #include "Content/TextEditorModule/documents/paged_text_document.h"
 #include "Libs/BaseWidgets/editor/widgets/paged_text_editor.h"
 #include "Libs/DataStream/paged_text/paged_file_indexer.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/command_context/context_buffer.h"
-#include "Libs/Engine/scripting/command_controller.h"
-#include "Libs/Engine/scripting/i_text_buffer_storage.h"
-#include "Libs/Engine/services/services_registry.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_context/context_buffer.h"
+#include "Libs/EngineAbstractions/scripting/command_controller.h"
+#include "Libs/EngineAbstractions/scripting/i_text_buffer_storage.h"
+#include "Libs/EngineAbstractions/services/services_registry.h"
 #include "Libs/Resources/resources.h"
 
 #include <QCryptographicHash>

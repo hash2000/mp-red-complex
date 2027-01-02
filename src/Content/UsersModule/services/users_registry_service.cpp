@@ -5,7 +5,7 @@
 #include "Libs/Base/crypto/bip_39.h"
 #include "Libs/Identity/identity.h"
 #include "Libs/Resources/resources.h"
-#include "Libs/Engine/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
 
 #include <QJsonDocument>
 #include <QJsonObject>

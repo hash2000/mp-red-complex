@@ -21,7 +21,6 @@ target_link_libraries(RedComplexBase
 	PRIVATE
 		Qt6::Core
 		Qt6::Gui
-		Qt6::Widgets
 
 		unofficial-sodium::sodium
 )

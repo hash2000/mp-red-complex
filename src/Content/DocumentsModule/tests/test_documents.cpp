@@ -1,10 +1,10 @@
 #include "Content/DatabaseModule/services/databases_service.h"
 #include "Content/DocumentsModule/services/document_sessions_service.h"
 #include "Content/DocumentsModule/services/document_tags_service.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/command_controller.h"
-#include "Libs/Engine/scripting/command_processor.h"
-#include "Libs/Engine/services/services_registry.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_controller.h"
+#include "Libs/EngineAbstractions/scripting/command_processor.h"
+#include "Libs/EngineAbstractions/services/services_registry.h"
 #include "Libs/Resources/resources.h"
 
 #include <QDir>

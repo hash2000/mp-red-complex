@@ -6,7 +6,7 @@
 #include "Libs/BaseWidgets/editor/languages/language_service.h"
 #include "Libs/DocumentsUI/documents_ui_controller.h"
 #include "Libs/DocumentsUI/ui/main_window.h"
-#include "Libs/Engine/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
 
 #include <QVBoxLayout>
 

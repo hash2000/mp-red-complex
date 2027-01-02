@@ -1,5 +1,5 @@
 #pragma once
-#include "Libs/Engine/scripting/i_text_buffer_storage.h"
+#include "Libs/EngineAbstractions/scripting/i_text_buffer_storage.h"
 
 #include <QByteArray>
 #include <QList>

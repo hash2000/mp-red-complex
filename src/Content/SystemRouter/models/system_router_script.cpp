@@ -1,9 +1,9 @@
 #include "Content/SystemRouter/models/system_router_script.h"
 #include "Content/SystemRouter/models/system_router_mime.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/command_controller.h"
-#include "Libs/Engine/scripting/command_processor.h"
-#include "Libs/Engine/scripting/documents_active_context.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_controller.h"
+#include "Libs/EngineAbstractions/scripting/command_processor.h"
+#include "Libs/EngineAbstractions/scripting/documents_active_context.h"
 
 #include <QObject>
 #include <QStringList>

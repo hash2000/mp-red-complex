@@ -27,6 +27,7 @@ set_target_properties(RedComplexTextEditorModule PROPERTIES CMAKE_AUTOUIC ON)
 
 target_link_libraries(RedComplexTextEditorModule
 	PRIVATE
+		RedComplexConsoleModule
 		Qt6::Core
 		Qt6::Gui
 		Qt6::Widgets

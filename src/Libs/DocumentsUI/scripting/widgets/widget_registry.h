@@ -1,5 +1,5 @@
 #pragma once
-#include "Libs/Engine/scripting/command_context/document_rule.h"
+#include "Libs/EngineAbstractions/scripting/command_context/document_rule.h"
 
 #include <QList>
 #include <QString>

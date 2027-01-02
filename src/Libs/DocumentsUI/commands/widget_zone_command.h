@@ -1,5 +1,5 @@
 #pragma once
-#include "Libs/Engine/scripting/i_command.h"
+#include "Libs/EngineAbstractions/scripting/i_command.h"
 #include "Libs/DocumentsUI/ui/main_window.h"
 
 /// Управляет одной областью главного окна: документами, нижними

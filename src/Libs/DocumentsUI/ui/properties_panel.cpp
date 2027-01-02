@@ -8,14 +8,14 @@
 #include "Libs/BaseWidgets/properties/property_mime.h"
 #include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_node_clipboard.h"
 #include "Libs/BaseWidgets/tree_view/tree_node_glyph.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/command_controller.h"
-#include "Libs/Engine/scripting/documents/document_state_commands.h"
-#include "Libs/Engine/scripting/documents/i_document_state_clipboard.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_controller.h"
+#include "Libs/EngineAbstractions/scripting/documents/document_state_commands.h"
+#include "Libs/EngineAbstractions/scripting/documents/i_document_state_clipboard.h"
 #include "Libs/DocumentsUI/scripting/widgets/i_document_metadata.h"
 #include "Libs/DocumentsUI/scripting/widgets/widget_registry.h"
-#include "Libs/Engine/scripting/documents_active_context.h"
-#include "Libs/Engine/services/services_registry.h"
+#include "Libs/EngineAbstractions/scripting/documents_active_context.h"
+#include "Libs/EngineAbstractions/services/services_registry.h"
 
 #include <QAbstractButton>
 #include <QAbstractSpinBox>

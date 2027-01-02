@@ -5,7 +5,7 @@
 #include "Libs/Diag/metrics/metrics_service.h"
 #include "Libs/Engine/configuration/configuration_updater.h"
 #include "Libs/Engine/launch/launch_options.h"
-#include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/EngineAbstractions/scripting/command_controller.h"
 #include "Libs/Engine/scripting/bootstrap/bootstrap_manager.h"
 #include "Libs/Engine/scripting/bootstrap/bootstrap_context_builder.h"
 #include "Libs/DocumentsUI/documents_ui_controller.h"
@@ -13,7 +13,7 @@
 #include "Libs/DocumentsUI/themes/palette_parser.h"
 #include "Libs/DocumentsUI/themes/theme_manager.h"
 #include "Libs/DocumentsUI/ui/main_window.h"
-#include "Libs/Engine/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
 #include "Libs/Resources/resources.h"
 #include <QSurfaceFormat>
 #include <QApplication>

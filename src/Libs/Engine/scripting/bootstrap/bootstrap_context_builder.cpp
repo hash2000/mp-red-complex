@@ -1,7 +1,7 @@
 #include "Libs/Engine/scripting/bootstrap/bootstrap_context_builder.h"
 #include "Libs/Engine/scripting/bootstrap/bootstrap_config.h"
-#include "Libs/Engine/scripting/command_controller.h"
-#include "Libs/Engine/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_controller.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
 
 #include <QDebug>
 

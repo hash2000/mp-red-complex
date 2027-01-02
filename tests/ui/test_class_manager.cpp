@@ -1,6 +1,6 @@
 #include "Libs/DocumentsUI/scripting/application/class_manager.h"
 #include "Libs/Engine/scripting/bootstrap/bootstrap_config.h"
-#include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/EngineAbstractions/scripting/command_controller.h"
 #include "Libs/DocumentsUI/documents_ui_controller.h"
 #include "Libs/DocumentsUI/scripting/widgets/widget_registry.h"
 #include "Libs/DocumentsUI/ui/activity_bar.h"

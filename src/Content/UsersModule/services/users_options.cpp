@@ -1,6 +1,6 @@
 #include "Content/UsersModule/services/users_options.h"
-#include "Libs/Engine/scripting/system_options/system_option.h"
-#include "Libs/Engine/scripting/system_options/system_options_registry.h"
+#include "Libs/EngineAbstractions/scripting/system_options/system_option.h"
+#include "Libs/EngineAbstractions/scripting/system_options/system_options_registry.h"
 
 #include <QString>
 

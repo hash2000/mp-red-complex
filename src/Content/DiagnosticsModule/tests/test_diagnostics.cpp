@@ -5,10 +5,10 @@
 #include "Libs/Diag/crash/crash_reporter.h"
 #include "Libs/Diag/log/log_service.h"
 #include "Libs/DocumentsUI/themes/document_tab_theme.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/command_controller.h"
-#include "Libs/Engine/scripting/command_processor.h"
-#include "Libs/Engine/services/services_registry.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_controller.h"
+#include "Libs/EngineAbstractions/scripting/command_processor.h"
+#include "Libs/EngineAbstractions/services/services_registry.h"
 
 #include <QCoreApplication>
 #include <QDir>

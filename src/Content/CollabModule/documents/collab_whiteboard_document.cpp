@@ -16,7 +16,7 @@
 #include "Libs/DocumentsUI/ui/doc_area.h"
 #include "Libs/DocumentsUI/ui/doc_widget.h"
 #include "Libs/DocumentsUI/ui/main_window.h"
-#include "Libs/Engine/scripting/command_context/context_buffer.h"
+#include "Libs/EngineAbstractions/scripting/command_context/context_buffer.h"
 #include "Libs/Board/board_theme.h"
 #include "Libs/Board/item/board_item.h"
 #include "Libs/Board/item/board_card.h"
@@ -30,8 +30,8 @@
 #include "Libs/Replica/crdt/crdt_strategy.h"
 #include "Libs/Replica/in_memory/in_memory_stores.h"
 #include "Libs/Replica/replica/replica_engine.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_controller.h"
 #include "Libs/Resources/resources.h"
 
 #include <QPointer>

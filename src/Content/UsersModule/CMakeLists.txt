@@ -20,6 +20,7 @@ set_target_properties(RedComplexUsersModule PROPERTIES CMAKE_AUTOUIC ON)
 
 target_link_libraries(RedComplexUsersModule
 	PRIVATE
+		RedComplexConsoleModule
 		Qt6::Core
 		Qt6::Gui
 		Qt6::Widgets

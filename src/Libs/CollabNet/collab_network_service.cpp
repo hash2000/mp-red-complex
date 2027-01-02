@@ -2,8 +2,8 @@
 #include "Libs/Collab/e2e/collab_e2e.h"
 #include "Libs/Collab/e2e/collab_e2e_session.h"
 #include "Libs/Diag/metrics/metrics_service.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/system_options/system_option.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/system_options/system_option.h"
 #if defined(REDCOMPLEX_WITH_GNS)
 #include "Libs/Net/gns/gns_peer_transport.h"
 #endif

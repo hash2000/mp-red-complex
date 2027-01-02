@@ -16,6 +16,7 @@ set_target_properties(RedComplexDocumentsUI PROPERTIES CMAKE_AUTOUIC ON)
 
 target_link_libraries(RedComplexDocumentsUI
 	PUBLIC
+		RedComplexConsoleModule
 		Qt6::Core
 		Qt6::Gui
 		Qt6::Widgets

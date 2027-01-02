@@ -1,6 +1,6 @@
 #include "Executable/RedComplexLauncher/services.h"
-#include "Libs/Engine/services/i_services_factory.h"
-#include "Libs/Engine/services/services_registry.h"
+#include "Libs/EngineAbstractions/services/i_services_factory.h"
+#include "Libs/EngineAbstractions/services/services_registry.h"
 #include "Libs/Resources/resources.h"
 
 // FetchApiModule
@@ -12,7 +12,7 @@
 #include "Content/SystemRouter/services/system_router_service.h"
 
 // IDocumentStateClipboard — интерфейс Engine, реализуется модулем SystemRouter.
-#include "Libs/Engine/scripting/documents/i_document_state_clipboard.h"
+#include "Libs/EngineAbstractions/scripting/documents/i_document_state_clipboard.h"
 
 // DatabasesService
 #include "Content/DatabaseModule/services/database_backup_service.h"
@@ -24,8 +24,8 @@
 // DocumentsModule
 #include "Content/DocumentsModule/services/document_sessions_service.h"
 #include "Content/DocumentsModule/services/document_tags_service.h"
-#include "Libs/Engine/scripting/documents/i_document_sessions.h"
-#include "Libs/Engine/scripting/documents/i_document_tags.h"
+#include "Libs/EngineAbstractions/scripting/documents/i_document_sessions.h"
+#include "Libs/EngineAbstractions/scripting/documents/i_document_tags.h"
 
 // DiagnosticsModule
 #include "Content/DiagnosticsModule/services/diagnostics_service.h"
@@ -42,6 +42,14 @@
 // CollabModule
 #include "Content/CollabModule/services/collab_service.h"
 #include "Libs/CollabNet/collab_network_service.h"
+#include "Libs/Collab/collab_channels.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/system_options/system_option.h"
+#include "Libs/Net/tcp/tcp_peer_transport.h"
+#if defined(REDCOMPLEX_WITH_GNS)
+#include "Libs/Net/gns/gns_peer_transport.h"
+#endif
+#include "Content/CollabModule/services/users_collab_crypto.h"
 #include "Content/CollabModule/services/collab_host_service.h"
 #include "Content/CollabModule/services/collab_room_host_service.h"
 #include "Content/CollabModule/services/collab_names_service.h"
@@ -57,7 +65,7 @@
 #include "Libs/BaseWidgets/editor/formatters/formatter_plugin_manager.h"
 
 // Кеш текстовых буферов: интерфейс Engine, реализуется TextEditorModule.
-#include "Libs/Engine/scripting/i_text_buffer_storage.h"
+#include "Libs/EngineAbstractions/scripting/i_text_buffer_storage.h"
 
 #include <mutex>
 #include <utility>
@@ -117,8 +125,60 @@ public:
 		});
 
 		registerFactory<CollabNetworkService>([this] {
-			return std::make_unique<CollabNetworkService>(
-				get<UsersService>(), globalContext);
+			auto* users = get<UsersService>();
+			const QPointer<UsersService> usersGuard(users);
+			auto context = globalContext;
+			// Транспорт, TransportConfig и E2E собираются здесь, в точке композиции:
+			// сам CollabNetworkService не знает ни о UsersModule, ни о профилях.
+			auto transportFactory = [context]() -> std::unique_ptr<IPeerTransport> {
+				QString kind = CollabNetworkService::defaultTransportKind();
+				if (context) {
+					kind = context->variable(
+						QString::fromLatin1(SystemOptions::kCollabTransport), kind)
+						.toString().trimmed().toLower();
+				}
+				if (kind == QLatin1String("tcp")) {
+					return std::make_unique<TcpPeerTransport>(false);
+				}
+#if defined(REDCOMPLEX_WITH_GNS)
+				return std::make_unique<GnsPeerTransport>();
+#else
+				return std::make_unique<TcpPeerTransport>(false);
+#endif
+			};
+			auto configFactory = [usersGuard, context](TransportConfig& config,
+				QString* error) -> bool {
+				auto* u = usersGuard.data();
+				if (!u || !u->isAuthenticated() || u->currentUserHash().isEmpty()
+					|| !u->identityCard()) {
+					if (error) {
+						*error = QStringLiteral(
+							"Сетевой режим доступен только в профиле пользователя; "
+							"профиль default и анонимный запуск запрещены.");
+					}
+					return false;
+				}
+				config = TransportConfig{};
+				config.appId = QByteArrayLiteral("redcomplex.tools");
+				config.displayName = u->currentDisplayName();
+				config.features = CollabDefaults::defaultCollabFeatures();
+				config.channels = CollabDefaults::defaultChannelSpecs();
+				if (const auto card = u->identityCard()) {
+					config.identity = *card;
+					QPointer<UsersService> guard(u);
+					config.signTranscript = [guard](const QByteArray& transcript) {
+						return guard ? guard->signMessage(transcript) : QByteArray();
+					};
+				}
+				config.capabilities.insert(QStringLiteral("collab.server"),
+					context ? context->variable(QStringLiteral("collab.server"), false)
+						.toBool() : false);
+				config.discoveryAnnounce = true;
+				return true;
+			};
+			return std::make_unique<CollabNetworkService>(globalContext,
+				transportFactory, configFactory,
+				std::make_shared<UsersCollabCrypto>(users), nullptr);
 		});
 
 		registerFactory<CollabService>([this] {

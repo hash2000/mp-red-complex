@@ -20,12 +20,12 @@
 #include "Content/CollabModule/documents/sticker_pack_document/rename_sticker_dialog.h"
 #include "Libs/BaseWidgets/ribbon/document_ribbon.h"
 #include "Libs/BaseWidgets/ribbon/ribbon_button.h"
-#include "Libs/Engine/scripting/system_options/system_options_registry.h"
+#include "Libs/EngineAbstractions/scripting/system_options/system_options_registry.h"
 #include "Libs/Engine/scripting/system_options/system_options_store.h"
-#include "Libs/Engine/scripting/system_options/system_option.h"
-#include "Libs/Engine/services/services_registry.h"
+#include "Libs/EngineAbstractions/scripting/system_options/system_option.h"
+#include "Libs/EngineAbstractions/services/services_registry.h"
 #include "Libs/BaseWidgets/editor/widgets/paged_text_editor.h"
-#include "Libs/Engine/scripting/parser/markdown/markdown.h"
+#include "Libs/EngineAbstractions/scripting/parser/markdown/markdown.h"
 #include "Libs/CollabNet/collab_network_service.h"
 #include "Libs/Collab/collab_channels.h"
 #include "Content/CollabModule/commands/collab_network_command.h"
@@ -49,12 +49,12 @@
 #include "Libs/DocumentsUI/ui/main_window.h"
 #include "Libs/DocumentsUI/scripting/widgets/widget_registry.h"
 #include "Libs/DocumentsUI/commands/widget_zone_command.h"
-#include "Libs/Engine/scripting/command_processor.h"
+#include "Libs/EngineAbstractions/scripting/command_processor.h"
 #include "Content/CollabModule/services/collab_host_service.h"
 #include "Content/CollabModule/services/collab_room_host_service.h"
 #include "Content/CollabModule/widgets/collab_audit_widget.h"
 #include "Content/CollabModule/widgets/collab_devtools_widget.h"
-#include "Libs/ChatClient/chat_client_session.h"
+#include "Content/ChatClientModule/session/chat_client_session.h"
 #include <QSpinBox>
 #include <QCryptographicHash>
 #include <QStandardPaths>
@@ -93,8 +93,8 @@
 #include "Libs/Resources/db/sqlite/sqlite_reader.h"
 #include "Libs/Collab/locks/lock_messages.h"
 #include "Libs/Collab/locks/lock_registry.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_controller.h"
 #include "Libs/Identity/identity.h"
 #include "Libs/Collab/text_replica.h"
 #include "Libs/Collab/whiteboard_replica.h"
@@ -4423,7 +4423,7 @@ void TestCollabNetwork::testBoardCrdt_OrderChangesZOrder() {
 void TestCollabNetwork::testLifecycle_NetworkDestroyedBeforeService() {
 	// В ServicesRegistry порядок разрушения не определён: сеть может уйти
 	// раньше CollabService. Деструктор не должен обращаться к network.
-	auto network = std::make_unique<CollabNetworkService>(nullptr, nullptr);
+	auto network = std::make_unique<CollabNetworkService>(std::shared_ptr<CommandContext>(), CollabNetworkService::TransportFactory(), CollabNetworkService::ConfigFactory(), nullptr, nullptr);
 	auto service = std::make_unique<CollabService>(nullptr, network.get());
 	network.reset();
 	service.reset();

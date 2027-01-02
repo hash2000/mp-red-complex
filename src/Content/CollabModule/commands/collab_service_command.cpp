@@ -2,10 +2,11 @@
 #include "Content/CollabModule/services/collab_host_service.h"
 #include "Libs/CollabNet/collab_network_service.h"
 #include "Libs/Net/net_types.h"
-#include "Libs/Engine/console/console_table.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/command_controller.h"
-#include "Libs/Engine/services/services_registry.h"
+#include "Content/ConsoleModule/widgets/console/console_table.h"
+#include "Content/ConsoleModule/widgets/console/console_print.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_controller.h"
+#include "Libs/EngineAbstractions/services/services_registry.h"
 
 #include <QHostAddress>
 #include <QPointer>
@@ -41,7 +42,7 @@ void printServices(CommandController* controller, CollabHostService* host) {
 		descriptor.document.id.isEmpty() ? QStringLiteral("0") : QStringLiteral("1"),
 		});
 	}
-	controller->print(table);
+	printConsole(controller, table);
 	controller->print(QStringLiteral("Ревизия каталога: %1, опубликовано: %2")
 		.arg(host->catalogRevision())
 		.arg(host->advertisedCatalog().services().size()));
@@ -74,7 +75,7 @@ void printRemote(CommandController* controller, CollabHostService* host) {
 		controller->print(QStringLiteral("Каталогов соседей нет."));
 		return;
 	}
-	controller->print(table);
+	printConsole(controller, table);
 }
 
 } // namespace
@@ -142,7 +143,7 @@ bool CollabServiceCommand::execute(std::shared_ptr<CommandContext> context) {
 				QString::fromLatin1(host->serviceHostPeer(serviceId).toHex().left(8)),
 			});
 		}
-		controller->print(table);
+		printConsole(controller, table);
 		return true;
 	}
 	if (action == QLatin1String(kActionJoin)) {

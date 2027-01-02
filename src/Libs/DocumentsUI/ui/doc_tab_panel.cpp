@@ -2,9 +2,9 @@
 #include "Libs/DocumentsUI/ui/doc_tab_panel/document_tabs_order.h"
 #include "Libs/BaseWidgets/widgets/glyph_tool_button.h"
 #include "Libs/DocumentsUI/ui/doc_widget.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/command_controller.h"
-#include "Libs/Engine/scripting/system_options/system_option.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_controller.h"
+#include "Libs/EngineAbstractions/scripting/system_options/system_option.h"
 #include "Libs/Resources/resources.h"
 
 #include <QApplication>

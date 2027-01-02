@@ -23,7 +23,12 @@ RedComplexLauncher     точка входа и композиция: main.cpp, 
 
 - `src/Executable/RedComplexLauncher` → цель `RedComplexLauncher` (`qt_add_executable`): `LauncherApplication`, `ApplicationController`, `Services` (фабрика сервисов), `WidgetsBuilder`; контроллер регистрирует команды, в том числе `documents`/`info-panels`/`side-panels`.
 - `src/Libs/DocumentsUI` → статическая `RedComplexDocumentsUI`: `Application`, `MainWindow`, `DocumentWidget`, панели, темы и `WidgetRegistry`; зависит от `RedComplexEngine` и `RedComplexBaseWidgets` (неиспользуемые ранее прямые ссылки на `RedComplexGraphics` и `Qt6::OpenGLWidgets` удалены: код библиотеки их не использует, а desktop `RedComplexLauncher` линкует `RedComplexGraphics`, `Qt6::OpenGL` и `Qt6::OpenGLWidgets` явно).
-- `src/Libs/Engine` → статическая `RedComplexEngine`: система команд и контекстов, парсер DSL, `ServicesRegistry`, профили и конфигурация. Не зависит от `DocumentsUI`, `BaseWidgets` и Qt Widgets, поэтому может использоваться в консольном приложении.
+- `src/Libs/EngineAbstractions` → статическая `RedComplexEngineAbstractions` (кроссплатформенная, собирается и на Android): `CommandContext`, абстрактный `CommandController`, `CommandProcessor`, буферы контекста, парсер DSL (включая markdown), `ServicesRegistry`/`IServicesFactory` (`services/`), `ICommand`, реестр системных параметров (`system_option`, `SystemOptionsRegistry`) и интерфейс хранилища параметров `ISystemOptionsPersistence`. Линкует Qt Core/Gui/Xml и `DataStream` (без `Resources`, `yaml-cpp` и `Qt6::Widgets` в собственной компоновке).
+- `src/Libs/Engine` → статическая `RedComplexEngine` (`desktop-only`, `add_subdirectory(Engine)` только при `NOT ANDROID`): реализации хранения профиля `SystemOptionsStore` (`options.yaml`, yaml-cpp) и её адаптер `ResourcesSystemOptionsPersistence` (`ISystemOptionsPersistence`), `bootstrap/`, `profiles/`, `launch/`, `configuration/` и команда сброса профиля `commands/system_command.*`. Публично линкует `RedComplexEngineAbstractions`, поэтому desktop-модули получают всё ядро транзитивно. На Android отдельная цель `EngineAndroid` не нужна: мобильному чату хватает кроссплатформенного ядра `EngineAbstractions` (оно использует `CommandContext` без профильного файла `options.yaml`).
+
+Форматтеры вывода консоли `ConsoleTable`, `ConsoleJson`, `ConsoleImage` вынесены из ядра в модуль `src/Content/ConsoleModule/widgets/console/`. `CommandController` принимает только готовый HTML через `print(message, styleClass, type)` и mime-константы `kCommandPrintStyle_*`; перегрузок `print(ConsoleTable)`/`print(ConsoleJson)` в ядре нет, поэтому циклической зависимости между `EngineAbstractions` и `ConsoleModule` нет. Для сохранения прежнего поведения (пропуск пустого HTML) вызовы выполняются через `printConsole(controller, tableOrJson, styleClass)` из `console_print.h`.
+
+Модуль `src/Content/ChatClientModule/` (цель `RedComplexChatClientModule`) объединяет в одну библиотеку клиент чата (`session/` — `ChatClientSession`, шлюзы, планировщик), его хранилище (`store/` — `IChatClientStore`, SQLCipher и in-memory реализации) и переносимый Qt Widgets UI (`widgets/` — `ChatClientUiController`, `MobileChatWidget`, `ChatRoomFeedStorage`). Это тематический модуль `Content`, используемый приложением `RedComplexChatAndroid` (и его host-тестами), а не общие самостоятельные библиотеки `Libs` — на Android подключается через `add_subdirectory(Content/ChatClientModule)` в `else()` ветке `src/CMakeLists.txt`, на desktop через общий `src/Content/CMakeLists.txt`. Общий визуальный чат `RedComplexChatWidgets` остаётся в `Libs/ChatWidgets/`, потому что используется также desktop `CollabModule`.
 - `src/Content/*` → статические `RedComplex<Module>`: ConsoleModule, DatabaseModule, DirectoryExplorerModule, UsersModule, FetchApiModule, MessagerModule, SystemRouter, TextEditorModule (только в desktop-сборке: `if(NOT ANDROID)`). `UsersModule` использует `crypto_extensions`/`auth_kdf` из `RedComplexUserAuth` (`Libs/UserAuth`).
 - `src/Libs/*` → инфраструктура, не знающая о прикладных модулях (Base, BaseWidgets, Resources, Graphics, DataStream, DataFormat). `RedComplexBaseWidgets` содержит редактор (`editor/widgets`: `PagedTextEditor`, `SearchBar`, `EncodingDialog`, `EditorEncodings`; `editor/highlights`, `editor/formatters`, `editor/navigation`, `extensions`) и поэтому линкует `RedComplexBase`, `RedComplexDataStream` и `RedComplexResources`.
 - `src/externals` — внешние зависимости, которых нет в vcpkg (сейчас `FastNoiseLite`, header-only).
@@ -47,20 +52,24 @@ APK/AAB через Qt for Android, package `ru.hash2000.redcomplex.chat`, имя
   (`ChatMessage.serverSeq`, `ChatSyncMessages`, `CollabDefaults`, `CollabRoomCore`,
   `CollabE2ESession`), `RedComplexCollabNet` (`src/Libs/CollabNet` — non-UI
   `CollabNetworkService` и `collab_options`; GNS-специфичные вызовы за
-  `#if defined(REDCOMPLEX_WITH_GNS)`), `RedComplexChatStore` (`IChatClientStore`,
-  `SqlCipherChatClientStore`, `InMemoryChatClientStore`), `RedComplexUserAuth`
-  (`src/Libs/UserAuth` — `UserAuthService` и перенесённые из `UsersModule` чистые
-  `crypto_extensions`/`auth_kdf`, формат `auth.enc` и KDF общие с desktop) и
-  `RedComplexChatClient` (`src/Libs/ChatClient` — `ChatClientSession` без
-  `QWidget`, интерфейс времени `IChatScheduler`/`QtChatScheduler`, шлюз
-  `IChatNetworkGateway` и продакшн `CollabNetworkGateway` над
-  `CollabNetworkService`). Цепочка зависимостей направлена вниз:
-  `RedComplexChatClient → RedComplexCollabNet → RedComplexCollab → RedComplexNet`,
-  ни одна общая библиотека не зависит от `DocumentsUI` или `Content`.
+  `#if defined(REDCOMPLEX_WITH_GNS)`), `RedComplexEngineAbstractions`
+  (`src/Libs/EngineAbstractions` — ядро команд/контекстов/парсера и абстракции
+  сервисов/хранения параметров без `Resources` и Qt Widgets), `RedComplexUserAuth`
+  (`src/Libs/UserAuth` — `UserAuthService` и чистые `crypto_extensions`/`auth_kdf`)
+  и тематический модуль `RedComplexChatClientModule` (`src/Content/ChatClientModule/` —
+  `store/` + `session/` + `widgets/` одной библиотекой: `IChatClientStore` с
+  SQLCipher/in-memory реализациями, `ChatClientSession` с `IChatScheduler` и
+  `IChatNetworkGateway`/`CollabNetworkGateway` и переносимые Qt Widgets экраны).
+  Цепочка направлена вниз: `RedComplexChatClientModule → RedComplexCollabNet →
+  RedComplexCollab → RedComplexNet`; desktop `RedComplexEngine` в граф чат-клиента
+  не входит и запрещён проверкой `scripts/check-android-graph.ps1`.
 - **`desktop-only`:** `RedComplexLauncher` (`src/Executable/RedComplexLauncher`,
   цель `RedComplexLauncher`, exe `RedComplexLauncher.exe`), `RedComplexCollabModule`
-  (документы, `CollabHostService`, `CollabChatWidget`, адаптер `UsersService` в
-  `services/collab_network_service_users.cpp`), `RedComplexDocumentsUI`,
+  (документы, `CollabHostService`, `CollabChatWidget`; связывание `UsersService`
+  с `CollabNetworkService` живёт только в `ServicesFactory` настольного launcher),
+  `RedComplexEngine` (`src/Libs/Engine`, desktop-реализации хранения профиля и
+  команды `system`), `RedComplexConsoleModule` (включая `widgets/console`
+  с `ConsoleTable`/`ConsoleJson`/`ConsoleImage` и `printConsole`), `RedComplexDocumentsUI`,
   `RedComplexGraphics`, `RedComplexBoard`, `RedComplexInteraction`,
   `RedComplexUsersModule` (UI и `DatabasesService` связанные сервисы),
   `RedComplexDatabaseModule`, `RedComplexCrashHandler`, `Servers` и `src/Tools`
@@ -78,9 +87,9 @@ APK/AAB через Qt for Android, package `ru.hash2000.redcomplex.chat`, имя
     настройкой возможностей `ChatFeatures` (`textOnlyMvp()` отключает вложения,
     стикеры, внешний редактор и правку/удаление без `#ifdef` по ОС). Вынесен из
     прямой компиляции `RedComplexCollabModule` — модуль линкует эту цель публично.
-  - `RedComplexChatClientUi` (`src/Libs/ChatClientUi`) — переносимые экраны чата
-    на `QStackedWidget` и `ChatClientUiController` (view-model над `UserAuthService`
-    и `ChatClientSession`), тестируемые на Windows без эмулятора.
+  - Экраны и `ChatClientUiController` — часть единого `RedComplexChatClientModule`
+    (`src/Content/ChatClientModule/widgets/`), собираются одной библиотекой с
+    сессией и хранилищем и тестируются на Windows без эмулятора.
   - `RedComplexChatAndroid` — тонкий `main.cpp` на `QApplication` с `.qrc`
     стилем, иконкой и BIP39 словарём (`:/userauth/bip39/english.txt`) и Android
     `AndroidManifest.xml` (`QT_ANDROID_PACKAGE_SOURCE_DIR`); OpenSSL для Qt

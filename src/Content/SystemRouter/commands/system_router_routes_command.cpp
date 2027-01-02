@@ -1,9 +1,10 @@
 #include "Content/SystemRouter/commands/system_router_routes_command.h"
 #include "Content/SystemRouter/services/system_router_service.h"
-#include "Libs/Engine/console/console_table.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/command_controller.h"
-#include "Libs/Engine/services/services_registry.h"
+#include "Content/ConsoleModule/widgets/console/console_table.h"
+#include "Content/ConsoleModule/widgets/console/console_print.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_controller.h"
+#include "Libs/EngineAbstractions/services/services_registry.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -87,6 +88,6 @@ bool SystemRouterRoutesCommand::execute(std::shared_ptr<CommandContext> context)
 			});
 	}
 
-	controller->print(table);
+	printConsole(controller, table);
 	return true;
 }

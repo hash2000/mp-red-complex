@@ -1,7 +1,7 @@
 #include "Content/SystemRouter/documents/system_router_databases_document.h"
 #include "Content/SystemRouter/widgets/system_router_databases_widget.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_controller.h"
 
 #include <QVBoxLayout>
 

@@ -17,9 +17,7 @@ target_link_libraries(RedComplexChatAndroid
 		Qt6::Gui
 		Qt6::Widgets
 		Qt6::Network
-		RedComplexChatClientUi
-		RedComplexChatClient
-		RedComplexChatStore
+		RedComplexChatClientModule
 		RedComplexUserAuth
 		RedComplexChatWidgets
 		RedComplexIdentity

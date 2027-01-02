@@ -74,11 +74,11 @@ system-router-routes
 
 ## Исходники
 
-- `src/Libs/Engine/scripting/` — контексты, команды, парсер.
+- `src/Libs/EngineAbstractions/scripting/` (кроссплатформенное ядро) и desktop `src/Libs/Engine/scripting/` — контексты, команды, парсер.
 - `src/Libs/DocumentsUI/ui/` — `Application`, `MainWindow`, `DocumentWidget`, панели; библиотека `RedComplexDocumentsUI` зависит от `RedComplexEngine`, а не наоборот.
 - `src/Libs/BaseWidgets/tree_view/` — общие классы узлов дерева, ленивое дерево (`lazy_load/`) и пошаговое дерево уровня (`drill_down/`).
 - `src/Libs/Board/` — оффлайн-доска: модель карточек/заголовков/линий/связей, вид с панорамой, зумом и редактированием, JSON-сериализация; управление объектами идёт через `Libs/Interaction`.
-- `src/Libs/CollabNet/` (`RedComplexCollabNet`) — cross-platform `CollabNetworkService` поверх выбираемого транспорта (`GnsPeerTransport` по умолчанию на desktop, `TcpPeerTransport` в TCP-режиме или через фабрику) и общего `CollabE2ESession`; конструктор от `UsersService` остаётся в `src/Content/CollabModule/` (`services/collab_network_service_users.cpp`).
+- `src/Libs/CollabNet/` (`RedComplexCollabNet`) — cross-platform `CollabNetworkService` поверх выбираемого транспорта (`GnsPeerTransport` по умолчанию на desktop, `TcpPeerTransport` в TCP-режиме или через фабрику) и общего `CollabE2ESession`; связывание с `UsersService` (транспорт, карточка и `UsersCollabCrypto`) задаётся в точке композиции `ServicesFactory` (`src/Executable/RedComplexLauncher/services.cpp`); отдельного частичного `.cpp` в модуле больше нет.
 - `src/Content/CollabModule/` — сервисы и каталог (`CollabHostService` с авторитетом/резервом/`relay-tree`, база `collab` в SQLCipher), документы «Сеть», «Сервисы», «Сервис», «Лобби», «Приглашения» (`collab-invites`) и сервисные чат/доска; чистый UI чата живёт в `src/Libs/ChatWidgets/` (`RedComplexChatWidgets`); автономный headless-сервер `CollabRoom.exe` живёт в `src/Servers/CollabRoom/` (GNS или TCP/TLS `--transport tcp`), общие QtCore-ядра (`RoomBoardRules`, `CollabRoomCore`, `FanoutRouter`, `CollabE2ESession`, `BoardCrdtState`, `ChatJournal`, кодеки `ChatSyncMessages`) — в `src/Libs/Collab/`.
 - `src/Content/DatabaseModule/` — доступ к SQLite/SQLCipher, резервное копирование и документ просмотра запросов `database-query`.
 - `src/Content/DirectoryExplorerModule/` — двухпанельный проводник: адреса `file`/`lan`/`zip`/`http`, источники, `DrillDownTree`, `BreadCrumbsTree`, документ и команда.

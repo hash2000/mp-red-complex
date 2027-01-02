@@ -9,8 +9,6 @@ set(CollabModule-Sources
 file(GLOB_RECURSE SRCS CONFIGURE_DEPENDS ${CollabModule-Sources}/*.cpp)
 list(FILTER SRCS EXCLUDE REGEX "/tests/")
 list(FILTER SRCS EXCLUDE REGEX "/chat/")
-list(FILTER SRCS EXCLUDE REGEX "services/collab_network_service\.cpp$")
-list(FILTER SRCS EXCLUDE REGEX "services/collab_options\.cpp$")
 
 qt_add_resources(COLLAB_DEV_TLS_RCC_SOURCES collab_module_resources.qrc)
 
@@ -25,6 +23,7 @@ set_target_properties(RedComplexCollabModule PROPERTIES CMAKE_AUTOUIC ON)
 
 target_link_libraries(RedComplexCollabModule
 	PRIVATE
+		RedComplexConsoleModule
 		Qt6::Core
 		Qt6::Gui
 		Qt6::Widgets

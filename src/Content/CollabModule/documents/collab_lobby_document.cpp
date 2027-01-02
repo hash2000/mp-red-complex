@@ -1,8 +1,8 @@
 #include "Content/CollabModule/documents/collab_lobby_document.h"
 #include "Content/CollabModule/services/collab_host_service.h"
 #include "Content/CollabModule/widgets/collab_lobby_widget.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_controller.h"
 
 #include <QVBoxLayout>
 

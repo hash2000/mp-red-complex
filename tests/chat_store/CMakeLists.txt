@@ -7,7 +7,7 @@ target_include_directories(TestChatClientStore PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(TestChatClientStore PRIVATE
   Qt6::Core
   Qt6::Test
-  RedComplexChatStore
+  RedComplexChatClientModule
   RedComplexCollab
   sqlcipher::sqlcipher
 )

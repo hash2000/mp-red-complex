@@ -1,9 +1,9 @@
 #include "Libs/DocumentsUI/ui/command_console.h"
 #include "Libs/DocumentsUI/ui/name_select_dialog.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/command_processor.h"
-#include "Libs/Engine/scripting/command_controller.h"
-#include "Libs/Engine/scripting/system_options/system_option.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_processor.h"
+#include "Libs/EngineAbstractions/scripting/command_controller.h"
+#include "Libs/EngineAbstractions/scripting/system_options/system_option.h"
 #include "Libs/BaseWidgets/extensions/text_edit_extensions.h"
 #include "Libs/Resources/resources.h"
 

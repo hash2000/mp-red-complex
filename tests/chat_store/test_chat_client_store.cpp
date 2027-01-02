@@ -1,6 +1,6 @@
-#include "Libs/ChatStore/i_chat_client_store.h"
-#include "Libs/ChatStore/in_memory_chat_client_store.h"
-#include "Libs/ChatStore/sqlcipher_chat_client_store.h"
+#include "Content/ChatClientModule/store/i_chat_client_store.h"
+#include "Content/ChatClientModule/store/in_memory_chat_client_store.h"
+#include "Content/ChatClientModule/store/sqlcipher_chat_client_store.h"
 
 #include <QDir>
 #include <QFile>

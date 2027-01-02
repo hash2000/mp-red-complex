@@ -1,10 +1,11 @@
 #include "Content/CollabModule/commands/collab_command.h"
 #include "Content/CollabModule/services/collab_service.h"
-#include "Libs/Engine/console/console_table.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/command_controller.h"
-#include "Libs/Engine/services/services_registry.h"
-#include "Libs/Engine/scripting/system_options/system_option.h"
+#include "Content/ConsoleModule/widgets/console/console_table.h"
+#include "Content/ConsoleModule/widgets/console/console_print.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_controller.h"
+#include "Libs/EngineAbstractions/services/services_registry.h"
+#include "Libs/EngineAbstractions/scripting/system_options/system_option.h"
 
 namespace {
 
@@ -37,7 +38,7 @@ void printStatus(CommandController* controller, CollabService* service) {
 	table.addRow({ QStringLiteral("Символов"), QString::number(service->text()->length()) });
 	table.addRow({ QStringLiteral("Фигур"), QString::number(service->board()->shapes().size()) });
 
-	controller->print(table);
+	printConsole(controller, table);
 }
 
 } // namespace

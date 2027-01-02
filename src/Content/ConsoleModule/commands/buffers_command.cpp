@@ -1,9 +1,10 @@
 #include "Content/ConsoleModule/commands/buffers_command.h"
 #include "Content/ConsoleModule/commands/context_console_support.h"
-#include "Libs/Engine/console/console_table.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/command_context/context_buffer.h"
-#include "Libs/Engine/scripting/command_controller.h"
+#include "Content/ConsoleModule/widgets/console/console_table.h"
+#include "Content/ConsoleModule/widgets/console/console_print.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_context/context_buffer.h"
+#include "Libs/EngineAbstractions/scripting/command_controller.h"
 
 namespace {
 using ConsoleContextCommands::fail;
@@ -78,6 +79,6 @@ bool BuffersCommand::execute(std::shared_ptr<CommandContext> context) {
 
 	context->commandController()->print(
 		QStringLiteral("Контекст: %1").arg(working->nameSpace()));
-	context->commandController()->print(table);
+	printConsole(context->commandController(), table);
 	return true;
 }

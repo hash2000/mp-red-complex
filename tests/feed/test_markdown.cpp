@@ -1,4 +1,4 @@
-#include "Libs/Engine/scripting/parser/markdown/markdown.h"
+#include "Libs/EngineAbstractions/scripting/parser/markdown/markdown.h"
 #include "Libs/Feed/formats/markdown/markdown_card_format.h"
 
 #include <QTest>

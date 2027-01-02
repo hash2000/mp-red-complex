@@ -8,11 +8,11 @@
 #include "Content/SystemRouter/services/system_router_service.h"
 #include "Libs/BaseWidgets/tree_view/lazy_load/lazy_tree_widget.h"
 #include "Libs/BaseWidgets/widgets/glyph_tool_button.h"
-#include "Libs/Engine/services/services_registry.h"
+#include "Libs/EngineAbstractions/services/services_registry.h"
 #include "Libs/Resources/db/sqlite/sqlite_connection.h"
 #include "Libs/Resources/db/sqlite/sqlite_reader.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_controller.h"
 #include "Libs/Resources/resources.h"
 
 #include <QApplication>

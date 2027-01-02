@@ -1,5 +1,5 @@
 #pragma once
-#include "Libs/Engine/scripting/i_command.h"
+#include "Libs/EngineAbstractions/scripting/i_command.h"
 
 /// Команда `collab-invite`: выпуск, список, отзыв и проверка приглашений.
 class CollabInviteCommand final : public ICommand {

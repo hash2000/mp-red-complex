@@ -2,10 +2,10 @@
 #include "Content/DocumentsModule/widgets/document_tags_widget.h"
 #include "Libs/DocumentsUI/documents_ui_controller.h"
 #include "Libs/DocumentsUI/scripting/widgets/widget_registry.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/command_controller.h"
-#include "Libs/Engine/scripting/documents/i_document_tags.h"
-#include "Libs/Engine/services/services_registry.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_controller.h"
+#include "Libs/EngineAbstractions/scripting/documents/i_document_tags.h"
+#include "Libs/EngineAbstractions/services/services_registry.h"
 
 #include <QCoreApplication>
 #include <QFormLayout>

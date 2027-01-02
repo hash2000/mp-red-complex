@@ -1,5 +1,5 @@
 #pragma once
-#include "Libs/Engine/scripting/i_command.h"
+#include "Libs/EngineAbstractions/scripting/i_command.h"
 
 /// Команда модуля DirectoryExplorer: открытие проводника, навигация,
 /// разбор адресов и файловые операции для скриптов.

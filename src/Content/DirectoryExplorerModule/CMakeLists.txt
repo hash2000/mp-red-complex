@@ -28,6 +28,7 @@ set_target_properties(RedComplexDirectoryExplorerModule PROPERTIES CMAKE_AUTOUIC
 
 target_link_libraries(RedComplexDirectoryExplorerModule
 	PRIVATE
+		RedComplexConsoleModule
 		Qt6::Core
 		Qt6::Gui
 		Qt6::Widgets

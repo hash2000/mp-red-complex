@@ -1,9 +1,9 @@
 #include "Content/TextEditorModule/documents/recent_files_document.h"
 #include "Content/TextEditorModule/services/text_cache_service.h"
 #include "Content/TextEditorModule/widgets/recent_files_widget.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/command_controller.h"
-#include "Libs/Engine/services/services_registry.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_controller.h"
+#include "Libs/EngineAbstractions/services/services_registry.h"
 
 #include <QFormLayout>
 #include <QLabel>

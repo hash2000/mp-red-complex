@@ -1,6 +1,6 @@
 #include "Content/ConsoleModule/commands/context_console_support.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/command_controller.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_controller.h"
 
 #include <QDomDocument>
 #include <QJsonDocument>

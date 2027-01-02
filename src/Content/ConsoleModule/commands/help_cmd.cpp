@@ -1,8 +1,9 @@
 #include "Content/ConsoleModule/commands/help_cmd.h"
-#include "Libs/Engine/scripting/command_processor.h"
-#include "Libs/Engine/scripting/command_context.h"
-#include "Libs/Engine/scripting/command_controller.h"
-#include "Libs/Engine/console/console_table.h"
+#include "Libs/EngineAbstractions/scripting/command_processor.h"
+#include "Libs/EngineAbstractions/scripting/command_context.h"
+#include "Libs/EngineAbstractions/scripting/command_controller.h"
+#include "Content/ConsoleModule/widgets/console/console_table.h"
+#include "Content/ConsoleModule/widgets/console/console_print.h"
 #include "Libs/Resources/resources.h"
 #include "Libs/Resources/variables/variables_context.h"
 
@@ -18,7 +19,7 @@ bool HelpCommand::execute(std::shared_ptr<CommandContext> context) {
 			const auto cmd = processor->findCommand(name);
 			commandsTab.addRow({ cmd->name(), cmd->description(), cmd->help() });
 		}
-		controller->print(commandsTab);
+		printConsole(controller, commandsTab);
 
 		controller->print("Variables:");
 		const auto& variables = controller->resources()->Variables;
@@ -28,7 +29,7 @@ bool HelpCommand::execute(std::shared_ptr<CommandContext> context) {
 			const auto var = variables.get(name, QVariant());
 			variablesTab.addRow({ name, var.toString() });
 		}
-		controller->print(variablesTab);
+		printConsole(controller, variablesTab);
 		return true;
 	}
 
@@ -44,7 +45,7 @@ bool HelpCommand::execute(std::shared_ptr<CommandContext> context) {
 		// пользователь видит и описание, и справку по параметрам.
 		ConsoleTable commandsTab({ "Name", "Descroption", "Help" });
 		commandsTab.addRow({ command->name(), command->description(), command->help() });
-		controller->print(commandsTab);
+		printConsole(controller, commandsTab);
 		return true;
 	}
 
@@ -53,7 +54,7 @@ bool HelpCommand::execute(std::shared_ptr<CommandContext> context) {
 	if (variable.isValid()) {
 		ConsoleTable variablesTab({ "Name", "Value" });
 		variablesTab.addRow({ subject, variable.toString() });
-		controller->print(variablesTab);
+		printConsole(controller, variablesTab);
 		return true;
 	}
 

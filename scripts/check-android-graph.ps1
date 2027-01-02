@@ -39,6 +39,8 @@ $forbiddenExact = @(
 	'RedComplexCollabModule',
 	'RedComplexUsersModule',
 	'RedComplexDatabaseModule',
+	'RedComplexEngine',
+	'RedComplexConsoleModule',
 	'RedComplexLauncher',
 	'RedComplexCrashHandler',
 	'Qt6::OpenGL',

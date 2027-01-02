@@ -45,7 +45,7 @@ target_link_libraries(TestCollabNetwork PRIVATE
 	Qt6::Test
 	CollabRoomServerCore
 	RedComplexCollabRoomStore
-	RedComplexChatClient
+	RedComplexChatClientModule
 	RedComplexCollabModule
 	RedComplexDocumentsUI
 	RedComplexCollab

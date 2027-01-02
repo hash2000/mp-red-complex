@@ -27,7 +27,7 @@ target_link_libraries(RedComplexFeed
 		Qt6::Core
 		Qt6::Gui
 		Qt6::Widgets
-		RedComplexEngine
+		RedComplexEngineAbstractions
 		RedComplexBaseWidgets
 	PRIVATE
 		yaml-cpp::yaml-cpp
